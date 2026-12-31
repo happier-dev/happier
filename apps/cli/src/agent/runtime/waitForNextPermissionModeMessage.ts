@@ -80,9 +80,10 @@ export function createSessionProviderInputConsumerSessionAdapter(
     shouldAttemptPendingMaterialization: () =>
       session.shouldAttemptPendingMaterialization?.() ?? true,
     holdsOnlyUndispatchedProviderInput: localIds => session.holdsOnlyUndispatchedProviderInput?.(localIds) ?? false,
-    hasPendingProviderInput: () => {
+    hasPendingProviderInput: (retainedContextLocalIds) => {
       const state = session.getPendingQueueState?.();
-      return state?.known === true && state.pendingCount > 0;
+      return state?.known === true
+        && state.pendingCount > retainedContextLocalIds.filter(localId => session.hasPendingProviderInput?.(localId)).length;
     },
     ...(session.reconcilePendingProviderInputCustodyBeforeMaterialization
       ? {

@@ -540,6 +540,34 @@ describe('origin workflow current-state pull', () => {
   });
 
   it.each([
+    // The step's own Session asks. Following that Session decides whether the question wakes the starter.
+    { execution: { kind: 'session' as const, sessionId: 'step-session', localInputId: 'step-input' }, wakes: false },
+    { execution: undefined, wakes: true },
+  ])('leaves a request in a step Session to that Session (wakes: $wakes)', async ({ execution, wakes }) => {
+    const held = { ...run, state: 'running' as const, attentionRequired: true, invocationAttentionRequired: true };
+    const index = { ...producerIndex, lifecycle: 'waiting_for_approval' as const };
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id, sequence: index.sequence,
+        parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] },
+        attempt: '0', logicalInvocationRecordId: index.id, ...(execution ? { execution } : {}) },
+    }));
+    const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      storage: { execute: async operation => {
+        if (operation.operation === 'run-key.census') return plainCensus;
+        if (operation.operation === 'delivery.pull') return { runs: [{ run: held, acceptedEnvelope }] };
+        if (operation.operation === 'invocations.list') return { invocations: [index], progressEnvelopesByInvocationId: { [index.id]: contentEnvelope } };
+        throw new Error(`Unexpected workflow operation: ${operation.operation}`);
+      } }, onError: error => { throw error; } });
+    const signal = new AbortController().signal;
+    const taken = await port.take(signal);
+    if (wakes) expect(taken).toMatchObject({ kind: 'worker_update', update: { wake: 'needs_you' } });
+    else expect(taken).toBeNull();
+    expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toMatchObject([{ update: { wake: 'needs_you' } }]);
+  });
+
+  it.each([
     { resetAtMs: 1_800_000, state: 'failed' as const, attentionRequired: false, lifecycle: 'failed' as const },
     { resetAtMs: null, state: 'failed' as const, attentionRequired: false, lifecycle: 'failed' as const },
     { resetAtMs: 1_800_000, state: 'waiting_for_review' as const, attentionRequired: true, lifecycle: 'waiting_for_review' as const },

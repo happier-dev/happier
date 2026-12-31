@@ -115,14 +115,18 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
     if (row && (row.index.runId !== runId || row.index.id !== invocationId)) throw new Error('workflow_delivery_binding_mismatch');
     return row;
   };
-  const readFailure = async (run: WorkflowRunSummaryV1, encryption: WorkflowRunEncryptionV1, signal: AbortSignal) => {
+  type Failure = Parameters<typeof composeWorkflowRunWorkerUpdateV1>[0]['failure'];
+  const readFailure = async (run: WorkflowRunSummaryV1, encryption: WorkflowRunEncryptionV1, signal: AbortSignal):
+    Promise<Readonly<{ failure?: Failure; heldInStepSessions?: boolean }>> => {
     const event = classifyWorkerUpdateEventV1({ workerKind: 'workflow_run', ownerState: run.state,
       ...(run.attentionRequired ? { wake: 'needs_you' } : {}) });
     const lifecycles = event === 'failed_or_stopped' ? ['failed', 'outcome_uncertain'] as const
       : event === 'needs_you' ? WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1 : undefined;
-    if (!lifecycles) return undefined;
+    if (!lifecycles) return {};
     let cursor: string | undefined;
-    let first: Parameters<typeof composeWorkflowRunWorkerUpdateV1>[0]['failure'];
+    let first: Failure;
+    // Only requests open in the steps' own Sessions: following those Sessions brings them, with their own wake decision.
+    let heldInStepSessions: boolean | undefined;
     do {
       const page = await execute({ operation: 'invocations.list', runId: run.id, lifecycles,
         progressEnvelopes: true, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, ...(cursor ? { cursor } : {}) }, signal);
@@ -133,14 +137,16 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         if (index.runId !== run.id) throw new Error('workflow_delivery_binding_mismatch');
         if (event === 'needs_you' && !isWorkflowInvocationInAttentionV1(index)) continue;
         const row = openRow({ index, contentEnvelope: envelopes[index.id] }, encryption);
+        if (event === 'needs_you') heldInStepSessions = heldInStepSessions !== false
+          && index.lifecycle === 'waiting_for_approval' && row?.progress.execution?.kind === 'session';
         if (!row?.progress.reason) continue;
         const failure = { recordId: index.id, reason: row.progress.reason };
-        if (failure.reason.runtimeIssueV1) return failure;
+        if (failure.reason.runtimeIssueV1) return { failure };
         first ??= failure;
       }
       cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
     } while (cursor && !signal.aborted);
-    return first;
+    return { failure: first, heldInStepSessions };
   };
   const openSnapshot = (raw: Readonly<Record<string, unknown>>, encryption: WorkflowRunEncryptionV1) => {
     const run = WorkflowRunSummaryV1Schema.parse(raw.run);
@@ -220,7 +226,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         if (finalResult && finalResult.kind !== 'available') throw new Error('workflow_delivery_content_unavailable');
         const final = finalResult?.kind === 'available' ? finalResult.content : undefined;
         const producer = final ? await readRow(run.id, final.producerInvocation.recordId, encryption, signal) : null;
-        const failure = await readFailure(run, encryption, signal);
+        const { failure, heldInStepSessions } = await readFailure(run, encryption, signal);
         const update = composeWorkflowRunWorkerUpdateV1({ run, ...(final ? { finalResult: final } : {}),
           ...(failure ? { failure } : {}),
           ...(producer?.progress.review === undefined ? {} : { finalProducerReview: producer.progress.review }) });
@@ -253,7 +259,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         if (!owedResult && !delivery?.selected) continue;
         workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired,
           ...ended,
-          wake: owedResult || delivery?.session.wake === true, ...startedBy });
+          wake: owedResult || delivery?.session.wake === true && heldInStepSessions !== true, ...startedBy });
       } catch (error) {
         if (signal.aborted) throw error;
         incomplete = true;

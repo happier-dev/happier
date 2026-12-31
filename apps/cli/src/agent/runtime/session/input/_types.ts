@@ -46,8 +46,11 @@ export type SessionProviderInputConsumerSession = Readonly<{
   shouldAttemptPendingMaterialization?: () => boolean | Promise<boolean>;
   /** Only claimed messages the Agent never got are held, these among them: ending this process returns them to the Home. */
   holdsOnlyUndispatchedProviderInput?: (localIds: readonly string[]) => boolean;
-  /** Synchronous observed Pending state at the context-only dispatch ordering point. */
-  hasPendingProviderInput?: () => boolean;
+  /**
+   * Synchronous observed Pending state at the context-only dispatch ordering point. Claimed next-turn
+   * context stays counted at the Home until a turn carries it; those retained here aren't waiting input.
+   */
+  hasPendingProviderInput?: (retainedContextLocalIds: readonly string[]) => boolean;
   /** `beforeClaim`: the claim reply carries settled custody's statuses, so no separate list read. */
   reconcilePendingProviderInputCustodyBeforeMaterialization?: (opts?: Readonly<{ beforeClaim?: boolean; retainedFollowWakeLocalIds?: readonly string[]; collectedSessionMessageLocalIds?: readonly string[] }>) => Promise<boolean>;
   reconcilePendingQueueState?: (opts: { force: boolean }) => unknown | Promise<unknown>;

@@ -249,7 +249,9 @@ export function createSessionProviderInputConsumer<Mode, Message>(
 ): SessionProviderInputConsumer<Mode, Message> {
   const collection: CollectionDrain = { collecting: false, released: false };
   let collectionWake: ReturnType<typeof createCollectionWake> | undefined;
-  const hasPendingInputAheadOfContext = () => !collection.collecting && !!opts.session.hasPendingProviderInput?.();
+  // A quiet note this queue already holds waits for the next turn itself; it is no input ahead of one.
+  const hasPendingInputAheadOfContext = () => !collection.collecting && opts.session.hasPendingProviderInput?.(
+    opts.messageQueue.getContextOnlyMessages().flatMap(message => opts.readInputLocalIds?.(message) ?? [])) === true;
   let waitForNextInputTurn: Promise<void> = Promise.resolve();
   let pendingMaterializationTurn: Promise<void> = Promise.resolve();
   let reservedBatch: MessageBatch<Mode, Message> | null = null;
