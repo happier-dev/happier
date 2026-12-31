@@ -495,7 +495,9 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const startSessionId = startSessionAddress?.sessionId ?? null;
     const runtimePlatform = resolveCurrentVoiceRuntimePlatform(Platform.OS);
     const providerSettings = credentialEntry?.providerSettings ?? null;
-    const voiceExecutionMachine = useVoiceExecutionMachinePresentation();
+    const needsExecutionMachine = providerId === 'local_conversation'
+        || (!expectedAttempt && capabilities?.agentRuntime != null);
+    const voiceExecutionMachine = useVoiceExecutionMachinePresentation(needsExecutionMachine);
     const capturedAccount = providerId === 'local_conversation' ? captureActiveServerAccountScopeLifetime() : null;
     const catalogAccount = capturedAccount && areServerAccountScopesEqual(currentAccountScope, capturedAccount.scope)
         ? capturedAccount : null;

@@ -600,15 +600,23 @@ type SharedMembershipSource = Readonly<{ source: ReturnType<typeof createMachine
  */
 const sharedMembershipSources = new Map<string, SharedMembershipSource>();
 
+const readEmptyMembership = () => EMPTY_MEMBERSHIP;
+const EMPTY_MEMBERSHIP_SOURCE = Object.freeze({
+    subscribe: subscribeToNoMembership,
+    getSnapshot: readEmptyMembership,
+});
+
 function useMachinePresenceMembershipSource(
     serverId: string | null,
     suppliedLifetime?: ServerAccountScopeLifetime | null,
+    enabled = true,
 ) {
     const store = getStorage();
-    const targetServerId = serverId?.trim() || getActiveServerSnapshot().serverId;
-    const scope = useMachinePresenceScope(targetServerId, suppliedLifetime);
-    const key = `${targetServerId ?? ''}\u0000${scope ? serverAccountScopeKeySuffix(scope) : ''}`;
+    const targetServerId = enabled ? (serverId?.trim() || getActiveServerSnapshot().serverId) : null;
+    const scope = useMachinePresenceScope(targetServerId, enabled ? suppliedLifetime : null);
+    const key = enabled ? `${targetServerId ?? ''}\u0000${scope ? serverAccountScopeKeySuffix(scope) : ''}` : '';
     const entry = React.useMemo(() => {
+        if (!enabled) return null;
         const existing = sharedMembershipSources.get(key);
         if (existing) return existing;
         const created: SharedMembershipSource = { source: createMachinePresenceMembershipSource(store, targetServerId, scope), mounted: 0 };
@@ -616,8 +624,9 @@ function useMachinePresenceMembershipSource(
         return created;
         // `scope` is identified by `key`; an equal scope shares one derivation.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [key, store]);
+    }, [enabled, key, store]);
     React.useEffect(() => {
+        if (!entry) return;
         entry.mounted += 1;
         if (!sharedMembershipSources.has(key)) sharedMembershipSources.set(key, entry);
         return () => {
@@ -625,12 +634,16 @@ function useMachinePresenceMembershipSource(
             if (entry.mounted === 0 && sharedMembershipSources.get(key) === entry) sharedMembershipSources.delete(key);
         };
     }, [entry, key]);
-    return entry.source;
+    return entry ? entry.source : EMPTY_MEMBERSHIP_SOURCE;
 }
 
 /** App-wide consumers need membership, not heartbeat timestamps or machine presentation. */
-export function useMachinePresenceMembership(serverId: string | null, suppliedLifetime?: ServerAccountScopeLifetime | null): MachinePresenceMembership {
-    const source = useMachinePresenceMembershipSource(serverId, suppliedLifetime);
+export function useMachinePresenceMembership(
+    serverId: string | null,
+    suppliedLifetime?: ServerAccountScopeLifetime | null,
+    enabled = true,
+): MachinePresenceMembership {
+    const source = useMachinePresenceMembershipSource(serverId, suppliedLifetime, enabled);
     return React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
 }
 

@@ -169,4 +169,86 @@ describe('useVoiceExecutionMachinePresentation', () => {
     expect(hook.getCurrent()).toEqual({ selectedMachineId: 'machine-b', machineId: 'machine-b', machineLabel: 'Machine B', selectionKind: 'resolved' });
     expect(account.persistedSettings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-b' });
   });
+
+  it('skips re-renders on unrelated voice settings edits and unsubscribes when disabled', async () => {
+    const machineA = createMachineFixture({ id: 'machine-a', metadata: { ...createMachineFixture().metadata!, displayName: 'Machine A' } });
+    publishMachines(machineA);
+    await selectMachine('machine-a');
+    const accountBinding = await renderHook(() => useServerCredentialAccountScopeBinding(account.scope.serverId).binding);
+    await vi.waitFor(() => expect(accountBinding.getCurrent()?.isCurrent()).toBe(true));
+
+    let enabledRenders = 0;
+    const enabledHook = await renderHook(() => {
+      enabledRenders += 1;
+      return useVoiceExecutionMachinePresentation();
+    });
+    expect(enabledHook.getCurrent().machineId).toBe('machine-a');
+    const rendersBeforeVoiceEdit = enabledRenders;
+
+    // Unrelated voice.* setting mutations must NOT wake useVoiceExecutionMachinePresentation.
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        const current = storage.getState().settings;
+        storage.setState((state) => ({
+          ...state,
+          settings: {
+            ...current,
+            voice: {
+              ...current.voice,
+              ui: { ...current.voice.ui, activityFeedEnabled: !current.voice.ui.activityFeedEnabled },
+              privacy: { ...current.voice.privacy, shareFilePaths: !current.voice.privacy.shareFilePaths },
+            },
+          },
+        }));
+      });
+    }
+    expect(enabledRenders).toBe(rendersBeforeVoiceEdit);
+
+    // Disabled presentation stays inert across machine & voice changes, and dynamic false -> true -> false transitions work.
+    let dynamicEnabled = false;
+    let disabledRenders = 0;
+    const disabledHook = await renderHook(() => {
+      disabledRenders += 1;
+      return useVoiceExecutionMachinePresentation(dynamicEnabled);
+    });
+    expect(disabledHook.getCurrent()).toEqual({
+      selectedMachineId: null,
+      machineId: null,
+      machineLabel: null,
+      selectionKind: 'none',
+    });
+    const disabledBefore = disabledRenders;
+    await act(async () => {
+      publishMachines(
+        machineA,
+        createMachineFixture({ id: 'machine-b', metadata: { ...createMachineFixture().metadata!, displayName: 'Machine B' } }),
+      );
+      await selectMachine('machine-b');
+    });
+    expect(disabledRenders).toBe(disabledBefore);
+    expect(disabledHook.getCurrent()).toEqual({
+      selectedMachineId: null,
+      machineId: null,
+      machineLabel: null,
+      selectionKind: 'none',
+    });
+
+    dynamicEnabled = true;
+    await disabledHook.rerender();
+    expect(disabledHook.getCurrent()).toEqual({
+      selectedMachineId: 'machine-b',
+      machineId: 'machine-b',
+      machineLabel: 'Machine B',
+      selectionKind: 'resolved',
+    });
+
+    dynamicEnabled = false;
+    await disabledHook.rerender();
+    expect(disabledHook.getCurrent()).toEqual({
+      selectedMachineId: null,
+      machineId: null,
+      machineLabel: null,
+      selectionKind: 'none',
+    });
+  });
 });
