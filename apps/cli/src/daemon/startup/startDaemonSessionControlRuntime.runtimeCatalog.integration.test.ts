@@ -56,7 +56,8 @@ import { routeSessionUsageLimitRecoveryWaitResumeEnable } from '@/session/usageL
 
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { projectTemporaryThrottleRecoveryMetadata } from '../connectedServices/runtimeAuth/projection/temporaryThrottleRecoveryMetadata';
 import tweetnacl from 'tweetnacl';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -9571,6 +9572,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         generation += 1;
                     }
                     runtimeIssue = await runner.refuse(response);
+                    if (!runtimeIssue) throw new Error('Expected the runner to report a runtime issue');
                     expect(actual).toEqual([response.status, response.body]);
                     if (lentActive) {
                         expect(runtimeIssue).toMatchObject({ source: 'team_credential', teamCredential: { reasonCode: 'team_credential_usage_limit' } });
@@ -22293,7 +22295,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             const signedInB = signedInCredentials.get(accountB)!;
                             expect(signedInB.credentialRevision).toBe(initialRevisionB);
                             revisionB = 'csr_dddddddddddddddddddddd';
-                            signedInCredentials.set(accountB, { ...signedInB, credentialRevision: revisionB });
+                            signedInCredentials.set(accountB, { ...signedInB, credentialRevision: ConnectedServiceCredentialRevisionV1Schema.parse(revisionB) });
                         }
                         await runtime.reconcileConnectedServicesProjection({
                             source: 'reconnect', executionAuthority: 'passive_projection', signal: stopInput.signal,
@@ -22437,7 +22439,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         version: saved.metadataVersion + 1,
                         metadata: await updater(JSON.parse(saved.metadata)),
                     }));
-                    onTestFinished(() => updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata));
+                    onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata); });
                 }
                 await runtime.stopControlServer();
 
@@ -22774,7 +22776,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     saved = { ...saved, ...await updater(saved) };
                     return { version: 2, metadata: saved };
                 });
-                onTestFinished(() => updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata));
+                onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata); });
                 const first = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
                 expect(first?.message).toBe('birch');
                 await sendCodexInput!(first!.message);
@@ -22825,7 +22827,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 await adoptSessionsFromMarkers({
                     markers: [marker!], trackedSessionsByKey: reattached, deviceLocalSecretStorage,
                     happyProcesses: [{ pid: tracked.pid, command: processCommand, type: 'daemon-spawned-session',
-                        cwd: home, environmentVariables: launchEnvironment }],
+                        environmentVariables: launchEnvironment }],
                     processIdentityByPid: new Map([[tracked.pid, observed]]),
                 });
                 const live = reattached.get(tracked.trackingKey)!;

@@ -118,6 +118,8 @@ describe('Restricted Session with the current shared Pool account', () => {
         { v: 1, memberKey: 'borrowed', teamCredential, state: {}, createdAt: 1, updatedAt: 1 },
       ],
     });
+    const groupDisplayName = group.displayName;
+    if (groupDisplayName === null) throw new Error('Expected the group fixture to have a display name');
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
       id: resourceId, teamId, resourceRevision,
       displayName: projectPrivateLabelForRecipientV1({
@@ -173,7 +175,7 @@ describe('Restricted Session with the current shared Pool account', () => {
     });
     if (modelRequired) {
       expect(result).toMatchObject({ ok: false, errorCode: 'team_credential_model_selection_required', effectAttempted: false,
-        error: expect.stringContaining(group.displayName), details: { poolName: group.displayName } });
+        error: expect.stringContaining(groupDisplayName), details: { poolName: groupDisplayName } });
     } else {
       expect(result).toMatchObject({ ok: true, modelSelection: { v: 2, ref: {
         source: 'team_resource', ...teamCredential, expectedResourceRevision: resourceRevision, deliveryMode: 'brokered', agentTargetKey, modelId,

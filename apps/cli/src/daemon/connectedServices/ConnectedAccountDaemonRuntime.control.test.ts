@@ -498,7 +498,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
     >['complete'] = async ({ fields }, context) => {
       if (typeof fields.token !== 'string') throw new Error('manual token is required');
       await context.attemptCredentials.set('token', fields.token);
-      return { status: 'connected', scopes: [] };
+      return { status: 'connected', displayName: 'Fixture account', scopes: [] };
     };
     const runtimeLease = Object.freeze({
       ref: service,

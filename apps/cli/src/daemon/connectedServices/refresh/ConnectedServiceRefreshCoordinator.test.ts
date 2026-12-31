@@ -52,7 +52,7 @@ import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { createQualifiedConnectedAccountEstablishedRuntimeOwner, type QualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from '../purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { startConnectedServiceRefreshLoop } from './startConnectedServiceRefreshLoop';
@@ -353,7 +353,11 @@ function completeCredentialAuthorityBoundaryFixture(api: ApiClient): void {
   qualifiedCredentialBoundaryApis.add(api);
 }
 
-function createQualifiedServerBoundary(params: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]): QualifiedConnectedAccountRefreshRuntime {
+type QualifiedServerBoundary = QualifiedConnectedAccountRefreshRuntime & Readonly<{
+  establishedRuntimeOwner: QualifiedConnectedAccountEstablishedRuntimeOwner;
+}>;
+
+function createQualifiedServerBoundary(params: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]): QualifiedServerBoundary {
   // These methods are the fake server storage adapter, not a selected HTTP
   // transport. Its retained rows are surfaced only as qualified V4 snapshots.
   const api = params.api;

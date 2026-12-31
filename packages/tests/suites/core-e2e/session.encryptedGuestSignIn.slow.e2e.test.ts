@@ -55,6 +55,7 @@ import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, Wor
 import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
+import { parsePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { redactHarnessLogText } from '../../src/testkit/process/harnessLogRedaction';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
@@ -517,9 +518,11 @@ it.each(['shared', 'own'] as const)('keeps the message available for resend when
       const readPending = async () => (await listPendingQueueV2({
         baseUrl: fixture.server.baseUrl, token: guest.auth.token, sessionId,
       })).data.pending ?? [];
-      await waitFor(async () => (await readPending()).some(row =>
-        'deliveryStatus' in row && row.deliveryStatus?.status === 'blocked'
-        && row.deliveryStatus.runtimeIssueV1?.code === 'connected_service_credential_reconnect_required'), {
+      await waitFor(async () => (await readPending()).some(row => {
+        const deliveryStatus = parsePendingDeliveryStatusV1('deliveryStatus' in row ? row.deliveryStatus : undefined);
+        return deliveryStatus?.status === 'blocked'
+          && deliveryStatus.runtimeIssueV1?.code === 'connected_service_credential_reconnect_required';
+      }), {
         timeoutMs: 65_000, context: 'credential recovery leaves the exact Pending input blocked for reconnect',
       });
       const pending = await readPending();

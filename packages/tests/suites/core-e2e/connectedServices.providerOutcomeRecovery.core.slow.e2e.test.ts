@@ -55,6 +55,8 @@ import { updatePendingQueueV2RequestedAction } from '../../../../apps/cli/src/ap
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 
 import type { ConnectedServiceId } from '@happier-dev/protocol';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { parsePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
@@ -1245,7 +1247,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     const sessionId = group ? await spawnConnectedClaudeGroupSessionWhenEligible({ ...start, groupId: pool.groupId })
       : await spawnConnectedClaudeSession(start);
     const query = { baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId };
-    const snapshot = () => fetchSessionV2(query.baseUrl, query.token, sessionId);
+    const snapshot = async () => V2SessionByIdResponseSchema.parse({ session: await fetchSessionV2(query.baseUrl, query.token, sessionId) }).session;
     const pending = async () => (await listPendingQueueV2(query)).data.pending ?? [];
     const send = (text: string, id?: string, kind: 'send_now' | 'enqueue' = 'send_now') =>
       sendUserMessage({ fixture, sessionId, text, ...(id ? { localId: id } : {}), requestedAction: { v: 1, kind } });
@@ -1312,9 +1314,11 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       expect(resumed).toMatchObject({ ok: true });
     }
     if (!expected) {
-      await waitFor(async () => (await pending()).some(row => row.localId === localId
-        && 'deliveryStatus' in row && row.deliveryStatus?.status === 'blocked'
-        && row.deliveryStatus.runtimeIssueV1?.code === 'connected_service_credential_reconnect_required'),
+      await waitFor(async () => (await pending()).some(row => {
+        const deliveryStatus = parsePendingDeliveryStatusV1('deliveryStatus' in row ? row.deliveryStatus : undefined);
+        return row.localId === localId && deliveryStatus?.status === 'blocked'
+          && deliveryStatus.runtimeIssueV1?.code === 'connected_service_credential_reconnect_required';
+      }),
       { context: 'credential recovery leaves exhausted account input blocked', timeoutMs: 80_000 });
       expect(submitted()).toEqual(['first']);
       expect(exchanges).toEqual(['first-refresh']);

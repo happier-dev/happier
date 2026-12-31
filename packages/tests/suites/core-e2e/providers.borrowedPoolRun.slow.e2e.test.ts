@@ -173,14 +173,14 @@ it.each(['full', 'restricted'] as const)('uses the requester’s borrowed pool m
     return result.data;
   };
   const profileId = 'openrouter-fixture';
-  async function saveAccount(account: Account, key: string, displayName: string) {
+  async function saveAccount(account: Account, key: string) {
     const currentness = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson<unknown>(
       new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, baseUrl).href, { headers: { authorization: `Bearer ${account.auth.token}` } },
     )).data);
     const material = resolveCliAccountScopedCryptoMaterial(account.credentials);
     if (currentness.mode !== 'e2ee' || !material) throw new Error('Missing fixture Account content material');
     const ref = { service, accountId: profileId };
-    const metadata = { displayName };
+    const metadata = { scopes: [] as string[] };
     const authenticationModeId = 'token';
     const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId, metadata,
       payload: { v: 1, values: { token: key } }, now: Date.now() });
@@ -192,8 +192,8 @@ it.each(['full', 'restricted'] as const)('uses the requester’s borrowed pool m
       ref, authenticationModeId, expectedCredentialRevision: null, content, metadata,
     }));
   }
-  await saveAccount(lender, lenderKey, 'Lender OpenRouter');
-  await saveAccount(machineOwner, machineOwnerKey, 'Computer owner OpenRouter');
+  await saveAccount(lender, lenderKey);
+  await saveAccount(machineOwner, machineOwnerKey);
   const resourceId = randomUUID();
   const candidate = TeamCredentialSourceCandidateListOutputV1Schema.parse(await action(lender.execute, 'teams.credentials.sources.list', { teamId }))
     .candidates.find(row => row.source.kind === 'connected_account' && row.source.target.account.accountId === profileId);

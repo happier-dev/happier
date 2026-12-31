@@ -353,7 +353,7 @@ it.each([
   let activeProfileId = 'primary';
   const marks: string[] = [];
   const loadState = async (): Promise<ConnectedServiceAuthGroupSwitchState> => ({
-    serviceId, activeProfileId, generation: activeProfileId === 'primary' ? 1 : 2,
+    serviceId, groupId: 'pool', activeProfileId, generation: activeProfileId === 'primary' ? 1 : 2,
     credentialRevision: 'csr_abcdefghijklmnopqrstuv', lastSwitchAt: now - 100,
     policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority', cooldownMs: 0 },
     memberStatesByProfileId: new Map(marks.map(id => [id, { lastFailureKind: 'auth_expired' }])),

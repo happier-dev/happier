@@ -14,6 +14,7 @@ import { scopedSessionLocalStateKey } from '@/sync/domains/state/sessionLocalSta
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getPendingMessageVisualState } from '@/components/sessions/pending/pendingMessageVisualState';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { switchConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -341,8 +342,9 @@ describe('pendingQueueV2 scoped refresh reconciliation', () => {
         if (encryption) {
             const body = bodies[0] as { ciphertext: string };
             expect(body.ciphertext).toEqual(expect.any(String));
-            const message = { id: 'encrypted-check', seq: 1, localId: null, createdAt: 1, updatedAt: 1,
-                content: SessionStoredMessageContentSchema.parse({ t: 'encrypted', c: body.ciphertext }) };
+            const message = SessionMessageV1Schema.parse({ id: 'encrypted-check', seq: 1, localId: null, createdAt: 1, updatedAt: 1,
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'remote-account', sessionRelationship: 'owner' },
+                content: SessionStoredMessageContentSchema.parse({ t: 'encrypted', c: body.ciphertext }) });
             const opened = await getSessionEncryptionOrThrow({ encryption, sessionId }).decryptMessage(message);
             expect(opened?.content).toMatchObject({
                 content: { text: 'qualified send' }, meta: { permissionMode: 'yolo', model: 'remote-model', claudeRemoteMaxThinkingTokens: 4096 },

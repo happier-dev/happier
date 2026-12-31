@@ -184,7 +184,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             machineAccess: { custodianAccountId: 'custodian', role: 'manage' }, accountSettings: { preferredLanguage: 'fr' } });
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ preferredLanguage: 'de' }),
             settingsVersion: 99, loadedAtMs: 1, settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKey({ token: 'custodian', encryption: null }) });
+            scopeKey: resolveAccountSettingsScopeKey({ token: 'custodian' }) });
         const incumbent = getActiveAccountSettingsSnapshot();
         const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine',
             serverHttpBaseUrl: 'https://session-home.test', readCredentials: async () => null,
@@ -965,7 +965,7 @@ describe('Machine Execution Run owner account snapshot', () => {
     });
     it('publishes demanded MCP rows in the captured invocation holder without retargeting the focused Account', async () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 99,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'focused-other-account', encryption: null }) });
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'focused-other-account' }) });
         const incumbent = getActiveAccountSettingsSnapshot();
         captureHomeReads();
         let current = true;
@@ -991,7 +991,7 @@ describe('Machine Execution Run owner account snapshot', () => {
     it('admits only selected MCP shared-secret references through the owner Home before materializing', async () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ preferredLanguage: 'de' }),
             settingsVersion: 99, loadedAtMs: 1, settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKey({ token: 'focused-other-account', encryption: null }) });
+            scopeKey: resolveAccountSettingsScopeKey({ token: 'focused-other-account' }) });
         const incumbent = getActiveAccountSettingsSnapshot();
         captureHomeReads(undefined, true);
         const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true, credentialResources: { enabled: true } } }, capabilities: {} });
