@@ -16,9 +16,26 @@ import type { CurrentUiContextReader } from './CurrentUiContextProvider';
 
 const observerMetrics = vi.hoisted(() => ({
     providerContentRenders: 0,
+    composeNavigationCalls: 0,
+    publishedMountProjections: [] as Array<unknown>,
     visibleModalKind: null as string | null,
     visibleModalId: null as string | null,
 }));
+
+vi.mock('./currentUiContextModel', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./currentUiContextModel')>();
+    return {
+        ...actual,
+        composeCurrentUiContextSnapshot: (...args: Parameters<typeof actual.composeCurrentUiContextSnapshot>) => {
+            observerMetrics.composeNavigationCalls += 1;
+            return actual.composeCurrentUiContextSnapshot(...args);
+        },
+        composeCurrentUiContextSnapshotFromNavigation: (...args: Parameters<typeof actual.composeCurrentUiContextSnapshotFromNavigation>) => {
+            if (args[1]) observerMetrics.publishedMountProjections.push(args[1]);
+            return actual.composeCurrentUiContextSnapshotFromNavigation(...args);
+        },
+    };
+});
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -71,6 +88,8 @@ describe('CurrentUiContextProvider root render isolation cost contract', () => {
     afterEach(() => {
         standardCleanup();
         observerMetrics.providerContentRenders = 0;
+        observerMetrics.composeNavigationCalls = 0;
+        observerMetrics.publishedMountProjections = [];
         observerMetrics.visibleModalKind = null;
         observerMetrics.visibleModalId = null;
     });
@@ -162,6 +181,117 @@ describe('CurrentUiContextProvider root render isolation cost contract', () => {
 
             unsubscribe();
         } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('skips CurrentUiContextNavigationObserver recomposition on unrelated voice setting edits and reuses frozen defaultProjection for hostReveal mounts', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const initialSettings = storage.getState().settings;
+        let capturedReader: CurrentUiContextReader | null = null;
+        const reveal = vi.fn();
+
+        function SettingsMountProbe() {
+            capturedReader = useOptionalCurrentUiContextReader();
+            const enrichment = React.useMemo(() => ({
+                recordRef: { kind: 'plugin_page' as const, id: 'settings:voice' },
+                commands: [
+                    {
+                        title: 'Reveal voice model',
+                        command: { kind: 'hostReveal' as const, reveal },
+                    },
+                    {
+                        title: 'Run voice action',
+                        command: {
+                            kind: 'hostLocal' as const,
+                            invoke: () => ({ status: 'completed' as const }),
+                        },
+                    },
+                ],
+            }), []);
+            usePublishCurrentUiContext(enrichment);
+            return React.createElement('SettingsMountProbe');
+        }
+
+        function Harness() {
+            const location = React.useMemo<CurrentRouteLocation>(() => ({
+                pathname: '/settings/voice',
+                params: {},
+                segments: ['(app)', 'settings', 'voice'],
+            }), []);
+            return (
+                <CurrentRouteLocationProvider value={location}>
+                    <AppPaneProvider>
+                        <MainAppTabStateProvider>
+                            <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                                <CurrentUiContextProvider>
+                                    <SettingsMountProbe />
+                                </CurrentUiContextProvider>
+                            </PluginSurfaceFocusEligibilityProvider>
+                        </MainAppTabStateProvider>
+                    </AppPaneProvider>
+                </CurrentRouteLocationProvider>
+            );
+        }
+
+        const screen = await renderScreen(<Harness />);
+        try {
+            expect(capturedReader).not.toBeNull();
+            const withReveal = capturedReader!.readCurrentUiContext(undefined, undefined, true);
+            expect(withReveal?.commands?.map(c => c.title)).toEqual(['Run voice action']);
+            expect(withReveal?.revealableTargets?.map(c => c.title)).toEqual(['Reveal voice model']);
+            const initialProjection = observerMetrics.publishedMountProjections.at(-1) as { revealableTargets?: readonly unknown[] } | undefined;
+            expect(initialProjection).toBeDefined();
+            expect(Object.isFrozen(initialProjection)).toBe(true);
+            expect(Object.isFrozen(initialProjection?.revealableTargets)).toBe(true);
+
+            // Reset after initial mount.
+            observerMetrics.composeNavigationCalls = 0;
+            const projectionsBefore = observerMetrics.publishedMountProjections.length;
+
+            // Mutate unrelated voice settings (non-privacy fields): must NOT trigger recomposition.
+            await act(async () => {
+                storage.setState((state) => ({
+                    ...state,
+                    settings: {
+                        ...state.settings,
+                        voice: {
+                            ...state.settings.voice,
+                            providerId: state.settings.voice.providerId === 'local_conversation' ? 'off' : 'local_conversation',
+                            ui: {
+                                ...state.settings.voice.ui,
+                                activityFeedEnabled: !state.settings.voice.ui.activityFeedEnabled,
+                            },
+                        },
+                    },
+                }));
+            });
+            expect(observerMetrics.composeNavigationCalls).toBe(0);
+
+            // Mutate a framework-consumed voice privacy boolean: MUST still recompose immediately,
+            // and republishing against the retained hostReveal mount reuses the exact frozen defaultProjection.
+            await act(async () => {
+                storage.setState((state) => ({
+                    ...state,
+                    settings: {
+                        ...state.settings,
+                        voice: {
+                            ...state.settings.voice,
+                            privacy: {
+                                ...state.settings.voice.privacy,
+                                shareSessionSummary: !state.settings.voice.privacy.shareSessionSummary,
+                            },
+                        },
+                    },
+                }));
+            });
+            expect(observerMetrics.composeNavigationCalls).toBeGreaterThan(0);
+            expect(observerMetrics.publishedMountProjections.length).toBeGreaterThan(projectionsBefore);
+            expect(observerMetrics.publishedMountProjections.at(-1)).toBe(initialProjection);
+        } finally {
+            await act(async () => {
+                storage.setState((state) => ({ ...state, settings: initialSettings }));
+            });
             await screen.unmount();
         }
     });
