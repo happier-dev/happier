@@ -24,9 +24,13 @@ import { buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta
   settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { SessionAgentStartSelectionRequestV1Schema } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
+import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 
+import { encryptSessionMessagePayload, encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -251,6 +255,18 @@ it.each([
       createdAt: 1, updatedAt: 1, preferredAgentTargetKey: 'agent:happier.agent.claude/claude' } } });
   const backendTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
   const metadata = { machineId: sourceMachine, path: '/source', flavor: 'codex' };
+  const sourceEncryption = encrypted
+    ? { mode: 'e2ee' as const, ctx: { encryptionKey: nacl.randomBytes(32), encryptionVariant: 'dataKey' as const } }
+    : { mode: 'plain' as const, ctx: null };
+  const sourceDataKey = encrypted && sourceEncryption.ctx
+    ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session',
+      contentRoot: encrypted.cliEncryption.contentRoot, dataKey: sourceEncryption.ctx.encryptionKey, randomBytes: nacl.randomBytes }))
+    : null;
+  const sourceMetadata = sourceEncryption.ctx ? encryptSessionPayload({ ctx: sourceEncryption.ctx, payload: metadata }) : JSON.stringify(metadata);
+  const storeSourceMessage = (payload: unknown) => sourceEncryption.ctx
+    ? { t: 'encrypted' as const, c: encryptSessionMessagePayload({ ctx: sourceEncryption.ctx, payload }) }
+    : { t: 'plain' as const, v: payload };
+  const sourceAnswer = storeSourceMessage({ role: 'agent', content: { type: 'text', text: 'Actual source answer' } });
   const roles = createSessionRoleContext({ readMetadata: () => metadata,
     readOrganization: async () => ({ manager: null, origin: null }),
     readRoleSources: createRoleSourceReader({ accountId, readRawAccountSettings: async () => ({}) }),
@@ -327,9 +343,9 @@ it.each([
       registerSessionMessageRoutes(app);
       registerAccountEncryptionRoutes(app);
       await db.account.createMany({ data: [...(encrypted ? [] : [{ id: accountId, encryptionMode: 'plain' }]), ...(failure === 'other_account' ? [{ id: otherAccountId, encryptionMode: 'plain' }] : [])] });
-      await db.session.create({ data: { id: sourceSession, accountId, tag: sourceSession, encryptionMode: 'plain',
+      await db.session.create({ data: { id: sourceSession, accountId, tag: sourceSession, encryptionMode: accountMode,
         active: true, seq: composedDelivery ? 2 : 1,
-        metadata: JSON.stringify({ t: 'plain', v: metadata }) } });
+        metadata: encrypted ? sourceMetadata : JSON.stringify({ t: 'plain', v: metadata }) } });
       if (noMachineGrant || admittedGuest) await db.account.upsert({ where: { id: installedAccountId },
         create: { id: installedAccountId, encryptionMode: 'plain' }, update: {} });
       if (composedDelivery || noMachineGrant || admittedGuest) {
@@ -349,21 +365,21 @@ it.each([
         } });
         if (composedDelivery) {
           await db.machine.create({ data: { ...machineData, id: sourceMachine, accountId, installationId: sourceInstallation.installationId } });
-          await db.accessKey.create({ data: { accountId, machineId: sourceMachine, sessionId: sourceSession, data: 'plain-fixture' } });
+          await db.accessKey.create({ data: { accountId, machineId: sourceMachine, sessionId: sourceSession, data: sourceDataKey ?? 'plain-fixture' } });
           const original = buildTrustedHostSessionInputAdmissionV1('cli');
           const receipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedAccount',
             actorAccountId: accountId, sessionRelationship: 'owner', verifiedPresentUser: true });
           await db.sessionMessage.create({ data: { sessionId: sourceSession, seq: 1, localId: 'original-input',
             messageRole: 'user', acceptedTurnId: 'original-turn', inputAdmissionReceipt: receipt,
-            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Read this before asking for review' },
+            content: storeSourceMessage({ role: 'user', content: { type: 'text', text: 'Read this before asking for review' },
               meta: withSessionInputAuthorityV1({ [SESSION_MESSAGE_PROVENANCE_META_KEY]: original.provenance },
-                settleSessionInputRequestV1({ request: original.request, inputAdmissionReceipt: receipt, currentSessionPermissionCeiling: 'default' })) } } } });
+                settleSessionInputRequestV1({ request: original.request, inputAdmissionReceipt: receipt, currentSessionPermissionCeiling: 'default' })) }) } });
           await db.sessionTurn.create({ data: { sessionId: sourceSession, turnId: 'original-turn', status: 'completed',
             startedAt: 1n, updatedAt: 2n, transcriptAnchorsJson: JSON.stringify({ userMessageSeqs: [1] }) } });
         }
       }
       await db.sessionMessage.create({ data: { id: sourceMessageId, sessionId: sourceSession, seq: composedDelivery ? 2 : 1, messageRole: 'agent',
-        content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Actual source answer' } } } } });
+        content: sourceAnswer } });
       return app;
     })() : null;
     const currentness = { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
@@ -419,7 +435,7 @@ it.each([
     let reviewerDaemon: Awaited<ReturnType<typeof startReviewerDaemon>> | null = null;
     const openReviewerOnHome = async () => {
       const running = await db.session.update({ where: { id: reviewerSession }, data: { active: true,
-        metadata: JSON.stringify({ machineId: targetMachine, path: happyHomeDir }) } });
+        ...(!encrypted ? { metadata: JSON.stringify({ machineId: targetMachine, path: happyHomeDir }) } : {}) } });
       expect(running).toMatchObject({ active: true, originDiscussionId: discussionId });
       if (bornSession) bornSession = { ...bornSession, active: true, workDepth: 1 };
       await db.accessKey.upsert({ where: { accountId_machineId_sessionId: { accountId, machineId: targetMachine, sessionId: reviewerSession } },
@@ -623,8 +639,9 @@ it.each([
         if (homeRoutes) {
           await inTx(async tx => {
             await tx.session.create({ data: { id: reviewerSession, accountId, tag: reviewerSession,
-              encryptionMode: 'plain', metadata: JSON.stringify({ t: 'plain', v: {} }), originKind: 'discussion',
-              originDiscussionId: discussionId, originDiscussionParticipantSlotId: slot } });
+              encryptionMode: accountMode, metadata: encrypted ? shared.ciphertext : JSON.stringify({ t: 'plain', v: {} }),
+              ...(encrypted ? { metadataLayoutVersion: 1, ownerMetadata: JSON.stringify(ownerMetadata) } : {}),
+              originKind: 'discussion', originDiscussionId: discussionId, originDiscussionParticipantSlotId: slot } });
             const bound = await bindDiscussionParticipantSessionInTx(tx, { accountId, sessionId: reviewerSession,
               discussionParticipant: { discussionId, participantSlotId: slot },
               launch: launch.data,
@@ -667,10 +684,10 @@ it.each([
         return { status: response.statusCode, data: response.json() };
       }
       if (path === `/v2/sessions/${sourceSession}`) return answer({ session: { ...createSessionNotificationContextFixture(sourceSession),
-        active: true, workDepth: 0, encryptionMode: 'plain', metadata: JSON.stringify(metadata) } });
+        active: true, workDepth: 0, encryptionMode: accountMode, metadata: sourceMetadata, dataEncryptionKey: sourceDataKey } });
       if (path === `/v1/sessions/${sourceSession}/messages`) return answer({ messages: [{
         id: sourceMessageId, localId: sourceMessageId, seq: composedDelivery ? 2 : 1, messageRole: 'agent', createdAt: 1,
-        content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Actual source answer' } } },
+        content: sourceAnswer,
       }], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
       if (path === DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1) return answer({ ok: true, value: input.confirmedPreview });
       if (homeRoutes && (path === '/v1/discussions' || path.startsWith('/v1/discussions/'))) {
@@ -740,9 +757,13 @@ it.each([
       async (payload: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
         methods.push(payload.method);
         if (payload.method === `${sourceSession}:${SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1}`) {
-          ack({ ok: true, result: { sessionId: sourceSession, turnId: 'original-turn', selection: { status: 'applied',
-            backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-            modelId: null, connectedServices: null } } });
+          const rpcContent = resolveSessionRpcContent(sourceEncryption);
+          const request = await socketRpcCodec.decodeRequestParams(rpcContent, payload.params, payload.method);
+          const { turnId } = SessionAgentStartSelectionRequestV1Schema.parse(request.params);
+          expect(turnId).toBe('original-turn');
+          const selection = { status: 'applied', backendTarget, modelId: null, connectedServices: null };
+          const result = await socketRpcCodec.encodeResponse(rpcContent, { sessionId: sourceSession, turnId, selection }, request.callId);
+          ack({ ok: true, result });
           return;
         }
         const offline = { ok: false, error: 'Machine offline', errorCode: 'target_unavailable', effectAttempted: false,
@@ -866,7 +887,7 @@ it.each([
       });
       const executor = createActionExecutor({
         ...createCliActionDeps({ credentials, token: credentials.token, sessionId: sourceSession,
-          mode: 'plain', ctx: null, serverId, serverIdentityId: home, serverHttpBaseUrl: url,
+          ...sourceEncryption, serverId, serverIdentityId: home, serverHttpBaseUrl: url,
           externalActionMachineInstallationId: 'source-installation', externalActionMachineRequestPrivateKey: sourceKeys.secretKey,
           getCurrentSessionBackendTarget: () => backendTarget, getSessionRoleContext: () => roles,
           savedSecretOperationContext: sourceHost.bootstrap.savedSecretOperationContext,
