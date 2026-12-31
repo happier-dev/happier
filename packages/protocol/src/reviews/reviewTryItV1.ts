@@ -49,6 +49,8 @@ export type ReviewTryItVerdictV1 = z.infer<typeof ReviewTryItVerdictV1Schema>;
 
 const modelStepAddress = {
   ...stepAddressFields,
+  /** Models also write an empty text for a row that isn't there. */
+  row: z.optional(z.string()),
   occurrence: z.optional(Count),
   attempt: z.optional(Count),
 };
@@ -58,7 +60,7 @@ export function normalizeReviewTryItStepAddressV1(
   address: z.infer<typeof ReviewTryItModelStepRefV1Schema>,
 ): ReviewTryItStepAddressV1 {
   const { scenarioId, stepId, targetId, row, occurrence = 1, attempt = 1 } = address;
-  return { scenarioId, stepId, targetId, ...(row === undefined ? {} : { row }), occurrence, attempt };
+  return { scenarioId, stepId, targetId, ...(row ? { row } : {}), occurrence, attempt };
 }
 
 export function reviewTryItStepAddressKeyV1(address: ReviewTryItStepAddressV1): string {

@@ -191,6 +191,24 @@ describe('Try it report', () => {
     expect(evidence.get('lost')).toMatchObject({ scenarioId: 'filter', stepId: 'reload' });
   });
 
+  it.each(['semanticSnapshot', 'queryElements'])('lets several expectations cite one %s', kind => {
+    const step = (stepId: string) => ({ stepId, targetId: 'desktop', title: stepId, verdict: 'failed', requestIds: ['after-reload'] });
+    const { tryIt: report } = joinReviewTryItReport({ round, reviewerId, machineId: 'machine', tryIt,
+      views: new Map([['desktop', { actions: [{ requestId: 'after-reload', actionId: `browser.automation.${kind}`, status: 'succeeded' }], recordings: [] }]]),
+      answer: { findings: [], tryIt: { notCovered: [], scenarios: [{ scenarioId: 'filter', title: 'Saved filter survives a reload', steps: [step('text'), step('row')] }] } } });
+    expect(report.steps.map(({ verdict }) => verdict)).toEqual(['failed', 'failed']);
+  });
+
+  it('reads an empty row as no row, in a step and in the finding about it', () => {
+    const address = { stepId: 'reload', targetId: 'desktop', row: '' };
+    const { evidence, tryIt: report } = joinReviewTryItReport({ round, reviewerId, machineId: 'machine', tryIt,
+      views: new Map([['desktop', { actions: [{ requestId: 'after-reload', actionId: 'browser.automation.snapshot', status: 'succeeded' }], recordings: [] }]]),
+      answer: { findings: [{ id: 'lost', tryItStep: { scenarioId: 'filter', ...address } }], tryIt: { notCovered: [], scenarios: [{ scenarioId: 'filter',
+        title: 'Saved filter survives a reload', steps: [{ ...address, title: 'Reload', verdict: 'failed', requestIds: ['after-reload'] }] }] } } });
+    expect(ReviewTryItReportV1Schema.parse(report).steps).toMatchObject([{ stepId: 'reload', verdict: 'failed' }]);
+    expect(evidence.get('lost')).toEqual({ ...round, reviewerId, scenarioId: 'filter', stepId: 'reload', targetId: 'desktop', occurrence: 1, attempt: 1 });
+  });
+
   it('links a finding to the step that holds the request it names as proof', () => {
     const check = (requestId: string): ReviewTryItViewFacts['actions'][number] => ({ requestId, actionId: 'browser.automation.check',
       status: 'succeeded', check: { met: false, expected: 'saved', observed: 'missing' } });

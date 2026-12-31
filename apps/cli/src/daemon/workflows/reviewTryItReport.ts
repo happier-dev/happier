@@ -97,7 +97,8 @@ export function joinReviewTryItReport(input: Readonly<{
     for (const id of requestIds) {
       const fact = visibleActions?.get(id);
       // A look at the page does nothing to it, so several steps may cite the same one.
-      const isLook = fact !== undefined && readBrowserVoiceActionBindingV1(fact.actionId)?.kind === 'snapshot';
+      const looked = fact && readBrowserVoiceActionBindingV1(fact.actionId);
+      const isLook = looked?.access === 'see' && looked.kind !== 'check';
       if ((claimsByRequest.get(id) === null && !isLook) || fact?.ambiguousRequestId) {
         ambiguous = true;
         continue;
