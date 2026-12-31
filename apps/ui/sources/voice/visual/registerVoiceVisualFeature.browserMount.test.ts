@@ -3,11 +3,12 @@ import { createElement } from 'react';
 import { createDeferred, createMachineFixture, renderScreen } from '@/dev/testkit';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
 import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { decodeVoiceActionRequest } from '@happier-dev/protocol/voice/actions';
 import type { VoiceAgentClient } from '@/voice/agent/types';
+import { clearBrowserContextAnnotationRegistryForTests } from '@/sync/domains/browser/context/runtimeAnnotationRegistry';
 import { registerVoiceVisualFeature } from './registerVoiceVisualFeature';
 
 const { machineRpc, download } = vi.hoisted(() => ({ machineRpc: vi.fn(), download: vi.fn() }));
@@ -22,6 +23,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 
 const machineRefusal = { ok: false, errorCode: 'permission_denied', error: 'permission_denied' } as const;
 const scope = { serverId: 'home', accountId: 'requester' };
+afterEach(clearBrowserContextAnnotationRegistryForTests);
 
 async function mountedBrowser(access: 'see' | 'use') {
     const attempt = new AbortController();
@@ -145,14 +147,14 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             [scope.serverId]: { [machine.id]: { ...machine, metadata: { ...machine.metadata!, happyHomeDir: '/machine-home' } } },
         } });
         const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
-        machineRpc.mockResolvedValueOnce({ protocolVersion: 1, result: BrowserContextItemV1Schema.parse({
+        machineRpc.mockResolvedValue({ protocolVersion: 1, result: BrowserContextItemV1Schema.parse({
             v: 1, kind: 'browserScreenshot', contextId: 'screenshot', sourceViewId: viewId, sourceAdapterKind: 'chromiumSidecar',
             fidelity: 'cdp', navigationGeneration, lifecycleState: 'available', redactionLevel: 'none', capturedAtMs: 3,
             media: { mediaId: 'image', mediaKind: 'image', width: 1, height: 1, sizeBytes: bytes.length,
                 file: { sessionId: 'browser', storage: 'daemon', path: '/captures/page.png', mimeType: 'image/png', sha256: 'a'.repeat(64) } },
             viewport: { width: 1, height: 1 },
         }) });
-        download.mockImplementationOnce(async ({ destination }) => {
+        download.mockImplementation(async ({ destination }) => {
             await destination.writeBytes(bytes);
             await destination.close();
             return { ok: true };
@@ -174,6 +176,11 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             expect(observation.result.source.isCurrent?.()).toBe(false);
             expect(machineRpc).toHaveBeenCalledOnce();
             expect(download).toHaveBeenCalledOnce();
+            // The tab stays shared, and its page stays open on the computer, after the person closes its pane.
+            stopControl();
+            const closed = await feature.prepareSharedSpokenTurn('and-now', 'Local conversation', attempt.signal, true);
+            expect(closed).toMatchObject({ status: 'sent', result: { images: [{ bytes: new Uint8Array(bytes) }] } });
+            expect(machineRpc).toHaveBeenCalledTimes(2);
         } finally {
             stopControl();
             attempt.abort();
@@ -791,6 +798,13 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
                 .resolves.toMatchObject({ ok: false, errorCode: 'access_denied' });
             expect(dispatch).not.toHaveBeenCalled();
             await expect(source.readImage(attempt.signal)).resolves.toBeNull();
+            // Closing the pane keeps the person's drawing, so what it covers stays covered.
+            stopAnnotation();
+            stopControl();
+            await expect(execute('browser.automation.snapshot', { timeoutMs: 1000 }, 'closed-read'))
+                .resolves.toMatchObject({ ok: false, errorCode: 'access_denied' });
+            expect(dispatch).not.toHaveBeenCalled();
+            await feature.readSharedObservation('Browser')?.readImage(attempt.signal);
             expect(machineRpc).not.toHaveBeenCalled();
         } finally {
             stopAnnotation();

@@ -12,7 +12,7 @@ import { prepareVoicePicture } from './prepareVoicePicture';
 import { readVoiceVisualPreferences } from './readVoiceVisualPreferences';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { subscribeRegisteredBrowserViews } from '@/sync/domains/browser/actions/runtimeControlRegistry';
-import { readRegisteredBrowserContextAnnotationAdapter } from '@/sync/domains/browser/context/runtimeAnnotationRegistry';
+import { readOpenBrowserDrawing } from '@/sync/domains/browser/context/runtimeAnnotationRegistry';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceBrowserAutomationOperandsV1 } from '@happier-dev/protocol/browser/automation/v1';
@@ -210,8 +210,7 @@ type SharedVoiceObservation = VoiceVisualMediaSource & Readonly<{ didSendImage?(
 type SharedPictureDelivery = 'session_attachment' | 'local_voice' | 'reconnect';
 
 function readSharedBrowserDraft(selection: VoiceVisualSelection) {
-    return readRegisteredBrowserContextAnnotationAdapter({ ...selection.target, scope: selection.accountScope })
-        ?.readFrozenDraft?.();
+    return readOpenBrowserDrawing({ ...selection.target, scope: selection.accountScope });
 }
 
 function readSharedBrowserObservation(
@@ -259,13 +258,16 @@ function readSharedBrowserObservation(
         async readImage(signal) {
             const { readSharedBrowserView } = await import('./sharedBrowserView');
             const { browserSessionId, viewId } = selection.target;
-            const readView = () => readSharedBrowserView(selection);
-            const view = readView();
-            if (signal.aborted || !isCurrent() || !view) return null;
-            // The page this shared tab shows now, and still shows when the picture is ready.
+            const view = readSharedBrowserView(selection);
+            const readNavigation = () => readSharedBrowserView(selection)?.navigationGeneration;
+            if (signal.aborted || !isCurrent()) return null;
+            // The page this shared tab shows now, and still shows when the picture is ready. Closing the pane doesn't change it:
+            // its computer keeps the page open and takes the picture.
+            const navigation = view?.navigationGeneration;
             const drawing = marked || (guidance && draft);
-            const target = { browserSessionId, viewId, navigationGeneration: drawing?.navigationGeneration ?? view.navigationGeneration };
-            isCapturedPageCurrent ??= () => readView()?.navigationGeneration === target.navigationGeneration;
+            const target = { browserSessionId, viewId,
+                navigationGeneration: drawing?.navigationGeneration ?? navigation ?? selection.target.navigationGeneration };
+            isCapturedPageCurrent ??= () => (readNavigation() ?? target.navigationGeneration) === target.navigationGeneration;
             const prefix = 'data:image/png;base64,';
             if (drawing) {
                 if (!isCurrent()) return null;
@@ -289,7 +291,7 @@ function readSharedBrowserObservation(
                 return preparePicture(image, { width: result.width, height: result.height, scale },
                     target.navigationGeneration, signal, concealment ? undefined : uri);
             }
-            if (!sessionAttachment && draft?.navigationGeneration === view.navigationGeneration
+            if (!sessionAttachment && draft && draft.navigationGeneration === navigation
                 && !draft.document.crop && !draft.document.marks.length && draft.source.uri.startsWith(prefix)) {
                 const { width, height, scale } = draft.source;
                 const image = { kind: 'image', mimeType: 'image/png', bytes: decodeBase64(draft.source.uri.slice(prefix.length)) } as const;
@@ -308,7 +310,7 @@ function readSharedBrowserObservation(
                 machineId, serverId, machineHappyHomeDir: machine?.metadata?.happyHomeDir, signal,
             });
             const outcome = await provider.captureViewport({ ...target, capturedAtMs: Date.now(),
-                adapterKind: view.adapterKind, browserTarget: view.target });
+                adapterKind: view?.adapterKind ?? 'chromiumSidecar' });
             if (signal.aborted || !isCurrent() || outcome.status !== 'captured') return null;
             const { uri, ...size } = outcome.source;
             if (!uri.startsWith(prefix)) return null;
@@ -477,7 +479,7 @@ export async function registerVoiceVisualFeature(
         hasConcealedBrowserDraft,
         browserPictures: {
             readNavigation: selection => readSharedBrowserView(selection)?.navigationGeneration,
-            readDraft: selection => readSharedBrowserDraft(selection) ?? null,
+            readDraft: readSharedBrowserDraft,
             subscribe: subscribeRegisteredBrowserViews,
         },
         mergeSignals: mergeAbortSignals,

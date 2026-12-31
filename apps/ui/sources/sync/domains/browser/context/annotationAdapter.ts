@@ -93,9 +93,10 @@ export function createBrowserContextAnnotationAdapter(input: Readonly<{
             input.onStateChange(attached.state);
             return { status: 'captured', state: attached.state, contextId: captured.itemId, attachmentId };
         },
-        readFrozenDraft() {
+        readFrozenDraft(viewId) {
             const binding = input.resolveBinding();
-            const draft = binding.view ? readFrozenBrowserAnnotationDraft(binding.state, binding.view.viewId) : null;
+            const draftViewId = viewId ?? binding.view?.viewId;
+            const draft = draftViewId ? readFrozenBrowserAnnotationDraft(binding.state, draftViewId) : null;
             return draft ? { source: draft.source, document: draft.document, navigationGeneration: draft.navigationGeneration } : null;
         },
         async applyOperations(request) {

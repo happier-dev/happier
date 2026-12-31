@@ -38,7 +38,8 @@ export type BrowserAnnotationAdapterResult =
  */
 export type BrowserContextAnnotationAdapter = Readonly<{
     dispatch(request: BrowserAnnotationAdapterRequest, target?: BrowserAnnotationDispatchTarget): Promise<BrowserAnnotationAdapterResult> | BrowserAnnotationAdapterResult;
-    readFrozenDraft?: () => Readonly<{
+    /** The open drawing on this tab; without an id, on the tab shown now. */
+    readFrozenDraft?: (viewId?: string) => Readonly<{
         source: ImageAnnotationSource;
         document: ImageMarksDocumentV1;
         navigationGeneration: number;

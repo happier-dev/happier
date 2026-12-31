@@ -180,7 +180,7 @@ export type BrowserAnnotationCaptureRequest = Readonly<{
     navigationGeneration: number;
     capturedAtMs: number;
     adapterKind: BrowserAdapterCapabilitiesV1['adapterKind'];
-    browserTarget: BrowserViewTargetV1;
+    browserTarget?: BrowserViewTargetV1;
     currentUrl?: string | null;
     title?: string | null;
     securityOrigin?: string | null;
