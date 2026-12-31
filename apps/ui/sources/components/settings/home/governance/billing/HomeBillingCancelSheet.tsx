@@ -265,7 +265,11 @@ export function HomeBillingCancelSheet(
   }
   return (
     <HomeBillingSheetBody gutter={gutter} testID="home-billing-cancel-body">
-      <HomeBillingSheetWho subject={subject} />
+      {/* The refunded subscription has ended; the plan they have today is another one. */}
+      <HomeBillingSheetWho
+        subject={subject}
+        {...(retryRefundForSubscriptionId ? { line: t('homeGovernance.billing.sheets.cancelledTitle') } : {})}
+      />
       {target === 'polar' && !retryRefundForSubscriptionId ? (
         <HappierField
           label={t('homeGovernance.billing.sheets.whenLabel')}

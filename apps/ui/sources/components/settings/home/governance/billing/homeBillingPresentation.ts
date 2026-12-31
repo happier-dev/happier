@@ -174,7 +174,7 @@ function homeBillingPlanEnded({ effective }: HomeBillingPersonGetResultV1): bool
 
 /**
  * Line two of the plan header: the facts `people.get` has, each kept whole. The price the Home lists for the payer's
- * plan (where this app shows prices), the effective plan's end, then when the verified payer renews or ends (the
+ * plan (where this app shows prices), the effective plan's end unless it renews, then when the verified payer renews or ends (the
  * source's mark on line one names who). Unverified provider facts read as unverified, never as "no payer".
  */
 export function homeBillingFacts(
@@ -192,7 +192,10 @@ export function homeBillingFacts(
     : null;
   const price = homeBillingPeriodPrice(payer, plans, locale);
   if (price) facts.push(price);
-  if (effective.endsAt !== null) {
+  // A renewing plan's end is its renewal, which the payer's own line below says.
+  const renewsEffective = payer?.renews === true && payer.endsAt !== null
+    && payer.source === effective.source && !homeBillingPlanEnded(person);
+  if (effective.endsAt !== null && !renewsEffective) {
     facts.push(
       // An ended plan stays the effective one while its history limits last.
       t(homeBillingPlanEnded(person)
