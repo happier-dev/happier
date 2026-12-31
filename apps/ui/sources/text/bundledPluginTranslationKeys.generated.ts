@@ -12337,7 +12337,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.returned.from'
     | 'plugins.triage.tasks.returned.last'
     | 'plugins.triage.tasks.returned.look'
+    | 'plugins.triage.tasks.returned.mergeUnread'
     | 'plugins.triage.tasks.returned.merged'
+    | 'plugins.triage.tasks.returned.mergedNoCommit'
+    | 'plugins.triage.tasks.returned.mergedOther'
+    | 'plugins.triage.tasks.returned.mergedUnchecked'
     | 'plugins.triage.tasks.returned.newer'
     | 'plugins.triage.tasks.returned.notSent'
     | 'plugins.triage.tasks.returned.notSentGone'
@@ -25040,7 +25044,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.returned.from",
   "plugins.triage.tasks.returned.last",
   "plugins.triage.tasks.returned.look",
+  "plugins.triage.tasks.returned.mergeUnread",
   "plugins.triage.tasks.returned.merged",
+  "plugins.triage.tasks.returned.mergedNoCommit",
+  "plugins.triage.tasks.returned.mergedOther",
+  "plugins.triage.tasks.returned.mergedUnchecked",
   "plugins.triage.tasks.returned.newer",
   "plugins.triage.tasks.returned.notSent",
   "plugins.triage.tasks.returned.notSentGone",
