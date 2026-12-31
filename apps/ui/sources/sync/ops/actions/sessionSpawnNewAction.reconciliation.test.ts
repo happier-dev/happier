@@ -231,7 +231,8 @@ describe('manual Start acknowledgement reconciliation', () => {
         } } });
         expect(execute).toHaveBeenCalledTimes(1);
         expect(http.requestsFor(pending)).toHaveLength(1);
-        expect(settled.action.ok && settled.action.result.type === 'success' && settled.action.result.waiting).toEqual(waiting);
+        expect(settled.status === 'executed' && settled.action.ok && settled.action.result.type === 'success'
+            && settled.action.result.waiting).toEqual(waiting);
         expect(http.requestsFor(`/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(firstTurnLocalId)}`)).toHaveLength(0);
     });
 

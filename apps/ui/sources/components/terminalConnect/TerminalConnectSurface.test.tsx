@@ -115,6 +115,7 @@ describe('terminal pairing storage disclosure', () => {
             canGoBack: false, canGoForward: false, openHref: () => true,
             activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {}, back: () => {}, forward: () => {},
             navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {},
         };
         const screen = await renderScreen(<WorkspaceNavigationProvider value={workspace}>
             <CurrentRouteLocationProvider value={{ pathname, params: {} }}>

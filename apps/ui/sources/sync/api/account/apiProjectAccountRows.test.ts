@@ -5,7 +5,7 @@ describe('Project row authoring metadata negotiation', () => {
 
     it('reads newer Home Project rows while preserving exact keys and envelopes', async () => {
         const key = { kind: 'project-organization' as const, serverId: 'home', projectKey: 'selected' };
-        const row = { key, revision: 1, content: { t: 'plain', v: { key, value: {} } } };
+        const row = { key, revision: 1, content: { t: 'plain' as const, v: { key, value: {} } } };
         let response: unknown;
         const transport = createApiProjectAccountRowsTransport({ request: async () => Response.json(response) });
         response = { status: 'listed', coverage: 'complete', rows: [{ ...row, zzNewField: true }], zzNewField: true };

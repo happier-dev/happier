@@ -67,6 +67,7 @@ describe('Project snapshot refresh availability', () => {
         return { ...result, data: { ...data, futureAnswer: true, row: { ...row, futureRow: true } } };
       }
       if (data.status === 'listed' || data.status === 'updated') {
+        if (!data.rows) throw new Error(`Missing rows in Project fixture response: ${data.status}`);
         return { ...result, data: { ...data, futureAnswer: true, rows: data.rows.map(value =>
           value && typeof value === 'object' ? { ...value, futureRow: true } : value) } };
       }

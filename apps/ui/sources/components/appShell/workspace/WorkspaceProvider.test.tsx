@@ -4044,7 +4044,7 @@ describe('consumed workspace navigation owner', () => {
             expect(location.pathname + location.search).toBe('/session/S1?serverId=home-a');
         } finally { await screen.unmount(); }
     });
-    it.each([
+    it.each<{ address: string; params: typeof boundary.params; phone: boolean; saved: boolean }>([
         { address: '/share/secret-token', params: { token: 'secret-token' }, phone: false, saved: false },
         { address: '/share/secret-token', params: { token: 'secret-token' }, phone: true, saved: false },
         { address: '/join/secret-token?target=home-target', params: { token: 'secret-token', target: 'home-target' }, phone: false, saved: true },
