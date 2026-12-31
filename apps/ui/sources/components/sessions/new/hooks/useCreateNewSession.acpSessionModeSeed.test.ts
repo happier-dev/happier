@@ -1378,7 +1378,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     try {
       if (entry === 'Only link it') {
         const { PluginHostApiProvider } = await import('@happier-dev/plugin-ui/advanced');
-        const { createHostApiStub } = await import('../../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
+        const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
+        const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
+        const { PluginUiExecuteActionRequestV1Schema } = await import('@happier-dev/protocol/plugins/ui');
         const { useTriageLinkEntryOnly } = await import('../../../../../../../packages/plugins/triage/src/ui/detail/useLinkEntryOnly');
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { createPluginActionCallerContext } = await import('@/components/plugins/surfaces/pluginActionCallerContext');
@@ -1386,9 +1388,23 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         const sessionId = 'existing-session';
         seedOwnedSession(sessionId);
         const executor = createDefaultActionExecutor();
-        const hostApi = createHostApiStub(undefined, {
-          selectActionInput: async () => ({ kind: 'sessionAddress' as const, session: { serverId: scope.serverId, sessionId } }),
-          async executeAction(localId, input, options) {
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+          surface: createSurfaceContextFixture({
+            mount: { kind: 'destination', destination: { pluginId: manifest.id, localId: TRIAGE_APP_PAGE_LOCAL_ID_V1 }, container: 'appPage' },
+            target: { kind: 'app' },
+          }),
+          requestSurface: {
+            pluginId: manifest.id, contributionId: TRIAGE_APP_PAGE_LOCAL_ID_V1, surfaceId: 'triage-link-only',
+            placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
+          },
+          installedMethods: ['selectActionInput', 'executeAction'],
+          async handleRequest(request, options) {
+            if (request.method === 'selectActionInput') {
+              return { kind: 'sessionAddress', session: { serverId: scope.serverId, sessionId } };
+            }
+            if (request.method !== 'executeAction') throw new Error(`Unexpected host method: ${request.method}`);
+            const { action: localId, input } = PluginUiExecuteActionRequestV1Schema.parse(request.payload);
+            if (localId !== TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1) throw new Error('Expected the link-only Action');
             const result = await executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action: { pluginId: manifest.id, localId }, input }, {
               ...createPluginActionCallerContext({ pluginId: manifest.id, contributionLocalId: TRIAGE_APP_PAGE_LOCAL_ID_V1 }),
               surface: 'ui', serverId: scope.serverId, runtimeAccountId: scope.accountId, signal: options?.signal,
@@ -1397,10 +1413,11 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             return TriageLinkEntryToSessionActionResultV1Schema.parse(result.result);
           },
         });
+        onTestFinished(() => adapter.dispose());
         const link = await renderHook(() => useTriageLinkEntryOnly({
           entry: { entryRef, sourceInstanceId: sourceInstance.sourceInstanceId },
           display: TESTKIT_LINK_DISPLAY, onLinked() {},
-        }), { wrapper: ({ children }: React.PropsWithChildren) => React.createElement(PluginHostApiProvider, { hostApi, children }) });
+        }), { wrapper: ({ children }: React.PropsWithChildren) => React.createElement(PluginHostApiProvider, { hostApi: adapter.api, children }) });
         try {
           act(() => link.getCurrent().link());
           await vi.waitFor(() => expect(link.getCurrent().outcome).toEqual({ status: 'linked', sessionId }));

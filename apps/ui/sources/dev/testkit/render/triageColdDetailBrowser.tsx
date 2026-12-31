@@ -23,7 +23,7 @@ import {
   INTERNAL_TASK_SOURCE_V1,
   internalTaskLocalRefV1,
 } from '../../../../../../packages/plugins/triage/src/internalTasks/source';
-import { TriageTaskStory } from '../../../../../../packages/plugins/triage/src/ui/detail/taskStory';
+import { TriageTaskStory, TriageTaskTopScope } from '../../../../../../packages/plugins/triage/src/ui/detail/taskStory';
 import { createMountedPluginUiPresentationHost } from '@/components/plugins/surfaces/mountedPluginUiPresentationHost';
 import { ModalProvider } from '@/modal/ModalProvider';
 import { WorkspaceBrowserPresentation } from './WorkspaceBrowserPresentation';
@@ -191,25 +191,25 @@ function ColdTaskDetail() {
     ),
     [],
   );
+  const task = {
+    lead: null,
+    controls: null,
+    edit: { open: () => undefined, disabled: false, label: 'Edit' },
+    form: null,
+    relations: {
+      blockedBy: { title: 'Blocked by', summary: 'None yet', list },
+      subTasks: null,
+    },
+  };
   return (
     <PluginUiProvider hostApi={hostApi} context={context}>
       <PluginUiPresentationHostProviderInternal host={host}>
         <View style={PAGE_STYLE}>
           {header}
-          <TriageTaskStory
-            notes={notes}
-            renderAgentStep={() => null}
-            task={{
-              lead: null,
-              controls: null,
-              edit: { open: () => undefined, disabled: false, label: 'Edit' },
-              form: null,
-              relations: {
-                blockedBy: { title: 'Blocked by', summary: 'None yet', list },
-                subTasks: null,
-              },
-            }}
-          />
+          <TriageTaskTopScope task={task} review={null} own={false} unstarted={false} readyForReview={false}
+            agentName={undefined} agentMark={null} acceptedBy={undefined} mergeFailure={null} narrow={false}>
+            {top => <TriageTaskStory notes={notes} renderAgentStep={() => null} task={task} top={top} />}
+          </TriageTaskTopScope>
         </View>
       </PluginUiPresentationHostProviderInternal>
     </PluginUiProvider>
