@@ -626,6 +626,53 @@ describe('prepareDaemonHomeIrohTransport', () => {
     }
   });
 
+  it('keeps a reached loopback connection when the same Home renames or clears its public address', async () => {
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+    try {
+      await withTempDir('happier-daemon-home-loopback-', async homeDir => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+          HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
+          HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+        const loopback = 'http://127.0.0.1:46821';
+        const first = 'https://first.example.test';
+        const second = 'https://second.example.test';
+        const at = (revision: number, publicAddress: string) => ({
+          ...descriptor, canonicalServerUrl: loopback, revision,
+          endpoints: [{ kind: 'https' as const, url: publicAddress || loopback }],
+        });
+        const saved = await addServerProfile({ name: 'daemon-home', serverUrl: loopback, localServerUrl: loopback,
+          webappUrl: loopback, use: true });
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: saved.id, observation: 'exact', descriptor: at(1, first) });
+        const profile = await getServerProfile(saved.id);
+        const homeTarget = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profile.id });
+        const transport = await prepareDaemonHomeIrohTransport({ runtime: null, profile,
+          applicationCarrierEligibility: 'standard_only', probe: async ({ serverUrl }) => (
+            serverUrl === loopback ? { status: 'ready' } : { status: 'server_unreachable' }
+          ) });
+        const requestReconnect = vi.fn();
+        try {
+          expect(resolveServerHttpBaseUrl()).toBe(loopback);
+          for (const published of [at(2, second), at(3, first), at(4, '')]) {
+            expect(await applyDaemonHomeDescriptorRefresh({ homeTarget, requestReconnect,
+              features: FeaturesResponseSchema.parse({ features: {}, homeConnectionDescriptor: published,
+                capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }),
+            })).toBe('updated');
+            expect((await getServerProfile(profile.id)).homeConnectionDescriptor).toEqual(published);
+            expect(resolveServerHttpBaseUrl()).toBe(loopback);
+          }
+          expect(requestReconnect).not.toHaveBeenCalled();
+        } finally {
+          await transport.release();
+        }
+      });
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+    }
+  });
+
   it('ignores passive descriptor refresh for an unbound env target without changing the focused profile', async () => {
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
       'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);

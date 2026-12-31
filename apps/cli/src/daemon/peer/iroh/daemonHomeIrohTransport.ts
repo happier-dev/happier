@@ -23,7 +23,7 @@ import {
   HOME_IDENTITY_MISMATCH_FAILURE_CODE,
 } from '@/api/connection/createLoopbackReadinessProbe';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
-import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
+import { publishServerHttpRuntimeOrigin, readPublishedDirectHomeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { matchesServerProfileAddress, readActiveServerFromSettingsFile, resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, withCliInvocationHomeEndpoints } from '@/server/homeTarget';
@@ -781,6 +781,7 @@ export async function applyDaemonHomeDescriptorRefresh(input: Readonly<{
         descriptor: nextDescriptor,
         expectedProfileId: target!.profileId!,
         observation: 'exact',
+        reachedApplicationOrigin: readPublishedDirectHomeOrigin(target!.profileId!),
       }))
     )(descriptor);
     if (reconciliation.outcome === 'updated' || reconciliation.outcome === 'unchanged') {

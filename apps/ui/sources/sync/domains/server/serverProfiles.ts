@@ -2041,9 +2041,14 @@ function emitActiveServerChanged(
     const revisionChanged = previous !== null
         && (previous.connectionDescriptorRevision ?? null) !== (next.connectionDescriptorRevision ?? null);
     // A newer revision that reaches the Home the same way is no other target. Applying it again would close open work.
-    // A restarted Home gets new direct Iroh addresses. They only matter to a client that isn't on HTTPS.
-    const waysToReach = (endpoints: HomeConnectionDescriptorV1['endpoints']) => previous?.carrier !== 'https' ? endpoints
-        : endpoints.map(endpoint => endpoint.kind === 'iroh' ? { ...endpoint, directAddresses: undefined } : endpoint);
+    // A verified transport at the canonical loopback address does not use the advertised application endpoint.
+    const usesCanonicalLoopback = previous?.carrier === 'https' && previous.runtimeOrigin === previous.serverUrl
+        && previous.serverUrl === next.serverUrl && isHttpHomeApplicationUrl(previous.serverUrl) && isLoopbackServerUrl(previous.serverUrl);
+    const waysToReach = (endpoints: HomeConnectionDescriptorV1['endpoints']) => endpoints
+        .filter(endpoint => !usesCanonicalLoopback || endpoint.kind !== 'https')
+        // Direct Iroh hints only matter when the current carrier uses Iroh.
+        .map(endpoint => previous?.carrier === 'https' && endpoint.kind === 'iroh'
+            ? { ...endpoint, directAddresses: undefined } : endpoint);
     const endpointsChanged = revisionChanged && !(previous.connectionEndpoints && next.connectionEndpoints
         && sameStrictJsonValue(waysToReach(previous.connectionEndpoints), waysToReach(next.connectionEndpoints), { omitUndefinedObjectMembers: true }));
     const targetChanged = Boolean(

@@ -746,6 +746,8 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
   advertisedWebappUrl?: string;
   observation: 'advisory' | 'exact';
   use?: boolean;
+  /** The direct origin already in use by the authenticated observer for this profile. */
+  reachedApplicationOrigin?: string;
   /**
    * The established identity an exact observation re-establishes on `expectedProfileId`. Only
    * Stack profile reconciliation passes it, after proving the new identity is its own server's.
@@ -754,7 +756,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
 }>): Promise<Readonly<{
   profile: ServerProfile;
   outcome: 'updated' | 'unchanged' | 'stale';
-  /** An update that leaves every connection to this Home valid. */
+  /** An update that leaves the observer’s route valid. */
   keepsRoute: boolean;
 }>> {
   const incoming = HomeConnectionDescriptorV1Schema.parse(opts.descriptor);
@@ -898,7 +900,8 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       && isHomeApplicationTransportDowngrade(applicationOrigin, descriptor.canonicalServerUrl)
       ? applicationOrigin : null;
     outcome = 'updated';
-    keepsRoute = previous !== undefined && isSameHomeRoute(previous, descriptor);
+    keepsRoute = previous !== undefined && isSameHomeRoute(previous, descriptor,
+      opts.observation === 'exact' && previousAuthority === 'exact' ? opts.reachedApplicationOrigin : undefined);
     const nextProfile = {
       ...(existing ? {
         ...rawExisting,
