@@ -262,7 +262,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             ...(creation.title ? { name: creation.title } : {}),
             ...(creation.identity?.botFace ? { face: creation.identity.botFace } : {}),
         };
-        const operation = { confirmed: true, actionRequestId: context.actionRequestId, signal: context.signal };
+        const operation = { confirmed: true, actionRequestId: context.actionRequestId ?? undefined, signal: context.signal };
         const result = preparedFirstInput
             ? await execution.executeForCaller(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, actionInput, {
                 surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },

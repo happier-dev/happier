@@ -766,7 +766,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 ...pendingRequestOccurrenceFacts(tellLeadRequest) },
             answer: values || details != null ? { values: values ?? undefined, details } : undefined,
             askingSession: {
-                archivedAt, machineId: machineId ?? undefined,
+                archivedAt: archivedAt ?? undefined, machineId: machineId ?? undefined,
                 canWrite: actions !== null && sourceInteraction.canSendMessages && interaction?.canSendMessages !== false,
                 workEnded: stopped != null && 'requestedAtMs' in stopped,
             },

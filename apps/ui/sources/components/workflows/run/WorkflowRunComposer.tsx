@@ -1387,7 +1387,7 @@ export function WorkflowRunComposer(
               {hasWhereChip ? null : props.leadContent}
             </WorkflowStartDetailsLead> : null}
             {reuseReview ? <View style={styles.reuse}><WorkflowRunReuseChoiceView review={reuseReview} audience={repeatAudience}
-              canChangeInputs={personFields.length > 0} serverId={props.serverId} disabled={reuseChoiceDisabled} /></View> : null}
+              canChangeInputs={personFields.length > 0} serverId={props.serverId ?? undefined} disabled={reuseChoiceDisabled} /></View> : null}
             {/* Hosted, the composer's own chips already say where and with what this starts. */}
             {reviewedDefinition && !composerHosted ? <HappierPageSectionContext.Provider value={REVIEW_ROWS_ON_COLUMN_EDGE}>
               {hasWhereChip ? null : <Item testID={`${prefix}-review-where`} title={t('workflows.page.sections.whereTitle')}

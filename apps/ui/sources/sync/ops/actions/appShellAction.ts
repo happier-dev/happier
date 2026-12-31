@@ -85,7 +85,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
             const account = accountContext ?? await captureLazyActionAccountContext(serverId, context.signal);
             try {
                 return await mutateAccountNoticeArtifactV1(actionId, input, createMountedAccountNoticePort(
-                    account, { accountId, serverId: context.serverId, signal: context.signal },
+                    account, { accountId, serverId: context.serverId ?? undefined, signal: context.signal },
                 ));
             } finally { if (!accountContext) account.dispose(); }
         }

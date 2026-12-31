@@ -1216,7 +1216,7 @@ async function openPendingNativeAnswer(
 
 function projectPendingNativeAnswer(row: PendingRow, scope: ServerAccountScope, value: unknown): PendingMessage {
     const answer = SessionUserActionAnswerRpcParamsV1Schema.safeParse(value);
-    const content = answer.success && !('disposition' in answer.data && answer.data.disposition === 'pass_up') ? {
+    const content = answer.success && (!('disposition' in answer.data) || answer.data.disposition === 'hand_over' || answer.data.disposition === 'take_back') ? {
         pendingNativeAnswer: answer.data,
         id: row.localId,
         localId: row.localId,

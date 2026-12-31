@@ -66,7 +66,7 @@ function PlaceRow({ testID, place }: Readonly<{ testID: string; place: WaysPlace
                 : <ListSelectionMark selected={chosen} />}
     </>;
     return onChange
-        ? <HappierPressable testID={testID} accessibilityRole="checkbox" accessibilityState={{ checked: chosen }} aria-checked={chosen}
+        ? <HappierPressable testID={testID} accessibilityRole="checkbox" checked={chosen}
             accessibilityLabel={[place.name, place.detail, place.account].filter(Boolean).join(', ')} onPress={() => onChange(!chosen)}
             style={({ focused }) => [styles.place, chosen ? styles.chosen : styles.open, focusRingStyle({ focused, color: theme.colors.border.focus })]}>{body}</HappierPressable>
         : <View testID={testID} style={[styles.place, chosen ? styles.chosen : styles.open]}>{body}</View>;

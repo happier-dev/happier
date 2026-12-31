@@ -49,7 +49,10 @@ export function useSavedViewExecutionPlacement(params: Readonly<{
         && surface.localId === ANALYTICS_VIEW_DETAIL_SURFACE_V1.localId;
     const widget = surface !== undefined && isAnalyticsViewWidgetV1(surface);
     const launchedId = (detail || widget) && launchInput && typeof launchInput === 'object' && 'artifactId' in launchInput
-        ? AnalyticsViewArtifactIdV1Schema.safeParse(launchInput.artifactId).data : undefined;
+        ? (() => {
+            const parsed = AnalyticsViewArtifactIdV1Schema.safeParse(launchInput.artifactId);
+            return parsed.success ? parsed.data : undefined;
+        })() : undefined;
     const artifactId = (detail ? readAnalyticsViewDetailLocationV1(params.subPath ?? undefined)?.artifactId : undefined) ?? launchedId;
     const wake = useArtifactAudienceWake(account?.scope.serverId ?? null, artifactId ?? null);
     const [resolved, setResolved] = React.useState<Readonly<{

@@ -75,7 +75,7 @@ type SuggestionPresentation = Pick<SessionAuthoringSeedInput, 'isCurrent' | 'sig
 
 /** Starts authoring from one private Inbox revision, with the words the person left on its card. The normal composer owns Send. */
 export function openWorkSuggestion(source: WorkSuggestionDraftSource, { prompt, ...presentation }: SuggestionPresentation & Readonly<{ prompt?: string }>) {
-    return withSuggestion(source, presentation.signal, (result, _port, account) => {
+    return withSuggestion(source, presentation.signal, async (result, _port, account) => {
         if (!presentation.isCurrent()) return refused('action_account_scope_changed');
         if (result.kind === 'refused') return result;
         if (result.kind === 'linked') return openLinkedWorkSuggestion(source, result.work, presentation.signal);
