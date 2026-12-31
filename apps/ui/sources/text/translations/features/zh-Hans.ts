@@ -24808,6 +24808,7 @@ const zhHans: WorkflowBuiltinTranslations = {
             "visitor-answer": "选择一个版本或退回",
             "visitor-decision": "读取做出的选择",
             "visitor-keep": "保留选定的版本",
+            "visitor-restore": "为访客恢复之前的版本",
             "visitor-permission": "检查实验能否展示接下来的版本",
             "visitor-push": "推送这一轮的提交",
             "visitor-pr": "打开这一轮的拉取请求",

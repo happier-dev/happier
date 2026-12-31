@@ -8,6 +8,7 @@ import {
     DeploymentVersionValueV1Schema,
     DeploymentVersionStartResultV1Schema,
     DeploymentVersionTestScopeV1Schema,
+    DeploymentVersionStopInputV1Schema,
     resolveDeploymentVersionTestRuleV1,
     DeploymentVersionWriteResultV1Schema,
 } from '../deployments/deploymentVersionsV1.js';
@@ -58,7 +59,7 @@ const decision = z.strictObject({ choice: z.enum(['go_back', 'keep', 'keep_and_s
     versionId: z.optional(name) });
 const eligibleVersions = z.array(name);
 
-function revisionAddress({ serverId, environmentId, key }: z.infer<typeof address>) {
+function revisionAddress({ serverId, environmentId, key }: Pick<z.infer<typeof address>, 'serverId' | 'environmentId' | 'key'>) {
     return { serverId, environmentId, key };
 }
 
@@ -104,9 +105,10 @@ export const WorkflowVisitorStartInputV1Schema = lazyZodSchema(() => z.strictObj
     saved: DeploymentVersionWriteResultV1Schema, ruleId: name, baselineVersionId: name,
     versions: z.array(version), shares: z.array(share),
 }));
+const visitorSplit = z.object({ serverId: name, environmentId: name, key: name, testId: name, round: z.number(), allocationRevision: z.number() });
 const visitorView = lazyZodSchema(() => z.object({
     stage: z.enum(['visitors', 'reading']), round: z.number(),
-    split: z.object({ serverId: name, environmentId: name, key: name, testId: name, round: z.number(), allocationRevision: z.number() }),
+    split: visitorSplit,
     bestVersionId: z.optional(name), shown: z.array(name), shares: z.array(z.number()),
     versions: z.array(z.object({ id: name, name, value: DeploymentVersionValueV1Schema, picture: z.optional(picture) })),
     enrollmentStartsAtMs: z.number(), newVisitorsUntilMs: z.number(), resultOnMs: z.number(),
@@ -150,11 +152,12 @@ export const WorkflowVisitorQuestionInputV1Schema = lazyZodSchema(() => z.strict
 export const WorkflowVisitorDecisionInputV1Schema = lazyZodSchema(() => z.strictObject({
     phase: z.literal('visitor_decision'), address,
     question: z.strictObject({ askWinner: z.boolean(), askNext: z.boolean(), eligibleVersions }),
-    revision: z.optional(z.number()), answer: z.optional(name), explicitAnswer: z.optional(decision),
+    revision: z.optional(z.number()), split: z.optional(visitorSplit), answer: z.optional(name), explicitAnswer: z.optional(decision),
 }));
 const visitorDecisionResult = z.object({
     show: z.boolean(),
     keep: z.optional(z.object({ expectedRevision: z.number(), versionId: name })),
+    stop: z.optional(DeploymentVersionStopInputV1Schema),
 });
 
 export const WorkflowVisitorPermissionInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -168,6 +171,7 @@ const versionReports = lazyZodSchema(() => z.array(z.strictObject({ versionId: n
 /** What one round recorded: the row `visitor_record` leaves behind, which `visitor_finish` and a page read back. */
 export const WorkflowVisitorRoundRecordV1Schema = lazyZodSchema(() => z.object({
     round: z.number(), keep: z.nullable(visitorKeep), startRefusal: z.optional(name), reports: z.optional(versionReports),
+    restore: z.optional(z.strictObject({ state: z.enum(['confirmed', 'unconfirmed']) })),
     release: z.optional(StrictJsonValueSchema), reading: z.optional(visitorReading),
     view: z.optional(z.union([visitorView, z.object({ ok: z.literal(false) })])),
     previews: z.optional(visitorPreviews), question: z.optional(z.nullable(visitorQuestion)),
@@ -179,6 +183,7 @@ export const WorkflowVisitorFinishInputV1Schema = lazyZodSchema(() => z.strictOb
 export const WorkflowVisitorRecordInputV1Schema = lazyZodSchema(() => z.strictObject({
     phase: z.literal('visitor_record'), address, planned: z.optional(z.array(version)), reports: z.optional(versionReports),
     startRefusal: z.optional(name), keepRequested: z.optional(name), endsAtMs: z.number(),
+    stopRequested: z.optional(z.number()), restored: z.optional(DeploymentVersionWriteResultV1Schema),
     release: z.optional(StrictJsonValueSchema), reading: z.optional(visitorReading),
     view: z.optional(z.union([visitorView, z.object({ ok: z.literal(false) })])),
     previews: z.optional(visitorPreviews), question: z.optional(z.nullable(visitorQuestion)),
@@ -237,6 +242,7 @@ export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoun
     const roundViews = new Map<number, z.infer<typeof visitorView> | { round: number; ideas: z.infer<typeof idea>[] }>();
     const readings = new Map<number, NonNullable<z.infer<typeof visitorReading>['tries']>>();
     let keep: WorkflowVisitorRoundRecordV1['keep'] = null;
+    let restore: WorkflowVisitorRoundRecordV1['restore'];
     let question: WorkflowVisitorRoundRecordV1['question'];
     let release: WorkflowVisitorRoundRecordV1['release'];
     let readingProblem: string | undefined;
@@ -266,6 +272,7 @@ export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoun
         }
         if (row.startRefusal !== undefined) startRefusal = row.startRefusal;
         if (row.keep) keep = row.keep;
+        if (row.restore) restore = row.restore;
         if (row.question !== undefined) question = row.question;
         if (row.release !== undefined) release = row.release;
     }
@@ -282,6 +289,7 @@ export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoun
         ...(report ? { report } : {}),
         ...(stage ? { stage } : {}), ...(keep ? { keep } : {}),
         ...(release === undefined ? {} : { release }),
+        ...(restore === undefined ? {} : { restore }),
         ...(readingProblem === undefined ? {} : { readingProblem }),
         ...(question ? { question } : {}),
         ...(startRefusal === undefined ? {} : { startRefusal }) };
@@ -427,6 +435,11 @@ export async function executeWorkflowVisitorPhaseV1(
         case 'visitor_decision': {
             const choice = input.explicitAnswer?.choice ?? input.answer;
             const selectedVersionId = input.explicitAnswer?.versionId;
+            if (input.question.askWinner && input.explicitAnswer?.choice === 'go_back'
+                && input.revision !== undefined && input.split) {
+                return { show: false, stop: { ...revisionAddress(input.split), expectedRevision: input.revision,
+                    allocationRevision: input.split.allocationRevision } };
+            }
             const keepRequested = input.question.askWinner && (choice === 'keep' || choice === 'keep_and_show');
             const show = input.question.askNext && (choice === 'show' || choice === 'keep_and_show');
             if (!keepRequested) return { show };
@@ -456,7 +469,10 @@ export async function executeWorkflowVisitorPhaseV1(
                 ? { by: input.autoKeptVersionId ? 'results' as const : 'person' as const, versionId, state: 'confirmed' as const }
                 : { by: 'person' as const, versionId, state: 'refused' as const };
             const reports = input.reports?.filter(({ versionId }) => input.planned?.some(candidate => candidate.id === versionId));
+            const restore = input.stopRequested === undefined ? undefined
+                : { state: input.restored ? 'confirmed' as const : 'unconfirmed' as const };
             return { round: input.round, keep,
+                ...(restore === undefined ? {} : { restore }),
                 ...(reports?.length ? { reports } : {}),
                 ...(input.startRefusal === undefined ? {} : { startRefusal: input.startRefusal }),
                 ...(input.previews === undefined ? {} : { previews: input.previews }),

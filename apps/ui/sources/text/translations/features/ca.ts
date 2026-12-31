@@ -24947,6 +24947,7 @@ const ca: WorkflowBuiltinTranslations = {
             "visitor-answer": "Tria una versió o torna enrere",
             "visitor-decision": "Llegeix la decisió presa",
             "visitor-keep": "Conserva la versió triada",
+            "visitor-restore": "Torna a la versió anterior per als visitants",
             "visitor-permission": "Comprova si l’experiment pot mostrar les versions següents",
             "visitor-push": "Puja el commit d’aquesta ronda",
             "visitor-pr": "Obre la sol·licitud de canvis d’aquesta ronda",

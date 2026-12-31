@@ -24829,6 +24829,7 @@ const zhHant: WorkflowBuiltinTranslations = {
             "visitor-answer": "選擇一個版本或退回",
             "visitor-decision": "讀取做出的選擇",
             "visitor-keep": "保留選定的版本",
+            "visitor-restore": "為訪客恢復先前的版本",
             "visitor-permission": "檢查實驗能否展示接下來的版本",
             "visitor-push": "推送這一輪的提交",
             "visitor-pr": "開啟這一輪的提取請求",

@@ -89,7 +89,7 @@ import { InternalTaskSnapshotSchema, InternalTaskTransitionInputSchema } from '@
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvRow } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
-import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '@happier-dev/plugins-triage/manifest';
@@ -2583,6 +2583,150 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     });
     expect(outcome).toMatchObject({ state: 'succeeded', finalOutput: { visitors: { startRefusal: 'may_not_publish' } } });
     expect(h.sessionInputs).toHaveLength(0);
+  });
+
+  it.each([
+    { answer: { choice: 'go_back' }, restore: 'confirmed' },
+    { answer: { choice: 'go_back' }, restore: 'unconfirmed', stopFailure: 'allocation_changed' },
+    { answer: { choice: 'go_back' }, restore: 'unconfirmed', stopFailure: 'unavailable' },
+    { answer: { choice: 'keep', versionId: 'challenger' }, restore: undefined },
+    { answer: 'not_now', restore: undefined },
+  ] as const)('settles the admitted visitor choice $answer with restore $restore ($stopFailure)', async (scenario) => {
+    const { answer, restore } = scenario;
+    const stopFailure = 'stopFailure' in scenario ? scenario.stopFailure : undefined;
+    const environment = createDeploymentEnvironmentHeaderV1({ id: 'visitor-env', serverId: 'home', projectSourceId: 'visitor-source' });
+    const address = { kind: 'visitors', serverId: 'home', environmentId: environment.id, key: 'pricing' } as const;
+    const day = 86_400_000;
+    const now = Date.now();
+    const endsAtMs = now + 3 * day;
+    const versions = [{ id: 'challenger', branch: 'challenger', share: 50 }];
+    const shares = [{ versionId: 'original', percent: 50 }, { versionId: 'challenger', percent: 50 }];
+    const started = { environmentId: environment.id, key: address.key, testId: 'allocated-test', round: 1, revision: 12, allocationRevision: 10 };
+    const counted = { choice: { kind: 'ask' }, result: {
+      testId: started.testId, round: started.round, allocationRevision: started.allocationRevision, readAt: now,
+      case: 'one-winner', keepVersion: 'challenger', qualifyingVersions: ['challenger'], gaps: [],
+      versions: shares.map(({ versionId }) => ({ version: versionId, assigned: 100, displayed: 100, couldntShow: 0, unreported: 0 })),
+      arrival: [], display: [], limits: [], cohorts: [],
+      goals: [{ id: 'signup', unit: 'rate', direction: 'higher', purpose: 'main', versions: shares.map(({ versionId }, index) =>
+        ({ version: versionId, value: index === 1 ? 0.1 : 0.03, n: 100, range: null })), contrasts: [] }],
+    } };
+    const homeCalls: string[] = [];
+    let began = false;
+    const h = harness({
+      bypassCommandApprovals: true,
+      deploymentAction: async id => {
+        expect(id).toBe(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1);
+        return { ok: true, environment, targetLinks: [] };
+      },
+      homeDomainAction: async ({ actionId, input }) => {
+        homeCalls.push(actionId);
+        switch (actionId) {
+          case DEPLOYMENT_VERSION_START_ACTION_ID_V1:
+            began = true;
+            return started;
+          case DEPLOYMENT_VERSION_LIST_ACTION_ID_V1:
+            return { items: [{ environmentId: environment.id, environmentName: 'Website', key: address.key,
+              mayChange: true, production: true, revision: began ? started.revision : 9, content: null, changedAtMs: now, lastAskedOnDay: null,
+              serving: { originalVersionId: 'original', allowedOrigins: ['https://site.test'],
+                versions: shares.map(({ versionId }) => ({ id: versionId, value: { kind: 'branch', name: versionId } })),
+                rules: [{ id: 'ordinary', kind: 'everyone', off: false, versionId: 'original' }],
+                test: began ? { id: started.testId, ruleId: 'ordinary', round: started.round, allocationRevision: started.allocationRevision,
+                  state: 'running', startedAtMs: now - 2 * day, newVisitorsUntilMs: now - day, resultOnMs: now - 1, endsAtMs, endedAtMs: null, keptVersionId: null, shares } : null,
+              }, ...(began ? { countedResults: [counted] } : {}) }] };
+          case DEPLOYMENT_VERSION_STOP_ACTION_ID_V1:
+            expect(input).toEqual({ serverId: 'home', environmentId: environment.id, key: address.key,
+              expectedRevision: started.revision, allocationRevision: started.allocationRevision });
+            if (stopFailure === 'allocation_changed') return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict',
+              details: { reason: 'deployment_version_allocation_changed' } };
+            if (stopFailure === 'unavailable') return { ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' };
+            return { ...started, revision: started.revision + 1 };
+          case DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1:
+            return { ...started, revision: started.revision + 1 };
+          default:
+            throw new Error(`Unexpected Home Action ${actionId}`);
+        }
+      },
+    });
+
+    // Exercise the starter's counted reading and decision corridor. Start the already-built
+    // versions at the Home boundary so this case does not need a repository or a deploy.
+    const starter = builtin('improve-through-experiments');
+    const round = starter.blocks.find(block => block.id === 'visitor-rounds');
+    if (round?.kind !== 'loop') throw new Error('Missing visitor round');
+    const literal = (value: WorkflowJsonValue) => ({ kind: 'literal' as const, value });
+    const required = new Set(['visitor-reading', 'visitor-admission-list', 'visitor-plan', 'visitor-question',
+      'visitor-answer-next', 'visitor-answer', 'visitor-decision', 'visitor-keep', 'visitor-restore',
+      'visitor-permission', 'visitor-switch', 'visitor-record']);
+    const body = round.body.filter(block => required.has(block.id)).map(block => {
+      if (block.kind === 'loop' && block.id === 'visitor-reading') return { ...block, body: block.body.map(read =>
+        read.kind === 'action' && read.id === 'visitor-read'
+          ? { ...read, input: { ...read.input, baselineVersionId: literal('original') } } : read) };
+      if (block.kind !== 'action') return block;
+      switch (block.id) {
+        case 'visitor-question':
+          return { ...block, input: { ...block.input, versions: literal(versions), baselineVersionId: literal('original'), nextVersions: literal(versions) } };
+        case 'visitor-permission':
+          return { ...block, input: { ...block.input, checked: literal(true) } };
+        case 'visitor-switch':
+          return { ...block, onlyWhen: { kind: 'compare' as const, operator: 'eq' as const,
+            left: { kind: 'iteration' as const, field: 'index' as const }, right: literal(0) },
+            input: { serverId: literal('home'), environmentId: literal(environment.id), key: literal(address.key),
+              expectedRevision: literal(9), shares: literal(shares), newVisitorsUntilMs: literal(now + day),
+              resultOnMs: literal(now + 2 * day), endsAtMs: literal(endsAtMs) } };
+        case 'visitor-record': {
+          const { reports: _reports, release: _release, view: _view, previews: _previews, ...input } = block.input;
+          return { ...block, input };
+        }
+        default: return block;
+      }
+    });
+    const definition = WorkflowDefinitionV1Schema.parse({ ...starter,
+      blocks: starter.blocks.filter(block => ['visitor-environment', 'visitor-rounds', 'visitor-finish'].includes(block.id))
+        .map(block => block === round ? { ...round, body } : block),
+      finalOutput: { kind: 'result', producer: { blockId: 'visitor-finish', scope: { kind: 'current' } }, path: [] },
+    });
+    const runId = 'builtin-run';
+    const input = {
+      objective: 'Increase sign-ups', conditions: [{ kind: 'measure', id: 'signup', name: 'Sign-ups',
+        measure: 'signup', unit: 'rate', subject: 'pricing', comparator: 'gt', target: '0.1', precision: 2,
+        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000,
+      answer: address, winner: answer === 'not_now' ? 'results' : 'person', nextRound: 'ask', maxRounds: 2,
+      shares: [50, 50], roundDays: 1, readingAfterDays: 1, endsAtMs,
+      comparison: { goal: { id: 'signup', kind: 'rate', direction: 'higher', unit: 'rate',
+        windowMs: day, step: { event: 'signup' } }, furtherGoals: [], limits: [] },
+    };
+    const waiting = await h.run(definition, input, false, runId);
+    const describeRows = () => h.store.list().map(({ blockId, lifecycle, reason, validationIssues }) => ({ blockId, lifecycle, reason, validationIssues }));
+    expect(waiting, JSON.stringify({ waiting, rows: describeRows() })).toMatchObject({ state: 'waiting_for_review' });
+    expect(h.store.list().find(row => row.blockId === 'visitor-read' && row.lifecycle === 'completed')?.result)
+      .toMatchObject({ state: 'settled', split: { allocationRevision: started.allocationRevision } });
+    expect(homeCalls).not.toContain(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1);
+    expect(homeCalls).not.toContain(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1);
+    const hold = h.store.list().find(row => row.lifecycle === 'waiting_for_review');
+    if (!hold) throw new Error('Expected the issued visitor choice');
+    expect(hold.blockId).toBe(answer === 'not_now' ? 'visitor-answer-next' : 'visitor-answer');
+    await h.store.commitFact({ key: hold.key, lifecycle: 'completed', result: answer,
+      review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
+
+    const finished = await h.runRetained(runId);
+    expect(finished, JSON.stringify({ finished, rows: describeRows() })).toMatchObject({ state: 'succeeded' });
+    if (stopFailure) {
+      const stop = h.store.list().filter(row => row.blockId === 'visitor-restore').at(-1);
+      expect(stop).toMatchObject({
+        lifecycle: 'failed', reason: stopFailure === 'allocation_changed' ? 'deployment_conflict' : 'deployment_unavailable',
+      });
+    }
+    const lastRecord = h.store.list().filter(row => row.blockId === 'visitor-record').at(-1)?.result;
+    if (restore) {
+      expect(lastRecord).toMatchObject({ restore: { state: restore } });
+      expect(finished.finalOutput).toMatchObject({ restore: { state: restore } });
+    } else {
+      expect(lastRecord).not.toHaveProperty('restore');
+    }
+    await h.runRetained(runId);
+    expect(homeCalls.filter(id => id === DEPLOYMENT_VERSION_STOP_ACTION_ID_V1)).toHaveLength(restore ? 1 : 0);
+    expect(homeCalls.filter(id => id === DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1)).toHaveLength(typeof answer === 'object' && answer.choice === 'keep' ? 1 : 0);
+    expect(h.scmRequests).toEqual([]);
   });
 
   it.each([true, false])('starts a catalog experiment without a Session only with its role agents (selected: %s)', async (selected) => {

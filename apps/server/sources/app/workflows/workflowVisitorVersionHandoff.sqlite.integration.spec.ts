@@ -27,6 +27,7 @@ import {
     DeploymentVersionAnswerV1Schema,
     type DeploymentVersionAnswerInputV1,
     DeploymentVersionListResultV1Schema,
+    DeploymentVersionStopInputV1Schema,
     DeploymentVersionWriteResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import {
@@ -88,7 +89,7 @@ describe('visitor round Actions at the Home', () => {
     });
     afterAll(async () => { await sqlite?.close(); });
 
-    it.each(['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'switch_before_stop', 'native_guest', 'keep', 'retry_stop', 'ends_during_stop', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline'] as const)(
+    it.each(['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'switch_before_stop', 'native_guest', 'keep', 'retry_stop', 'ends_during_stop', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline', 'go_back'] as const)(
         'keeps live serving consistent across the exact allocation (%s)', async scenario => {
         let holdEffect: Readonly<{ actionId: string; hold: () => Promise<void> }> | undefined;
         let stopEntered: (() => void) | undefined;
@@ -608,8 +609,8 @@ describe('visitor round Actions at the Home', () => {
                 })]));
                 return row;
             };
-            if (scenario === 'before_deadline' || scenario === 'after_deadline') {
-                const timely = scenario === 'before_deadline';
+            if (scenario === 'before_deadline' || scenario === 'after_deadline' || scenario === 'go_back') {
+                const timely = scenario !== 'after_deadline';
                 vi.useFakeTimers({ toFake: ['Date'] });
                 vi.setSystemTime(timing.resultOnMs + 1);
                 const row = await closeReading();
@@ -627,7 +628,7 @@ describe('visitor round Actions at the Home', () => {
                 const rootId = randomUUID();
                 const binding = { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId: run.id,
                     recordId: invocationId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' } as const;
-                const answer = { choice: 'keep', versionId: branches[0]!.id } as const;
+                const answer = scenario === 'go_back' ? { choice: 'go_back' as const } : { choice: 'keep' as const, versionId: branches[0]!.id };
                 const progress = (result?: typeof answer) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
                     mode: 'plain', binding,
                     progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'visitor-answer', scope: [] },
@@ -653,7 +654,7 @@ describe('visitor round Actions at the Home', () => {
                 if (timely) expect(answered.statusCode, answered.body).toBe(200);
                 else expect(answered.json()).toMatchObject({ error: 'ineligible_state' });
                 expect((await publishAnswer()).json()).toMatchObject({ error: 'currentness_conflict' });
-                vi.setSystemTime(timing.endsAtMs + 2);
+                if (scenario !== 'go_back') vi.setSystemTime(timing.endsAtMs + 2);
                 const read = await storage({ operation: 'invocations.get' });
                 expect(read.statusCode, read.body).toBe(200);
                 expect(read.json().invocation.index.lifecycle).toBe(timely ? 'completed' : 'skipped');
@@ -662,11 +663,33 @@ describe('visitor round Actions at the Home', () => {
                 });
                 if (retained.kind !== 'available') throw new Error('Expected the retained visitor answer');
                 expect(retained.content.result).toEqual(timely ? answer : undefined);
+                const reading = await executeWorkflowVisitorPhaseV1({
+                    phase: 'visitor_read', address, list: { items: [row] },
+                    started: { ...running, serverId, testId: running.testId!, round: running.round!, allocationRevision: running.allocationRevision! },
+                    baselineVersionId: original.id, endsAtMs: timing.endsAtMs,
+                    comparison: { goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: day, step: { event: 'signup' } }, furtherGoals: [], limits: [] },
+                }, context);
+                const split = 'split' in reading ? reading.split : undefined;
                 const decision = await executeWorkflowVisitorPhaseV1(WorkflowVisitorDecisionInputV1Schema.parse({
                     phase: 'visitor_decision', address, revision: row.revision,
                     question: { askWinner: question.askWinner, askNext: question.askNext, eligibleVersions: question.eligibleVersions },
-                    explicitAnswer: retained.content.result,
+                    explicitAnswer: retained.content.result, split,
                 }), { ...context, nowMs: Date.now() });
+                if (scenario === 'go_back') {
+                    expect(decision).toMatchObject({ show: false });
+                    const stop = 'stop' in decision ? decision.stop : undefined;
+                    expect(stop).toBeDefined();
+                    const restored = await action(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DeploymentVersionStopInputV1Schema.parse(stop));
+                    expect(restored.statusCode, restored.body).toBe(200);
+                    expect((await list()).revision).toBe(row.revision + 1);
+                    expect(await visit(returning.id, returning.assignment ? [returning.assignment] : [])).toMatchObject({ versionId: original.id });
+                    await app.close();
+                    app = await openHome();
+                    const replay = await action(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DeploymentVersionStopInputV1Schema.parse(stop));
+                    expect(replay.statusCode, replay.body).toBe(200);
+                    expect((await list()).revision).toBe(row.revision + 1);
+                    return;
+                }
                 if ('keep' in decision && decision.keep && 'environmentId' in decision.keep) {
                     const kept = await action(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, decision.keep);
                     expect(kept.statusCode, kept.body).toBe(200);

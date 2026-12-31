@@ -25,7 +25,7 @@ const STAGES: Readonly<Record<string, ExperimentVisitorRecord['stage'] | 'decide
     'visitor-reading-retry': 'reading', 'visitor-reading-list': 'reading', 'visitor-read': 'reading',
     'visitor-admission-list': 'making', 'visitor-plan': 'making', 'visitor-build': 'making',
     'visitor-check': 'checking', 'visitor-previews': 'checking',
-    'visitor-question': 'decided', 'visitor-answer': 'decided', 'visitor-answer-next': 'decided', 'visitor-decision': 'decided', 'visitor-keep': 'decided', 'visitor-permission': 'decided',
+    'visitor-question': 'decided', 'visitor-answer': 'decided', 'visitor-answer-next': 'decided', 'visitor-decision': 'decided', 'visitor-keep': 'decided', 'visitor-restore': 'decided', 'visitor-permission': 'decided',
     'visitor-push': 'publishing', 'visitor-pr': 'publishing', 'visitor-deploy': 'publishing', 'visitor-release': 'publishing', 'visitor-domains': 'publishing',
     'visitor-site-check': 'publishing', 'visitor-site-previews': 'publishing', 'visitor-list': 'publishing', 'visitor-save': 'publishing', 'visitor-register': 'publishing',
     'visitor-start': 'publishing', 'visitor-switch': 'publishing', 'visitor-running-list': 'publishing',
@@ -81,7 +81,7 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     const step = now === undefined ? undefined : STAGES[now];
     const stage = ended || step === 'decided' ? undefined : step ?? recorded.stage;
     const { question, wait } = readQuestion(last?.steps, recorded.question);
-    const restore = readRestore(run, rows, rounds.some(({ steps }) => ran(steps.get('visitor-switch'))), stop);
+    const restore = readRestore(run, rows, rounds.some(({ steps }) => ran(steps.get('visitor-switch'))), stop) ?? recorded.restore;
     const { place, unnamedPlaceId } = readPlace(rounds.map(({ steps }) => steps), recorded.rounds.flatMap((round) => 'split' in round ? [round.split.environmentId] : [])[0]);
     // The step that broke the round says why it ended; the Run around it only knows that a step failed.
     const failed = run.state === 'failed' || run.state === 'interrupted' && !run.availability.resumeBoundary ? [...last?.steps.values() ?? []].filter(({ index, progress }) => index.lifecycle === 'failed' && progress.invocationPath.blockId !== 'visitor-keep')

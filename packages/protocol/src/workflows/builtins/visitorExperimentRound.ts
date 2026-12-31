@@ -1,7 +1,7 @@
 import { SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, SCM_REMOTE_PUSH_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import {
   DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
-  DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+  DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
 } from '../../deployments/deploymentActionIdsV1.js';
 import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflowEffectActionIdsV1.js';
 import type { WorkflowActionLeafV1, WorkflowBlock } from '../workflowV1.js';
@@ -219,6 +219,8 @@ function visitorRound(): WorkflowBlock[] {
         phase: literal('visitor_record'), address,
         endsAtMs: input('endsAtMs'), startRefusal: optional(result('visitor-plan', ['reason'])),
         keepRequested: optional(result('visitor-decision', ['keep', 'versionId'])),
+        stopRequested: optional(result('visitor-decision', ['stop', 'allocationRevision'])),
+        restored: optional(result('visitor-restore')),
         reading: optional(reading()), keep: optional(result('visitor-keep')),
         planned: optional(result('visitor-plan', ['versions'])), reports: optional(result('visitor-build', ['reports'])),
         autoKeptVersionId: optional(reading(['autoKeptVersionId'])),
@@ -269,6 +271,7 @@ function visitorQuestionBlocks(): WorkflowBlock[] {
         eligibleVersions: result('visitor-question', ['eligibleVersions']),
       } },
       revision: optional(reading(['revision'])),
+      split: optional(reading(['split'])),
       answer: optional(result('visitor-answer-next')),
       explicitAnswer: optional(result('visitor-answer')),
     }, any(exists(result('visitor-answer-next')), exists(result('visitor-answer')))),
@@ -276,6 +279,12 @@ function visitorQuestionBlocks(): WorkflowBlock[] {
       ...action('visitor-keep', 'Keep the chosen version', DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1,
         { ...versionScope, ...pick('visitor-decision', 'keep', ['expectedRevision', 'versionId']) },
         exists(result('visitor-decision', ['keep']))),
+      onFailure: { then: 'continue' },
+    },
+    {
+      ...action('visitor-restore', 'Restore the previous visitor version', DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+        pick('visitor-decision', 'stop', ['serverId', 'environmentId', 'key', 'expectedRevision', 'allocationRevision']),
+        exists(result('visitor-decision', ['stop']))),
       onFailure: { then: 'continue' },
     },
     phase('visitor-permission', 'Check whether the experiment can show the next versions', {

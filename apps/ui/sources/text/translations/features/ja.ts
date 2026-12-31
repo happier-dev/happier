@@ -24868,6 +24868,7 @@ const ja: WorkflowBuiltinTranslations = {
             "visitor-answer": "バージョンを選ぶか、元に戻す",
             "visitor-decision": "選ばれた答えを読み取る",
             "visitor-keep": "選んだバージョンを残す",
+            "visitor-restore": "訪問者向けに前のバージョンへ戻す",
             "visitor-permission": "次のバージョンを見せてよいかを確認する",
             "visitor-push": "このラウンドのコミットをプッシュする",
             "visitor-pr": "このラウンドのプルリクエストを開く",

@@ -122,8 +122,8 @@ function visitorRun(winner: Winner = 'person', environmentName = 'Shop, live') {
         if (last.progress!.invocationPath.blockId === blockId) rows.pop();
         return put(blockId, round, value, lifecycle);
     };
-    const decide = (nowMs: number, round: number, question: { askWinner: boolean; askNext: boolean; eligibleVersions: string[] }, explicitAnswer: object) => phase(nowMs, 'visitor-decision', round, {
-        phase: 'visitor_decision', address, question: { askWinner: question.askWinner, askNext: question.askNext, eligibleVersions: question.eligibleVersions }, revision, explicitAnswer } as Phase);
+    const decide = (nowMs: number, round: number, question: { askWinner: boolean; askNext: boolean; eligibleVersions: string[] }, explicitAnswer: object, reading?: Awaited<ReturnType<typeof read>>) => phase(nowMs, 'visitor-decision', round, {
+        phase: 'visitor_decision', address, question: { askWinner: question.askWinner, askNext: question.askNext, eligibleVersions: question.eligibleVersions }, revision: reading?.revision ?? revision, split: reading?.split, explicitAnswer } as Phase);
     const look = (state: WorkflowRunSummaryV1['state'] = 'running', cancel = !['succeeded', 'failed', 'cancelled'].includes(state), stop?: ExperimentVisitorStop) => {
         const run = createWorkflowRunSummaryFixture({ id: runId, state });
         const experiment = projectExperimentRun({ ...run, availability: { ...run.availability, cancel } }, rows, stop);
@@ -268,6 +268,29 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         expect(ended.now).toBeNull();
         expect(ended.view?.tries[0]).toMatchObject({ name: 'run-a-1-1', outcome: 'left_out' });
         expect(describeExperimentHeadline(ended.view!).tally).toBe(t('experimentVisitors.tallyLeftOut'));
+    });
+
+    it.each([
+        { stop: 'returned a write result', state: 'confirmed' },
+        { stop: 'refused a newer allocation', state: 'unconfirmed' },
+        { stop: 'left no result', state: 'unconfirmed' },
+    ] as const)('shows a recorded Go back as $state when Stop $stop', async ({ stop, state }) => {
+        const run = visitorRun();
+        await run.first();
+        const reading = await run.read(5 * DAY);
+        const next = await run.make(5 * DAY, 2, { state: 'settled', revision: reading.revision });
+        const question = await run.ask(5 * DAY, 2, reading, next);
+        const choice = { choice: 'go_back' };
+        run.answer(2, 'completed', choice);
+        const decision = await run.decide(5 * DAY, 2, question, choice, reading);
+        expect(decision.stop).toMatchObject({ allocationRevision: reading.split.allocationRevision });
+        const restored = stop === 'returned a write result'
+            ? { environmentId: reading.split.environmentId, key: reading.split.key, revision: reading.revision + 1 } : undefined;
+        if (restored) run.put('visitor-restore', 2, restored);
+        if (stop === 'refused a newer allocation') run.put('visitor-restore', 2, undefined, 'failed', { code: 'deployment_conflict' });
+        const row = await run.record(5 * DAY, 2, { reading, stopRequested: decision.stop.allocationRevision, restored });
+        expect(row.restore).toEqual({ state });
+        expect(run.look('succeeded').now).toMatchObject({ kind: 'back', state, place: 'Shop, live' });
     });
 
     it('says why the site didn’t keep the version', async () => {

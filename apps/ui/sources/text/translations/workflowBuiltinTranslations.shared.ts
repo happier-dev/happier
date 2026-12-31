@@ -73,6 +73,7 @@ export const en = {
             "visitor-answer": "Choose a version or go back",
             "visitor-decision": "Read the issued choice",
             "visitor-keep": "Keep the chosen version",
+            "visitor-restore": "Restore the previous visitor version",
             "visitor-permission": "Check whether the experiment can show the next versions",
             "visitor-push": "Push the round’s commit",
             "visitor-pr": "Open the round’s pull request",

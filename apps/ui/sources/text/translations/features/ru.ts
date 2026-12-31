@@ -24971,6 +24971,7 @@ const ru: WorkflowBuiltinTranslations = {
             "visitor-answer": "Выбрать версию или вернуться",
             "visitor-decision": "Прочитать сделанный выбор",
             "visitor-keep": "Оставить выбранную версию",
+            "visitor-restore": "Вернуть посетителям предыдущую версию",
             "visitor-permission": "Проверить, можно ли показать следующие версии",
             "visitor-push": "Отправить коммит этого раунда",
             "visitor-pr": "Открыть запрос на слияние этого раунда",

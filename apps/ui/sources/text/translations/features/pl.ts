@@ -24960,6 +24960,7 @@ const pl: WorkflowBuiltinTranslations = {
             "visitor-answer": "Wybierz wersję lub wróć",
             "visitor-decision": "Odczytaj podjętą decyzję",
             "visitor-keep": "Zachowaj wybraną wersję",
+            "visitor-restore": "Przywróć odwiedzającym poprzednią wersję",
             "visitor-permission": "Sprawdź, czy eksperyment może pokazać następne wersje",
             "visitor-push": "Wypchnij commit tej rundy",
             "visitor-pr": "Otwórz pull request tej rundy",
