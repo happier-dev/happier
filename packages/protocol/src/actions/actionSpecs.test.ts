@@ -4618,9 +4618,11 @@ describe('Action Spec Registry', () => {
     expect(fieldsByPath.get('executionTarget.serverId')).toMatchObject({
       optionsSourceId: 'sessions.spawn.servers.available',
     });
-    expect(fieldsByPath.get('profileId')).toMatchObject({
-      optionsSourceId: 'sessions.spawn.profiles.available',
-    });
+    // A person picks a saved Preset by name in both starts, never by typing an id.
+    const presetPicker = { title: 'Preset', widget: 'select', optionsSourceId: 'sessions.spawn.profiles.available' };
+    expect(fieldsByPath.get('profileId')).toMatchObject(presetPicker);
+    expect(getActionSpec('subagents.delegate.start').inputHints?.fields.find(field => field.path === 'launchProfileId'))
+      .toMatchObject(presetPicker);
     expect(fieldsByPath.get('connectedServices')).toMatchObject({
       optionsSourceId: 'sessions.spawn.connected_services.available',
     });

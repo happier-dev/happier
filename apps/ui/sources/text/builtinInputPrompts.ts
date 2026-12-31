@@ -429,7 +429,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Pinned": "navigationPlacement.pinned",
   "Plugin name": "settingsPlugins.developmentCreateNameTitle",
   "Pool name": "connectedServices.detail.groupDetail.nameTitle",
-  "Preset": "sessionRowLayout.preset",
+  "Preset": "newSession.wizardSection.profile",
   "Primary service": "projects.deployments.editors.definitionPrimaryService",
   "Priority": "bundledPlugins.shared.priority",
   "Processes": "machineAttention.limits.processes",

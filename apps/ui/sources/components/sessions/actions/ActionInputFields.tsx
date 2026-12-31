@@ -242,12 +242,13 @@ export function ActionInputFields(props: Readonly<{
                         }),
                     }))
                     : [];
-                // A reader without edit access may only lack the right to list it.
-                const unavailableReading = inputTypePluginId && props.editable && waitingReading === undefined && !field.allowCustomValue
+                // A reader without edit access may only lack the right to list it. A saved item is gone; a choice from a host list
+                // may also just not fit the other answers, so it reads as it does where the form is only read.
+                const unavailableReading = (inputTypePluginId || field.optionsSourceId) && props.editable && waitingReading === undefined && !field.allowCustomValue
                     && optionState?.status === 'ready' && optionState.unlisted !== true && optionState.nextCursor === undefined
                     && selectedValues.some(selected => selected !== null && selected !== ''
                         && !options.some(option => isSameActionInputOptionValue(selected, option.value)))
-                    ? t('agentInput.agent.noLongerAvailable') : undefined;
+                    ? t(inputTypePluginId ? 'agentInput.agent.noLongerAvailable' : 'common.unavailable') : undefined;
                 // An unanswered choice reads its default in the control: the choice that is the default is marked, any
                 // other default is the closed list's words. Only a few-way choice without it says it above the control.
                 const defaultChoice = widget === 'select' && unsetLabel !== undefined

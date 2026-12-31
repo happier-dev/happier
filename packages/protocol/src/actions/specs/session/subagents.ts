@@ -237,7 +237,7 @@ function createSubagentActionSpecs() {
         { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
         {
           path: 'launchProfileId',
-          title: 'Launch profile id',
+          title: 'Preset',
           widget: 'select',
           optionsSourceId: 'sessions.spawn.profiles.available',
         },
