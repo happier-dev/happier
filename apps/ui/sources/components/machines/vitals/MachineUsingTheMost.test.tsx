@@ -98,6 +98,10 @@ it('shows the four biggest owners read-only, closes with the totals, and every w
 
   const text = screen.getTextContent();
   expect(text).toContain('Happier in total');
+  // Each owner says how many processes it holds, although the Overview does not list them (lab b1).
+  const held = Math.max(...answer.owners.map((owner) => owner.totals.processCount));
+  expect(held).toBeGreaterThan(1);
+  expect(text).toContain(`${held} processes`);
   expect(text).toContain(`${answer.totals.happier.processCount} in Processes`);
   expect(text).toContain('Everything else on leeroy-mbp');
 

@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { t } from '@/text';
 import type { OwnerRowV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { processRow } from './testkit/processesAnswerFixture';
-import { describeEndedOwner, describeOwnerFallbackTitle, describeProcessListIdentity, useProcessOwnerTitles } from './processOwnerIdentity';
+import { describeEndedOwner, describeOwnerFallbackTitle, describeProcessListIdentity, useProcessOwnerStatus, useProcessOwnerTitles } from './processOwnerIdentity';
 
 function terminalOwner(members: OwnerRowV1['members']): OwnerRowV1 {
   return {
@@ -90,6 +90,24 @@ describe('describeEndedOwner', () => {
   });
 });
 
+describe('useProcessOwnerStatus', () => {
+  it.each([['a question', 'AskUserQuestion', 'user_action'], ['a permission', 'Bash', 'permission']] as const)('says a session waiting with %s needs you, in one word', async (_name, tool, kind) => {
+    const previous = storage.getState();
+    const serverId = 'process-status-home';
+    const now = Date.now();
+    const session = createSessionFixture({ id: 'waiting', serverId, active: true, presence: 'online', activeAt: now,
+      agentState: { controlledByUser: false, requests: { ask: { tool, kind, arguments: {}, createdAt: now } }, completedRequests: null } });
+    storage.setState({ sessions: { [session.id]: session } });
+    const hook = await renderHook(() => useProcessOwnerStatus({ kind: 'session', sessionId: session.id }, serverId));
+    try {
+      expect(hook.getCurrent()).toMatchObject({ text: t('inbox.needsYou'), needsYou: true });
+      expect(hook.getCurrent()?.color).toBeTruthy();
+    } finally {
+      await hook.unmount();
+      storage.setState(previous, true);
+    }
+  });
+});
 
 describe('process owner recording privacy', () => {
   it('conceals an incidental Session title while keeping its owner row and restores it after sharing', async () => {

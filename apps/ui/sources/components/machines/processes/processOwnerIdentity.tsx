@@ -309,6 +309,8 @@ export function processGlyphName(role: ProcessRowV1['role']): IconName | null {
 export type ProcessOwnerStatus = Readonly<{
   text: string;
   color: string | null;
+  /** The session waits for the person: the row says only that (lab machine-surfaces-1204 b1, b2). */
+  needsYou: boolean;
 }>;
 
 /**
@@ -325,8 +327,11 @@ export function useProcessOwnerStatus(
     subscribeToTranscript: false,
   });
   if (!status || !status.shouldShowStatus) return null;
+  // As the session list's short word: which kind of request it is reads in the session.
+  const needsYou = status.statusLabelKey === 'status.actionRequired' || status.statusLabelKey === 'status.permissionRequired';
   return {
-    text: status.statusText,
+    text: needsYou ? t('inbox.needsYou') : status.statusText,
+    needsYou,
     color: status.tone === 'neutral' ? null : status.statusColor,
   };
 }

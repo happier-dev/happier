@@ -599,8 +599,9 @@ function MachineProcessesTree(
     return buildProcessesSummaryRows({
       totals,
       machineName,
-      // How attribution works stays in a process's detail.
-      unattributedCount,
+      // How attribution works stays in a process's detail. A phone's name column is too narrow for the sentence: it
+      // stands under the table there.
+      unattributedCount: compact ? 0 : unattributedCount,
       ...(recipient
         ? {}
         : {
@@ -617,6 +618,7 @@ function MachineProcessesTree(
   }, [
       language,
     clearQuery,
+    compact,
     unattributedCount,
     leftBehindOnly,
     showEverything,
@@ -995,6 +997,11 @@ function MachineProcessesTree(
               empty={empty}
               selection={focusRequest ? { focusRequest } : {}}
             />
+            {compact && unattributedCount > 0 && summaryRows.some((row) => row.key === 'everything-else') ? (
+              <Text testID="machine-processes-unverifiable" style={styles.unattributed}>
+                {t('machineProcesses.states.unverifiable', { count: unattributedCount })}
+              </Text>
+            ) : null}
           </ItemGroup>
           </ListPresentationProvider>
         </View>
@@ -1064,6 +1071,11 @@ const styles = StyleSheet.create((theme) => ({
   quiet: {
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,
+  },
+  unattributed: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.tertiary,
+    paddingTop: theme.space.s8,
   },
   figure: {
     ...Typography.variant('meta'),

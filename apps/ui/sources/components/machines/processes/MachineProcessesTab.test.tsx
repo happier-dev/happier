@@ -375,6 +375,21 @@ it('displays native ceiling utilization and the unverifiable count without inven
   const phone = await mount({ answer, params: { id: 'processes', page: 'owner', owner: answer.owners[0].rowId }, waitForRows: false });
   expect(phone.screen.findByTestId('machine-processes-ceiling-throttles')).not.toBeNull();
 });
+it('says on a phone under the table, not in its narrow name column, how many processes could not be attributed', async () => {
+  device.type = 'phone';
+  try {
+    const answer = createProcessesAnswer();
+    answer.unverifiableCount = 2;
+    const { screen } = await mount({ answer });
+    const inRow = screen.findByTestId('machine-processes-total-else')
+      ?.findAll((node) => node.props.testID === 'machine-processes-unverifiable');
+    expect(inRow).toHaveLength(0);
+    expect(textOf(screen.findByTestId('machine-processes-unverifiable')))
+      .toBe(t('machineProcesses.states.unverifiable', { count: 2 }));
+  } finally {
+    device.type = null;
+  }
+});
 it('keeps the vitals above "Nothing running" while the machine is short on memory, and leaves a calm one quiet', async () => {
   const quiet = createProcessesAnswer();
   const nothing = { ...quiet, leftBehind: [], owners: quiet.owners.filter(owner => owner.owner.kind === 'happier') };

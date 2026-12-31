@@ -395,6 +395,8 @@ function OwnerWhere(
   const { item, input } = props;
   const status = useProcessOwnerStatus(item.owner.owner, input.serverId);
   const stopping = item.owner.state === 'stopping';
+  // The Overview lists owners without their processes; it still says how many each one holds (lab b1).
+  const counted = (item.hasChildren || item.processCount > 1) && status?.needsYou !== true;
   const text =
     item.matchCount !== null
       ? t('machineProcesses.owners.matches', {
@@ -410,13 +412,13 @@ function OwnerWhere(
             : t('machineProcesses.owners.keepsConnected', {
                 machine: input.machineName,
               })
-          : status && item.hasChildren
+          : status && counted
             ? t('machineProcesses.owners.statusWithCount', {
                 status: status.text,
                 count: item.processCount,
               })
             : (status?.text ??
-              (item.hasChildren
+              (counted
                 ? t('machineProcesses.owners.processCount', {
                     count: item.processCount,
                   })
