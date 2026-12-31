@@ -1,4 +1,4 @@
-import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountListResponseV4Schema, type QualifiedConnectedAccountListResponseV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { QualifiedConnectedAccountRefListV4Schema, QualifiedConnectedAccountSummaryListResponseV4Schema, QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountListResponseV4Schema, type QualifiedConnectedAccountListResponseV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupDeleteV4Schema, QualifiedConnectedAccountGroupListResponseV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedAccountQuotaResponseV4Schema, type QualifiedConnectedAccountConfigurationSnapshotV4, type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
@@ -224,6 +224,19 @@ export async function listQualifiedConnectedAccountsV4(
     path: `/v4/connect/qualified/accounts?${structuredQuery('service', QualifiedConnectedAccountServiceRefSchema, service)}`,
     parse: qualifiedAccountListAnswer.parse,
     ...options,
+  });
+}
+
+export async function listQualifiedConnectedAccountSummariesV4(
+  credentials: AuthCredentials,
+  account: QualifiedConnectedAccountRef,
+  opts?: QualifiedConnectedAccountReadOptions,
+): Promise<ReturnType<typeof QualifiedConnectedAccountSummaryListResponseV4Schema.parse>> {
+  return await readQualifiedSnapshot({
+    credentials,
+    path: `/v4/connect/qualified/accounts?${structuredQuery('accounts', QualifiedConnectedAccountRefListV4Schema, [account])}`,
+    parse: value => QualifiedConnectedAccountSummaryListResponseV4Schema.parse(value),
+    ...opts,
   });
 }
 

@@ -114,6 +114,9 @@ import { isRepositoryWorkflowBindingV1, parseWorkflowDefinitionRefV1, WORKFLOW_R
 import { readHeldScheduleWorkflowPlacementRefusalV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { listStepsFailingWithoutAccountKeysV1, readWorkflowSessionContentPlacementRefusalV1 } from '../../workflows/workflowSessionContentPlacementV1.js';
 import { readRunProviderRefusalV1 } from '../../workflows/workflowRunProvidersV1.js';
+import { readArmedWorkflowFixedReadAccountV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
+import { sameQualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { mayRenewArmedWorkflowV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import type { KeptWorkflowSessionV1, KeptWorkflowStartV1, ReadKeptWorkflowSignInsV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
@@ -1107,7 +1110,7 @@ if (trigger.kind === 'sessionLifecycle') {
       const renewal = params.automaticRenewal !== undefined;
       const keepStartContent = renewal && sameStrictJsonValue(held?.bodyVersions ?? {}, saved.bodyVersions);
       const { signIns: lent, accounts, ownAgents = [], launchPresets, launchProfiles, approvalProfiles, approvalProfileVersions } = await readSignIns(
-        { definition: content, workflowCopy, ...(roles ? { roles } : {}) }, renewal, keepStartContent);
+        { triggerId: scope.scopeId, definition: content, workflowCopy, ...(roles ? { roles } : {}) }, renewal, keepStartContent);
       const signIns = keepStartContent
         ? { accounts: [], defaultsByAgentTargetKey: {}, ...lent, startContent: { kind: 'keep_saved' as const } } : lent;
       if (launchProfiles === undefined) {
@@ -1118,6 +1121,15 @@ if (trigger.kind === 'sessionLifecycle') {
       // A renewal saves it anyway, so the step stops and names a connection that is gone instead of using what was saved.
       const refusedProvider = params.automaticRenewal ? undefined : readRunProviderRefusalV1(signIns?.providers, definitions);
       if (refusedProvider) unavailable(refusedProvider.code, refusedProvider.blockId ? refusedProvider : undefined);
+      const fixedReadAccount = !renewal && lent?.accounts.length
+        ? readArmedWorkflowFixedReadAccountV1(workflowCopy.target?.definition ?? inlineDefinition, content.actionApprovals, scope.scopeId)
+        : undefined;
+      if (fixedReadAccount && lent?.accounts.some(({ account, content: lentAccount }) =>
+        sameQualifiedConnectedAccountRef(account, fixedReadAccount)
+        && 'refusal' in lentAccount && lentAccount.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED)) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED,
+          error: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE, details: { service: fixedReadAccount.service }, effectAttempted: false });
+      }
       const hasSelectedStartContent = keepStartContent ? held?.hasSelectedStartContent
         : lent?.startContent?.kind === 'workflow' && lent.startContent.steps.some(({ content: selected, skillFileIndices }) =>
           skillFileIndices?.length || selected.startSkills?.length || selected.prompts?.inheritedBlocks.length

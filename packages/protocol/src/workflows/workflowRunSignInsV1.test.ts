@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_WORK_STATE_GET_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { ExecutionRunStartInputSchema } from '../actions/specs/executionRuns.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
@@ -8,6 +8,34 @@ import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { readArmedWorkflowSignInNeedsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from './workflowRunLaunchProfilesV1.js';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, readWorkflowStepAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+
+import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
+import { createJoinedSessionWorkSuggestionWorkflowV1 } from './builtins/sessionWorkSuggestion.js';
+import { validateWorkflowDefinition } from './workflowValidationV1.js';
+
+it('lends only the source account bound to the approved schedule, including approval without a preview', () => {
+  const actionId = 'happier.sentry/actions/sentry/scan-issues';
+  const { valid, normalizedDefinition: inlineDefinition } =
+    validateWorkflowDefinition(createJoinedSessionWorkSuggestionWorkflowV1(actionId));
+  if (!valid || !inlineDefinition) throw new Error('Expected the saved weekly Workflow definition');
+  const service = { pluginId: 'happier.sentry', localId: 'sentry-account' };
+  const sibling = { service, accountId: 'another-selection' };
+  const guest = { service, accountId: 'guest-selection' };
+  const approved = (account: typeof guest) => WorkflowApprovedOperationV1Schema.parse({
+    parent: { actionId: 'workflow.trigger.add', input: {} },
+    approvedBy: { accountId: 'guest' },
+    steps: [
+      { actionId: SESSION_WORK_STATE_GET_ACTION_ID_V1, input: { sessionId: 'session' } },
+      { actionId, input: { v: 1, instance: { binding: { purpose: 'sentry-account-use', account } }, page: {} } },
+    ],
+  });
+  const definition = { inlineDefinition, actionApprovals: [
+    { triggerId: 'other-schedule', operation: approved(sibling) },
+    { triggerId: 'weekly', operation: approved(guest) },
+  ] };
+  const needs = readArmedWorkflowSignInNeedsV1({ definition, triggerId: 'weekly' });
+  expect(listWorkflowRunLentAccountsV1(needs.connectedServices, undefined, needs.fixedReadAccount)).toEqual([guest]);
+});
 
 const agent = (localId: string) => ({ kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId } });
 const bindings = (binding: Record<string, unknown>) => ({ v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': binding } });

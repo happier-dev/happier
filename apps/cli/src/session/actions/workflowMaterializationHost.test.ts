@@ -92,6 +92,55 @@ function sessionAdmissionHost(machineId: string, readHostActionContract?: Workfl
 }
 
 describe('exact-machine workflow materialization effects', () => {
+  it.each(['plain', 'e2ee'] as const)('reviews a %s guest’s own fixed read using only Connected Account metadata', async mode => {
+    const guest = 'guest-account';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: guest })).toString('base64url')}.fixture`;
+    const credentials = mode === 'plain' ? { token, encryption: null }
+      : { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32) } };
+    const service = { pluginId: 'happier.sentry', localId: 'sentry-account' };
+    const own = { service, accountId: 'guest-source' };
+    const foreign = { service, accountId: 'custodian-source' };
+    const actionId = 'happier.sentry/actions/sentry/scan-issues';
+    const source = (account: typeof own) => ({ actionId, input: { v: 1,
+      instance: { v: 1, instance: { source: { pluginId: service.pluginId, localId: 'sentry-issues' },
+        sourceInstanceId: '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e05' },
+      binding: { purpose: 'sentry-account-use', account }, localInstanceKey: 'sentry-org', configuration: { v: 1, token: 'config' } },
+      page: { kind: 'initial', limit: 3 } } });
+    const http = vi.spyOn(axios, 'get').mockImplementation(async (raw, config) => {
+      const url = new URL(raw);
+      expect(url.origin).toBe('http://127.0.0.1:41371');
+      expect(url.pathname).toBe('/v4/connect/qualified/accounts');
+      expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+      const refs = JSON.parse(url.searchParams.get('accounts') ?? '[]');
+      expect(refs).toEqual([refs[0]?.accountId === own.accountId ? own : foreign]);
+      return { status: 200, data: { accounts: refs[0]?.accountId === own.accountId ? [{
+        ref: own, status: 'connected', authenticationModeId: 'token', configurationReady: true,
+        configurationRevision: null, revisionSemantics: 'revisioned', credentialRevision: 'csr_123456789ABCDEFGHJKMNPQRST',
+      }] : [] } };
+    });
+    try {
+      const host = createWorkflowMaterializationHostV1({ credentials, serverHttpBaseUrl: 'http://127.0.0.1:41371',
+        readRoleSelection: async () => ({}), readLaunchProfile: async () => null, readWorkflowDefinition: async () => null,
+        callMachineAction: async () => { throw new Error('fixed_read_reached_custodian_machine'); },
+      });
+      const target = { machineId: 'custodian-machine', directory: '/repo', fixedReadActionId: actionId };
+      const { effects } = await host({ ...target, caller: { surface: 'cli', runtimeAccountId: guest } });
+      await expect(effects.readActionContract!(actionId)).resolves.not.toBeNull();
+      await expect(effects.readFixedReadConnectedAccount!(source(own))).resolves.toEqual({ account: own, ownerAccountId: guest });
+      await expect(effects.readFixedReadConnectedAccount!(source(foreign)))
+        .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+      await expect(effects.readFixedReadConnectedAccount!({ ...source(own), input: { v: 1 } }))
+        .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+      await expect(effects.readFixedReadConnectedAccount!({ actionId, input: { ...source(own).input, page: {} } }))
+        .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+      const custodian = await host({ ...target, caller: { surface: 'cli', runtimeAccountId: 'custodian-account' } });
+      await expect(custodian.effects.readFixedReadConnectedAccount!(source(own)))
+        .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+      expect(http).toHaveBeenCalledTimes(2);
+    } finally {
+      http.mockRestore();
+    }
+  });
 
   it.each([
     { mode: 'plain', kind: 'pressed' }, { mode: 'plain', kind: 'kept' },

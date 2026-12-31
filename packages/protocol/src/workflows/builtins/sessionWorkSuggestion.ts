@@ -1,8 +1,18 @@
 import { SESSION_WORK_STATE_GET_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { QualifiedPluginActionIdSchema, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { matchesWorkflowAcceptedDefinitionV1 } from '../workflowValidationV1.js';
 import type { WorkflowDefinitionV1 } from '../workflowV1.js';
 import { input, result } from './definitionParts.js';
+
+/** The Account reference carried by an admitted contributed fixed-read operand. */
+export function readWorkflowFixedReadActionAccountRefV1({ actionId, input }: Readonly<{ actionId: string; input: unknown }>) {
+  if (!parseQualifiedPluginActionId(actionId)) return undefined;
+  const { binding } = readRecord(readRecord(input).instance);
+  const account = QualifiedConnectedAccountRefSchema.safeParse(readRecord(binding).account);
+  return account.success ? account.data : undefined;
+}
 
 export const WORK_SUGGESTION_SESSION_READ_BLOCK_ID = 'read-work-state';
 export const WORK_SUGGESTION_JOIN_BLOCK_ID = 'read-sources';

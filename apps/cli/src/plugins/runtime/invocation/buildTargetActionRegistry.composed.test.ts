@@ -2972,15 +2972,7 @@ describe('buildTargetActionInvocationRegistry', () => {
         const context = { surface: 'ui', runtimeAccountId: 'guest', machineAdmission: { actorAccountId: 'guest',
             custodianAccountId: 'installed', machineId: 'fixture-machine', installationId: 'fixture-installation',
             role: 'use', encryptionMode: 'plain' } } as const;
-        const installedContext = { ...context, runtimeAccountId: 'installed', machineAdmission: {
-            ...context.machineAdmission, actorAccountId: 'installed', role: 'manage',
-        } } as const;
-        const preview = (readInput = input, caller: typeof context | typeof installedContext = context) => target.readFixedReadConnectedAccount({
-            read: { actionId, input: readInput }, requesterAccountId: caller.runtimeAccountId,
-            context: caller, isCurrent: () => true, signal: new AbortController().signal,
-        });
-        const connectedAccount = await preview();
-        expect(connectedAccount).toEqual({ account: reviewedAccount, ownerAccountId: 'guest' });
+        const connectedAccount = { account: reviewedAccount, ownerAccountId: 'guest' };
         const due = (preparedInput = input, reviewed = connectedAccount) => invokeHostReviewedChildV1({
             parent: { actionId: 'workflow.trigger.add', input: { fixedReadReview: { steps: [
                 { actionId: 'session.work_state.get', input: { sessionId: 'source-session' }, connectedAccount: null },
@@ -2994,14 +2986,11 @@ describe('buildTargetActionInvocationRegistry', () => {
         await expect(due()).resolves.toEqual({ status: 'executed', value: { used: 'Bearer guest:reviewed-provider-account' } });
         guestSelection = { service, accountId: 'replacement-provider-account' };
         const replacementInput = { credentialRef: guestSelection };
-        await expect(preview(replacementInput)).resolves.toEqual({ account: guestSelection, ownerAccountId: 'guest' });
         await expect(due(replacementInput)).resolves.toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
         guestSelection = reviewedAccount;
-        const installedApproval = await preview(input, installedContext);
-        expect(installedApproval).toEqual({ account: reviewedAccount, ownerAccountId: 'installed' });
+        const installedApproval = { account: reviewedAccount, ownerAccountId: 'installed' };
         await expect(due(input, installedApproval)).resolves.toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
         guestSelection = null;
-        await expect(preview()).rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
         await expect(due()).resolves.toMatchObject({ status: 'failed', code: 'plugin_host_access_resource_not_selected' });
         expect(provider).toHaveBeenCalledTimes(1);
         expect(guest.materializeAccount).toHaveBeenCalledTimes(1);

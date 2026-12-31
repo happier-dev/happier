@@ -5,6 +5,7 @@ import type { prepareRestrictedStartContentOmissionsV1 } from '../sessions/creat
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import type { MaterializedWorkflowLeafV1 } from '../account/settings/admitAgentStartV1.js';
 import type { ReadKeptWorkflowSignInsV1 } from '../automations/automationArmedWorkflowMaterialV1.js';
+import type { WorkflowTriggerContextV1 } from '../automations/automationWorkflowRecipeSchemaV2.js';
 import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, isExecutionRunStartActionIdV1, isReviewAgentRunActionIdV1, isSessionSpawnNewActionIdV1 } from '../actions/actionIds.js';
 import { projectActionWorkflowSelectionInputV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
@@ -42,6 +43,7 @@ import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverl
 import { SessionSpawnEnvironmentVariablesV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, WorkflowRunSourceV1Schema, type WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
+import { readJoinedSessionWorkSuggestionActionV1, readWorkflowFixedReadActionAccountRefV1 } from './builtins/sessionWorkSuggestion.js';
 import { bindWorkflowLeafInputsV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, type WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
@@ -552,18 +554,32 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   return needs;
 }
 
+/** The exact account from the saved schedule's joined read approval. */
+export function readArmedWorkflowFixedReadAccountV1(source: WorkflowDefinitionV1 | undefined,
+  actionApprovals: WorkflowTriggerContextV1['actionApprovals'], triggerId: string | undefined) {
+  const actionId = source && readJoinedSessionWorkSuggestionActionV1(source);
+  if (!actionId || !triggerId) return undefined;
+  const approved = actionApprovals?.find(approval => approval.triggerId === triggerId)?.operation;
+  const fixedRead = approved?.steps.find(step => step.actionId === actionId && step.binding === undefined);
+  return fixedRead && readWorkflowFixedReadActionAccountRefV1(fixedRead);
+}
+
 /** A saved start reads the same choices from its retained copy. */
-export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy, roles, launchProfiles }: Readonly<{
-  definition: Readonly<{ inlineDefinition?: WorkflowDefinitionV1; inputs?: unknown; roleOverrides?: WorkflowSignInRequest['roleOverrides'] }>;
+export function readArmedWorkflowSignInNeedsV1({ definition, triggerId, workflowCopy, roles, launchProfiles }: Readonly<{
+  definition: Readonly<{ inlineDefinition?: WorkflowDefinitionV1; inputs?: unknown; roleOverrides?: WorkflowSignInRequest['roleOverrides'] }>
+    & Pick<WorkflowTriggerContextV1, 'actionApprovals'>;
+  triggerId?: string;
   workflowCopy?: ArmedWorkflowCopyV1;
   roles?: RequesterRolesV1;
   launchProfiles?: readonly RestrictedStartLaunchProfileV1[];
 }>): WorkflowRunSignInNeeds {
-  return readWorkflowRunSignInNeedsV1({
-    request: { source: workflowCopy?.target?.definition ?? definition.inlineDefinition, inputs: definition.inputs,
-      roleOverrides: definition.roleOverrides },
+  const source = workflowCopy?.target?.definition ?? definition.inlineDefinition;
+  const needs = readWorkflowRunSignInNeedsV1({
+    request: { source, inputs: definition.inputs, roleOverrides: definition.roleOverrides },
     savedSources: [], readChild: ref => workflowCopy?.children[ref]?.definition, roles, launchProfiles,
   });
+  const fixedReadAccount = readArmedWorkflowFixedReadAccountV1(source, definition.actionApprovals, triggerId);
+  return fixedReadAccount ? { ...needs, fixedReadAccount } : needs;
 }
 
 type StartContentProbe = Parameters<typeof prepareRestrictedStartContentOmissionsV1>[0][number];

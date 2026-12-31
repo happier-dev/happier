@@ -368,7 +368,7 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   resolveManagedMachine?: (input: Readonly<{ homeId: string; managedId: string }>, caller?: Caller) => Promise<ManagedMachineV1>;
   /** Current owner of the Preset a person is choosing; a saved Trigger keeps it beside the Preset ID. */
   readPresetOwner?: (input: Readonly<{ homeId: string; presetId: string }>, caller?: Caller) => Promise<ArtifactOwnerV1>;
-  resolveMaterializer?: (target: WorkflowProjectTargetV1, caller: Caller) => Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
+  resolveMaterializer?: (target: WorkflowProjectTargetV1 & Readonly<{ fixedReadActionId?: string }>, caller: Caller) => Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
   /** The legacy owner supplies its typed conversion; no second mapping here. */
   convertLegacy?: (automation: AutomationDefinitionDetail, caller?: Caller) => Promise<Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
     project?: WorkflowProjectTargetV1 }>>;
@@ -1529,9 +1529,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     context: WorkflowTriggerContextV1; definition: WorkflowDefinitionV1; project: WorkflowRunsOnTargetV1 | undefined; target: TriggerTargetV1;
   }>;
   const readActionConsent = async ({ context, definition, project, target }: ActionConsentSource, triggerId: string | undefined,
-    triggerKind: AutomationTriggerDefinition['kind'] | undefined, caller: Caller) => {
+    triggerKind: AutomationTriggerDefinition['kind'] | undefined, caller: Caller, fixedReadActionId?: string) => {
     const reviewed = reviewProject(project ?? refuse('invalid_input'));
-    const materializer = await deps.resolveMaterializer?.(reviewed, caller);
+    const materializer = await deps.resolveMaterializer?.(fixedReadActionId && fixedReadActionId !== SESSION_WORK_STATE_GET_ACTION_ID_V1
+      ? { ...reviewed, fixedReadActionId } : reviewed, caller);
     const consent = await readWorkflowTriggerActionConsent({
       definition, context, project: reviewed, triggerId, useScheduledRoleAgentDefaults: triggerKind === 'schedule' && project?.machineId !== undefined,
       resolveWorkflow: async ref => (await deps.resolveWorkflow(ref, { project: machineProject(project), caller })).definition,
@@ -1602,7 +1603,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (input.mode === 'automatic') refuse('approval_required');
       return;
     }
-    const consent = await readActionConsent(input, input.triggerId, input.triggerKind, input.caller);
+    const expected = input.parent.input.fixedReadReview;
+    const source = expected === undefined ? undefined : fixedReadSource(input);
+    const consent = await readActionConsent(input, input.triggerId, input.triggerKind, input.caller, source);
     const { steps, materializedLeaves } = consent;
     let mode: 'automatic' | 'ask' | undefined = input.mode;
     if (mode === undefined) {
@@ -1613,10 +1616,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     if (mode !== 'automatic') return;
     if (steps.length === 0) refuse('approval_required');
-    const expected = input.parent.input.fixedReadReview;
     if (expected !== undefined) {
       const lifetimeSessionId = input.fixedReadReview?.lifetimeSessionId;
-      const source = fixedReadSource(input);
       if (!lifetimeSessionId || input.triggerKind !== 'schedule' || !input.enabled || !source) refuse('approval_required');
       const review = await reviewFixedRead(consent, source, lifetimeSessionId, input.caller);
       if (!sameStrictJsonValue(expected, review)) refuse('approval_required');
@@ -3471,7 +3472,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           const { sessionId } = selection.lifetimeSession;
           const { project } = await session(sessionId, caller);
           const context = triggerContext(selection, target, project, caller);
-          const consent = await readActionConsent({ target, definition: target.definition, context, project }, undefined, 'schedule', caller);
+          const consent = await readActionConsent({ target, definition: target.definition, context, project }, undefined, 'schedule', caller, source);
           return { sets: [], fixedReadReview: await reviewFixedRead(consent, source, sessionId, caller) };
         }
         const row = await readRetained(selection.automationId, caller);
@@ -3484,7 +3485,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (target.kind !== 'inline') refuse('source_unavailable');
         const source = fixedReadSource({ target, definition: target.definition }) ?? refuse('source_unavailable');
         const consent = await readActionConsent({ target, definition: target.definition, context, project },
-          selection.triggerId, 'schedule', caller);
+          selection.triggerId, 'schedule', caller, source);
         return { sets: [], fixedReadReview: await reviewFixedRead(consent, source, sessionId, caller) };
       }
       if (!('lifetimeSession' in input)) return actions.list(input, caller);

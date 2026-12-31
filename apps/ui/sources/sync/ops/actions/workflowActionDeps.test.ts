@@ -3566,6 +3566,120 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); await connection?.dispose(); storage.setState(previousState); }
     });
 
+    it('names a guest’s approved fixed-read sign-in once when the schedule lends it', async () => {
+        const previousState = storage.getState();
+        const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true, credentialKind: 'account' });
+        const { PLUGIN_MANIFEST, SENTRY_ACTION_IDS } = await import('@happier-dev/plugins-sentry/manifest');
+        const { activate } = await import('@happier-dev/plugins-sentry/happier-plugin-ui/sentry-account-runtime');
+        const { SENTRY_CLOUD_REGION_ORIGINS, SENTRY_CONNECTED_ACCOUNT_ID, SENTRY_CONNECTED_ACCOUNT_PURPOSE,
+            SENTRY_SCOPE_SEPARATOR } = await import('../../../../../../packages/plugins/sentry/src/sentryContracts');
+        const { SENTRY_CONTRIBUTION_ID } = await import('@happier-dev/triage-protocol/v1');
+        const { encodeSentryInstanceConfiguration } = await import('../../../../../../packages/plugins/sentry/src/instances/sentryInstanceConfiguration');
+        const { SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY } = await import('../../../../../../packages/plugins/sentry/src/auth/connectedAccountRuntime');
+        const { createJoinedSessionWorkSuggestionWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
+        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+        const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const { requesterMachineNoticeKey } = await import('@happier-dev/protocol/machines/managed/requesterMachineNotice');
+        const kv = createAccountKvHttpFixture();
+        const key = requesterMachineNoticeKey('machine-a');
+        const sentry = { service: { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_CONNECTED_ACCOUNT_ID }, accountId: 'guest-sentry' };
+        const sentryAction = formatQualifiedPluginActionId({ pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan });
+        const sentryOrigin = SENTRY_CLOUD_REGION_ORIGINS.us;
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const configurationRevision = 'sentry-us-region';
+        const sentryProfile = { ref: sentry, authenticationModeId: 'auth-token', revisionSemantics: 'revisioned',
+            credentialRevision, configurationRevision, status: 'connected', configurationReady: true, kind: 'token',
+            expiresAt: null, displayName: 'Guest Sentry' };
+        const saved = createUiConnectedAccountContent(h.account);
+        const credentialContent = await saved.seal('credential', 'e2ee', { v: 1,
+            values: { token: 'secret-sentry-token', [SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY]: sentryOrigin } });
+        const configurationContent = await saved.seal('configuration', 'e2ee', { values: { region: 'us' }, secretRefs: {}, secretValues: {} });
+        const secret = new Uint8Array(32).fill(24);
+        const sessionId = 'own-session';
+        const sessionKey = new Uint8Array(32).fill(21);
+        const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+        const { AES256Encryption } = await import('@/sync/encryption/encryptor');
+        const [sharedMetadata] = await new AES256Encryption(sessionKey).encrypt([{ v: 1, summary: { text: 'Notes', updatedAt: 1 } }]);
+        const served = (machineId: string) => {
+            const metadata = { path: '/repo', host: 'host', homeDir: '/home', machineId };
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('Expected owner metadata');
+            return { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata }), encryptionMode: 'e2ee' as const, metadata: encodeBase64(sharedMetadata!),
+                dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret),
+                    dataKey: sessionKey, randomBytes })),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    ownerMetadata: { ...owner.ownerMetadata, sessionId, sessionKeyDigest: computeSessionKeyDigestV1(sessionId, sessionKey) }, randomBytes }) };
+        };
+        const session = served('machine-a');
+        let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+        const home = runtimeFetch.getMockImplementation()!;
+        const sessions = createSessionReadBatchHttpBoundary(component => component.path === `/v2/sessions/${sessionId}` ? json({ session }) : undefined);
+        const request = async (url: unknown, init?: RequestInit) => {
+            const target = new URL(String(url));
+            const kvResponse = await kv.handleFetch(String(url), init);
+            if (kvResponse) return kvResponse;
+            if (target.pathname === '/v1/account/profile') return json({ ...profileDefaults, id: accountId, connectedAccountsV4: [sentryProfile] });
+            if (target.pathname === '/v4/connect/qualified/accounts') return json({ accounts: [sentryProfile] });
+            if (target.pathname === '/v4/connect/qualified/credential') return json({ ref: sentry, credentialRevision, configurationRevision,
+                authenticationModeId: 'auth-token', revisionSemantics: 'revisioned', metadata: { kind: 'token', scopes: [] }, content: credentialContent });
+            if (target.pathname === '/v4/connect/qualified/configuration') return json({ target: JSON.parse(target.searchParams.get('target')!),
+                credentialRevision, configurationRevision, authenticationModeId: 'auth-token', revisionSemantics: 'revisioned', configurationContent });
+            return await sessions.handle({ home: h.account.serverId, accountId, url: target, path: target.pathname, method: init?.method ?? 'GET',
+                headers: new Headers(init?.headers), signal: init?.signal, body: init?.body ? JSON.parse(String(init.body)) : undefined }) ?? home(url, init);
+        };
+        machineRpc.mockResolvedValue({ ok: true });
+        try {
+            await loadSyncSingletonForTests();
+            connection = await h.restoreAccount(request);
+            runtimeFetch.mockImplementation(request);
+            storage.setState({ profileScope: { serverId: h.account.serverId, accountId }, sessions: { [sessionId]: createSessionFixture({ id: sessionId, active: false,
+                metadataLayoutVersion: 1, encryptionMode: 'e2ee', ownerMetadataView: { path: '/repo', host: 'host', homeDir: '/home', machineId: 'machine-a' } }) } });
+            const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST, activate,
+                accountLifetime: h.account.accountLifetime, publishProjection: true });
+            onTestFinished(() => installed.dispose());
+            const scan = { v: 1, instance: { v: 1, instance: {
+                source: { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_CONTRIBUTION_ID }, sourceInstanceId: '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e05',
+            }, binding: { purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE, account: sentry }, localInstanceKey: `${sentryOrigin}${SENTRY_SCOPE_SEPARATOR}7701`,
+            configuration: { v: 1, token: encodeSentryInstanceConfiguration({ v: 1, organizationId: '7701',
+                projectScope: { kind: 'allAccessible' }, environmentScope: { kind: 'all' } }) } }, page: { kind: 'initial', limit: 3 } } as const;
+            const target = { lifetimeSession: { sessionId }, target: { kind: 'inline', definition: createJoinedSessionWorkSuggestionWorkflowV1(sentryAction) },
+                inputs: { sessionId, itemId: 'repair', sourceRead: scan } } as const;
+            const preview = await h.execute('workflow.trigger.list', { fixedReadReview: target }, h.context);
+            expect(preview, JSON.stringify(preview)).toMatchObject({ ok: true });
+            const review = WorkflowTriggerListResultV1Schema.parse((preview as { result: unknown }).result).fixedReadReview;
+            expect(review?.steps[1]?.connectedAccount).toEqual({ ownerAccountId: accountId, account: sentry });
+            expect(readPresentationNotice()).toBeNull();
+
+            const save = async () => {
+                machineRpc.mockClear();
+                const added = await h.execute('workflow.trigger.add', { ...target, trigger: scheduleTrigger,
+                    actionApproval: 'automatic', fixedReadReview: review }, h.context);
+                expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+                const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+                const [delivery] = machineRpc.mock.calls.find(([call]) => call.method === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY) ?? [];
+                if (!delivery || !triggerId) throw new Error('Expected the kept Workflow delivery');
+                const opened = openSessionRequesterBootstrapRpcRequestV1({ request: delivery.payload, machineId: 'machine-a',
+                    installationId: 'test-installation', installationXWing: installationXWingFixture(otherComputer.secretKey) });
+                if (!opened || !('armedWorkflow' in opened) || !opened.armedWorkflow) throw new Error('Expected the kept Workflow');
+                const kept = await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
+                    holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a', installationId: 'test-installation' } });
+                expect(kept?.signIns?.accounts).toEqual([{ account: sentry, content: expect.objectContaining({ authenticationModeId: 'auth-token' }) }]);
+            };
+            await save();
+            expect(readPresentationNotice()).toMatchObject({ message: expect.stringContaining('Guest Sentry') });
+            expect(readPresentationNotice()?.message).not.toContain('secret-sentry-token');
+            const told = kv.read(key);
+            expect(told).toBeDefined();
+            retirePresentationNotice();
+            await save();
+            expect(readPresentationNotice()).toBeNull();
+            expect(kv.read(key)).toEqual(told);
+        } finally { retirePresentationNotice(); h.account.dispose(); await connection?.dispose(); storage.setState(previousState); }
+    });
+
     it('gives another person’s computer the AI account again once it changed, and takes a disconnected one out at once', async () => {
         const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
         const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');

@@ -102,8 +102,9 @@ export function holdRequesterMachineNotice(machine: RequesterMachineKey): () => 
 type RequesterMachineNotice = RequesterMachineKey & Readonly<{
   serverId: string;
   sendsSignIn?: boolean;
-  /** The person's AI accounts that go there for the Agents that help, by the names they gave them. */
+  /** The person's connected accounts that go there, by the names shown to them. */
   accountNames?: readonly string[];
+  purpose?: 'schedule';
 }>;
 
 /** Whether the notice tells of a stored sign-in: only while the person has Full access there. Restricting it ends the sign-in. */
@@ -150,7 +151,10 @@ function readRequesterMachineNoticeText(params: RequesterMachineNotice): Readonl
     ? t('machineRequester.osVisibility', { owner, machine })
     : t('machineRequester.osVisibilityUnnamed', { machine });
   const accounts = params.accountNames?.length
-    ? `${t('machineRequester.accountsGoAlong', { accounts: joinList(params.accountNames), count: params.accountNames.length })} ` : '';
+    ? params.purpose === 'schedule'
+      ? `${t('machinePresets.setup.tab.signInsTitle', { machine })}: ${joinList(params.accountNames)}\n`
+      : `${t('machineRequester.accountsGoAlong', { accounts: joinList(params.accountNames), count: params.accountNames.length })} `
+    : '';
   return {
     emphasis: title,
     // No action beside it: the text keeps the notice's full width; the Runs-on badge links the help page.

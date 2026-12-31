@@ -28,7 +28,8 @@ import type { ActionAutomationPortV1 } from '@happier-dev/protocol/actions/execu
 import type { AutomationTemplateRetainedSessionV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { WorkflowStepExecutionSelectionSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { readWorkflowDefinitionApprovalProfileIdsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { readArmedWorkflowFixedReadAccountV1, readWorkflowDefinitionApprovalProfileIdsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import {
     createAccountWorkflowTriggerActions,
@@ -348,9 +349,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return named?.dataKey ?? null;
         };
         const requesterSettings = account.readSettings();
+        let explicitSave = false;
         const [start, settings, census, encryption] = await Promise.all([
             readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
                 async (start, renewal, keepStartContent) => {
+                    explicitSave = !renewal;
                     const { prepareKeptWorkflowPresets } = await import('./prepareKeptWorkflowPresets');
                     const { readWorkflowStartApprovalProfileSnapshot } = await import('./readWorkflowStartApprovalProfiles');
                     const { definition, workflowCopy } = start;
@@ -386,6 +389,20 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         ]);
         account.assertCurrent();
         const computer = { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey };
+        const fixedReadAccount = explicitSave && start.signIns?.accounts.length
+            ? readArmedWorkflowFixedReadAccountV1(start.workflowCopy.target?.definition ?? start.content.inlineDefinition,
+                start.content.actionApprovals, start.triggerId)
+            : undefined;
+        if (fixedReadAccount && start.signIns?.accounts.some(({ account, content }) =>
+            sameQualifiedConnectedAccountRef(account, fixedReadAccount) && !('refusal' in content))) {
+            const { tellRequesterMachineScheduleAccount } = await import('@/sync/ops/account/requesterMachineNotice');
+            const told = await tellRequesterMachineScheduleAccount(account, homeId, machineId,
+                fixedReadAccount, account.invocationSignal).catch(() => false);
+            account.assertCurrent();
+            account.invocationSignal?.throwIfAborted();
+            if (!told) throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_material_unavailable',
+                error: 'requester_account_material_unavailable', effectAttempted: false });
+        }
         if (accountMode === 'plain') return { start, settings, computer, mode: 'plain' as const };
         const contentRoot = encryption && isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
         if (!contentRoot) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
@@ -974,6 +991,17 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return createWorkflowMaterializationHostV1({
                 serverId: account.serverId, serverIdentityId: account.serverIdentityId,
                 isHomeEquivalent: serverId => areServerProfileIdentifiersEquivalent(account.serverId, serverId),
+                requesterFixedRead: {
+                    readSource: async () => {
+                        const { PLUGIN_MANIFEST, SENTRY_ACTION_IDS } = await import('@happier-dev/plugins-sentry/manifest');
+                        return { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan, actions: PLUGIN_MANIFEST.contributes.actions };
+                    },
+                    readConnectedAccount: async (ref, signal) => {
+                        if (caller.runtimeAccountId !== account.accountId) return null;
+                        const { readFixedReadConnectedAccountInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+                        return readFixedReadConnectedAccountInContext(account, ref, signal);
+                    },
+                },
                 readAuthorizedSession: (sessionId, signal) => withActionAccountRequestSignal(account, signal, async signal => {
                     const opened = await runWithServerRequestAuthorityForServerAccountScope({
                         scope: account.accountLifetime.scope, activeRequest: account.request,

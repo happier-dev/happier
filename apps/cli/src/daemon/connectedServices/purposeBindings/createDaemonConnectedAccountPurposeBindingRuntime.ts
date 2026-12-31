@@ -324,6 +324,8 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       signal: AbortSignal;
     }>,
   ) => Promise<readonly ConnectedAccountConfiguredEndpoint[]>;
+  /** Carries an existing requester refusal when a purpose selects that exact account. */
+  assertExactAccountAvailable?(account: QualifiedConnectedAccountRef): void;
   qualifiedApi?: Readonly<{
     listAccountsForServices(
       services: readonly QualifiedConnectedAccountRef['service'][],
@@ -764,7 +766,11 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     readAccountRuntime: params.readAccountRuntime,
     store: bindingStore,
     selectTarget,
-    resolveTarget,
+    resolveTarget: params.assertExactAccountAvailable ? async (target, signal, observationOnly, accountInUse, pickPoolAccount) => {
+      signal.throwIfAborted();
+      if (target.kind === 'account' && !observationOnly) params.assertExactAccountAvailable?.(target.account);
+      return await resolveTarget(target, signal, observationOnly, accountInUse, pickPoolAccount);
+    } : resolveTarget,
     probeIdlePoolQuota: params.readQuotaRuntime ? async ({ group, profileIds, signal }) => {
       const result = await params.readQuotaRuntime?.()?.probeGroupQuotaSnapshots({
         serviceId: buildQualifiedPluginContributionKey(group.service),

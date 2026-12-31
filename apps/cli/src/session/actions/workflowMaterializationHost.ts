@@ -26,6 +26,7 @@ import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStep
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { WorkflowAuthorizedSession } from '@/daemon/workflows/authorizedSession';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 /** What the shared owner answers, so a fact it adds reaches the callers of this adapter. */
 type Materialization = Awaited<ReturnType<ReturnType<typeof createPortableWorkflowMaterializationHostV1>>>;
@@ -85,7 +86,7 @@ export function projectWorkflowConversationRoleSelection(origin: WorkflowSession
   }, machineId);
 }
 
-export type WorkflowMaterializationHostDeps = Omit<WorkflowMaterializationHostDepsV1, 'readAuthorizedSession' | 'isHomeEquivalent'> & Readonly<{
+export type WorkflowMaterializationHostDeps = Omit<WorkflowMaterializationHostDepsV1, 'readAuthorizedSession' | 'isHomeEquivalent' | 'requesterFixedRead'> & Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl?: string;
   externalActionMachineInstallationId?: string;
@@ -103,6 +104,21 @@ async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, '
 /** CLI boundary adapter for the shared exact-Machine materialization owner. */
 export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializationHostDeps) {
   return (target: MachineTarget) => createPortableWorkflowMaterializationHostV1({ ...deps,
+    requesterFixedRead: {
+      readSource: async () => {
+        const { PLUGIN_MANIFEST, SENTRY_ACTION_IDS } = await import('@happier-dev/plugins-sentry/manifest');
+        return { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan, actions: PLUGIN_MANIFEST.contributes.actions };
+      },
+      readConnectedAccount: async (account, signal) => {
+        const caller = target.caller;
+        const requester = readRequesterAccountActionTransportContext(caller?.externalActionExecutionAuthorization);
+        const accountId = caller ? readAdmittedActionRequesterAccountId(caller) : undefined;
+        if (!accountId) return null;
+        const { readFixedReadConnectedAccount } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+        const reviewed = await readFixedReadConnectedAccount(requester ?? deps, account, accountId, signal);
+        return reviewed && (!requester || await requester.isCurrent()) ? reviewed : null;
+      },
+    },
     readAuthorizedSession: async (sessionId, signal) => {
       const origin = target.originSession;
       if (origin?.observation?.target.sessionId === sessionId) return origin.observation;

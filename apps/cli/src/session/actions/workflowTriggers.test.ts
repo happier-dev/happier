@@ -1,14 +1,18 @@
+import type { StoredCredentials } from '@/persistence';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import type { WorkflowTriggerContextV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import * as installationStore from '@/daemon/identity/store';
 import { machineRowKeysFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
-import fastify from 'fastify';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import fastify, { type FastifyInstance } from 'fastify';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createOtherComputerSignInToken, registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
 import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { openRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { openRetainedArmedWorkflowV1, sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { WorkflowDefinitionV1Schema, computeAccountEncryptionMigrateKeyFingerprintV1, openAccountScopedBlobCiphertext, createAccountScopedCryptoMaterialSnapshotV1,
@@ -22,12 +26,14 @@ import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionP
 import tweetnacl from 'tweetnacl';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
@@ -58,12 +64,31 @@ import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actio
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionIdSchema, FeaturesResponseSchema, getActionSpec, actionSpecToActionDefinitionV1 } from '@happier-dev/protocol';
 
+const sentryPackage = vi.hoisted(() => ({ name: '@happier-dev/plugins-sentry', root: undefined as string | undefined }));
+// Supply the installed Sentry files in an isolated source-test directory.
+vi.mock('@/plugins/projection/registry/builtIn/publication', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/plugins/projection/registry/builtIn/publication')>();
+  return { ...actual, resolveInstalledBundledPluginRootPath: (name: string) =>
+    name === sentryPackage.name && sentryPackage.root ? sentryPackage.root : actual.resolveInstalledBundledPluginRootPath(name) };
+});
+
+const sentryRequests = vi.hoisted(() => vi.fn<(url: string, init?: RequestInit) => Promise<Response>>());
+vi.mock('undici/index.js', async importOriginal => {
+  const undici = await importOriginal<typeof import('undici/index.js')>();
+  const fetch = (url: string, init?: RequestInit) => sentryRequests.getMockImplementation()
+    ? sentryRequests(url, init)
+    : undici.fetch(url, init as Parameters<typeof undici.fetch>[1]);
+  return { ...undici, default: { ...undici.default, fetch }, fetch };
+});
+
 const network = vi.hoisted(() => ({ currentness: vi.fn(), session: vi.fn(), list: vi.fn(), get: vi.fn(), create: vi.fn(), reconcile: vi.fn(), remove: vi.fn(),
   publishedMachine: vi.fn(), machineRpc: vi.fn(), grants: vi.fn(), preparedMachine: vi.fn() }));
 // These are network transport adapters; Workflow semantics and the Account codec remain real.
 vi.mock('@/api/automations', () => ({ listAutomationDefinitions: network.list, listAutomationDefinitionDetails: network.list, getAutomationDefinition: network.get,
   createAutomationDefinition: network.create, reconcileAutomationDefinition: network.reconcile, deleteAutomationDefinition: network.remove }));
-vi.mock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionById: network.session }));
+vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(), fetchSessionById: network.session,
+}));
 vi.mock('@/api/machine/readPublishedMachineRow', async importOriginal => ({ ...await importOriginal<typeof import('@/api/machine/readPublishedMachineRow')>(),
   readPublishedMachineRowWithLegacyOwnerProof: network.publishedMachine }));
 vi.mock('@/session/transport/rpc/machineRpc', () => ({ callExactMachineRpc: network.machineRpc }));
@@ -77,9 +102,245 @@ const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
 const trigger = { kind: 'schedule' as const, enabled: true,
   schedule: { kind: 'interval' as const, scheduleExpr: null, everyMs: 60_000, timezone: null } };
 
+type AccountContentSealParams = Parameters<typeof sealQualifiedConnectedAccountContentEnvelope>[0];
+type WeeklyAccountEncryption =
+  | Omit<Extract<AccountContentSealParams, { accountMode: 'plain' }>, 'kind' | 'payload'>
+  | Omit<Extract<AccountContentSealParams, { accountMode: 'e2ee' }>, 'kind' | 'payload'>;
+
+async function registerWeeklyLookHome(app: FastifyInstance,
+  encryption: WeeklyAccountEncryption,
+  extra?: Readonly<{ read(): void; open(): Record<string, unknown>; profile(): Readonly<{ ref: QualifiedConnectedAccountRef }> }>) {
+  const { PLUGIN_MANIFEST, SENTRY_ACTION_IDS } = await import('@happier-dev/plugins-sentry/manifest');
+  const { SENTRY_CLOUD_REGION_ORIGINS, SENTRY_CONNECTED_ACCOUNT_ID, SENTRY_CONNECTED_ACCOUNT_PURPOSE, SENTRY_CONTRIBUTION_ID, SENTRY_SCOPE_SEPARATOR } =
+    await import('../../../../../packages/plugins/sentry/src/sentryContracts');
+  const { encodeSentryInstanceConfiguration } =
+    await import('../../../../../packages/plugins/sentry/src/instances/sentryInstanceConfiguration');
+  const { SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY } =
+    await import('../../../../../packages/plugins/sentry/src/auth/connectedAccountRuntime');
+  const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+  const { createJoinedSessionWorkSuggestionWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
+  const sentry = { service: { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_CONNECTED_ACCOUNT_ID }, accountId: 'guest-sentry' };
+  const installedOwnerSentry = { ...sentry, accountId: 'owner-sentry' };
+  const sentryAction = { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan };
+  const sentryActionId = formatQualifiedPluginActionId(sentryAction);
+  const sentryOrigin = SENTRY_CLOUD_REGION_ORIGINS.us;
+  const scan = { v: 1, instance: { v: 1, instance: {
+    source: { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_CONTRIBUTION_ID }, sourceInstanceId: '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e05',
+  }, binding: { purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE, account: sentry },
+  localInstanceKey: `${sentryOrigin}${SENTRY_SCOPE_SEPARATOR}7701`,
+  configuration: { v: 1, token: encodeSentryInstanceConfiguration({ v: 1, organizationId: '7701',
+    projectScope: { kind: 'allAccessible' }, environmentScope: { kind: 'all' } }) } }, page: { kind: 'initial', limit: 3 } } as const;
+  const { readAccountIdFromToken } = await import('@/cloud/decodeJwtPayload');
+  const guestOwnsSentry = (authorization: string | undefined) =>
+    readAccountIdFromToken(authorization?.replace(/^Bearer /u, '') ?? '') === 'requester';
+  let guestLendingVisible = true;
+  const sentryCredentialsOpened: string[] = [];
+  const selectedSentryRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+  const sentryProfile = (account: typeof sentry) => ({ ref: account, authenticationModeId: 'auth-token', revisionSemantics: 'revisioned',
+    credentialRevision: selectedSentryRevision, configurationRevision: 'sentry-us-region', status: 'connected', configurationReady: true,
+    kind: 'token', expiresAt: null, scopes: [] });
+  const { registerActionHttpBodyBoundary } = await import('./widgetApproval.testkit');
+  registerActionHttpBodyBoundary(app);
+  const { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema,
+    PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema } =
+    await import('@happier-dev/protocol/plugins/availability');
+  const absentIntent = PluginAvailabilityIntentReadActionOutputV1Schema.parse({
+    availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null, release: null,
+    uiArtifacts: [], packageAssets: [],
+  });
+  app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async () => absentIntent);
+  app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async request => {
+    const input = PluginAvailabilityIntentsListActionInputV1Schema.parse(request.body);
+    const pluginIds = input.pluginIds ?? input.knownPluginIds ?? [];
+    return PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+      availabilityCursor: 1, pluginIds: [], intentReads: pluginIds.map(pluginId => ({ pluginId, response: absentIntent })), failedPluginIds: [],
+    });
+  });
+  app.get<{ Querystring: { ref: string } }>('/v4/connect/qualified/credential', async (request, reply) => {
+    if (JSON.parse(request.query.ref).service.pluginId === sentry.service.pluginId) {
+      const account = guestOwnsSentry(request.headers.authorization) ? sentry : installedOwnerSentry;
+      sentryCredentialsOpened.push(account.accountId);
+      return { ref: account, authenticationModeId: 'auth-token', revisionSemantics: 'revisioned',
+        credentialRevision: selectedSentryRevision, configurationRevision: 'sentry-us-region', metadata: { kind: 'token', scopes: [] },
+        content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', ...encryption,
+          payload: { v: 1, values: { token: `token-for-${account.accountId}`, [SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY]: sentryOrigin } } }) };
+    }
+    return extra ? extra.open() : reply.code(404).send();
+  });
+  app.get<{ Querystring: { target: string } }>('/v4/connect/qualified/configuration', async (request, reply) => {
+    const target = JSON.parse(request.query.target);
+    if (target.ref.service.pluginId !== sentry.service.pluginId) return reply.code(404).send();
+    return { target, authenticationModeId: 'auth-token', revisionSemantics: 'revisioned',
+      credentialRevision: selectedSentryRevision, configurationRevision: 'sentry-us-region',
+      configurationContent: sealQualifiedConnectedAccountContentEnvelope({ kind: 'configuration', ...encryption,
+        payload: { values: { region: 'us' }, secretRefs: {}, secretValues: {} } }) };
+  });
+  app.get<{ Querystring: { service?: string; services?: string; accounts?: string } }>('/v4/connect/qualified/accounts',
+    { preHandler: async () => extra?.read() }, async request => {
+    const sentryAccount = guestOwnsSentry(request.headers.authorization) ? sentry : installedOwnerSentry;
+    const service = request.query.service ? JSON.parse(request.query.service) : undefined;
+    const services = request.query.services ? JSON.parse(request.query.services) : undefined;
+    const refs = request.query.accounts ? JSON.parse(request.query.accounts) : undefined;
+    const requested = (p: QualifiedConnectedAccountRef) => service ? p.service.pluginId === service.pluginId
+      : services ? services.some((entry: typeof p.service) => p.service.pluginId === entry.pluginId)
+      : refs ? refs.some((entry: typeof p) => p.accountId === entry.accountId) : true;
+    const profiles = [...(!guestLendingVisible && sentryAccount === sentry ? [] : [sentryProfile(sentryAccount)]),
+      ...(extra ? [extra.profile()] : [])];
+    return { ...(service ? { service } : services ? { services } : {}), accounts: profiles.filter(profile => requested(profile.ref)) };
+  });
+
+  return { sentry, sentryAction, sentryActionId, sentryOrigin, scan, sentryCredentialsOpened,
+    createJoinedSessionWorkSuggestionWorkflowV1, withdraw: () => { guestLendingVisible = false; } };
+}
+
+async function saveWeeklyLook(input: Readonly<{
+  guestCredentials: StoredCredentials;
+  origin: string;
+  homeId: string;
+  machineId: string;
+  fixture: Awaited<ReturnType<typeof registerWeeklyLookHome>>;
+  requesterCustody: NonNullable<Parameters<typeof import('./workflowTriggers').createCliWorkflowTriggerActions>[0]['requesterCustody']>;
+}>) {
+  const { guestCredentials, origin, homeId, machineId, requesterCustody,
+    fixture: { sentry, sentryActionId, scan, sentryCredentialsOpened, createJoinedSessionWorkSuggestionWorkflowV1 } } = input;
+  const { createCredentialedWorkflowMaterializationHostV1 } = await import('./workflowMaterializationHost');
+  const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+  const materialize = createCredentialedWorkflowMaterializationHostV1({
+    credentials: guestCredentials, accountId: 'requester', serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: origin,
+    readWorkflowDefinition: async () => null,
+    readHostActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    callMachineAction: async ({ method }) => {
+      if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {} };
+      throw new Error(`Unexpected Machine request: ${method}`);
+    },
+  });
+  const weeklyActions = createCliWorkflowTriggerActions({
+    credentials: guestCredentials, serverHttpBaseUrl: origin, resolveWorkflow: async () => ({ definition }),
+    resolveSession: async () => ({ project: { machineId, directory: '/work' }, nativeGoalOwner: false }),
+    nativeAccount: { accountId: 'requester', serverId: 'home', isCurrent: async () => true },
+    resolveMaterializer: (target, caller) => materialize({ ...target, caller }),
+    requesterCustody,
+  });
+  const guestCaller = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+    runtimeAccountId: 'requester', serverId: 'home', actionRequestId: 'review-weekly-on-shared-machine' } as const;
+  const weekly = { lifetimeSession: { sessionId: 'own-session' }, target: {
+    kind: 'inline', definition: createJoinedSessionWorkSuggestionWorkflowV1(sentryActionId),
+  }, inputs: { sessionId: 'own-session', itemId: 'repair', sourceRead: scan } } as const;
+  const review = (await weeklyActions.list({ fixedReadReview: weekly }, guestCaller)).fixedReadReview;
+  expect(review?.steps[1]).toEqual({ actionId: sentryActionId, input: scan,
+    connectedAccount: { ownerAccountId: 'requester', account: sentry } });
+  expect(sentryCredentialsOpened).toEqual([]);
+  const savedWeekly = await weeklyActions.add({ ...weekly, trigger: { kind: 'schedule', enabled: true,
+    schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'Europe/Amsterdam' } },
+  actionApproval: 'automatic', fixedReadReview: review }, guestCaller);
+  if (!savedWeekly.triggerId) throw new Error('The guest’s weekly schedule was not armed');
+
+  return { ...savedWeekly, triggerId: savedWeekly.triggerId };
+}
+
+function weeklyScheduleCause(triggerId: string, scheduledFor: number) {
+  const evidence = { v: 1, kind: 'schedule', scheduledFor } as const;
+  return AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule',
+    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: scheduledFor, evidence: { scheduledFor } });
+}
+
+async function weeklySentryDispatch(input: Readonly<{
+  fixture: Awaited<ReturnType<typeof registerWeeklyLookHome>>;
+  origin: string;
+  homeId: string;
+  machineId: string;
+  happyHomeDir: string;
+}>) {
+  const { origin, homeId, machineId, happyHomeDir, fixture: { sentryAction, sentryActionId, sentryOrigin } } = input;
+  const { readTriggerApprovedOperationForRun } = await import('@/daemon/workflows/workflowApprovedOperation');
+  const { buildWorkflowActionContext } = await import('@/daemon/workflows/workflowActionContext');
+  const { WorkflowAcceptedAuthorizationV1Schema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
+  const { invokeHostReviewedChildV1 } = await import('@happier-dev/protocol/actions/actionExecutor');
+  const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+  const { refreshAccountSettingsForMinimumVersion } = await import('@/settings/accountSettings/refreshAccountSettingsForMinimumVersion');
+  const { createWithheldRequesterAccountSettings } = await import('@/settings/accountSettings/withheldRequesterAccountSettings');
+  const { executeAccountPluginAction, readRoutedAccountPluginActionResult } = await import('./executeAccountPluginAction');
+  const { createUnavailableActionTransportDeps } = await import('@/testkit/actionTransportDeps');
+  const features = FeaturesResponseSchema.parse({ features: { connectedServices: { enabled: true } },
+    capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+      serverIdentity: { serverIdentityId: homeId } } });
+  const resolveServerFeaturesSnapshot = () => ({ status: 'ready' as const, features });
+  const machineAdmission = { actorAccountId: 'requester', custodianAccountId: 'machine-owner', machineId,
+    installationId: 'installation', role: 'use', encryptionMode: 'plain' } as const;
+  const providerReads: string[] = [];
+  sentryRequests.mockImplementation(async (url, request) => {
+    expect(new URL(url).origin).toBe(sentryOrigin);
+    expect(new URL(url).pathname).toBe('/api/0/organizations/7701/issues/');
+    providerReads.push(new Headers(request?.headers).get('authorization') ?? '');
+    return new Response('[]', { headers: { 'content-type': 'application/json' } });
+  });
+  onTestFinished(() => { sentryRequests.mockReset(); });
+
+  const authorization = WorkflowAcceptedAuthorizationV1Schema.parse({ admittedPermissionCeiling: 'default', principal: { kind: 'host' } });
+  const dispatch = async (storedDefinition: Pick<WorkflowTriggerContextV1, 'actionApprovals'>,
+    due: Readonly<{ runId: string; automationId: string; cause: ReturnType<typeof weeklyScheduleCause> }>, credentials: StoredCredentials) => {
+    if (due.cause.kind !== 'trigger') throw new Error('Expected a due schedule');
+    const { triggerId } = due.cause;
+    const approved = readTriggerApprovedOperationForRun(storedDefinition, triggerId, 'requester');
+    const step = approved?.steps.find(candidate => candidate.actionId === sentryActionId);
+    if (!approved || !step) throw new Error('Expected the saved guest consent for the Sentry Action');
+    const snapshot = credentials.heldWorkflowRun
+      ? createWithheldRequesterAccountSettings(credentials, 1)
+      : await runWithServerHttpBaseUrl(origin, () => refreshAccountSettingsForMinimumVersion({
+        credentials, mode: 'blocking', honorAccountSettingsModeEnv: false, forceRefresh: true,
+      }));
+    const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
+      credentials, snapshot,
+      serverHttpBaseUrl: origin, machineAdmission, isCurrent: async () => true,
+    });
+    const host = { credentials, happyHomeDir, serverId: 'owner-profile', serverIdentityId: homeId,
+      serverHttpBaseUrl: origin, runtimeActionMachineId: machineId, savedSecretOperationContext, resolveServerFeaturesSnapshot };
+    return await invokeHostReviewedChildV1({
+      parent: approved.parent, approvedBy: approved.approvedBy,
+      context: { ...buildWorkflowActionContext({ runId: due.runId, authorization, automationId: due.automationId,
+        automationCause: due.cause, signal: new AbortController().signal }),
+        actionRequestId: randomUUID(), runtimeAccountId: 'requester', serverId: 'owner-profile', serverIdentityId: homeId,
+        machineAdmission, verifyMachineAdmissionCurrent: async () => true },
+      child: { action: sentryAction, input: step.input, role: 'weekly-source-read' },
+      execute: async (input, context, actionId) => readRoutedAccountPluginActionResult(await executeAccountPluginAction({
+        host, deps: createUnavailableActionTransportDeps(), actionId, input, context,
+      })),
+    });
+  };
+
+  return { dispatch, providerReads };
+}
+
 describe('CLI workflow trigger Account codec', () => {
   let stored: AutomationDefinitionDetail;
   let closeHome: () => Promise<void>;
+  let sentryBundleFixture: string | undefined;
+  beforeAll(async () => {
+    const { resolveInstalledBundledPluginRootPath } = await import('@/plugins/projection/registry/builtIn/publication');
+    const { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH, GENERATED_PLUGIN_UI_ARTIFACTS_MANIFEST_RELATIVE_PATH,
+      readGeneratedPluginUiArtifactsManifest } = await import('@/plugins/install/ui/generatedArtifacts');
+    const installedRoot = resolveInstalledBundledPluginRootPath(sentryPackage.name);
+    if (installedRoot && await readGeneratedPluginUiArtifactsManifest(installedRoot)) return;
+
+    const { buildAuthoredAccountActionRelease } = await import('@/plugins/runtime/accountPluginActions.testkit');
+    const { PLUGIN_MANIFEST: manifest } = await import('@happier-dev/plugins-sentry/manifest');
+    const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/sentry');
+    const { generated, files } = await buildAuthoredAccountActionRelease({ manifest, artifactId: 'sentry-account-runtime',
+      accountArtifactId: randomUUID(), manifestExport: null, activateExport: 'activate', archiveDigestCharacter: 'a',
+      source: { manifest, projectRoot, entryPath: join(projectRoot, 'src/accountRuntime.ts') } });
+    sentryBundleFixture = await mkdtemp(join(tmpdir(), 'weekly-sentry-bundle-'));
+    await writeFile(join(sentryBundleFixture, 'package.json'), JSON.stringify({ name: sentryPackage.name }));
+    for (const file of files) {
+      const target = join(sentryBundleFixture, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH, file.relativePath);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, file.bytes);
+    }
+    await writeFile(join(sentryBundleFixture, GENERATED_PLUGIN_UI_ARTIFACTS_MANIFEST_RELATIVE_PATH), JSON.stringify(generated));
+    sentryPackage.root = sentryBundleFixture;
+  });
+  afterAll(async () => {
+    if (sentryBundleFixture) await rm(sentryBundleFixture, { recursive: true, force: true });
+  });
   afterEach(async () => { await closeHome(); vi.restoreAllMocks(); });
   beforeEach(async () => {
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed')
@@ -366,6 +627,10 @@ describe('CLI workflow trigger Account codec', () => {
     app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
     app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
       machineId: 'shared-machine', custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' }));
+    const fixture = await registerWeeklyLookHome(app, { accountMode: 'plain',
+      randomBytes: length => new Uint8Array(randomBytes(length)) });
+    app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [] }));
+    app.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async () => ({ status: 'absent' }));
     registerOtherComputerSignInRoute(app);
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
@@ -412,6 +677,37 @@ describe('CLI workflow trigger Account codec', () => {
       const custody = await retained(armed.triggerId);
       expect(custody?.attribution).toMatchObject({ accountId: 'requester', machineId: 'shared-machine', installationId: 'installation' });
       await custody?.release();
+      if (homeSource === 'verified invocation') {
+        network.session.mockResolvedValue(createSessionRecordFixture({ id: 'own-session', encryptionMode: 'plain',
+          metadata: JSON.stringify({ path: '/work', host: 'fixture', machineId: 'shared-machine' }), share: null }));
+        const weekly = await saveWeeklyLook({ fixture, origin, homeId, machineId: 'shared-machine',
+          guestCredentials: { token, encryption: null, credentialProvenance: 'stored_session' }, requesterCustody });
+        const recipe = stored.executionRecipe;
+        if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the saved weekly Workflow recipe');
+        const { AutomationStoredWorkflowDefinitionV2ReadSchema } =
+          await import('@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2');
+        const definition = AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.v);
+        expect(fixture.sentryCredentialsOpened).toEqual([]);
+        const { dispatch, providerReads } = await weeklySentryDispatch({ fixture, origin, homeId, machineId: 'shared-machine', happyHomeDir });
+        const due = async (scheduledFor: number) => {
+          const kept = await retained(weekly.triggerId);
+          if (!kept) throw new Error('Expected the saved guest custody');
+          try {
+            return await dispatch(definition, { runId: randomUUID(), automationId: weekly.set.automationId,
+              cause: weeklyScheduleCause(weekly.triggerId, scheduledFor) }, kept.credentials);
+          } finally { await kept.release(); }
+        };
+        const finished = await due(1000);
+        expect(finished, JSON.stringify(finished)).toMatchObject({ ok: true });
+        expect(providerReads).toEqual(['Bearer token-for-guest-sentry']);
+        expect(fixture.sentryCredentialsOpened).toEqual(['guest-sentry']);
+
+        fixture.withdraw();
+        const withdrawn = await due(2000);
+        expect(withdrawn, JSON.stringify(withdrawn)).toMatchObject({ ok: false, errorCode: 'plugin_host_access_resource_not_selected' });
+        expect(providerReads).toEqual(['Bearer token-for-guest-sentry']);
+        expect(fixture.sentryCredentialsOpened).toEqual(['guest-sentry']);
+      }
       // No Use grant: Home stamps no Machine admission, and the receiver keeps nothing.
       const [{ request: sealed, method }] = network.machineRpc.mock.calls[0]!;
       expect(await receiver.invokeLocal(method, sealed, { rpcContext: { callerAuthority: 'present_user' } })).toMatchObject({ ok: false });
@@ -482,13 +778,22 @@ describe('CLI workflow trigger Account codec', () => {
       content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', ...sealing, record: { key: 'purposes', value: { v: 1, bindings: [{
         purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'model_upstream_api_key' }, target: { kind: 'account', account: claude } }] } } }) }));
     let signIn = { credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', token: 'sk-ant-fixture' };
-    app.get('/v4/connect/qualified/credential', async () => ({ ref: claude, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
-      credentialRevision: signIn.credentialRevision, configurationRevision: null, metadata: { kind: 'token', scopes: [] },
-      content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', ...sealing,
-        payload: { v: 1, values: { token: signIn.token } } }) }));
     const accountReads = vi.fn();
-    app.get('/v4/connect/qualified/accounts', { preHandler: async () => accountReads() }, async () => ({ accounts: [{ ref: claude, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
-      credentialRevision: signIn.credentialRevision, configurationRevision: null, status: 'connected', configurationReady: true, kind: 'token', expiresAt: null, scopes: [] }] }));
+    const fixture = await registerWeeklyLookHome(app, { accountMode: 'e2ee', ...sealing }, {
+      read: accountReads,
+      profile: () => ({ ref: claude, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+        credentialRevision: signIn.credentialRevision, configurationRevision: null, status: 'connected', configurationReady: true,
+        kind: 'token', expiresAt: null, scopes: [] }),
+      open: () => ({ ref: claude, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+        credentialRevision: signIn.credentialRevision, configurationRevision: null, metadata: { kind: 'token', scopes: [] },
+        content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', ...sealing,
+          payload: { v: 1, values: { token: signIn.token } } }) }),
+    });
+    let machineEnvelope: string | null = null;
+    app.get('/v2/sessions/:sessionId', async () => ({
+      session: { ...await network.session(), dataEncryptionKey: null },
+      accessKey: { machineEnvelope }, restrictedRuntimeAdmission: { v: 1, machineRole: 'use' },
+    }));
     // Their own Agent, and the saved key it names as it is now.
     let ownKey: Readonly<{ revision: number; value: string }> | null = { revision: 1, value: 'first-key' };
     app.get(ACP_CATALOG_ROWS_ROUTE_V1, async () => ({ status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing,
@@ -593,6 +898,7 @@ describe('CLI workflow trigger Account codec', () => {
     expect(stored).toBe(beforeEdit);
     stored = firstSaved;
     expect(JSON.stringify(kept)).not.toMatch(/Requester commit name|unreadable email/);
+    const availableSettings = accountSettings;
     accountSettings = { content: null, version: 2 };
     const { sets: [saved] } = await actions.list({ scope: 'account_inline' });
     expect(saved?.context?.armedWorkflow?.accounts).toEqual([{ account: claude, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' }]);
@@ -1072,6 +1378,81 @@ describe('CLI workflow trigger Account codec', () => {
       project: { machineId: row.id, directory: '/work' }, trigger }, { surface: 'cli', authority: 'present_user' });
     expect(unused.triggerId).toBeDefined();
     expect(unused.set.context?.armedWorkflow?.providerConnections).toBeUndefined();
+    const { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
+    const { updateMachineRegistration, readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+    const priorRegistration = await readMachineRegistration('owner-profile');
+    await updateMachineRegistration(current => ({ ...current, confirmedByServer: true, machineId: row.id,
+      accountId: 'machine-owner' }), 'owner-profile');
+    onTestFinished(async () => { await updateMachineRegistration(() => priorRegistration, 'owner-profile'); });
+    const envelope = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({
+      dataKey: sessionKey, installation: { homeId: 'srv_home', accountId: 'machine-owner', machineId: row.id,
+        installationId: 'installation', installationXWingPk: computerKey },
+      scope: { purpose: 'session', sessionId: 'own-session' }, randomBytes: sealing.randomBytes,
+    });
+    if (!envelope) throw new Error('Expected the Full Machine’s scoped Session key envelope');
+    machineEnvelope = encodeBase64(envelope);
+    accountSettings = availableSettings;
+    network.session.mockResolvedValue(await served('own-session', row.id, sessionKey));
+    const guestCredentials = { token, encryption: { type: 'legacy', secret }, credentialProvenance: 'stored_session' } as const;
+    const savedWeekly = await saveWeeklyLook({ fixture, origin, homeId: 'srv_home', machineId: row.id, guestCredentials,
+      requesterCustody: { serverId: 'home', serverIdentityId: 'srv_home', readRunKeyCensus } });
+    const savedWeeklyCustody = await acquireWorkflowRequesterCredentials({ scopeId: savedWeekly.triggerId, happyHomeDir,
+      serverId: 'owner-profile', machineId: row.id, installationId: 'installation', serverHttpBaseUrl: origin });
+    try {
+      const armedWorkflow = savedWeeklyCustody?.armedWorkflow;
+      if (!savedWeeklyCustody || !armedWorkflow) throw new Error('Expected the weekly schedule to keep its restricted start');
+      expect(fixture.sentryCredentialsOpened).toEqual(['guest-sentry']);
+      const { dispatch, providerReads } = await weeklySentryDispatch({ fixture, origin, homeId: 'srv_home',
+        machineId: row.id, happyHomeDir });
+      const ownerToken = createOtherComputerSignInToken('machine-owner', row.id);
+      const due = async (scheduledFor: number, saved = armedWorkflow) => {
+        const runId = randomUUID();
+        const cause = weeklyScheduleCause(savedWeekly.triggerId, scheduledFor);
+        const started = await runRetainedArmedWorkflow({
+          homeId: 'srv_home', home: { token: ownerToken, serverId: 'owner-profile', serverHttpBaseUrl: origin },
+          happyHomeDir, installationXWingSeed: computerSeed, requester: { ...savedWeeklyCustody, armedWorkflow: saved },
+          claim: { runId, automationId: savedWeekly.set.automationId, attempt: 1, expectedRevision: 1,
+            scopeSessionId: 'own-session', definitionEnvelope: 'sealed-for-the-guest',
+            accountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint },
+            automationCause: cause },
+          run: async (claim: import('@/daemon/workflows/worker').WorkflowClaimForCoordination, credentials) =>
+            ({ start: claim.restrictedFirstStart, credentials }),
+        });
+        expect(started).toMatchObject({ credentials: { encryption: null, heldWorkflowRun: { runId,
+          birth: { signIns: { accounts: [expect.objectContaining({ account: fixture.sentry })] } } } } });
+        if (!('start' in started) || !started.start) throw new Error(JSON.stringify(started));
+        return await dispatch(started.start.definition, { runId, automationId: savedWeekly.set.automationId, cause }, started.credentials);
+      };
+      const finished = await due(1000);
+      expect(finished, JSON.stringify(finished)).toMatchObject({ ok: true });
+      expect(providerReads).toEqual(['Bearer token-for-guest-sentry']);
+      expect(fixture.sentryCredentialsOpened).toEqual(['guest-sentry']);
+
+      // Model a renewal that retained the lender's typed refusal for the reviewed account.
+      const holder = { homeId: 'srv_home', accountId: 'requester', automationId: savedWeekly.set.automationId,
+        triggerId: savedWeekly.triggerId, machineId: row.id, installationId: 'installation' };
+      const kept = await openRetainedArmedWorkflowV1({ sealedStart: armedWorkflow.sealedStart, holder, installationXWingSeed: computerSeed });
+      if (!kept?.signIns) throw new Error('Expected the saved weekly sign-ins');
+      const sealedStart = await sealRetainedArmedWorkflowV1({
+        holder, installationXWingPublicKey: Buffer.from(computerKey, 'base64url'), randomBytes: sealing.randomBytes,
+        material: { ...kept, signIns: { ...kept.signIns, accounts: [
+          { account: fixture.sentry, content: { refusal: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } },
+        ] } },
+      });
+      const refused = await due(2000, { ...armedWorkflow, sealedStart });
+      expect(refused, JSON.stringify(refused)).toMatchObject({
+        ok: false, errorCode: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, effectAttempted: false,
+        details: { details: { service: fixture.sentry.service } },
+      });
+      expect(providerReads).toEqual(['Bearer token-for-guest-sentry']);
+      expect(fixture.sentryCredentialsOpened).toEqual(['guest-sentry']);
+
+      fixture.withdraw();
+      const withdrawn = await due(3000);
+      expect(withdrawn, JSON.stringify(withdrawn)).toMatchObject({ ok: false, errorCode: 'plugin_host_access_resource_not_selected' });
+      expect(providerReads).toEqual(['Bearer token-for-guest-sentry']);
+      expect(fixture.sentryCredentialsOpened).toEqual(['guest-sentry']);
+    } finally { await savedWeeklyCustody?.release(); }
   }, 60_000);
   it('authors and opens a Workflow trigger on a root-only daemon', async () => {
     const contentRoot = new Uint8Array(32).fill(8);

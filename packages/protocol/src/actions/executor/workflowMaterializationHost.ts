@@ -17,11 +17,15 @@ import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedAct
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
 import { readCurrentSessionGoalItemV1 } from '../../sessions/work/state/sessionWorkStatePrimary.js';
 import { readSessionWorkStateV1FromMetadata } from '../../sessions/work/state/sessionWorkStateV1.js';
+import type { QualifiedConnectedAccountRef, ReviewedConnectedAccountV1 } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { readWorkflowFixedReadActionAccountRefV1 } from '../../workflows/builtins/sessionWorkSuggestion.js';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../../plugins/actions/jsonSchemaValidation.js';
+import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
 
 type Materialization = Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'>;
 type RoleSelection = NonNullable<Materialization['roleSelection']>;
 export type WorkflowMaterializationMachineTargetV1 = Readonly<{ machineId: string; directory: string; signal?: AbortSignal;
-  roleSelection?: RoleSelection | (() => Promise<RoleSelection>) }>;
+  roleSelection?: RoleSelection | (() => Promise<RoleSelection>); fixedReadActionId?: string }>;
 type MachineTarget = WorkflowMaterializationMachineTargetV1;
 
 /** Host readers authorize Account content; one shared owner projects exact-Machine materialization facts. */
@@ -46,6 +50,11 @@ export type WorkflowMaterializationHostDepsV1 = Readonly<{
     target: MachineTarget]) => ReturnType<NonNullable<Materialization['effects']['readSetupConnectedServiceFacts']>>;
   readWorkflowDefinition: (ref: Parameters<NonNullable<Materialization['effects']['readWorkflowDefinition']>>[0], signal?: AbortSignal)
     => ReturnType<NonNullable<Materialization['effects']['readWorkflowDefinition']>>;
+  /** The local declaration and the authenticated Account's metadata for a supported fixed read. */
+  requesterFixedRead?: Readonly<{
+    readSource: () => Promise<Readonly<{ pluginId: string; localId: string; actions: readonly PluginActionContributionV2[] }>>;
+    readConnectedAccount: (account: QualifiedConnectedAccountRef, signal?: AbortSignal) => Promise<ReviewedConnectedAccountV1 | null>;
+  }>;
   /** The requester's Account catalog and the executing Machine's native Action catalog. */
   readHostActionContract?: (actionId: string, target: MachineTarget) => ReturnType<NonNullable<Materialization['effects']['readActionContract']>>;
 }>;
@@ -248,7 +257,17 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
       }
       return roleSelection;
     };
+    const localFixedRead = target.fixedReadActionId && deps.requesterFixedRead ? deps.requesterFixedRead : undefined;
     const observeActionContract: NonNullable<Materialization['effects']['readActionContract']> = async (actionId) => {
+      if (localFixedRead && actionId === target.fixedReadActionId) {
+        const source = await localFixedRead.readSource();
+        throwIfAborted(target.signal);
+        const identity = parseQualifiedPluginActionId(actionId);
+        if (!identity || identity.pluginId !== source.pluginId || identity.localId !== source.localId) return null;
+        const action = source.actions.find(action => action.id === identity.localId);
+        if (action?.execution?.target !== 'account' || action.readOnly !== true || !action.inputSchema) return null;
+        return freezeWorkflowActionContractV1({ ...action, outputSchema: action.resultSchema ?? {} });
+      }
       // Native and contributed Action contracts do not consume Agent launch
       // readiness; a missing requester OS user must not hide their schemas.
       // Workflow executable IDs and the roster/schema RPC's contribution keys
@@ -338,22 +357,27 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         ...(deps.readSetupConnectedServiceFacts ? { readSetupConnectedServiceFacts: (choices, agentTarget, overrides) =>
           deps.readSetupConnectedServiceFacts!(choices, agentTarget, overrides, target) } : {}),
         readActionContract,
-        readFixedReadConnectedAccount: async ({ actionId, input }) => {
-          const identity = parseQualifiedPluginActionId(actionId);
-          const qualifiedActionId = identity ? buildQualifiedPluginContributionKey(identity) : undefined;
-          const roster = identity ? await readPluginActionRoster(identity.pluginId) : undefined;
-          const contributed = qualifiedActionId ? roster?.projection.actionsById[qualifiedActionId] : undefined;
-          const refuse = (errorCode: string): never => {
-            throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
-          };
-          if (!contributed || !qualifiedActionId) return refuse('source_unavailable');
-          const response = DaemonPluginActionSchemasReadResponseSchema.parse(await call(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, {
-            machineId: target.machineId, qualifiedActionId, expectedOccurrenceId: contributed.occurrenceId, reviewFixedRead: input,
-          }));
-          throwIfAborted(target.signal);
-          if (!response.ok) return refuse(response.code);
-          return response.reviewedAccount ?? refuse('plugin_host_access_resource_not_selected');
-        },
+        ...(localFixedRead ? {
+          readFixedReadConnectedAccount: async (
+            { actionId, input }: Parameters<NonNullable<Materialization['effects']['readFixedReadConnectedAccount']>>[0],
+          ) => {
+            const refuse = (errorCode: string): never => {
+              throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
+            };
+            if (actionId !== target.fixedReadActionId) return refuse('source_unavailable');
+            const contract = await readActionContract(actionId);
+            const schema = contract?.inputSchema;
+            if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return refuse('source_unavailable');
+            const account = readWorkflowFixedReadActionAccountRefV1({ actionId, input });
+            if (!account) return refuse('plugin_host_access_resource_not_selected');
+            if (!isValidPluginJsonSchemaValue(compilePluginJsonSchema(schema), input)) {
+              return refuse('plugin_action_input_schema_invalid');
+            }
+            const reviewed = await localFixedRead.readConnectedAccount(account, target.signal);
+            throwIfAborted(target.signal);
+            return reviewed ?? refuse('plugin_host_access_resource_not_selected');
+          },
+        } : {}),
         readSessionWorkspaceWrites: async sessionId => {
           throwIfAborted(target.signal);
           const metadata = (await readSession(sessionId))?.metadata;

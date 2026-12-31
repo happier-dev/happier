@@ -6,9 +6,15 @@ import {
     requesterMachineNoticeKey,
     wasToldOfRequesterMachineUse,
 } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { connectedEntitySubjectKeyV1, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 import { Modal } from '@/modal';
+import { readConnectedMetadataProfileInContext } from '@/sync/api/account/apiConnectedMetadataCatalog';
+import { nameQualifiedConnectedAccounts, resolveProjectedConnectedAccountServiceKeys } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
@@ -41,9 +47,10 @@ export function tellRequesterMachineUseOnce(
     })().catch(() => { /* The next use can claim an unwritten notice. */ });
 }
 
-/** Tell of additional accounts before this device seals them into a Session start. */
+/** Tell of the additional accounts before lending them to another person's Machine. */
 export async function tellRequesterMachineAccountNames(
     account: NoticeAccount, serverIdentityId: string, machineId: string, accountNames: readonly string[], signal?: AbortSignal,
+    purpose?: 'schedule',
 ): Promise<boolean> {
     const shouldContinue = () => !signal?.aborted && account.accountLifetime.isCurrent();
     const { encryption } = await account.resolveAccountEncryption(signal);
@@ -54,9 +61,28 @@ export async function tellRequesterMachineAccountNames(
     const names = await recordRequesterMachineAccountNames(compareAndSet, row, accountNames);
     if (names === null || !shouldContinue()) return false;
     if (names.length) presentRequesterMachineNotice({
-        serverId: account.serverId, serverIdentityId, machineId, accountNames: [...new Set(accountNames)],
+        serverId: account.serverId, serverIdentityId, machineId, accountNames: [...new Set(accountNames)], purpose,
     });
     return true;
+}
+
+/** A schedule's fixed read uses the name of the exact account in the requester's approval. */
+export async function tellRequesterMachineScheduleAccount(
+    account: LazyActionAccountContext, serverIdentityId: string, machineId: string, ref: QualifiedConnectedAccountRef, signal?: AbortSignal,
+): Promise<boolean> {
+    const scope = account.accountLifetime.scope;
+    const { profile, profileScope } = storage.getState();
+    const accounts = (profile.id === account.accountId && areServerAccountScopesEqual(profileScope, scope)
+        && profile.connectedAccountsV4.some(entry => sameQualifiedConnectedAccountRef(entry.ref, ref)))
+        ? profile.connectedAccountsV4 : (await readConnectedMetadataProfileInContext(account)).connectedAccountsV4;
+    const { presentation } = getConnectedMetadataCatalog(scope);
+    const names = nameQualifiedConnectedAccounts({
+        accounts, supportedServiceIds: resolveProjectedConnectedAccountServiceKeys(accounts.map(entry => entry.ref)),
+        labelsByKey: presentation.status === 'ready' || presentation.status === 'partial'
+            ? projectConnectedPresentationLabelsV1(presentation) : null,
+    });
+    const name = names.get(connectedEntitySubjectKeyV1({ kind: 'account', account: ref }));
+    return name ? tellRequesterMachineAccountNames(account, serverIdentityId, machineId, [name.inlineLabel ?? name.primaryLabel], signal, 'schedule') : false;
 }
 
 /** Decide whether the start keeps the sign-in here, or ask before its first delivery. */

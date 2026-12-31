@@ -88,9 +88,8 @@ import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterW
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { WorkflowTriggerFixedReadReviewV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import type { ReadWorkflowFixedReadConnectedAccountV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
 type BindingSnapshot = Awaited<ReturnType<typeof resolveRegistryConnectedAccountActionPurposeBindingSnapshot>>;
@@ -952,26 +951,6 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     const invocations = createTargetActionInvocationRegistry(options);
     return {
         ...invocations,
-        async readFixedReadConnectedAccount(request: Readonly<{
-            read: Parameters<ReadWorkflowFixedReadConnectedAccountV1>[0];
-            requesterAccountId: string;
-            context: ActionExecutorContext;
-            isCurrent: () => boolean;
-            signal: AbortSignal;
-        }>) {
-            const { read, requesterAccountId, context, isCurrent, signal } = request;
-            const runtime = hasInstalledRuntimeAccountCustody(context.machineAdmission, context.externalActionExecutionAuthorization)
-                ? params.actionFormConnectedAccounts
-                : await (await params.readDeploymentTargetRoleAdmissionHost?.(context))?.readConnectedAccountPurposes?.();
-            const identity = parseQualifiedPluginActionId(read.actionId);
-            if (!runtime || !identity) throw new PluginError({ code: 'plugin_host_access_resource_not_selected' });
-            return requireReviewedFixedReadAccount(await resolveRegistryConnectedAccountActionPurposeBindingSnapshot({
-                registry: params.contributes, qualifiedActionId: buildQualifiedPluginContributionKey(identity),
-                value: read.input, requesterAccountId,
-                actionFormConnectedAccounts: runtime, resolveOptionalAccess: params.resolveOptionalAccess,
-                preserveSelectedAccountRefusal: true, isCurrent, signal,
-            }));
-        },
         async readCurrentGithubPreviewSource(input: Readonly<{
             caller: AutomationEventActionHttpCallerV1;
             definition: AutomationEventSourceDefinitionV1;

@@ -1,3 +1,11 @@
+import {
+  CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED,
+  CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE,
+} from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import type { QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { createConnectedAccountActionTeamResourceCatalogReader } from './actionTeamResourceCatalog';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -10,6 +18,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecr
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from '../qualifiedConnectedAccountDaemonPersistence';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { createSessionGrantConnectedAccountRuntime } from '../sessionGrants/sessionGrantConnectedAccounts';
 import { createConnectedAccountDaemonConfigurationOwner } from '../ConnectedAccountDaemonRuntime';
 import { createActiveAccountSettingsConnectedAccountPurposeBindingStore } from './ConnectedAccountPurposeBindingOwner';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from './createDaemonConnectedAccountPurposeBindingRuntime';
@@ -52,14 +61,29 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
   });
   const configurationOwner = createConnectedAccountDaemonConfigurationOwner({ reloadController: input.reloadController,
     persistence: persistence.configuration });
+  const machine = operationContext.machineAdmission;
+  const foreignHeldRun = machine && machine.actorAccountId !== machine.custodianAccountId
+    ? credentials.heldWorkflowRun : undefined;
+  const findLentAccount = (account: QualifiedConnectedAccountRef) =>
+    foreignHeldRun?.birth.signIns?.accounts.find(entry => sameQualifiedConnectedAccountRef(entry.account, account));
+  const findGrant = (account: QualifiedConnectedAccountRef) => {
+    const lent = findLentAccount(account);
+    return lent && !('refusal' in lent.content) ? { account: lent.account, content: lent.content } : undefined;
+  };
   const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({ reloadController: input.reloadController,
     credentials, getAccountEncryptionMode: async (signal, options) => await withHome(() => input.getAccountEncryptionMode({ ...options, signal })),
     isAccountRuntimeCurrent: input.isCurrent, runAccountOperation: withHome,
     configuration: persistence.configuration, configurationOwner });
+  // An encrypted guest's due Run uses the same grants as its Sessions. It has no Account key.
+  const materialization = foreignHeldRun
+    ? createSessionGrantConnectedAccountRuntime(findGrant, input.reloadController)
+    : established;
   const assertCurrent = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
     if (input.signal?.aborted || !operationContext.readSnapshot()) throw Object.assign(new Error('requester_account_context_unavailable'), { code: 'requester_account_context_unavailable' });
   };
+  const scopedAccounts = (accounts: readonly QualifiedConnectedAccountProfileV4[]) =>
+    foreignHeldRun ? accounts.filter(({ ref }) => findGrant(ref) !== undefined) : accounts;
   const qualifiedConnectedAccountApi = {
     readGroup: async ({ service, groupId, signal }: Parameters<typeof readQualifiedConnectedAccountGroupV4>[0]['group'] & { signal?: AbortSignal }) => {
       await assertCurrent(signal);
@@ -67,8 +91,9 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
     },
     listAccounts: async ({ service, signal }: Pick<Parameters<typeof listQualifiedConnectedAccountsV4>[0], 'service' | 'signal'>) => {
       await assertCurrent(signal);
-      return await withHome(() => listQualifiedConnectedAccountsV4({ token: credentials.token, service,
+      const result = await withHome(() => listQualifiedConnectedAccountsV4({ token: credentials.token, service,
         requestPurpose: 'connected-accounts:requester-qualification', ...(signal ? { signal } : {}) }));
+      return { ...result, accounts: scopedAccounts(result.accounts) };
     },
   };
   const directMaterial = createRequesterTeamCredentialDirectMaterialClient({ credentials,
@@ -76,7 +101,7 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
     resolvePlatformOperationRequestHeaders: input.resolvePlatformOperationRequestHeaders,
     readAccountEncryptionMode: signal => withHome(() => input.getAccountEncryptionMode({ usage: 'fresh-authority', signal }), signal),
   });
-  const purposes = createDaemonConnectedAccountPurposeBindingRuntime({ establishedRuntimeOwner: established,
+  const purposes = createDaemonConnectedAccountPurposeBindingRuntime({ establishedRuntimeOwner: materialization,
     credentialOwnerAccountId: input.accountId, readAccountRuntime: input.readAccountRuntime, workerMachineId: input.machineId, store, reloadController: input.reloadController,
     nativeReloadController: input.nativeReloadController,
     readQuotaRuntime: input.readQuotaRuntime,
@@ -90,12 +115,20 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
     executeTeamCredentialBrokerAction: input.executeTeamCredentialBrokerAction,
     resolveQualifiedConnectedAccountV4Support: input.resolveQualifiedConnectedAccountV4Support,
     coordinatorInventoryIsObserved: input.coordinatorInventoryIsObserved,
-    resolveConnectedAccountEndpoints: async request => await withHome(() => established.readConfiguredEndpoints(request)),
+    resolveConnectedAccountEndpoints: async request => await withHome(() => materialization.readConfiguredEndpoints(request)),
+    ...(foreignHeldRun ? { assertExactAccountAvailable(account: QualifiedConnectedAccountRef) {
+      const content = findLentAccount(account)?.content;
+      if (content && 'refusal' in content && content.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) {
+        throw new PluginError({ code: content.refusal, message: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE,
+          details: { service: account.service }, effectAttempted: false });
+      }
+    } } : {}),
     qualifiedApi: {
       listAccountsForServices: async (services, signal) => {
         await assertCurrent(signal);
-        return await withHome(() => listQualifiedConnectedAccountsV4({ token: credentials.token, services, signal,
+        const result = await withHome(() => listQualifiedConnectedAccountsV4({ token: credentials.token, services, signal,
           requestPurpose: 'connected-accounts:requester-coordinator' }));
+        return { ...result, accounts: scopedAccounts(result.accounts) };
       },
       listAccounts: async (service, signal) => await qualifiedConnectedAccountApi.listAccounts({ service, signal }),
       listGroups: async (service, signal) => {

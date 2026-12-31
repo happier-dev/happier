@@ -1,5 +1,3 @@
-import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { ReviewedConnectedAccountV1Schema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { ConnectedAccountActionFormSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -800,7 +798,6 @@ export type DaemonPluginActionFormConnectedAccountOptionsResolveResponse = z.inf
 export const DaemonPluginActionSchemasReadRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)),
   expectedOccurrenceId: PluginUiRuntimeOccurrenceIdV1Schema,
-  reviewFixedRead: z.optional(z.record(z.string(), StrictJsonValueSchema)),
   qualifiedActionId: z.string().check(z.trim(), z.minLength(1)),
 }));
 export type DaemonPluginActionSchemasReadRequest = z.infer<
@@ -810,7 +807,6 @@ export type DaemonPluginActionSchemasReadRequest = z.infer<
 export const DaemonPluginActionSchemasReadResponseSchema = lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(true),
-    reviewedAccount: z.optional(asProtocolZod(ReviewedConnectedAccountV1Schema)),
     inputSchema: zMini.optional(PluginJsonSchemaV2Schema),
     outputSchema: zMini.optional(PluginJsonSchemaV2Schema),
   }),

@@ -215,7 +215,7 @@ export type KeptWorkflowStartV1 = Readonly<{
 }>;
 
 /** Reads, as the person, the accounts and own Agents a start's steps use, and which version of each that is. */
-export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content'] } & Pick<KeptWorkflowStartV1, 'workflowCopy' | 'roles'>>,
+export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content'] } & Pick<KeptWorkflowStartV1, 'triggerId' | 'workflowCopy' | 'roles'>>,
   renewal: boolean, keepStartContent: boolean) => Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
     ownAgents?: ArmedWorkflowVersionsV1['ownAgents']; launchPresets?: ArmedWorkflowVersionsV1['launchPresets'];
     launchProfiles?: KeptWorkflowStartV1['launchProfiles']; approvalProfiles?: KeptWorkflowStartV1['approvalProfiles'];

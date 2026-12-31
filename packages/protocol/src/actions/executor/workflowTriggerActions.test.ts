@@ -88,6 +88,8 @@ import { readRunProvidersV1 } from '../../workflows/workflowRunProvidersV1.js';
 import { readArmedWorkflowSignInNeedsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import { validateExecutionRunProfileResult } from '../../execution/runs/resultContract.js';
 import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, readPersonalConnectedAccountSessionRefusalV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
+import { WorkflowRunSignInsV1Schema } from '../../workflows/workflowRunSignInsV1.js';
 
 function expectDeclaredActionOutput(actionId: Parameters<typeof getActionSpec>[0], result: unknown) {
   const spec = getActionSpec(actionId);
@@ -7340,6 +7342,70 @@ describe('workflow trigger Automation composition', () => {
     selectedOwner = 'another-person';
     await expect(executor.execute('workflow.trigger.list', { fixedReadReview: { automationId: row?.id, triggerId: row?.triggers[0]!.id } }, cli))
       .resolves.toMatchObject({ ok: false, errorCode: 'plugin_host_access_resource_not_selected' });
+  });
+
+  it('refuses to arm a guest weekly schedule whose approved account requires their own computer', async () => {
+    const actionId = 'test.source/actions/source/read';
+    const source = createJoinedSessionWorkSuggestionWorkflowV1(actionId);
+    const f = fixture(source);
+    const account = { service: { pluginId: 'test.source', localId: 'source' }, accountId: 'requester-sign-in' };
+    const requester = 'requester';
+    const computer = { accountId: 'friend', installationId: 'friend-install', installationXWingPublicKey: 'friend-key' };
+    const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: requester, serverId: 'home', actionRequestId: 'guest-weekly-schedule' } as const;
+    const sessionId = 'requester-session';
+    const host = createAccountWorkflowTriggerActions({
+      automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
+      newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+        material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+          material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) } }),
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) }),
+      nativeAccount: { accountId: requester, serverId: 'home', isCurrent: async () => true },
+      resolveSession: async (id, context) => {
+        if (id !== sessionId || context?.runtimeAccountId !== requester) throw new Error('Expected the requester’s Session');
+        return { project, nativeGoalOwner: false };
+      },
+      resolveMaterializer: async (_target, context) => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => id === actionId ? { inputSchema: { type: 'object' }, outputSchema: {}, secretInputPaths: [] } : null,
+        readFixedReadConnectedAccount: async () => context?.runtimeAccountId === requester ? { account, ownerAccountId: requester } : null,
+      } }),
+      workflowRequesterCustody: { retire: async () => {}, retain: async (scope, options) => {
+        const access = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: requester, accountEncryptionMode: 'e2ee',
+          scopedStart: options?.readKeptWorkflow !== undefined,
+          machine: { accessClass: 'full', access: { custodian: { accountId: computer.accountId, displayName: 'Friend' },
+            role: 'use', accessState: 'ready', resourceMode: 'e2ee', sessionStart: 'scoped' } } });
+        if (access !== 'deliver' || scope.machineId !== project.machineId || !options?.readKeptWorkflow) {
+          throw new Error('Expected the shared computer to ask for the held schedule');
+        }
+        await options.readKeptWorkflow(computer, async start => {
+          const { fixedReadAccount } = readArmedWorkflowSignInNeedsV1(start);
+          if (!fixedReadAccount) throw new Error('Expected the schedule to carry its approved account');
+          expect(fixedReadAccount).toEqual(account);
+          // The credential boundary reports the export owner's refusal and keeps the sign-in unopened.
+          const refusal = readPersonalConnectedAccountSessionRefusalV1({ directExport: {
+            contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, personalSessionOwnMachineOnly: true,
+          } }, false);
+          return { accounts: [{ account: fixedReadAccount, credentialRevision: null }],
+            signIns: WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{ account: fixedReadAccount, content: { refusal } }] }) };
+        }, async id => id === sessionId ? new Uint8Array(32).fill(4) : null);
+      } },
+    });
+    const executor = f.executor(host);
+    const lifetimeSession = { sessionId };
+    const target = { kind: 'inline', definition: source } as const;
+    const inputs = { sessionId, itemId: 'review', sourceRead: { v: 1, instance: { binding: { account } }, page: { kind: 'initial' } } };
+    const preview = await executor.execute('workflow.trigger.list', { fixedReadReview: { lifetimeSession, target, inputs } }, caller);
+    expect(preview).toMatchObject({ ok: true, result: { fixedReadReview: { steps: [
+      expect.anything(), { actionId, connectedAccount: { account, ownerAccountId: requester } },
+    ] } } });
+    const trigger = { kind: 'schedule', enabled: true,
+      schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'Europe/Amsterdam' } } as const;
+    const { fixedReadReview } = WorkflowTriggerListResultV1Schema.parse(preview.ok && preview.result);
+    await expect(executor.execute('workflow.trigger.add', { lifetimeSession, target, trigger, inputs, actionApproval: 'automatic', fixedReadReview }, caller))
+      .resolves.toMatchObject({ ok: false, errorCode: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, details: { service: account.service } });
+    expect(f.rows.size).toBe(0);
   });
 
   it('reviews only the exact Session read before saving and reopening a private weekly schedule', async () => {
