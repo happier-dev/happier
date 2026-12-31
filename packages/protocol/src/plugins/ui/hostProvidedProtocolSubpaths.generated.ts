@@ -299,6 +299,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/executor/projects/starters',
     '@happier-dev/protocol/actions/executor/publicProfileActions',
     '@happier-dev/protocol/actions/executor/publicProfileLayout',
+    '@happier-dev/protocol/actions/executor/readMachineActionAnswerV1',
     '@happier-dev/protocol/actions/executor/resultProjection',
     '@happier-dev/protocol/actions/executor/review/dispatch',
     '@happier-dev/protocol/actions/executor/review/engineAdmission',
