@@ -50,8 +50,13 @@ const deploymentVersionQuestionPage = lazyZodSchema(() => z.extend(deploymentVer
   askerAccountId: z.string().check(z.minLength(1)),
 }));
 
+const deploymentVersionAnswerPage = lazyZodSchema(() => z.extend(deploymentVersionPage, {
+  page: z.literal('deployment_version_answer'),
+  deciderAccountId: z.string().check(z.minLength(1)),
+}));
+
 /** Plugin pages retain their released shape; host routing is closed independently. */
 export const AccountNoticePageV1Schema = lazyZodSchema(() => z.union([
-  PluginNoticePageV1Schema, ServiceHealthNoticePageV1Schema, deploymentVersionResultPage, deploymentVersionQuestionPage,
+  PluginNoticePageV1Schema, ServiceHealthNoticePageV1Schema, deploymentVersionResultPage, deploymentVersionQuestionPage, deploymentVersionAnswerPage,
 ]));
 defineStoredReadProjection(AccountNoticePageV1Schema, () => AccountNoticePageV1Schema);

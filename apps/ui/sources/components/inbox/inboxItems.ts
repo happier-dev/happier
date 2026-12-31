@@ -14,7 +14,7 @@ import { compareInboxNeedsYouRanks, inboxNeedsYouRank } from './inboxItemSelecti
 import { shallow } from 'zustand/shallow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
-import { deploymentVersionQuestionNoticeText } from './deploymentVersionQuestionNoticeText';
+import { deploymentVersionAnswerNoticeText, deploymentVersionQuestionNoticeText } from './deploymentVersionQuestionNoticeText';
 import { deploymentVersionResultNoticeText, type DeploymentVersionResultSubject } from './deploymentVersionResultNoticeText';
 import { teamUsageBudgetNoticeText } from './teamUsageBudgetNoticeText';
 import { readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
@@ -509,6 +509,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         } : {};
         const copy = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget)
             : deploymentVersionQuestionNoticeText(entry.header, input.reviewRequesterNames, input.deploymentQuestionSubjects)
+                ?? deploymentVersionAnswerNoticeText(entry.header, input.reviewRequesterNames, input.deploymentQuestionSubjects)
                 ?? deploymentVersionResultNoticeText(entry.header, input.deploymentQuestionSubjects);
         const limit = computer?.cause === 'spending_limit' ? computer.target : null;
         // A provider's own limit, else that of the Team or the Home which pays for all of them.

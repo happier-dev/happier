@@ -251,7 +251,7 @@ describe('Deployment wording versions through the Home', () => {
         }, { authentication: 'real' });
     });
 
-    it('lets a Test deployer and their agent ask the Production deployers once per saved revision', async () => {
+    it.each(['save followed by a decision', 'an unavailable notice recipient'] as const)('answers a Test deployer and their agent after %s', async (scenario) => {
         await withAuthenticatedTestApp(app => {
             registerDeploymentRoutes(app);
             artifactsRoutes(app);
@@ -348,7 +348,7 @@ describe('Deployment wording versions through the Home', () => {
             }
 
             const notices = () => db.artifact.findMany({
-                where: { kind: deriveArtifactStoredKindV1({ kind: 'account_notice.v1', title: flag }) }, select: { accountId: true, id: true },
+                where: { kind: deriveArtifactStoredKindV1({ kind: 'account_notice.v1', title: flag }), accountId: { in: [owner.id, admin.id, asker.id, outsider.id] } }, select: { accountId: true, id: true },
             });
             const first = await notices();
             expect(first.map(item => item.accountId).sort()).toEqual([owner.id, admin.id].sort());
@@ -365,28 +365,59 @@ describe('Deployment wording versions through the Home', () => {
                 });
             }
 
-            const changed = await save(production.id, flag, 1);
-            expect(changed.statusCode, changed.body).toBe(200);
-            expect((await reopened())?.askable).toEqual([{ key: second }, { key: flag }]);
-            const fromAgent = await ask(flag, agentToken);
-            expect(fromAgent.statusCode, fromAgent.body).toBe(200);
-            expect(fromAgent.json()).toEqual({ status: 'asked' });
-            expect((await notices()).map(item => item.accountId).sort()).toEqual([owner.id, admin.id, owner.id, admin.id].sort());
-
-            const bookmark = (await db.repeatKey.findMany({ where: { key: { startsWith: 'deployment-version-ask:' } } }))
-                .sort((left, right) => left.expiresAt.getTime() - right.expiresAt.getTime()).at(-1)!;
-            vi.useFakeTimers({ toFake: ['Date'] });
+            const effect = (key: string, expectedRevision: number) => {
+                const bound = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1,
+                    { serverId, environmentId: production.id, key, expectedRevision });
+                return request(bound.path, bound.body as object, adminToken);
+            };
+            statements.length = 0;
+            observe = true;
             try {
-                vi.setSystemTime(bookmark.expiresAt);
-                expect((await reopened())?.askable).toEqual([{ key: second }, { key: flag }]);
-                const again = await ask(flag);
-                expect(again.statusCode, again.body).toBe(200);
-                expect(again.json()).toEqual({ status: 'asked' });
+                const withoutQuestions = await effect(second, 1);
+                expect(withoutQuestions.statusCode, withoutQuestions.body).toBe(200);
+                expect(statements.filter(sql => /\bRepeatKey\b/i.test(sql))).toHaveLength(1);
             } finally {
-                vi.useRealTimers();
+                observe = false;
             }
-            expect((await notices()).map(item => item.accountId).sort())
-                .toEqual([owner.id, admin.id, owner.id, admin.id, owner.id, admin.id].sort());
+
+            let revision = 1;
+            let askedAfterSave;
+            if (scenario === 'save followed by a decision') {
+                const changed = await save(production.id, flag, revision);
+                expect(changed.statusCode, changed.body).toBe(200);
+                revision = DeploymentVersionWriteResultV1Schema.parse(changed.json()).revision;
+                askedAfterSave = (await reopened())?.askable;
+                expect((await ask(flag)).json()).toEqual({ status: 'alreadyAsked' });
+                expect((await notices()).map(notice => notice.id).sort()).toEqual(first.map(notice => notice.id).sort());
+            } else {
+                // Both people can ask, but only one has a recipient that the Artifact writer can seal to.
+                await db.teamMembership.create({ data: { teamId: team.id, accountId: outsider.id, role: 'member' } });
+                await db.account.update({ where: { id: outsider.id }, data: { encryptionMode: 'e2ee' } });
+                expect((await ask(flag, outsiderToken)).json()).toEqual({ status: 'asked' });
+            }
+            const previousNoticeIds = new Set((await notices()).map(item => item.id));
+            const decided = await effect(flag, revision);
+            expect(decided.statusCode, decided.body).toBe(200);
+            expect(DeploymentVersionWriteResultV1Schema.parse(decided.json()).revision).toBe(revision + 1);
+            expect((await effect(flag, revision)).statusCode).toBe(409);
+
+            const answerNotices = (await notices()).filter(item => !previousNoticeIds.has(item.id));
+            expect(answerNotices.map(item => item.accountId)).toEqual([asker.id]);
+            const read = await app.inject({ method: 'GET', url: `/v1/artifacts/${answerNotices[0]!.id}`,
+                headers: { authorization: `Bearer ${askerToken}` } });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(decodePlainArtifactStoredContent(read.json().header)).toEqual({
+                v: 1, kind: 'account_notice.v1', title: flag, status: 'open', resolved: false,
+                source: { kind: 'host', topic: 'deployment_version_answer' }, type: 'update',
+                page: { kind: 'host', page: 'deployment_version_answer', versionKey: flag, deciderAccountId: admin.id,
+                    environment: { serverId, projectSourceId, environmentId: testEnvironment.id } },
+            });
+            if (scenario === 'save followed by a decision') {
+                expect(askedAfterSave).toEqual([{ key: second }, { key: flag, asked: true }]);
+            } else {
+                expect((await ask(flag, outsiderToken)).json()).toEqual({ status: 'alreadyAsked' });
+            }
+            expect((await ask(flag)).json()).toEqual({ status: 'asked' });
         }, { authentication: 'real' });
     });
 

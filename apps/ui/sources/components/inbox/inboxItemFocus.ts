@@ -169,14 +169,14 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
     if (budget && serverId) return (budget.about === 'self' ? teamUsageSharingPath : teamUsagePath)({ serverId, teamId: budget.teamId });
     const page = notice?.kind === 'account_notice.v1' ? notice.page : undefined;
     if (source?.kind === 'host' && page && 'kind' in page
-        && (page.page === 'deployment_version_result' || page.page === 'deployment_version_question')
+        && (page.page === 'deployment_version_result' || page.page === 'deployment_version_question' || page.page === 'deployment_version_answer')
         && page.page === source.topic && serverId
         && areServerProfileIdentifiersEquivalent(serverId, page.environment.serverId)) {
         const { environment, versionKey } = page;
         const address = { id: environment.environmentId, projectSourceId: environment.projectSourceId };
         const target = page.page === 'deployment_version_result'
             ? deploymentInsightsPath(address, 'tests', versionKey, page.round)
-            : deploymentInsightsPath(address, 'flags', versionKey);
+            : deploymentInsightsPath(address, page.page === 'deployment_version_question' ? 'flags' : 'tests', versionKey);
         return buildDeploymentInsightsHref({ ...environment, serverId }, target);
     }
     const deploymentId = readInboxNoticeDeploymentId(notice);

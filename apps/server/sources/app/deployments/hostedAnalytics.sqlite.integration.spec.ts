@@ -25,7 +25,7 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
     signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { decideDeploymentVersionV1, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
@@ -1086,6 +1086,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const captureHeaders = account ? {} : { origin };
         await start();
         await registerDeploymentRoutes(app);
+        if (mode === 'keep the winner') artifactsRoutes(app);
         const headers = { authorization: `Bearer ${f.token}` };
         const key = 'counted-pricing';
         const base = `/v1/deployments/environments/${f.environmentId}/versions`;
@@ -1151,6 +1152,30 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         });
         const started = await app.inject({ method: 'POST', url: startAction.path, headers, payload: startAction.body as object });
         expect(started.statusCode, started.body).toBe(200);
+
+        const asking = mode === 'keep the winner' ? await (async () => {
+            const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.projectSource.update({ where: { id: f.sourceId },
+                data: { audience: [{ principal: { kind: 'account', accountId }, level: 'view' }] } });
+            const { id: environmentId } = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: f.sourceId, createdByAccountId: f.ownerId, purpose: 'standard',
+                protection: 'nonProduction', deployerMode: 'members', contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const sibling = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environmentId}/versions/save`,
+                headers, payload: { serverId, environmentId, key, expectedRevision: null, serving: {
+                    versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } }],
+                    originalVersionId: 'a', rules: [], allowedOrigins: [],
+                } } });
+            expect(sibling.statusCode, sibling.body).toBe(200);
+            const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+            const request = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, { serverId, environmentId: f.environmentId, key });
+            const ask = () => app.inject({ method: 'POST', url: request.path, headers: { authorization: `Bearer ${token}` },
+                payload: request.body as object });
+            const asked = await ask();
+            expect(asked.statusCode, asked.body).toBe(200);
+            expect(asked.json()).toEqual({ status: 'asked' });
+            return { accountId, environmentId, token, ask };
+        })() : null;
 
         const moved = mode === 'finish after a worker restarts';
         const closeAt = evidenceEndsAt + (moved || reweights ? 30_000 : 0);
@@ -1529,7 +1554,24 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 if (content) expect(item.countedResults[0].result.gaps).toMatchObject([{ reason: 'monthly-allowance' }]);
                 const artifacts = { where: { accountId: f.ownerId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) }, select: { id: true }, orderBy: { id: 'asc' as const } };
                 const notices = await db.artifact.findMany(artifacts);
-                expect(notices).toHaveLength(autoKeep ? 0 : 1);
+                expect(notices).toHaveLength(!autoKeep || asking ? 1 : 0);
+                if (asking) {
+                    const answers = await db.artifact.findMany({
+                        where: { accountId: asking.accountId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+                        select: { id: true },
+                    });
+                    const updates = await Promise.all(answers.map(async ({ id }) => {
+                        const read = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
+                            headers: { authorization: `Bearer ${asking.token}` } });
+                        expect(read.statusCode, read.body).toBe(200);
+                        return AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(read.json().header));
+                    }));
+                    expect(updates).toMatchObject([{
+                        type: 'update', source: { kind: 'host', topic: 'deployment_version_answer' },
+                        page: { page: 'deployment_version_answer', deciderAccountId: f.ownerId, versionKey: key,
+                            environment: { serverId, projectSourceId: f.sourceId, environmentId: asking.environmentId } },
+                    }]);
+                }
                 expect(item.serving.rules[0]).toMatchObject(autoKeep && !lateWinner ? { off: false, versionId: 'b' } : { off: true, versionId: 'a' });
                 const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
                 await executeHostedDeploymentVersionClose(deserted, {
@@ -1539,6 +1581,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     headers, payload: { serverId, projectSourceId: f.sourceId } });
                 expect(again.json()).toEqual(reopened.json());
                 expect(await db.artifact.findMany(artifacts)).toEqual(notices);
+                if (asking) {
+                    expect(await db.artifact.count({ where: { accountId: asking.accountId,
+                        kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) } })).toBe(1);
+                    expect((await asking.ask()).json()).toEqual({ status: 'asked' });
+                }
                 expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
                     .toMatchObject({ versionId: autoKeep && !lateWinner ? 'b' : 'a' });
             }

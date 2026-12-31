@@ -89,7 +89,6 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
         const places = lens === 'flags' ? changes.find((change) => change.key === key)?.environments ?? [] : [];
         open(deploymentInsightsPath({ ...address, id: deploymentFlagEnvironmentId(address.id, places) }, lens, key));
     }, [address, changes, lens, open]);
-    const back = React.useCallback(() => open(deploymentInsightsPath(address, lens)), [address, lens, open]);
     const mayDeploy = environment.snapshot.value?.environment.capabilities.deploy === true;
     const create = React.useCallback(() => open(deploymentInsightsPath(address, lens === 'tests' ? 'newTest' : 'newFlag')), [address, lens, open]);
     const nowMs = React.useMemo(() => Date.now(), [changes]);
@@ -109,10 +108,13 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
     const numberSource = { lifetime, projectSourceId, demand };
     const change = items.find(candidate => candidate.key === changeKey);
     const version = change?.environments.find(candidate => candidate.environmentId === environmentId);
+    // A roundless link can open either kind of change. Only a test has a round to open.
+    const detailLens = lens === 'tests' && asked === undefined && version && !version.test ? 'flags' : lens;
+    const back = React.useCallback(() => open(deploymentInsightsPath(address, detailLens)), [address, detailLens, open]);
     // A link to the round that still runs opens the test itself.
     const round = asked !== undefined && version?.test?.reading?.state === 'live' && version.test.reading.comparison.round === asked ? undefined : asked;
     const frozen = round === undefined ? undefined : version?.countedRounds?.find(({ comparison }) => comparison.round === round);
-    const showLive = lens === 'tests' && round === undefined && Boolean(version);
+    const showLive = detailLens === 'tests' && round === undefined && Boolean(version);
     const latest = useDeploymentTestReading(showLive ? lifetime : null, readingAddress, showLive ? version ?? null : null, demand);
     const showList = lens === 'tests' && changeKey === undefined;
     const versions = React.useMemo(() => showList ? entries.map(entry => entry.version) : [], [entries, showList]);
@@ -167,7 +169,7 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
     if (!change || !version || (round !== undefined && !frozen)) {
         return <SurfaceStateCard kind="empty" title={t('visitorVersions.missing')} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
     }
-    if (lens === 'flags') {
+    if (detailLens === 'flags') {
         const start = () => void openTestStart({ change, version, actions, counted, numberSource, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval, onAddEvent,
             onTurnOnInsights: () => open(deploymentInsightsPath(address, 'enable')) });
         return <TestMaking key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={version} onStart={start}>

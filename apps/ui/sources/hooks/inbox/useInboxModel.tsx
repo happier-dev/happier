@@ -15,7 +15,7 @@ import { readAccountNoticeArtifactHeader, isOpenAccountNotice,
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { buildInboxItems, readFailedReceiptSession, selectInboxItemsForView, type InboxItem, type InboxItemView } from '@/components/inbox/inboxItems';
 import { alertInboxNoticeDismissalFailure } from '@/components/inbox/noticeDismissalFailure';
-import { readDeploymentVersionQuestion } from '@/components/inbox/deploymentVersionQuestionNoticeText';
+import { readDeploymentVersionAnswer, readDeploymentVersionQuestion } from '@/components/inbox/deploymentVersionQuestionNoticeText';
 import { reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { useInboxApprovalTitles } from './useInboxApprovalTitles';
@@ -371,7 +371,8 @@ function useCreateInboxModel(
         const ids = new Set<string>();
         for (const entry of openAccountNotices) {
             const accountId = reviewRequesterPrincipal(entry.header.reviewAttention?.requestedBy, profileScope?.serverId)?.accountId
-                ?? readDeploymentVersionQuestion(entry.header)?.askerAccountId;
+                ?? readDeploymentVersionQuestion(entry.header)?.askerAccountId
+                ?? readDeploymentVersionAnswer(entry.header)?.deciderAccountId;
             if (accountId && accountId !== profileScope?.accountId) ids.add(accountId);
         }
         return [...ids].sort().map(accountId => ({ kind: 'account' as const, accountId }));

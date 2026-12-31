@@ -47,7 +47,7 @@ import { createArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { readAskableDeploymentVersionsInTx } from './deploymentVersionAsks';
+import { readAskableDeploymentVersionsInTx, writeDeploymentVersionAnswersInTx } from './deploymentVersionAsks';
 import { storageSql } from '@/storage/storageSql';
 import { inTx, type Tx } from '@/storage/inTx';
 import { canDeployDeploymentEnvironment, deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx,
@@ -515,6 +515,11 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     }
     await publishDeploymentChangesInTx(tx, loaded.admission, environmentId, loaded.row.revision,
         undefined, false, preparedContent?.publicationAccountIds ?? publicationAccountIds);
+    if (previous && change.kind !== 'save') {
+        await writeDeploymentVersionAnswersInTx(tx, actor, {
+            serverId, projectSourceId: loaded.admission.source.id, environmentId, key,
+        });
+    }
     return { environmentId, key, revision, ...(change.kind === 'start' && test ? splitIdentity(test) : {}) };
 }
 
@@ -740,6 +745,7 @@ export async function prepareAdmittedDeploymentVersionCloseInTx(tx: Tx, address:
             const notices = await prepareDeploymentVersionNoticesInTx(tx, noticeAddress, comparison, accountIds,
                 { kind: 'answer', choice: choice.kind, requesterAccountId });
             await notices.apply();
+            if (choice.kind === 'keep') await writeDeploymentVersionAnswersInTx(tx, requesterAccountId, noticeAddress);
         }
         await publishDeploymentChangesInTx(tx, publication, environmentId, revision, undefined, false, accountIds);
     } };

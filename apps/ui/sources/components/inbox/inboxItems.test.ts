@@ -815,6 +815,24 @@ describe('one Inbox row projection', () => {
         expect(row({})).toMatchObject({ title: t('visitorVersions.questionNoticeUnnamed', { change: 'gift-note' }), context: t('visitorVersions.questionNoticeBodyHere') });
     });
 
+    it('shows a private decision update without saying what was chosen', async () => {
+        const current = await input();
+        const artifact = createAccountNoticeArtifactFixture({ header: { title: 'gift-note', type: 'update',
+            source: { kind: 'host', topic: 'deployment_version_answer' },
+            page: { kind: 'host', page: 'deployment_version_answer', versionKey: 'gift-note', deciderAccountId: 'nora',
+                environment: { serverId: 'home', projectSourceId: 'site', environmentId: 'production' } } } });
+        const notices = [{ artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }];
+        const row = (known: Partial<Parameters<typeof buildInboxItems>[0]>) => buildInboxItems({ ...current, workGroups: [], accountServerId: 'home', notices, ...known })[0];
+        expect(row({})).toMatchObject({ view: 'updates', title: 'Somebody decided about “gift-note”', context: 'You asked for this decision.' });
+        expect(row({
+            reviewRequesterNames: new Map([['account:nora', 'Nora']]),
+            deploymentQuestionSubjects: new Map([[JSON.stringify(['production', 'gift-note']), { title: 'A note with a gift', environmentName: 'Shop' }]]),
+        })).toMatchObject({
+            title: 'Nora decided about “A note with a gift”',
+            context: joinHappierFacts('You asked for this decision.', 'Shop'),
+        });
+    });
+
     it('says what a test brought back, and warns while it still runs', async () => {
         const current = await input();
         const { createVisitorReading } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');

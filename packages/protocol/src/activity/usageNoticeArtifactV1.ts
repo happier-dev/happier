@@ -177,6 +177,7 @@ export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
     warning: z.optional(z.enum(['worse', 'few'])) }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_question') }),
   WorkSuggestionNoticeSourceV1Schema,
+  z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_answer') }),
   ManagedComputerNoticeSourceV1Schema,
   ServiceHealthNoticeSourceV1Schema,
 ]));
@@ -289,6 +290,9 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     && !value.recoveryChoices && !value.reviewAttention
     && (value.healthPhase === 'open' && (value.type === 'blocked' || value.type === 'update') && !value.resolved
       || value.healthPhase === 'recovered' && value.type === 'update');
+  if (value.source.topic === 'deployment_version_answer') return value.type === 'update'
+    && value.page !== undefined && 'kind' in value.page && value.page.page === value.source.topic
+    && !value.notice && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic === 'deployment_version_result' || value.source.topic === 'deployment_version_question') {
     const warning = value.source.topic === 'deployment_version_result' ? value.source.warning : undefined;
     return (value.type === 'decision' && !warning || value.type === 'update' && value.source.topic === 'deployment_version_result')

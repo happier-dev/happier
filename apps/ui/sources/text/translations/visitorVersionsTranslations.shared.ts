@@ -278,6 +278,9 @@ export type VisitorVersionsCopy = Readonly<{
     asked: string;
     askThem: string;
     askedThem: string;
+    decidedNotice: string;
+    decidedNoticeUnnamed: string;
+    decidedNoticeBody: string;
     questionNotice: string;
     questionNoticeUnnamed: string;
     questionNoticeBody: string;
@@ -688,6 +691,9 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             giveTo: fillTranslation<{ count: number }>(copy.giveTo),
             ask: fillTranslation<{ name: string }>(copy.ask),
             asked: fillTranslation<{ name: string }>(copy.asked),
+            decidedNotice: fillTranslation<{ name: string; change: string }>(copy.decidedNotice),
+            decidedNoticeUnnamed: fillTranslation<{ change: string }>(copy.decidedNoticeUnnamed),
+            decidedNoticeBody: copy.decidedNoticeBody,
             questionNotice: fillTranslation<{ name: string; change: string }>(copy.questionNotice),
             questionNoticeUnnamed: fillTranslation<{ change: string }>(copy.questionNoticeUnnamed),
             questionNoticeBody: fillTranslation<{ environment: string }>(copy.questionNoticeBody),
