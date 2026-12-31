@@ -1,7 +1,6 @@
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import type { DaemonLocalServicePreviewOpenOrCreateResponseV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +10,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { admitHomeCredential } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -55,11 +55,15 @@ async function addBrowserHome(serverUrl: string) {
     },
   });
   previewBoundaries.set(new URL(serverUrl).origin, boundary);
+  const credentials = { token: testState.previewToken };
   const id = await homes.addHome({
     name: 'Browser Home', serverUrl, serverIdentityId, accountId: 'viewer-account', currentAccount: true,
-    credentials: { token: testState.previewToken },
+    credentials,
   });
   const scope = { serverId: resolveServerProfileScopeIdForIdentifier(id), accountId: 'viewer-account' };
+  // A ready Home has already observed its vault credential. Do this before
+  // publishing readiness so the Action's vault read cannot retire this lifetime.
+  admitHomeCredential(scope.serverId, credentials);
   storage.setState({ profileScope: scope, settingsScope: scope });
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
   return { id };
@@ -320,12 +324,6 @@ describe('useBrowserPreviewRecovery', () => {
       ? ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'local_services_preview_refused:service_not_listening',
           error: 'local_services_preview_refused:service_not_listening' })
       : registration);
-    // The canonical UI Action reaches the Machine preview transport. Keep admission,
-    // the Service-target lowering and returned registration parsing real beneath it.
-    testState.machineRpc.mockImplementation(async ({ method, payload, machineId }) =>
-      method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_OPEN_OR_CREATE ? testState.previewOpen(payload)
-        : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 0,
-          refreshState: 'idle', resources: [], previews: [], diagnostics: [] } });
     const onOpenTarget = vi.fn();
     const onClose = vi.fn();
     const input: Parameters<typeof useBrowserPreviewRecovery>[0] = {
@@ -378,6 +376,20 @@ describe('useBrowserPreviewRecovery', () => {
       await hook.rerender({ ...input, localServiceTargets: [{ ...running }] });
       expect(testState.previewOpen).toHaveBeenCalledTimes(1);
       expect(start).toHaveBeenCalledTimes(1);
+      if (outcome === 'succeeded') {
+        // Another explicit Open again for the same preview uses the same mounted Home.
+        await act(async () => { await hook.getCurrent().onOpenAgain!(); });
+        expect(testState.previewOpen.mock.calls).toEqual([
+          [{ machineId: 'machine_1', serviceTarget }],
+          [{ machineId: 'machine_1', serviceTarget }],
+        ]);
+        expect(onOpenTarget.mock.calls).toEqual([
+          [reopenedTarget, { platform: 'web' }],
+          [reopenedTarget, { platform: 'web' }],
+        ]);
+        expect(onClose).toHaveBeenCalledTimes(2);
+        expect(hook.getCurrent().openAgainFailure).toBeNull();
+      }
     } finally { await hook.unmount(); }
   });
 });

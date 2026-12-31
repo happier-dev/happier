@@ -292,6 +292,7 @@ function createReachableCollectorFrame(origin: string) {
     });
     const destination = Object.assign(new EventTarget(), {
         tagName: 'DIV', getAttribute: (name: string) => name === 'id' ? 'destination' : null,
+        getClientRects: () => [{ width: 120, height: 24 }],
     });
     for (const [name, node] of [['source', input], ['destination', destination]] as const) {
         for (const type of ['keydown', 'keyup', 'mouseover', 'mousemove', 'focus', 'input', 'change', 'dragstart', 'dragend', 'dragenter', 'dragover', 'drop']) {
