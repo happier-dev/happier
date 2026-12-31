@@ -1,4 +1,7 @@
 import 'fake-indexeddb/auto';
+import { readSessionDraftValue, writeSessionDraftValue } from '@/dev/testkit/sessionDraftRepositoryTestkit';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { MENTION_KIND_V1, buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import * as React from 'react';
 import renderer from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -572,6 +575,30 @@ describe('SessionView attachments gating', () => {
       await composer().props.onAttachmentsAdded?.([], { sources: [{
         kind: 'memory', name: 'picture.png', mimeType: 'image/png', bytes: pictureBytes,
       }] });
+    });
+    const scope = { serverId: sessionHomeId, accountId: 'u1' };
+    const presentText = readComposerText(composer());
+    const presentMentions = readSessionDraftValue(scope, 's1', 'structuredInput.mentions') ?? [];
+    const ref = buildMentionRefV1('attachment', 'missing-upload');
+    const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+    const text = presentText + ' ' + token;
+    await renderer.act(async () => {
+      composer().props.onChangeText(text);
+      writeSessionDraftValue(scope, 's1', 'structuredInput.mentions', [...presentMentions, {
+        kind: MENTION_KIND_V1.file, ref, tokenText: token, label: 'missing.png',
+        start: presentText.length + 1, end: text.length,
+      }]);
+    });
+    await sendComposerAndWaitForTerminal(composer());
+    expect(requests).toEqual([]);
+    expect(readComposerText(composer())).toBe(text);
+    expect(composer().props.attachmentRowItems).toEqual([expect.objectContaining({ label: 'picture.png' })]);
+    expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+      'composerReferences.attachmentNotAvailableHere', 'composerReferences.attachmentNotAvailableHereDetail',
+    );
+    await renderer.act(async () => {
+      composer().props.onChangeText(presentText);
+      writeSessionDraftValue(scope, 's1', 'structuredInput.mentions', presentMentions);
     });
     await sendComposerAndWaitForTerminal(composer());
     const address = { home: 'https://attachments-session.test', bearer: `Bearer ${account.credentials.token}` };

@@ -1,4 +1,6 @@
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { MENTION_KIND_V1, buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import * as React from 'react';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
@@ -558,6 +560,39 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             messageLocalId: 'new-session-first-turn-1',
         }));
         await hook.unmount();
+    });
+
+    it('alerts and keeps the New Session draft before creating a Session when an attachment is missing', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const handleCreateSession = vi.fn();
+        const ref = buildMentionRefV1('attachment', 'missing-upload');
+        const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+        const prose = 'Review ';
+        const text = prose + token;
+        const snapshot = createComposerSnapshot({
+            text, attachments: [],
+            references: [{ kind: MENTION_KIND_V1.file, ref, token, start: prose.length, end: text.length, label: 'missing.png' }],
+        });
+        const { composerDocument, clearAcceptedSnapshot } = createComposerDocument({ attachments: [], snapshot });
+        const promptStore = createNewSessionPromptStore(text);
+        const hook = await renderHook(() => useNewSessionAttachmentsController({
+            flowId: 'flow-missing-upload', isCreating: false, promptStore, handleCreateSession,
+            selectedProfileId: 'profile-work', targetServerId: 'server-a', selectedMachineId: 'machine-a',
+            baseActionChips: [], composerDocument,
+        }));
+        try {
+            await act(async () => {
+                hook.getCurrent().handleSend();
+                await flushHookEffects({ cycles: 1, turns: 1 });
+            });
+            expect(handleCreateSession).not.toHaveBeenCalled();
+            expect(clearAcceptedSnapshot).not.toHaveBeenCalled();
+            expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+                'composerReferences.attachmentNotAvailableHere', 'composerReferences.attachmentNotAvailableHereDetail',
+            );
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('admits one detached New Session Composer snapshot before exact document clearing', async () => {

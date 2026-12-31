@@ -87,6 +87,7 @@ import {
     readComposerSubmissionErrorCode,
     submitComposerSnapshot,
 } from '@/components/sessions/composer/composerSubmissionCoordinator';
+import { presentComposerSubmissionBlockedAlert } from '@/components/sessions/composer/presentComposerSubmissionBlockedAlert';
 import {
     applyComposerPresentationTransaction,
     insertComposerAttachmentReferences,
@@ -1116,7 +1117,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 result.status === 'blocked'
                 && (result.reason === 'attachmentUnavailable' || result.reason === 'mediaContentUnavailable')
             ) {
-                Modal.alert(t('common.error'), t('common.unavailable'));
+                presentComposerSubmissionBlockedAlert(result);
             }
         }).finally(() => {
             finishRunReply?.();

@@ -75,6 +75,7 @@ import { findTestInstanceByTypeWithProps, invokeTestInstanceHandler, renderScree
 
 import { COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1, composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { MENTION_KIND_V1, buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { clearSessionAttachmentDrafts, writeSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import {
     clearSessionDraftValuesForSession,
@@ -1204,6 +1205,82 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
+    it('alerts before a permission redirect when the draft has a missing attachment chip', async () => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': { tool: 'Bash', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                        response: { approved: false } },
+                ] } } } },
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const ref = buildMentionRefV1('attachment', 'missing-upload');
+            const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+            const prose = 'Try reading ';
+            const text = prose + token;
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', text, 'AgentInput');
+                writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref, tokenText: token, label: 'missing.png', start: prose.length, end: text.length,
+                }]);
+            });
+            const redirect = readInput().props.permissionRedirect;
+            expect(redirect?.targets).toEqual([expect.objectContaining({ requestId: 'request-a', turnId: 'turn-a' })]);
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', { permissionRedirect: redirect.targets }, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(permissionResponseBoundary).not.toHaveBeenCalled();
+            expect(permissionGuidanceDeliveryBoundary).not.toHaveBeenCalled();
+            expect(relayedSends).toEqual([]);
+            expect(serverPendingRows.size).toBe(0);
+            expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+                'composerReferences.attachmentNotAvailableHere', 'composerReferences.attachmentNotAvailableHereDetail',
+            );
+            expect(screen.findByTestId('session-permission-redirect-failure')).toBeNull();
+            expect(readComposerText(readInput())).toBe(text);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([undefined, 'server_pending', 'agent_queue'] as const)('alerts before a working Agent can receive a draft with a missing attachment chip (intent: %s)', async (deliveryIntent) => {
+        const now = Date.now();
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, activeAt: now,
+            presence: 'online', thinking: true, thinkingAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const ref = buildMentionRefV1('attachment', 'missing-upload');
+            const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+            const prose = 'Review ';
+            const text = prose + token;
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', text, 'AgentInput');
+                writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref, tokenText: token, label: 'missing.png', start: prose.length, end: text.length,
+                }]);
+            });
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', deliveryIntent === undefined ? undefined : { deliveryIntent }, 'AgentInput');
+                expect(readComposerText(readInput())).toBe(text);
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(modalConfirmSpy).not.toHaveBeenCalled();
+            expect(relayedSends).toEqual([]);
+            expect(serverPendingRows.size).toBe(0);
+            expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+                'composerReferences.attachmentNotAvailableHere', 'composerReferences.attachmentNotAvailableHereDetail',
+            );
+            expect(readComposerText(readInput())).toBe(text);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it(PERMISSION_REDIRECT_DELIVERY_CASE, async () => {
         sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
             agentState: { requests: { 'request-a': { tool: 'Read', arguments: {}, turnId: 'turn-a' } } },
@@ -1247,6 +1324,40 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 failureShown: Boolean(screen.findByTestId('session-permission-redirect-failure')) });
             expect(readComposerText(readInput()), recovery).toBe('');
             expect(screen.findByTestId('session-permission-redirect-failure')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('alerts before the waiting-plan branch when the draft has a missing attachment chip', async () => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a', createdAt: 2,
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true, response: { approved: false } },
+                ] },
+            } } },
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const ref = buildMentionRefV1('attachment', 'missing-upload');
+            const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', token, 'AgentInput');
+                writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref, tokenText: token, label: 'missing.png', start: 0, end: token.length,
+                }]);
+            });
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(permissionResponseBoundary).not.toHaveBeenCalled();
+            expect(relayedSends).toEqual([]);
+            expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+                'composerReferences.attachmentNotAvailableHere', 'composerReferences.attachmentNotAvailableHereDetail',
+            );
+            expect(readComposerText(readInput())).toBe(token);
         } finally {
             await screen.unmount();
         }
@@ -3110,10 +3221,11 @@ describe('SessionView (attachments.uploads resumable send)', () => {
     });
 
     it.each([
-        { accessLevel: 'owner', mode: 'edit' },
-        { accessLevel: 'edit', mode: 'edit' },
-        { accessLevel: 'edit', mode: 'withdraw' },
-    ] as const)('handles a queued composer image for $accessLevel access in $mode mode', async ({ accessLevel, mode }) => {
+        { accessLevel: 'owner', mode: 'edit', marker: true },
+        { accessLevel: 'owner', mode: 'edit', marker: false },
+        { accessLevel: 'edit', mode: 'edit', marker: false },
+        { accessLevel: 'edit', mode: 'withdraw', marker: false },
+    ] as const)('handles a queued composer image for $accessLevel access in $mode mode (bound marker: $marker)', async ({ accessLevel, mode, marker }) => {
         const previousSession = sessionState.session;
         sessionState.session = createSessionFixture({ ...previousSession, active: true, presence: 'online', accessLevel,
             access: createSessionAccessFixture(accessLevel),
@@ -3127,7 +3239,15 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         });
         // The daemon projects the issued upload into these two fields before Pending custody.
         const meta = buildAttachmentMessageMeta([image]);
-        const text = 'Look at this picture';
+        const ref = buildMentionRefV1('attachment', 'issued-image');
+        const token = formatInlineReferenceTokenV1({ label: image.name, ref });
+        const text = marker ? token + ' Look at this picture' : 'Look at this picture';
+        if (marker) {
+            meta.happierStructuredInputV1 = {
+                ...RawIngressStructuredInputV1Schema.parse(meta.happierStructuredInputV1),
+                mentions: [{ kind: MENTION_KIND_V1.file, ref, token, label: image.name }],
+            };
+        }
         const queuedMessage: PendingMessage = {
             id: localId, localId, text, createdAt: 1, updatedAt: 1,
             authorAccountId: TEST_SERVER_ACCOUNT_SCOPE.accountId,
@@ -3160,7 +3280,12 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
             expect(readComposerText(readInput())).toBe(text);
             const editedText = 'Describe the color in this picture';
-            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', editedText, 'AgentInput'));
+            const changedText = marker ? token + ' ' + editedText : editedText;
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', changedText, 'AgentInput'));
+            if (marker) {
+                expect(readComposerPresentationSnapshot({ kind: 'pendingMessage', sessionId: 's1', localId })?.references)
+                    .toEqual([expect.objectContaining({ ref })]);
+            }
             await act(async () => invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput'));
             await act(async () => { await Promise.all(pendingFireAndForget); });
 
@@ -3168,7 +3293,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect([...serverPendingRows.keys()]).toEqual([localId]);
             const stored = SessionStoredMessageContentSchema.parse(serverPendingRows.get(localId)?.content);
             if (stored.t !== 'plain') throw new Error('Expected the plain Pending record from the Home boundary');
-            expect(stored.v).toMatchObject({ content: { type: 'text', text: editedText } });
+            expect(stored.v).toMatchObject({ content: { type: 'text', text: marker ? ' ' + editedText : editedText } });
             const record = RawRecordSchema.parse(stored.v);
             expect(readSessionAttachmentDescriptorsV1(record.meta)).toEqual(readSessionAttachmentDescriptorsV1(meta));
             const input = readAdmittedHappierStructuredInputV1FromMeta(record.meta);
@@ -5126,6 +5251,30 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     chip.controlId === 'recipient' && chip.collapsedOptionsPopover?.selectedOptionId === 'pending-scm-discussion'
                 ))).toBe(true);
             });
+            const missingRef = buildMentionRefV1('attachment', 'missing-upload');
+            const missingToken = formatInlineReferenceTokenV1({ label: 'missing.png', ref: missingRef });
+            const prefix = 'Explain this part ';
+            const question = prefix + missingToken;
+            await act(async () => {
+                invokeTestInstanceHandler(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {}),
+                    'onChangeText', question, 'AgentInput');
+                writeSessionDraftValue(scope, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref: missingRef, tokenText: missingToken, label: 'missing.png', start: prefix.length, end: question.length,
+                }]);
+            });
+            await act(async () => {
+                invokeTestInstanceHandler(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {}), 'onSend', undefined, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(transport).not.toHaveBeenCalled();
+            expect(modalAlertSpy).toHaveBeenCalled();
+            expect(readComposerText(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {}))).toBe(question);
+            await act(async () => {
+                invokeTestInstanceHandler(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {}),
+                    'onChangeText', '/compact explain this stop 🙂', 'AgentInput');
+                writeSessionDraftValue(scope, 's1', 'structuredInput.mentions', []);
+            });
+
             // A walkthrough question invites a reply to the walkthrough, and the Session's own engine, permission
             // and mode controls are not offered: the Run that wrote the walkthrough answers it.
             const seededInput = findTestInstanceByTypeWithProps(mounted, 'AgentInput', {});

@@ -10,6 +10,7 @@ import { captureSessionMessageAttachmentDrafts, isAttachmentTargetUploadCheckpoi
     recordAttachmentTargetUploadCheckpoint } from '@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { buildStructuredInputMetaOverrides } from '@/components/sessions/agentInput/structuredInputMentions';
+import { composerReferencesFromStructuredMentions } from '@/components/sessions/composer/composerScopeAdapters';
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { AgentInputSendOptions } from '@/components/sessions/agentInput';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -24,6 +25,7 @@ import { resolveAttachmentsUploadConfig } from '@/components/sessions/attachment
 import { captureSessionComposerMessageAttachments } from './sessionComposerMessaging';
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { readSessionComposerMessageAdmission, type AdmittedSessionComposerMessageResult } from './readSessionComposerMessageAdmission';
+import { readMissingComposerAttachmentReferenceIds } from './composerSubmissionCoordinator';
 
 export type SessionDraftSubmitResult = ActionExecuteFailure | Readonly<{ ok: true; result: AdmittedSessionComposerMessageResult }>;
 
@@ -130,6 +132,13 @@ async function submitRetainedSessionDraft(input: Parameters<typeof submitSession
         const document = owner.read().document;
         const currentness = owner.captureCurrentness();
         const drafts = getAttachmentDraftsSnapshotForKey(key);
+        const missingAttachmentReferenceIds = readMissingComposerAttachmentReferenceIds(
+            composerReferencesFromStructuredMentions({ text: document.text, mentions: document.structuredInputMentions }),
+            [...document.composerAttachments.map(attachment => attachment.instanceId), ...drafts.map(draft => draft.id)],
+        );
+        if (missingAttachmentReferenceIds.length > 0) {
+            return { ok: false, errorCode: 'attachment_unavailable', error: 'attachment_unavailable', effectAttempted: false };
+        }
         const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope: sessionTarget, sessionId: sessionTarget.sessionId,
             currentness: captureSessionDraftCurrentness({ scope: sessionTarget, address: sourceComposerRef }),
             intent: { kind: 'send', target: sessionTarget.sessionId } });

@@ -1,4 +1,6 @@
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { MENTION_KIND_V1, buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
@@ -1826,6 +1828,37 @@ describe('SessionParticipantComposer', () => {
             .toEqual({ status: 'focused' });
         expect(focus).toHaveBeenCalledTimes(1);
         handlers.dispose();
+    });
+
+    it('alerts and keeps the participant draft when an attachment is missing', async () => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        await renderScreen(<SessionParticipantComposer sessionId="s1" canSendMessages recipient={null} />);
+        const initial = readComposerPresentationSnapshot(participantComposerRef);
+        if (!initial) throw new Error('expected mounted participant composer target');
+
+        const ref = buildMentionRefV1('attachment', 'missing-upload');
+        const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+        const prose = 'Review ';
+        const text = prose + token;
+        const reference = { kind: MENTION_KIND_V1.file, ref, token, start: prose.length, end: text.length, label: 'missing.png' };
+        await act(async () => {
+            expect(applyComposerPresentationTransaction({
+                ref: participantComposerRef,
+                transaction: { expectedRevision: initial.revision, operations: [
+                    { kind: 'text.set', text }, { kind: 'reference.insert', reference },
+                ] },
+            }).status).toBe('applied');
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        await act(async () => {
+            agentInputSpy.mock.lastCall?.[0].onSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+        expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+            t('composerReferences.attachmentNotAvailableHere'), t('composerReferences.attachmentNotAvailableHereDetail'),
+        );
+        expect(readComposerPresentationSnapshot(participantComposerRef)).toMatchObject({ text, references: [reference] });
     });
 
     it('admits the detached participant snapshot through the coordinator and clears only its accepted document', async () => {

@@ -891,6 +891,21 @@ describe('submitSessionDraft', () => {
         owner.replaceDocument({ text: '', structuredInputMentions: [], composerAttachments: [] });
     });
 
+    it('refuses an unmounted draft whose attachment marker has no held file', async () => {
+        const scope = target();
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId } });
+        const token = '[missing](happier-ref:attachment:gone)';
+        const text = `See ${token} please`;
+        owner.replaceDocument({ text, structuredInputMentions: [{ kind: 'attachment', ref: 'attachment:gone', label: 'missing', tokenText: token,
+            start: 4, end: 4 + token.length }], composerAttachments: [] });
+
+        expect(await submitSessionDraft({ sessionTarget: scope })).toMatchObject({
+            ok: false, errorCode: 'attachment_unavailable', effectAttempted: false,
+        });
+        expect(owner.read().document.text).toBe(text);
+        expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
+    });
+
     it('sends the whole unmounted draft once, retains issued uploads on failure, and clears only after accepted retry', async () => {
         const scope = target();
         const ref = { kind: 'session', sessionId } as const;

@@ -40,6 +40,8 @@ import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessio
 import { writeSessionDraftValue } from '@/dev/testkit/sessionDraftRepositoryTestkit';
 import { resolveMessageComposerExpressions } from '../transcript/composerAttachments/messageComposerAttachments';
 import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
+import { MENTION_KIND_V1, buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 (globalThis as { __DEV__?: boolean }).__DEV__ = false;
@@ -164,6 +166,15 @@ const { storage } = await import('@/sync/domains/state/storage');
 await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
 const { SessionView } = await import('../shell/SessionView');
+
+function seedReviewPrompt() {
+    promptArtifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+        id: promptDocId, title: 'My review', headerVersion: 1, bodyVersion: 1, isDecrypted: true,
+        rawHeader: { v: 1, kind: 'prompt_doc.v2', title: 'My review' },
+        body: JSON.stringify({ v: 1, markdown: 'Review $ARGUMENTS for regressions.', createdAtMs: 1, updatedAtMs: 1 }),
+        seq: 1, createdAt: 1, updatedAt: 1,
+    }, 'account-a'));
+}
 
 async function prepareMainComposer(sessionId = 's1') {
     const scope = runtime.accountScope;
@@ -362,12 +373,7 @@ describe('Main Session composer send', () => {
     it('sends the expanded text of a custom slash invocation', async () => {
         submitted.length = 0;
         modalMock.alert.mockClear();
-        promptArtifacts.replaceStoredRow(createPlainArtifactHttpFixture({
-            id: promptDocId, title: 'My review', headerVersion: 1, bodyVersion: 1, isDecrypted: true,
-            rawHeader: { v: 1, kind: 'prompt_doc.v2', title: 'My review' },
-            body: JSON.stringify({ v: 1, markdown: 'Review $ARGUMENTS for regressions.', createdAtMs: 1, updatedAtMs: 1 }),
-            seq: 1, createdAt: 1, updatedAt: 1,
-        }, 'account-a'));
+        seedReviewPrompt();
         const { openSession } = await prepareMainComposer();
         const screen = await openSession();
         const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
@@ -378,6 +384,73 @@ describe('Main Session composer send', () => {
                 actions: [...actionPaths], requests: [...promptPaths], notices: modalMock.alert.mock.calls,
             })).toHaveLength(1));
             expect(submitted[0]).toMatchObject({ sessionId: 's1', message: 'Review parser for regressions.' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([false, true])('alerts and preserves a draft containing a missing attachment chip (with prose: %s)', async (withProse) => {
+        const { scope, openSession } = await prepareMainComposer();
+        submitted.length = 0;
+        modalMock.alert.mockClear();
+        const ref = buildMentionRefV1('attachment', 'missing-upload');
+        const tokenText = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+        const before = withProse ? 'See ' : '';
+        const after = withProse ? ' please' : '';
+        const text = before + tokenText + after;
+        let screen = await openSession();
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        try {
+            await act(async () => {
+                (input().props.onChangeText as (text: string) => void)(text);
+                writeSessionDraftValue(scope, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref, tokenText, label: 'missing.png', start: before.length, end: before.length + tokenText.length,
+                }]);
+            });
+            await screen.unmount();
+            screen = await openSession();
+            await act(async () => (input().props.onSend as () => void)());
+            await vi.waitFor(() => expect(modalMock.alert).toHaveBeenCalled());
+            expect(submitted).toHaveLength(0);
+            const value = input().props.value;
+            expect(typeof value === 'string' ? value : value.getPrompt()).toBe(text);
+            expect(modalMock.alert.mock.calls.at(-1)).toEqual([
+                'composerReferences.attachmentNotAvailableHere',
+                'composerReferences.attachmentNotAvailableHereDetail',
+            ]);
+            if (withProse) {
+                await act(async () => (input().props.onChangeText as (text: string) => void)(before + after));
+                await act(async () => (input().props.onSend as () => void)());
+                await vi.waitFor(() => expect(submitted).toHaveLength(1));
+                expect(submitted[0]).toMatchObject({ message: 'See  please' });
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('alerts before a slash invocation when its attachment chip is missing', async () => {
+        seedReviewPrompt();
+        const { scope, openSession } = await prepareMainComposer();
+        submitted.length = 0;
+        modalMock.alert.mockClear();
+        const ref = buildMentionRefV1('attachment', 'missing-slash-upload');
+        const tokenText = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+        const text = `/my-review parser ${tokenText}`;
+        const screen = await openSession();
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        try {
+            await act(async () => {
+                (input().props.onChangeText as (value: string) => void)(text);
+                writeSessionDraftValue(scope, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref, tokenText, label: 'missing.png', start: text.indexOf(tokenText), end: text.length,
+                }]);
+            });
+            await act(async () => (input().props.onSend as () => void)());
+            await vi.waitFor(() => expect(modalMock.alert).toHaveBeenCalled());
+            expect(submitted).toHaveLength(0);
+            const value = input().props.value;
+            expect(typeof value === 'string' ? value : value.getPrompt()).toBe(text);
         } finally {
             await screen.unmount();
         }

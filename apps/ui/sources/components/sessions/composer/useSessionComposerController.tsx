@@ -154,7 +154,8 @@ import { createEphemeralComposerDocumentOwner, sameComposerAttachmentViews } fro
 import { buildFileReferenceOperation } from '@/components/sessions/composer/composerEntityDrop';
 import { projectComposerDocumentSnapshot } from "@/components/sessions/composer/composerSnapshotProjection";
 import { composerAttachmentDraftToView, composerAttachmentViewToDraft, composerReferencesFromStructuredMentions, composerStructuredMentionsFromReferences, resolveCurrentComposerAttachmentCatalogEntry } from "@/components/sessions/composer/composerScopeAdapters";
-import { prepareComposerSubmissionSnapshot, submitComposerSnapshot, type ComposerSubmissionAdmissionHandoff, type ComposerSubmissionAdmissionOutcome, type ComposerSubmissionResult, type ComposerSubmissionSnapshot } from "@/components/sessions/composer/composerSubmissionCoordinator";
+import { prepareComposerSubmissionSnapshot, readMissingComposerAttachmentReferenceIds, submitComposerSnapshot, type ComposerSubmissionAdmissionHandoff, type ComposerSubmissionAdmissionOutcome, type ComposerSubmissionResult, type ComposerSubmissionSnapshot } from "@/components/sessions/composer/composerSubmissionCoordinator";
+import { presentComposerSubmissionBlockedAlert } from "@/components/sessions/composer/presentComposerSubmissionBlockedAlert";
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { PendingMessageEditRequest } from "@/components/sessions/pending/PendingMessagesTranscriptBlock";
 import { useDraft } from "@/hooks/session/useDraft";
@@ -370,7 +371,7 @@ import { createSessionDraftMessageExecute, submitSessionDraft } from './submitSe
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describeAttachmentUploadSource } from "@/components/sessions/attachments/uploadAttachmentDraftsToSession";
-import { formatAttachmentSelectionSummary } from "@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1";
+import { formatAttachmentSelectionSummary, readSessionAttachmentDescriptorsV1 } from "@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1";
 import { buildScopedSessionRouteHref } from "@/hooks/session/sessionRouteServerScope";
 import { useSessionResumeRequestListener } from "@/components/sessions/model/sessionResumeRequests";
 import { useExternalSessionTakeover } from "@/components/sessions/model/useExternalSessionTakeover";
@@ -8551,7 +8552,6 @@ export function useSessionComposerController({
                         if (sendOptions?.preserveDraft) alertComposerActionResultFailure(submissionResult);
                         return submissionResult;
                     }
-                    reportHomeUnanswered(false);
                     const requestedRedirectTargets = sendOptions?.permissionRedirect;
                     let redirectTargets: readonly PermissionRedirectTarget[] | undefined;
                     const redirectActionContext = { expectedAccountId: outboundAccountLifetime.scope.accountId, signal: callerSignal };
@@ -8647,14 +8647,43 @@ export function useSessionComposerController({
                     };
 
                     await runWithSessionComposerAdmissionReservation(async (releaseAdmissionReservation) => {
-                    const releaseAttachmentDrafts = attachmentDraftManager.retainDraftsForSubmit();
-                    let pendingModeWrite: Promise<boolean> | undefined;
-                    try {
                     const activePendingEdit = pendingMessageEditRef.current;
                     if (sendOptions?.resetStart && activePendingEdit) return;
                     const composerMessage = activePendingEdit?.document.text
                         ?? sendOptions?.inputTextOverride
                         ?? readLatestDraftValue();
+                    const shouldPreflightMissingAttachments = !activePendingEdit
+                        && !sendOptions?.preserveDraft
+                        && !sendOptions?.sendNextQueued
+                        && !(sendOptions?.resetStart && !composerMessage.trim());
+                    if (shouldPreflightMissingAttachments) {
+                        const snapshot = readSessionComposerSubmissionSnapshot(composerMessage);
+                        let availableDrafts = getAttachmentDraftsSnapshot();
+                        let missingAttachmentReferenceIds = readMissingComposerAttachmentReferenceIds(snapshot.references, [
+                            ...snapshot.attachments.map(attachment => attachment.instanceId),
+                            ...availableDrafts.map(draft => draft.id),
+                        ]);
+                        if (missingAttachmentReferenceIds.length > 0 && attachmentDraftManager.draftsLoading) {
+                            availableDrafts = await attachmentDraftManager.prepareDraftsForSubmit();
+                            missingAttachmentReferenceIds = readMissingComposerAttachmentReferenceIds(snapshot.references, [
+                                ...snapshot.attachments.map(attachment => attachment.instanceId),
+                                ...availableDrafts.map(draft => draft.id),
+                            ]);
+                        }
+                        if (missingAttachmentReferenceIds.length > 0) {
+                            submissionResult = {
+                                ok: false, errorCode: 'attachment_unavailable', error: 'attachment_unavailable', effectAttempted: false,
+                            };
+                            presentComposerSubmissionBlockedAlert({
+                                status: 'blocked', reason: 'attachmentUnavailable', snapshot, missingAttachmentReferenceIds,
+                            });
+                            return;
+                        }
+                    }
+                    reportHomeUnanswered(false);
+                    const releaseAttachmentDrafts = attachmentDraftManager.retainDraftsForSubmit();
+                    let pendingModeWrite: Promise<boolean> | undefined;
+                    try {
                     if (waitingPlan && !activePendingEdit && !sendOptions?.preserveDraft
                         && !sendOptions?.permissionRedirect && !sendOptions?.sessionMessage && !sendOptions?.resetStart
                         && !sendOptions?.sendNextQueued) {
@@ -8725,6 +8754,10 @@ export function useSessionComposerController({
                     if (activePendingEdit) {
                         const pendingAccountLifetime = activePendingEdit.accountLifetime;
                         const pendingComposerSnapshot = readPendingMessageComposerSnapshot(activePendingEdit);
+                        const queued = pendingMessages.find(message =>
+                            message.id === activePendingEdit.pendingId || message.localId === activePendingEdit.pendingId);
+                        const heldAttachmentDraftIds = readSessionAttachmentDescriptorsV1(readObjectRecord(queued?.rawRecord)?.meta)
+                            .flatMap(attachment => attachment.id ? [attachment.id] : []);
                         setIsComposerSending(true);
                         try {
                                 let acceptedReplacementLocalId: string | null = null;
@@ -8733,6 +8766,7 @@ export function useSessionComposerController({
                                 let editFailureMessage = t('session.pendingMessages.errors.updateFailed');
                                 const result = await submitComposerSnapshot({
                                     snapshot: pendingComposerSnapshot,
+                                    heldAttachmentDraftIds,
                                     signal: composerPluginActionScopeSignal,
                                     route: {
                                         kind: 'pendingMessage',
@@ -8845,7 +8879,9 @@ export function useSessionComposerController({
                                         return false;
                                     },
                                 });
-                                if (result.status === 'blocked') {
+                                if (result.status === 'blocked' && result.missingAttachmentReferenceIds?.length) {
+                                    presentComposerSubmissionBlockedAlert(result);
+                                } else if (result.status === 'blocked') {
                                     Modal.alert(
                                         t('common.error'),
                                         result.reason === 'mediaContentUnavailable'
@@ -9721,6 +9757,7 @@ export function useSessionComposerController({
                             return submitComposerSnapshot({
                                 snapshot: sourceComposerSubmissionSnapshot,
                                 attachmentDraftIds: localAttachmentReferenceIds,
+                                ...(hasHomePictureDrafts ? { heldAttachmentDraftIds: submittedAttachmentDrafts.map(draft => draft.id) } : {}),
                                 signal: composerPluginActionScopeSignal,
                                 route: {
                                     kind: 'session',
@@ -9799,7 +9836,7 @@ export function useSessionComposerController({
                                 !redirectTargets && result.status === 'blocked'
                                 && (result.reason === 'attachmentUnavailable' || result.reason === 'mediaContentUnavailable')
                             ) {
-                                Modal.alert(t('common.error'), t('common.unavailable'));
+                                presentComposerSubmissionBlockedAlert(result);
                             }
                         };
                         const restoreAttachmentDraftsFromSnapshot = (drafts: readonly AttachmentDraft[]) => {

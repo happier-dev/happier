@@ -33,6 +33,7 @@ import {
     type ComposerSubmissionResult,
     type ComposerSubmissionSnapshot,
 } from '@/components/sessions/composer/composerSubmissionCoordinator';
+import { presentComposerSubmissionBlockedAlert } from '@/components/sessions/composer/presentComposerSubmissionBlockedAlert';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages, takeAttachmentPhoto } from '@/components/sessions/attachments/attachmentFilePickerActions';
 import { attachRecoverableAttachmentDrafts } from '@/components/sessions/attachments/recoverableAttachmentDrafts';
@@ -699,7 +700,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                     result.status === 'blocked'
                     && (result.reason === 'attachmentUnavailable' || result.reason === 'mediaContentUnavailable')
                 ) {
-                    Modal.alert(t('common.error'), t('common.unavailable'));
+                    presentComposerSubmissionBlockedAlert(result);
                 } else if (composerDocument.isCurrent()) {
                     if (result.status === 'unavailable') {
                         showComposerSubmissionUnavailable(COMPOSER_UNAVAILABLE_REASON_CAUSE[result.reason]);
