@@ -269,7 +269,11 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     const onTryAgain = actions.ask && (async () => {
         if (!latest) return;
         const { number, build: { failedLook, views } } = latest;
-        await ask({ intent: 'try_again', number, viewId: (views.find(({ id }) => failedLook?.viewIds.includes(id)) ?? views[0]!).id });
+        const failed = new Set(failedLook?.viewIds);
+        const viewIds = views.filter(({ id }) => !failed.size || failed.has(id)).map(({ id }) => id);
+        const viewId = viewIds[0] ?? views[0]?.id;
+        if (viewId === undefined) return;
+        await ask({ intent: 'try_again', number, viewId, ...(viewIds.length > 1 ? { viewIds } : {}) });
     });
     const onChangeDesign = input.changeDesign && (async (number: number, observationId: string) => {
         const { build, item } = await observed(number, observationId);

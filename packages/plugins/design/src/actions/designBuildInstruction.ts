@@ -16,6 +16,13 @@ Read the effective automaticFixRounds for this Session once before starting repa
 
 Return the reference and build pictures you actually looked at and the area you saw, what was Not seen, any remaining visible differences and why they remain, and the saved build link. Use the Design Artifact and Build number from the save result for the link. Include the view ID when linking a particular pair. If you could not open a view, name it and say how the next person can reach it or add a picture. If saving needs an authorized device, say the save is waiting and keep the result and pictures in the Session.`;
 
-export const DESIGN_BUILD_FOLLOWUP_INSTRUCTION = 'Open the pair you were given and look at it again first. If the message names a commit or folder, work there. Repair what is asked, look at all sizes of the design again and save the next Built. If the design has a newer version than the pair, build the version named in the message.';
+export function designBuildFollowupInstruction(viewIds?: readonly string[]): string {
+    const look = viewIds?.length
+        ? `Open the pairs for these view IDs and look at them again first: ${JSON.stringify(viewIds)}.`
+        : 'Open the pair you were given and look at it again first.';
+    return look + ' If the message names a commit or folder, work there. Repair what is asked, look at all sizes of the design again and save the next Built. If the design has a newer version than the pair, build the version named in the message.';
+}
+
+export const DESIGN_BUILD_FOLLOWUP_INSTRUCTION = designBuildFollowupInstruction();
 
 export const DESIGN_BUILD_MESSAGE = 'Build the attached design in this project’s code. The design is the reference, so leave it as it is.';

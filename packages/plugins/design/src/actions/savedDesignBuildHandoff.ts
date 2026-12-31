@@ -26,12 +26,14 @@ const observationFeedback = z.strictObject({ kind: z.literal('observation'), obs
 const savedView = DesignBuildNumberAddressV1Schema.extend({ viewId: designId });
 const anotherBuild = savedView.extend({ intent: z.literal('build_again'), nextSelection: DesignPinnedFrameSchema });
 const tellAgent = savedView.extend({ intent: z.literal('tell_agent') });
-const repairOrRetry = savedView.extend({ intent: z.enum(['repair', 'try_again']) });
+const repair = savedView.extend({ intent: z.literal('repair') });
+const retry = savedView.extend({ intent: z.literal('try_again'), viewIds: z.array(designId).optional() });
 
 export const savedDesignBuildRequestSchema = z.discriminatedUnion('intent', [
     anotherBuild,
     tellAgent.extend({ feedback: drawingFeedback }),
-    repairOrRetry.extend({ feedback: z.union([observationAddress, drawingFeedback]).optional() }),
+    repair.extend({ feedback: z.union([observationAddress, drawingFeedback]).optional() }),
+    retry.extend({ feedback: z.union([observationAddress, drawingFeedback]).optional() }),
 ]);
 export type SavedDesignBuildRequest = z.infer<typeof savedDesignBuildRequestSchema>;
 
@@ -48,7 +50,8 @@ export const savedDesignBuildAttachmentSchema = z.strictObject({
     savedBuild: z.discriminatedUnion('intent', [
         anotherBuild,
         tellAgent.extend({ feedback: drawingFeedback }),
-        repairOrRetry.extend({ feedback: z.union([observationFeedback, drawingFeedback]).optional() }),
+        repair.extend({ feedback: z.union([observationFeedback, drawingFeedback]).optional() }),
+        retry.extend({ feedback: z.union([observationFeedback, drawingFeedback]).optional() }),
     ]),
     source: DesignBuildManifestV1Schema.shape.source,
 });
@@ -104,6 +107,13 @@ export function prepareSavedDesignBuildHandoff(
     } else {
         const { designArtifactRef, number, viewId } = request;
         const address = { designArtifactRef, number, viewId };
+        const viewIds = request.intent === 'try_again' ? request.viewIds : undefined;
+        if (viewIds) {
+            const retained = new Set(manifest.views.map(item => item.id));
+            if (viewIds.some(id => !retained.has(id))) {
+                throw new PluginError({ code: 'artifact_design_build_picture_not_found' });
+            }
+        }
         if (hasDrawingFeedback(request)) {
             const mark = { ...request.feedback, drawing: normalizeDesignBuildDrawing(request.feedback.drawing) };
             if (!view[mark.side]) throw new PluginError({ code: 'artifact_design_build_picture_not_found' });
@@ -120,7 +130,7 @@ export function prepareSavedDesignBuildHandoff(
             }
             savedBuild = { ...address, intent: request.intent, feedback: { kind: 'observation', observation } };
         } else {
-            savedBuild = { ...address, intent: request.intent };
+            savedBuild = { ...address, intent: request.intent, ...(viewIds ? { viewIds } : {}) };
         }
     }
 

@@ -27,7 +27,7 @@ import { conflict, defineDesignAccountAction, designActionJsonSchema, designArti
 import { proposeCanvasEdit } from './designProposalActions.js';
 import { designLivePageRoundAttachment, designLivePageRoundInstruction, designVisitorTestAttachment, designVisitorTestSelection, visitorTestImplementMessage } from './designVisitorTest.js';
 import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_EXPLORE_INTENT, DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
-import { DESIGN_BUILD_FOLLOWUP_INSTRUCTION, DESIGN_BUILD_INSTRUCTION, DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
+import { designBuildFollowupInstruction, DESIGN_BUILD_INSTRUCTION, DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
 import { MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1 } from '@happier-dev/plugin-sdk/ui';
 import { sendSavedDesignBuildHandoff } from './sendSavedDesignBuildHandoff.js';
 import { prepareSavedDesignBuildHandoff, savedDesignBuildAttachmentSchema, savedDesignBuildRequestSchema } from './savedDesignBuildHandoff.js';
@@ -158,10 +158,14 @@ function designAttachmentForDispatch(value: z.infer<typeof attachmentValue>) {
             + 'Leave project files as they are.',
     };
     if ('intent' in value && value.intent === 'draw_another_page_round') return { context: value, instruction: designLivePageRoundInstruction };
-    if ('savedBuild' in value) return {
-        context: value,
-        instruction: `${DESIGN_BUILD_FOLLOWUP_INSTRUCTION}\n\n${DESIGN_BUILD_INSTRUCTION}`,
-    };
+    if ('savedBuild' in value) {
+        const { savedBuild } = value;
+        const viewIds = savedBuild.intent === 'try_again' ? savedBuild.viewIds : undefined;
+        return {
+            context: value,
+            instruction: `${designBuildFollowupInstruction(viewIds)}\n\n${DESIGN_BUILD_INSTRUCTION}`,
+        };
+    }
     if ('destination' in value && value.intent === DESIGN_AUTOMATIC_BUILD_INTENT) return {
         context: automaticBuildDispatchContext(value), instruction: DESIGN_BUILD_INSTRUCTION,
     };
