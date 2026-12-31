@@ -11,6 +11,7 @@ import {
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { logger } from '@/ui/logger';
 import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
+import { mayCarryPermissionModeAfterPlan } from '@/agent/permissions/nativePlanExit';
 import { markPermissionRefusalByPerson } from '@/agent/permissions/markPermissionRefusalByPerson';
 import { SessionPermissionDecisionActorV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { resolveNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
@@ -135,7 +136,12 @@ export function readExecutionRunPermissionResponseFromDispatch(
     : SessionPermissionDecisionActorV1Schema.safeParse(completed.permissionDecisionActorV1).data;
   if (completed.nativeChoices != null) {
     const result = resolveNativePermissionChoice(completed.nativeChoices, completed.nativeChoice)?.result;
-    return result ? markPermissionRefusalByPerson(result, actor) : null;
+    if (!result) return null;
+    return {
+      ...markPermissionRefusalByPerson(result, actor),
+      ...(result.decision === 'approved' && mayCarryPermissionModeAfterPlan(result, actor)
+        ? { mayCarryPermissionModeAfterPlan: true } : {}),
+    };
   }
   if (completed.structuredAnswersV1 !== undefined) {
     const answers = StructuredQuestionAnswersV1Schema.safeParse(completed.structuredAnswersV1);

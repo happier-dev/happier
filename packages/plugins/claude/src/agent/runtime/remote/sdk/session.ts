@@ -51,6 +51,7 @@ import { join } from 'node:path';
 
 import {
     createClaudePermissionEngine,
+    limitClaudePlanExitPermission,
     isExitPlanModeToolName,
     type ClaudeNativeChildApprovalRequest,
     type ClaudePermissionEngine,
@@ -2339,11 +2340,21 @@ export function createClaudeAgentSdkTurnOperations(
         if (noTools) {
             return { behavior: 'deny', message: 'Tools are disabled for this execution run.', interrupt: true };
         }
-        const result = await permissionEngine.canCallTool(toolName, input, {
+        const permissionAtRequest = currentPermission;
+        const exitsPlan = isExitPlanModeToolName(toolName);
+        const planExitCeiling = (mode: ClaudePermissionModeInput) => livePermissionModeFor({
+            ...mode,
+            agentModeId: mode.agentModeId === 'plan' ? null : mode.agentModeId,
+        });
+        const admitted = await permissionEngine.canCallTool(toolName, input, {
             ...options,
             ...(sessionContext && !params.executionRunId && currentPermission.agentModeId === CLAUDE_ASK_FIRST_MODE_ID
                 ? { useNativePermissionSuggestions: true } : {}),
-        });
+        }, exitsPlan ? planExitCeiling(permissionAtRequest) : undefined);
+        const modeChanged = currentPermission !== permissionAtRequest;
+        const result = exitsPlan
+            ? limitClaudePlanExitPermission(admitted, planExitCeiling(currentPermission), modeChanged)
+            : admitted;
         if (result.behavior === 'allow' && Array.isArray(result.updatedPermissions)
             && result.updatedPermissions.some((update: unknown) => isRecord(update) && update.type === 'setMode'
                 && typeof update.mode === 'string' && update.mode !== synchronizedNativePermissionMode)) {
@@ -2352,8 +2363,10 @@ export function createClaudeAgentSdkTurnOperations(
             synchronizedNativePermissionMode = null;
             // An approved plan is over here too, or the next permission change would return Claude to it.
             // With Accept edits the note stays: the clear that follows reads it to keep that exact choice.
-            if (isExitPlanModeToolName(toolName) && currentPermission.agentModeId === 'plan'
-                && !result.updatedPermissions.some((update: unknown) => isRecord(update) && update.mode === 'acceptEdits')) {
+            if (exitsPlan && (!modeChanged || currentPermission.permissionMode === 'safe-yolo')
+                && result.updatedPermissions.some((update: unknown) => isRecord(update) && update.mode === 'acceptEdits')) {
+                currentPermission = { ...currentPermission, permissionMode: 'acceptEdits' };
+            } else if (exitsPlan && currentPermission.agentModeId === 'plan') {
                 currentPermission = { ...currentPermission, agentModeId: null };
             }
         }
@@ -4214,16 +4227,18 @@ export function createClaudeAgentSdkTurnOperations(
                     ].filter((query): query is ClaudeSdkQuery => query !== null));
                     // Set this before sending so a mode-changing approval received
                     // during the write can invalidate it without losing the observation.
+                    const previousPermission = currentPermission;
+                    currentPermission = nextPermission;
                     synchronizedNativePermissionMode = nativeMode;
                     try {
                         await Promise.all([...liveQueries].map(query => query.setPermissionMode(nativeMode)));
                     } catch (error) {
+                        if (currentPermission === nextPermission) currentPermission = previousPermission;
                         synchronizedNativePermissionMode = null;
                         params.ctx.logger.warn('[ClaudeAgentSdk] Live permission mode update failed', { error });
                         return { status: 'failed' as const, reason: 'permission_mode_update_failed',
                             failureCause: projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn') };
                     }
-                    currentPermission = nextPermission;
                 });
                 permissionModeUpdate = updatePermissionMode.then(() => undefined, () => undefined);
                 const outcome = await updatePermissionMode;

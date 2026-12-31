@@ -5,6 +5,7 @@ import type {
   StructuredImageInputV1,
   SessionAuthService,
   SessionPermissionsService,
+  SessionPermissionDecisionResult,
   SubagentSummary,
   WorkStateService,
 } from '../services/sessions.js';
@@ -51,15 +52,24 @@ export type {
   TerminalPromptInput,
 } from '@happier-dev/agents';
 
-export type AgentRuntimeContext = PluginInvocationContext & Readonly<{
+type PluginInteractions = PluginInvocationContext['services']['interactions'];
+type AgentRuntimeRequestApproval = (
+  ...args: Parameters<PluginInteractions['requestApproval']>
+) => Promise<
+  Awaited<ReturnType<PluginInteractions['requestApproval']>>
+  & Pick<SessionPermissionDecisionResult, 'permissionModeAfterPlan'>
+>;
+
+export type AgentRuntimeContext = Omit<PluginInvocationContext, 'services'> & Readonly<{
   agent: Readonly<{ id: string }>;
   protocols: AgentRuntimeProtocolComposers;
-  services: PluginInvocationContext['services'] & Readonly<{
-    interactions: PluginInvocationContext['services']['interactions'] & Readonly<{
+  services: Omit<PluginInvocationContext['services'], 'interactions'> & Readonly<{
+    interactions: Omit<PluginInteractions, 'requestApproval'> & Readonly<{
+      requestApproval: AgentRuntimeRequestApproval;
       /** Bind approval to the admitted turn that the provider identifies as this helper's launcher. */
       bindNativeChildApproval?(
         turnId: string,
-      ): PluginInvocationContext['services']['interactions']['requestApproval'] | undefined;
+      ): AgentRuntimeRequestApproval | undefined;
     }>;
   }>;
 }>;

@@ -2726,6 +2726,40 @@ it.each([
 }, undefined, undefined, false, { ...nativeCodexThread, configuredModel: nativeCodexThreadModel, ...catalogue }));
 
 it.each([
+  { permission: 'yolo', approvalPolicy: 'never' },
+  { permission: 'default', approvalPolicy: 'untrusted' },
+] as const)('starts Codex implementation with the Session’s $permission approval policy', ({ permission, approvalPolicy }) =>
+  withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, model: '', effort: null }, 'Inspect the workspace',
+      undefined, undefined, undefined, permission);
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      await session.outcome();
+      await session.chooseMode('plan');
+      await session.send(planRecording.input);
+      await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+        collaborationMode: { mode: 'plan' },
+      }), { timeout: 5_000 });
+      await engine.vendor.replay!(planRecording.steps[0]!.frames.filter(frame =>
+        frame.method.startsWith('item/plan/') || ('item' in frame.params && frame.params.item?.type === 'plan')));
+      await engine.vendor.finishTurn();
+      await session.outcome();
+      await session.chooseMode('default');
+      await session.send(`@happier/plan.adopt\n${JSON.stringify({
+        kind: 'plan_output.v1', summary: 'Inspect the sample and report the result.', sections: [], risks: [], milestones: [],
+      })}`);
+      await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+        collaborationMode: { mode: 'default' },
+        approvalPolicy,
+      }), { timeout: 5_000 });
+      expect(session.readMetadata()?.permissionMode).toBe(permission);
+      await engine.vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, nativeCodexThread));
+
+it.each([
   { reopen: false, loseCatalog: false },
   { reopen: true, loseCatalog: false },
   { reopen: false, loseCatalog: true },

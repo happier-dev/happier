@@ -26,6 +26,7 @@ import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { PermissionMode } from '@/api/types';
 import { configuration } from '@/configuration';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { PLAN_HOLD_AGENT_GUIDANCE } from '@/agent/permissions/happierActionPermission';
@@ -79,6 +80,55 @@ it('resumes with Ask first and applies live Mode changes over the Claude SDK tra
 
 const askFirstEdit = { name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } };
 const askFirstBash = { name: 'Bash', input: { command: 'mv draft.txt revised.txt' } };
+
+it('asks before the next SDK edit when Start leaves a Plan that replaced Ask first', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, null, createTestMetadata({
+    path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+    sessionModeOverrideV1: { v: 1, modeId: 'plan', resumeModeId: 'ask-first', updatedAt: 2 },
+  }), undefined, undefined, 'yolo');
+  const metadataPush = Promise.withResolvers<void>();
+  const client = session.readSessionClient();
+  const waitForPush = client.waitForMetadataUpdate.bind(client);
+  const push = vi.spyOn(client, 'waitForMetadataUpdate').mockImplementation(async signal => {
+    const changed = await waitForPush(signal);
+    // Home has stored the restored Mode. Its push can reach the live loop after the approval reply.
+    if (changed && session.readMetadata()?.sessionModeOverrideV1?.modeId === 'ask-first') await metadataPush.promise;
+    return changed;
+  });
+  try {
+    await session.send('Plan the draft');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    expect(vendor.readEffectivePermissionMode()).toBe('plan');
+    const exit = vendor.readToolApproval('ExitPlanMode', { plan: 'Revise the draft' });
+    void exit.catch(() => undefined);
+    await session.startPlan();
+    expect.soft(await exit).toMatchObject({
+      behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }],
+    });
+    expect.soft(vendor.readEffectivePermissionMode()).toBe('default');
+    expect(session.readMetadata()?.sessionModeOverrideV1?.modeId).toBe('ask-first');
+
+    let ran = false;
+    let settled = false;
+    const edit = vendor.runWithNativePermissionMode(askFirstEdit, async () => { ran = true; }, 'rule')
+      .finally(() => { settled = true; });
+    void edit.catch(() => undefined);
+    await vi.waitFor(() => expect(settled || session.openAsks > 0).toBe(true));
+    expect.soft(ran).toBe(false);
+    expect.soft(session.openAsks).toBe(1);
+    if (session.openAsks > 0) await session.answer('approved');
+    await edit;
+    expect(ran).toBe(true);
+    await vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally {
+    metadataPush.resolve();
+    push.mockRestore();
+    await session.dispose();
+  }
+}));
 
 it.each(['first input', 'active turn', 'following turn'] as const)(
   'refuses a Claude SDK write with Plan selected in the App on the %s', timing => withClaudeEngine(async engine => {
@@ -225,6 +275,237 @@ it.each([
     } finally { await session.dispose(); }
   }));
 
+type StartModeCase = {
+  name: string;
+  initial: PermissionMode;
+  mode: string;
+  edit: 'allows' | 'asks' | 'refuses';
+  choice?: string;
+  picked?: PermissionMode;
+  latest?: PermissionMode;
+  unreadable?: true;
+  recordedPlan?: true;
+  responder?: 'owner' | 'sharedApprover';
+  wakeTurns?: true;
+};
+
+const plainStartCeilings = [
+  { name: 'Read only', initial: 'read-only', mode: 'default', edit: 'refuses', recordedPlan: true },
+  { name: 'Default', initial: 'default', mode: 'default', edit: 'asks' },
+  { name: 'Accept edits / Safe YOLO', initial: 'safe-yolo', mode: 'auto', edit: 'allows' },
+  { name: 'Full access', initial: 'yolo', mode: 'bypassPermissions', edit: 'allows', wakeTurns: true },
+  { name: 'Plan as permission', initial: 'plan', mode: 'default', edit: 'refuses' },
+] as const satisfies readonly StartModeCase[];
+
+it.each<StartModeCase>([
+  ...plainStartCeilings,
+  ...plainStartCeilings.map(({ wakeTurns: _wakeTurns, ...row }: StartModeCase): StartModeCase => ({
+    ...row, name: `another approver starts with Session on ${row.name}`, responder: 'sharedApprover',
+    mode: 'default', edit: row.edit === 'refuses' ? 'refuses' : 'asks',
+  })),
+  { name: 'lower choice on the card', initial: 'yolo', choice: 'approve:default', picked: 'default', mode: 'default', edit: 'asks' },
+  { name: 'Accept edits on the card', initial: 'default', choice: 'approve:acceptEdits', picked: 'safe-yolo', mode: 'acceptEdits', edit: 'allows' },
+  // The waiting question keeps the permission it was asked with, so a raise after it leaves Start asking.
+  { name: 'raises permission between the question and Start', initial: 'default', latest: 'yolo', mode: 'default', edit: 'asks' },
+  { name: 'lowers permission between the question and Start', initial: 'yolo', latest: 'default', mode: 'default', edit: 'asks' },
+  { name: 'unreadable saved permission', initial: 'yolo', unreadable: true, mode: 'default', edit: 'asks' },
+  { name: 'recorded Plan above Full access', initial: 'yolo', recordedPlan: true, mode: 'bypassPermissions', edit: 'allows' },
+])('starts a Claude plan using $name', options => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true,
+    ...(options.recordedPlan ? { acpSessionModeId: 'plan' } : {}) },
+    'Plan the draft', undefined, undefined, undefined, options.initial);
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    if (!options.recordedPlan) vendor.enterPlanMode();
+    expect(vendor.readEffectivePermissionMode()).toBe('plan');
+    const exit = vendor.readToolApproval('ExitPlanMode', { plan: 'Revise the draft' });
+    void exit.catch(() => undefined);
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    if (options.latest) {
+      await session.choosePermission(options.latest);
+      expect(session.readMetadata()?.permissionMode).toBe(options.latest);
+    }
+    if (options.unreadable) {
+      await session.updateMetadata(({ permissionMode: _mode, permissionModeUpdatedAt: _updatedAt, ...metadata }) => metadata);
+      expect(session.readMetadata()?.permissionMode).toBeUndefined();
+    }
+    await session.startPlan(options.choice, options.responder);
+    expect.soft(await exit).toMatchObject({
+      behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: options.mode, destination: 'session' }],
+    });
+    expect.soft(vendor.readEffectivePermissionMode()).toBe(options.mode);
+    expect.soft(session.readMetadata()?.permissionMode).toBe(options.unreadable
+      ? undefined : options.picked ?? options.latest ?? options.initial);
+    const tryEdit = async (edit: string) => {
+      let edited = false;
+      let settled = false;
+      const decision = vendor.runWithNativePermissionMode(
+        { ...askFirstEdit, input: { ...askFirstEdit.input, file_path: edit } },
+        async () => { edited = true; },
+        options.mode === 'acceptEdits' || options.mode === 'auto' ? undefined : 'rule',
+      ).finally(() => { settled = true; });
+      void decision.catch(() => undefined);
+      await vi.waitFor(() => expect(settled || session.openAsks > 0).toBe(true));
+      const asked = session.openAsks > 0;
+      expect.soft(asked ? 'asks' : edited ? 'allows' : 'refuses', edit).toBe(options.edit);
+      if (asked) await session.answer('approved');
+      await decision;
+    };
+    await tryEdit('draft.txt');
+    expect(session.readMetadata()?.sessionModeOverrideV1?.modeId ?? null).toBeNull();
+
+    if (options.wakeTurns) {
+      const tasks = ['helper-one', 'helper-two'].map(task_id => ({
+        task_id, run_id: randomUUID(), tool_use_id: `tool-${task_id}`, task_type: 'local_agent',
+        description: task_id, is_backgrounded: true,
+      }));
+      await vendor.replay!([
+        { type: 'system', subtype: 'background_tasks_changed', session_id: '$conversation', tasks },
+        ...tasks.map(task => ({
+          type: 'system', subtype: 'task_started', session_id: '$conversation', uuid: '$id', ...task,
+        })),
+      ]);
+      await vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      for (const [index, task] of tasks.entries()) {
+        const wakeMessage = randomUUID();
+        await vendor.replay!([
+          { type: 'system', subtype: 'task_updated', session_id: '$conversation', task_id: task.task_id,
+            run_id: task.run_id, patch: { status: 'completed' } },
+          { type: 'system', subtype: 'task_notification', session_id: '$conversation', uuid: '$id', ...task,
+            status: 'completed', summary: `${task.description} completed` },
+          { type: 'system', subtype: 'background_tasks_changed', session_id: '$conversation', tasks: tasks.slice(index + 1) },
+          { type: 'control_request', request_id: randomUUID(), request: {
+            subtype: 'hook_callback', callback_id: 'happier-session-hook',
+            input: { hook_event_name: 'UserPromptSubmit', session_id: '$conversation', cwd: '$workspace',
+              transcript_path: join(engine.cwd, 'claude-wake.jsonl'), prompt_id: randomUUID(),
+              prompt: `<task-notification><task-id>${task.task_id}</task-id><tool-use-id>${task.tool_use_id}</tool-use-id><status>completed</status><summary>${task.description} completed</summary></task-notification>` },
+          } },
+          { type: 'system', subtype: 'status', session_id: '$conversation', status: 'requesting' },
+          { type: 'stream_event', session_id: '$conversation', parent_tool_use_id: null,
+            event: { type: 'message_start', message: { id: wakeMessage, type: 'message', role: 'assistant', content: [] } } },
+        ]);
+        await vendor.say(`Continuing after ${task.description}`);
+        await vi.waitFor(() => expect(session.working).toBe(true));
+        expect.soft(vendor.readEffectivePermissionMode()).toBe('bypassPermissions');
+        await tryEdit(`${task.task_id}.txt`);
+        await vendor.finishTurn();
+      }
+    } else {
+      await vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+    }
+    expect(vendor.prompts).toHaveLength(1);
+  } finally { await session.dispose(); }
+}));
+
+it.each([
+  { initial: 'yolo', latest: 'default' },
+  { initial: 'yolo', latest: 'read-only' },
+  { initial: 'yolo', latest: 'default', choice: 'approve:bypassPermissions' },
+  { initial: 'yolo', latest: 'read-only', choice: 'approve:bypassPermissions' },
+  { initial: 'default', latest: 'yolo' },
+] as const)('caps an in-flight Start ($initial to $latest, choice $choice)', options => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const writing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let startRequest: string | undefined;
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true,
+    afterAgentStateWrite: async state => {
+      if (!startRequest || !state.completedRequests?.[startRequest]) return;
+      startRequest = undefined;
+      writing.resolve();
+      await release.promise;
+    },
+  }, 'Plan the draft', undefined, undefined, undefined, options.initial);
+  const readonly = options.latest === 'read-only';
+  const liveMode = readonly ? 'plan' : options.latest === 'yolo' ? 'bypassPermissions' : 'default';
+  const checkEdit = async () => {
+    const edit = vendor.readToolApproval(askFirstEdit.name, askFirstEdit.input);
+    let response: Awaited<typeof edit> | undefined;
+    void edit.then(result => { response = result; }, () => undefined);
+    await vi.waitFor(() => expect(response !== undefined || session.openAsks > 0).toBe(true));
+    if (readonly) {
+      expect.soft(session.openAsks).toBe(0);
+      if (session.openAsks) await session.answer('denied');
+      expect(await edit).toMatchObject({ behavior: 'deny' });
+    } else {
+      expect.soft(session.openAsks).toBe(1);
+      if (session.openAsks) await session.answer('approved');
+      expect(await edit).toMatchObject({ behavior: 'allow' });
+    }
+  };
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    vendor.enterPlanMode();
+    const exit = vendor.readToolApproval('ExitPlanMode', { plan: 'Revise the draft' });
+    void exit.catch(() => undefined);
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    startRequest = Object.keys(session.pendingAsks)[0];
+    const start = session.startPlan('choice' in options ? options.choice : undefined);
+    await Promise.race([
+      writing.promise,
+      start.then(() => { throw new Error('Start returned before Home acknowledged the answer'); }),
+      exit.then(() => { throw new Error('Claude got the answer before Home acknowledged it'); }),
+    ]);
+    const previousWrites = vendor.readLivePermissionModes().length;
+    const updatedAt = Math.max(Date.now(), (session.readMetadata()?.permissionModeUpdatedAt ?? 0) + 1);
+    await session.choosePermission(options.latest, updatedAt);
+    await vi.waitFor(() => expect(vendor.readLivePermissionModes().slice(previousWrites)).toContain(liveMode));
+    release.resolve();
+    await start;
+    expect.soft(await exit).toMatchObject({
+      behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }],
+    });
+    expect.soft(vendor.readEffectivePermissionMode()).toBe('default');
+    expect.soft(session.readMetadata()?.permissionMode).toBe(options.latest);
+    await checkEdit();
+    await vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    await session.send('Continue working on the draft');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    if (options.latest === 'default') expect.soft(vendor.readEffectivePermissionMode()).toBe('default');
+    if (readonly) expect.soft(['default', 'plan']).toContain(vendor.readEffectivePermissionMode());
+    if (options.latest !== 'yolo') await checkEdit();
+    await vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally {
+    release.resolve();
+    await session.dispose();
+  }
+}));
+
+// In the same turn, a second plain Start still asks.
+it('keeps exact Accept edits when a later Claude plan starts without a choice', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true, acpSessionModeId: 'plan' }, 'Plan the draft');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const first = vendor.readToolApproval('ExitPlanMode', { plan: 'Revise the draft' });
+    void first.catch(() => undefined);
+    await session.startPlan('approve:acceptEdits');
+    expect(await first).toMatchObject({ behavior: 'allow' });
+    expect(vendor.readEffectivePermissionMode()).toBe('acceptEdits');
+    expect(session.readMetadata()?.permissionMode).toBe('safe-yolo');
+    await vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    await session.send('Check the revised draft');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    expect(vendor.readEffectivePermissionMode()).toBe('acceptEdits');
+    vendor.enterPlanMode();
+    const later = vendor.readToolApproval('ExitPlanMode', { plan: 'Check the revised draft' });
+    void later.catch(() => undefined);
+    await session.startPlan();
+    expect(await later).toMatchObject({
+      behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+    });
+    expect(vendor.readEffectivePermissionMode()).toBe('acceptEdits');
+    await vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}));
+
 it('uses saved Yolo when the SDK Session reopens after Allow once during a turn', () =>
   withClaudeEngine(async engine => {
     const { vendor } = engine;
@@ -236,7 +517,7 @@ it('uses saved Yolo when the SDK Session reopens after Allow once during a turn'
       void exit.catch(() => undefined);
       await session.answerNativeChoice('allow');
       await exit;
-      expect(vendor.readEffectivePermissionMode()).toBe('default');
+      expect(vendor.readEffectivePermissionMode()).toBe('bypassPermissions');
       expect(session.readMetadata()).toMatchObject({
         claudeSessionId: vendor.prompts[0].conversation,
         permissionMode: 'yolo', sessionModeOverrideV1: { modeId: null },
@@ -752,6 +1033,7 @@ it.each(['default', 'yolo'] as const)('applies the admitted %s permission to a k
 
       await run.answer('approved');
       expect(await approval).toMatchObject({ behavior: 'allow' });
+      expect(vendor.readEffectivePermissionMode()).toBe(permissionMode === 'yolo' ? 'bypassPermissions' : 'default');
       await vendor.finishTurn();
       expect(await run.outcome()).toMatchObject({ status: 'completed' });
       await run.send('Continue with the draft');

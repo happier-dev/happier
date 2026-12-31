@@ -152,6 +152,7 @@ function readPluginGenerationState(isCurrent: (() => boolean) | undefined): Plug
 type NativePermissionPresentationContext = Readonly<{
     approvalInput?: PluginSessionApprovalRequest['subject']['input'];
     notePersonRefusal?: () => void;
+    notePermissionModeAfterPlan?: (mode: NonNullable<PluginSessionApprovalResult['permissionModeAfterPlan']>) => void;
     permissionContext?: HostSessionInteractionOptions['permissionContext'];
     buildNativeChoices?: HostSessionInteractionOptions['buildNativeChoices'];
     admitPlanRevision?: HostSessionInteractionOptions['admitPlanRevision'];
@@ -314,6 +315,7 @@ async function presentBoundPermissionRequest(
         if (decision === 'approved_for_session' && !canPersistSession) {
             return unavailable(request, request.requestId);
         }
+        if (result.permissionModeAfterPlan !== undefined) params.notePermissionModeAfterPlan?.(result.permissionModeAfterPlan);
         return Object.freeze({
             requestId: request.requestId,
             kind: 'approval',
@@ -431,8 +433,10 @@ class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionIntera
         // The Protocol settlement holds the public answer. Its presenter also
         // supplies the refusal's origin for this host-only approval call.
         let personRefused = false;
+        let permissionModeAfterPlan: PluginSessionApprovalResult['permissionModeAfterPlan'];
         const presentationContext: NativePermissionPresentationContext = {
             notePersonRefusal: () => { personRefused = true; },
+            notePermissionModeAfterPlan: mode => { permissionModeAfterPlan = mode; },
             ...(input?.success ? { approvalInput: input.data } : {}),
             ...(options?.permissionContext ? { permissionContext: options.permissionContext } : {}),
             ...(options?.buildNativeChoices ? { buildNativeChoices: options.buildNativeChoices } : {}),
@@ -444,6 +448,9 @@ class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionIntera
             ...(options?.signal ? { signal: options.signal } : {}),
             presentationContext,
         }) as InteractionResult;
+        if (result.kind === 'approval' && result.status === 'approved' && permissionModeAfterPlan !== undefined) {
+            return Object.freeze({ ...result, permissionModeAfterPlan });
+        }
         if (result.status === 'unavailable'
             || (result.kind === 'approval' && result.status === 'declined' && isExecutionRunInteractionUnavailable(result.reasonCode))) {
             this.params.onUnavailable?.(request.kind === 'approval' ? request.subject.name : undefined);

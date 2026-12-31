@@ -1710,6 +1710,24 @@ it.each([
     } finally { await session.dispose(); }
   }, true, 'app_only', false, true, 'default', ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'auto']));
 
+// The terminal cannot know the last mode the person had, so plain Start asks.
+it('answers plain Start with Default in a terminal Session on Full access', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('plan'));
+      const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+      void exit.catch(() => undefined);
+      await session.startPlan();
+      expect(await exit).toBe('allowed from now on');
+      expect(vendor.readPermissionMode()).toBe('default');
+      await vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true, 'default', ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'auto']));
+
 it('applies a permission chosen after Allow once during the same terminal input', () =>
   withTerminal(async engine => {
     const { vendor } = engine;

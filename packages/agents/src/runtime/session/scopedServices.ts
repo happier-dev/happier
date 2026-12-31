@@ -341,6 +341,7 @@ export type SessionPermissionFollowUpPromptIntentV1 = Readonly<{
 }>;
 
 export type SessionPermissionDecisionResultV1 = Readonly<{
+  permissionModeAfterPlan?: import('@happier-dev/protocol/sessions/metadata/permission-modes').SessionPermissionMode;
   nativeChoice?: NativePermissionChoiceAnswerV1;
   mode?: SessionPermissionRespondRpcParamsV1['mode'];
   allowedTools?: readonly string[];

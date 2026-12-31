@@ -9,6 +9,7 @@
  */
 
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
+import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { isToolAllowedForSession } from '../permissionToolIdentifier';
 
@@ -41,6 +42,7 @@ import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediat
 import {
   readToolPermissionFacts,
   resolveImmediateToolPermission,
+  resolvePermissionModeAfterPlan,
   resolvePendingRunToolPermission,
   resolveSessionAnswer,
   sessionGrantCountsNow,
@@ -373,11 +375,19 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
       }
     }
 
-    const resolveCurrentPermissionDecision = (): PermissionResult => {
+    const resolveCurrentPermissionDecision = (carryModeAfterPlan?: boolean): PermissionResult => {
       const current = this.getImmediateDecision(toolCallId, toolName, input, options);
-      return current?.decision === 'denied' || current?.decision === 'abort'
-        ? current
-        : { decision: 'approved' };
+      if (current?.decision === 'denied' || current?.decision === 'abort') return current;
+      if (!carryModeAfterPlan) return { decision: 'approved' };
+
+      const metadata = this.session.getMetadataSnapshot?.();
+      const selected = resolvePermissionIntentFromMetadataSnapshot({ metadata });
+      const mode = selected && resolvePermissionModeAfterPlan({
+        context: options, currentMode: selected.intent, sessionModeKind: resolveSessionModeKind(metadata, undefined, 'after-plan'),
+        readConfinement: () => this.readSessionToolConfinement(toolName, input),
+        readWorkspaceWrites: () => this.readWorkspaceWrites(),
+      });
+      return { decision: 'approved', ...(mode ? { permissionModeAfterPlan: mode } : {}) };
     };
 
     // Respect user "don't ask again for session" choices captured via our permission UI.

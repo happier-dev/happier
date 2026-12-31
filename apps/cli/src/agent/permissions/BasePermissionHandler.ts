@@ -1,4 +1,4 @@
-import { isNativePlanExit } from './nativePlanExit';
+import { isNativePlanExit, mayCarryPermissionModeAfterPlan } from './nativePlanExit';
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
@@ -184,7 +184,7 @@ export interface PendingRequest {
      * owner remains here; this callback can only preserve or narrow a terminal
      * result using the handler's current causal mode/ceiling.
      */
-    resolveCurrentPermissionDecision?: () => PermissionResult;
+    resolveCurrentPermissionDecision?: (carryModeAfterPlan?: boolean) => PermissionResult;
     acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
     coordinatorManaged?: boolean;
 }
@@ -199,6 +199,8 @@ export interface PermissionResult {
     rationale?: string;
     /** Stable cause to carry to the terminal request record. */
     storedRefusalReason?: import('@happier-dev/protocol/sessions/permissions/v1').WorkspaceWriteRefusalReasonV1;
+    permissionModeAfterPlan?: import('@/api/types').PermissionMode;
+    mayCarryPermissionModeAfterPlan?: true;
     /** A host policy code suitable for native Agent replies. */
     reasonCode?: string;
     mode?: SessionPermissionRespondRpcParamsV1['mode'];
@@ -4487,7 +4489,11 @@ export abstract class BasePermissionHandler {
         // One point-of-effect policy decision for an approval. A remote answer
         // (settlement id present) was already decided at its admission.
         const currentDecision = response.approved && remoteMediationSettlementId === undefined
-            ? legacyPending?.resolveCurrentPermissionDecision?.()
+            ? legacyPending?.resolveCurrentPermissionDecision?.(
+                isNativePlanExit(context.toolName)
+                && context.responseTarget?.kind !== 'execution_run_host_bridge'
+                && mayCarryPermissionModeAfterPlan(response, permissionDecisionActorV1),
+            )
                 ?? (context.source !== HAPPIER_ACTION_REQUEST_SOURCE
                     && !legacyPending && context.status === 'agent_state_only'
                     ? this.resolveCurrentPermissionDecisionForOutstandingRequest(context)
@@ -4509,6 +4515,9 @@ export abstract class BasePermissionHandler {
             this.buildPermissionResult(effectiveResponse, context),
             currentDecisionBlocksApproval ? undefined : permissionDecisionActorV1,
         );
+        if (!currentDecisionBlocksApproval && currentDecision?.permissionModeAfterPlan !== undefined) {
+            result.permissionModeAfterPlan = currentDecision.permissionModeAfterPlan;
+        }
         if (currentDecisionBlocksApproval && currentDecision.storedRefusalReason) {
             result.storedRefusalReason = currentDecision.storedRefusalReason;
         }
@@ -4929,7 +4938,7 @@ export abstract class BasePermissionHandler {
             nativeChoices?: NativePermissionChoicesV1;
             signal?: AbortSignal;
             causalPermissionContext?: AcpPermissionCallContext;
-            resolveCurrentPermissionDecision?: () => PermissionResult;
+            resolveCurrentPermissionDecision?: (carryModeAfterPlan?: boolean) => PermissionResult;
             acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
             mcpTool?: import('@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1').ResolvedMcpToolIdentityV1;
         }>,

@@ -1,5 +1,5 @@
-import type { AgentSessionModesService } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { ApprovalInteractionOptions, InteractionsService } from '@happier-dev/plugin-sdk/interactions';
+import type { AgentRuntimeContext, AgentSessionModesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ApprovalInteractionOptions } from '@happier-dev/plugin-sdk/interactions';
 import { describeToolPermissionRefusalV1 } from '@happier-dev/plugin-sdk/interactions';
 import {
     NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/plugin-sdk/sessions';
 
 import type { PermissionResult } from '../sdk/types.js';
+import { mapToClaudePermissionMode, type ClaudeProviderPermissionMode } from '../runtime/permissionMode.js';
 import { buildClaudePermissionChoices } from './permissionChoices.js';
 import {
     isAskUserQuestionToolName,
@@ -18,7 +19,7 @@ import {
 
 export const CLAUDE_NATIVE_QUESTION_REQUEST_SOURCE = 'claude_native_question';
 
-export type ClaudeNativeChildApprovalRequest = InteractionsService['requestApproval'];
+export type ClaudeNativeChildApprovalRequest = AgentRuntimeContext['services']['interactions']['requestApproval'];
 
 export type ClaudePermissionEngine = Readonly<{
     canCallTool(
@@ -38,6 +39,7 @@ export type ClaudePermissionEngine = Readonly<{
             onPermissionAbort?: () => void;
             requestNativeChildApproval?: ClaudeNativeChildApprovalRequest;
         }>,
+        plainPlanExitCeiling?: ClaudeProviderPermissionMode,
     ): Promise<PermissionResult>;
 }>;
 
@@ -94,15 +96,52 @@ export function isExitPlanModeToolName(toolName: string): boolean {
 function resolveAllowUpdatedPermissions(
     toolName: string,
     result: ClaudePermissionDecision,
+    permissionModeAfterPlan: ClaudePermissionDecision['permissionModeAfterPlan'],
 ): readonly Readonly<Record<string, unknown>>[] | undefined {
     if (Array.isArray(result.updatedPermissions) && result.updatedPermissions.length > 0) {
         return result.updatedPermissions;
     }
     // An approval that names no next mode still ends Claude's plan mode.
     if (isExitPlanModeToolName(toolName)) {
-        return [{ type: 'setMode', mode: 'default', destination: 'session' }];
+        const mode = mapToClaudePermissionMode(permissionModeAfterPlan);
+        return [{ type: 'setMode', mode: mode === 'plan' ? 'default' : mode, destination: 'session' }];
     }
     return undefined;
+}
+
+function claudePermissionOrder(mode: unknown): number | undefined {
+    switch (mode) {
+        case 'plan': return 0;
+        case 'default': return 1;
+        case 'acceptEdits':
+        case 'auto': return 2;
+        case 'bypassPermissions': return 3;
+        default: return undefined;
+    }
+}
+
+/** Intersect an admitted Start with a newer provider configuration before replying to Claude. */
+export function limitClaudePlanExitPermission(
+    result: PermissionResult,
+    liveMode: ClaudeProviderPermissionMode,
+    modeChangedWhileWaiting: boolean,
+): PermissionResult {
+    if (result.behavior !== 'allow' || !Array.isArray(result.updatedPermissions)) return result;
+    return {
+        ...result,
+        updatedPermissions: result.updatedPermissions.map((update: unknown) => {
+            const entry = readToolInputRecord(update);
+            if (entry?.type !== 'setMode') return update;
+            const requested = claudePermissionOrder(entry.mode);
+            const live = claudePermissionOrder(liveMode);
+            if (requested === undefined || live === undefined || entry.mode === 'plan') {
+                return { ...entry, mode: 'default' };
+            }
+            if (liveMode === 'acceptEdits' && entry.mode === 'auto') return { ...entry, mode: liveMode };
+            if (!modeChangedWhileWaiting || requested <= live) return update;
+            return { ...entry, mode: liveMode === 'plan' ? 'default' : liveMode };
+        }),
+    };
 }
 
 /** Translate a host-validated selection at Claude's native response boundary. */
@@ -111,10 +150,11 @@ export function resolveClaudePermissionResult(
     input: unknown,
     result: ClaudePermissionDecision,
     onPermissionAbort?: () => void,
+    permissionModeAfterPlan?: ClaudePermissionDecision['permissionModeAfterPlan'],
 ): PermissionResult {
     if (result.decision === 'approved' || result.decision === 'approved_for_session'
         || result.decision === 'approved_execpolicy_amendment') {
-        const updatedPermissions = resolveAllowUpdatedPermissions(toolName, result);
+        const updatedPermissions = resolveAllowUpdatedPermissions(toolName, result, permissionModeAfterPlan);
         return { behavior: 'allow', updatedInput: resolveAllowedToolInput(toolName, normalizeToolInput(input), result),
             ...(updatedPermissions ? { updatedPermissions } : {}) };
     }

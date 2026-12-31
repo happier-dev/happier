@@ -237,7 +237,7 @@ export function createPluginInteractionsService(
         request: InteractionTransientApprovalAuthorRequestV1,
         interactionOptions?: ApprovalInteractionOptions,
         childPermissionContext?: ReturnType<typeof captureNativeChildPermissionContext>,
-    ): Promise<InteractionTransientApprovalResultV1> {
+    ): ReturnType<AgentRuntimeContext['services']['interactions']['requestApproval']> {
         const fallbackRequestId = createOperationId();
         if (params.reviewedParent && request.nativeChoices === undefined && interactionOptions?.requireExplicitApproval !== true) {
             if (params.signal.aborted || interactionOptions?.signal?.aborted) {

@@ -24,7 +24,7 @@ import { createUnreadEventReport } from './recordings/unreadEvents';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 export type ClaudeQuestion = Readonly<{ question: string; header: string; multiSelect: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
-type EditDecisionReason = 'workingDir' | 'safetyCheck';
+type EditDecisionReason = 'workingDir' | 'safetyCheck' | 'rule';
 
 export type ClaudeVendor = SimulatedVendor & {
   readToolApproval(name: string, input: unknown, agentId?: string): Promise<Readonly<{ behavior?: string; message?: string; interrupt?: boolean }>>;
@@ -34,6 +34,7 @@ export type ClaudeVendor = SimulatedVendor & {
   askQuestions(questions: readonly ClaudeQuestion[]): Promise<Readonly<Record<string, string>> | null>;
   readPermissionMode(): string | null;
   readEffectivePermissionMode(): string | null;
+  enterPlanMode(): void;
   readLivePermissionModes(): readonly string[];
   readonly processes: ReturnType<typeof createSdkExecFixture>['processes'];
   readSdkLaunchArgs(): readonly string[];
@@ -283,9 +284,12 @@ export const withClaudeEngine = (
   }
   const exec = { ...base, clients: { ...base.clients, spawn } };
   const unreadEvents = createUnreadEventReport('Claude');
+  let enteredPlanAt: number | undefined;
   const readEffectivePermissionMode = () => {
     let currentMode = flag(args, '--permission-mode');
-    for (const { request, response } of sdk.written.slice(firstProcessWrite) as WireRecord[]) {
+    const nativeWrites = sdk.written.slice(firstProcessWrite) as WireRecord[];
+    for (const [index, { request, response }] of nativeWrites.entries()) {
+      if (index + firstProcessWrite === enteredPlanAt) currentMode = 'plan';
       if (request?.subtype === 'set_permission_mode' && request.mode) currentMode = request.mode;
       for (const update of response?.response?.updatedPermissions ?? []) {
         const nativeUpdate = update as { type?: string; mode?: string; destination?: string };
@@ -294,7 +298,7 @@ export const withClaudeEngine = (
         }
       }
     }
-    return currentMode;
+    return enteredPlanAt === sdk.written.length ? 'plan' : currentMode;
   };
   const { logger, settings, storage } = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
   vi.spyOn(logger, 'debug').mockImplementation((message, fields) => {
@@ -342,6 +346,7 @@ export const withClaudeEngine = (
       await sdk.emit({ type: 'command_lifecycle', command_uuid: promptUuid, state: 'started', session_id: sessionId });
     },
     readEffectivePermissionMode, reachToolBoundary,
+    enterPlanMode: () => { enteredPlanAt = sdk.written.length; },
     readLivePermissionModes: () => (sdk.written as WireRecord[]).flatMap(({ request }) =>
       request?.subtype === 'set_permission_mode' && typeof request.mode === 'string' ? [request.mode] : []),
     async say(text, use) {

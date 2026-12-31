@@ -20,7 +20,7 @@ import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
-import { vi } from 'vitest';
+import { expect, vi } from 'vitest';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createRequesterEncryptionResolver, requesterActionContext,
   type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -487,6 +487,8 @@ type EngineSessionConversation = EngineConversation & {
   chooseMode(modeId: string, updatedAt?: number): Promise<void>;
   choosePermission(permissionMode: PermissionMode, updatedAt?: number): Promise<void>;
   answerNativeChoice(choiceId: string): Promise<void>;
+  startPlan(choiceId?: string, responder?: 'owner' | 'sharedApprover'): Promise<void>;
+  updateMetadata: ApiSessionClient['updateMetadata'];
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
   openTerminal(): Promise<void>;
   reopen(text: string | null, launch?: Partial<Pick<SimulatedEngine, 'cwd' | 'env'>>): Promise<EngineSessionConversation>;
@@ -516,6 +518,7 @@ export async function openSession(
     managedSession?: boolean;
     nativePendingPresentOwner?: true;
     callerInputConstraints?: UserMessage['callerInputConstraints'];
+    afterAgentStateWrite?: (state: AgentState) => Promise<void>;
     hasSessionManager?(): boolean;
     fixtureSessionId?: string;
     onHostRuntimeEvent?: SessionLoopLifecycleParams['config']['publishHostRuntimeEvent'];
@@ -677,6 +680,15 @@ export async function openSession(
       engine.onAgentState?.(updated);
       return updated;
     }));
+  }
+  const afterAgentStateWrite = engine.afterAgentStateWrite;
+  if (afterAgentStateWrite) {
+    const writeAgentState = session.updateAgentState.bind(session);
+    vi.spyOn(session, 'updateAgentState').mockImplementation(async (update, ownRequestPush) => {
+      await writeAgentState(update, ownRequestPush);
+      const state = session.getAgentStateSnapshot();
+      if (state) await afterAgentStateWrite(state);
+    });
   }
   const metadataWrites: (Metadata | null)[] = [];
   if (!homeSession) {
@@ -1011,6 +1023,25 @@ export async function openSession(
         : { approved: true, ...readQuestionFormAnswer(readState().requests![id]!, answer) };
       const result = await rpc.handlers.get('session.user_action.answer')!({ id, ...response });
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
+      answered++;
+    },
+    updateMetadata: (update, options) => session.updateMetadata(update, options),
+    async startPlan(choiceId, responder = 'owner') {
+      const [id, request] = await vi.waitFor(() => {
+        const pending = Object.entries(readState().requests ?? {}).find(([, ask]) => ask.tool === 'ExitPlanMode');
+        if (!pending) throw new Error('Claude has not asked to start the plan');
+        return pending;
+      });
+      const result = await rpc.handlers.get('session.permission.respond')!(
+        choiceId ? { id, nativeChoice: { requirementId: request.nativeChoices!.requirementId, choiceId } }
+          : { id, approved: true },
+        responder === 'owner' ? undefined : {
+          authorization: { kind: 'session.permission.respond', sessionId: session.sessionId,
+            actor: { kind: 'accountUser', accountId: 'account-other', relationship: responder } },
+          signal: new AbortController().signal,
+        },
+      );
+      expect(result).toBeUndefined();
       answered++;
     },
     async answerNativeChoice(choiceId) {

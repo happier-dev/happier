@@ -78,16 +78,15 @@ type SessionToolPolicy = Readonly<{
   readWorkspaceWrites(): 'allow' | 'deny' | undefined;
 }>;
 
-export function readToolPermissionFacts(input: Readonly<{
-  toolName: string;
+type ToolPermissionModeInput = Readonly<{
   context?: ToolPermissionCallContext;
   currentMode: PermissionMode;
   sessionModeKind?: SessionModeKind | null;
   run?: RunToolPolicy;
-  readMcpToolContext: () => McpToolPolicyContext | null;
-}>) {
+}>;
+
+function resolveToolPermissionMode(input: ToolPermissionModeInput) {
   const { context } = input;
-  const nativePlanExit = isNativePlanExit(input.toolName);
   const run = context?.runToolPolicy ?? input.run;
   const causalContext = !Object.hasOwn(context ?? {}, 'causalPermissionAuthority')
     && Object.hasOwn(run ?? {}, 'causalPermissionAuthority')
@@ -100,6 +99,25 @@ export function readToolPermissionFacts(input: Readonly<{
       : applySessionModePermissionCeiling(input.currentMode, sessionModeKind),
     context: causalContext,
   });
+  return { effective, sessionModeKind, run };
+}
+
+export function resolvePermissionModeAfterPlan(
+  input: ToolPermissionModeInput & Partial<Pick<SessionToolPolicy, 'readConfinement' | 'readWorkspaceWrites'>>,
+): PermissionMode | undefined {
+  const { effective, run } = resolveToolPermissionMode(input);
+  if (!effective.ok || run?.unlistedTools === 'deny' || run?.workspaceWrites === 'deny'
+    || input.readConfinement?.() !== undefined || input.readWorkspaceWrites?.() === 'deny') return undefined;
+  return effective.effectiveMode;
+}
+
+export function readToolPermissionFacts(input: ToolPermissionModeInput & Readonly<{
+  toolName: string;
+  readMcpToolContext: () => McpToolPolicyContext | null;
+}>) {
+  const { context } = input;
+  const nativePlanExit = isNativePlanExit(input.toolName);
+  const { effective, sessionModeKind, run } = resolveToolPermissionMode(input);
   const constrainedMode = (mode: string, ceiling: PermissionMode) => resolveEffectivePermissionMode({
     currentMode: executionRunPermissionIntentV1(mode),
     admittedPermissionCeiling: parseAgentPermissionIntentV1Alias(ceiling),

@@ -1,7 +1,6 @@
 import type { UnattributedApproval } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
 import type {
     InteractionTransientApprovalAuthorRequestV1,
-    InteractionTransientApprovalResultV1,
     InteractionTransientAuthorQuestionV1,
     InteractionTransientAuthorRequestV1,
     InteractionTransientChoiceSelectionV1,
@@ -19,6 +18,7 @@ import type {
     CurrentSessionPresentationOwnerV1,
 } from '@happier-dev/protocol/sessions';
 import type { PluginDiagnosticData, PluginServices } from '@happier-dev/plugin-sdk';
+import type { AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PermissionRequestOwner } from '@/agent/permissions/permissionRequestOwner';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 
@@ -34,7 +34,7 @@ export type HostSessionApprovalRequest = InteractionTransientApprovalAuthorReque
 export type HostSessionQuestionsRequest = InteractionTransientQuestionsAuthorRequestV1;
 export type HostSessionConfirmationRequest = InteractionTransientConfirmationAuthorRequestV1;
 export type HostSessionInteractionRequest = InteractionTransientAuthorRequestV1;
-export type HostSessionApprovalResult = InteractionTransientApprovalResultV1 & Readonly<{ personRefused?: true }>;
+export type HostSessionApprovalResult = Awaited<ReturnType<AgentRuntimeContext['services']['interactions']['requestApproval']>> & Readonly<{ personRefused?: true }>;
 export type HostSessionQuestionsResult = InteractionTransientQuestionsResultV1;
 export type HostSessionConfirmationResult = InteractionTransientConfirmationResultV1;
 export type HostSessionInteractionResult = InteractionTransientResultV1;
