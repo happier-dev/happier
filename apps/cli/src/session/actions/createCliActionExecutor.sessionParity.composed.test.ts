@@ -21,6 +21,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, createAcc
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture } from '@/testkit/backends/sessionFixtures';
 import { standardCleanup } from '../../../../ui/sources/dev/testkit/cleanup/standardCleanup';
 import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -142,6 +143,21 @@ function installConfigSession(metadata: NonNullable<ReturnType<typeof createSess
   return () => row;
 }
 
+function installEncryptedConfigSession(machineKey: Uint8Array, contentRoot: Uint8Array) {
+  const metadata = { path: '/checkout', host: 'test', flavor: 'codex', machineId };
+  const content = createEncryptedSessionContentFixture({ sessionId, metadata,
+    machineKey, contentRoot, keyMadeByAccount: true });
+  const session = createSessionFixture({ id: sessionId, serverId, active: true, encryptionMode: 'e2ee', metadata });
+  storage.setState({ sessions: { [sessionId]: session } });
+  const row = SessionCurrentProjectionRecordV1Schema.parse({ ...session, ...content, metadataLayoutVersion: 1,
+    effectiveAccess: { v: 1, level: session.access!.level, sources: [{ kind: 'owner' }], capabilities: session.access!.capabilities },
+    responsibleAccountId: null, responsibleAccount: null, share: null, agentState: null, agentStateVersion: 1,
+    pendingCount: 0, pendingVersion: 0 });
+  const answer = { select: () => ({ body: { session: row } }) };
+  homes.answer(serverId, `/v2/sessions/${sessionId}`, answer);
+  homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, answer);
+}
+
 describe('CLI current-Session control owners', () => {
   it('lets a signed-in plain Session owner pick their connected account on a shared Full Machine', async () => {
     installConfigSession({ path: '/checkout', host: 'test', flavor: 'codex', machineId }, true);
@@ -197,6 +213,61 @@ describe('CLI current-Session control owners', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, action: 'metadata_updated' } });
     expect(applied).toEqual(['first', 'second']);
     expect(http.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(mintPath);
+  });
+
+  it('lets a signed-in encrypted Session owner pick their connected account on a shared Full Machine', async () => {
+    const machineKey = new Uint8Array(32).fill(19);
+    const contentRoot = new Uint8Array(32).fill(23);
+    installEncryptedConfigSession(machineKey, contentRoot);
+    const custodianAccountId = 'machine-custodian';
+    const row = {
+      ...createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId,
+        machine: createMachineFixture({ id: machineId, activeAt: Date.now(), presenceProtocolVersion: 1, accessClass: 'full' }) }),
+      ...machineRowKeysFixture(tweetnacl.sign.keyPair(), 'test-installation'),
+    };
+    homes.answer(serverId, '/v1/machines', { body: [row] });
+    homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: row } });
+    const signedIn = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+      credentialProvenance: 'stored_session' as const,
+      encryption: { type: 'dataKey' as const, machineKey, contentRoot, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(signedIn);
+    const readHttp = vi.mocked(axios.get).getMockImplementation();
+    if (!readHttp) throw new Error('Expected the shared HTTP fixture');
+    vi.mocked(axios.get).mockImplementation(async (url, config) =>
+      new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+        ? await readCurrentness()
+        : new URL(String(url)).pathname === '/v1/account/encryption'
+          ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } }
+          : await readHttp(url, config));
+    vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId,
+        failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: 'unsupported_operation' } } };
+    });
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_session_parity' } } });
+    const executor = createCliActionExecutorFromCredentials({ credentials: signedIn, serverId, serverApiUrl: 'https://session-parity.test',
+      externalActionClient: true, serverIdentityId: 'srv_session_parity',
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready' as const, features, provenance: 'authenticated' as const }),
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: storage.getState().settings }) });
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const routing = { agentId: 'external-agent', selectedServiceId: serviceId, bindings: {
+      v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId: 'encrypted' } },
+    } };
+    const context = { surface: 'cli', authority: 'present_user' } as const;
+    daemonAnswer = (method, raw, context) => {
+      expect(method).toBe(`${machineId}:${RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH}`);
+      expect(context.authorization).toEqual({ kind: 'session.write', sessionId });
+      expect(SessionConnectedServiceAuthSwitchRpcParamsSchema.parse(raw).bindings.bindingsByServiceId[serviceId])
+        .toEqual({ source: 'connected', selection: 'profile', profileId: 'encrypted' });
+      return { ok: true, action: 'metadata_updated' };
+    };
+    const result = await executor.execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, {
+      sessionId, machineId, routing,
+    }, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, action: 'metadata_updated' } });
+    await expect(executor.execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, {
+      sessionId, machineId: 'another-machine', routing,
+    }, context)).resolves.toMatchObject({ ok: false, errorCode: 'session_address_mismatch' });
   });
 
   it('saves the signed-in guest’s model intent for their stopped plain Session on a Full Machine', async () => {

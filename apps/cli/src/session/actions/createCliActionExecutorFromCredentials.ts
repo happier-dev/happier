@@ -2340,7 +2340,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             return { context: { ...context, accountPendingSessionId: transport.sessionId },
               preparedSessionInput: { ...readRecord(admittedInput), sessionId: transport.sessionId } };
           }
-          if (actionId === SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 && transport.mode === 'plain'
+          if (actionId === SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1
             && ordinary && !requireDaemonIngress && sessionRole === 'owner') {
             // The Home authorizes the person's account pick through a Session-write Machine RPC.
             return { context, preparedSessionInput: { ...readRecord(admittedInput), sessionId: transport.sessionId } };
