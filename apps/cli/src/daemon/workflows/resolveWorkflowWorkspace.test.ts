@@ -122,6 +122,68 @@ async function createTemporaryGitProject() {
 }
 
 describe('resolveWorkflowWorkspace', () => {
+  it('carries a refused repository account to the Run as its own workspace code', async () => {
+    const fixture = await createTemporaryGitProject();
+    try {
+      const expectedHeadSha = 'f'.repeat(40);
+      const result = await resolveWorkflowWorkspace({
+        selection: { kind: 'new_worktree', source: { kind: 'original' } },
+        defaultSelection: { kind: 'project_checkout' },
+        projectWorkspace: { machineId: 'machine-1', directory: fixture.projectDirectory, checkoutRootPath: fixture.root },
+        runId: 'td10-refused',
+        logicalInvocationRecordId: 'child-workflow',
+        expectedHeadSha,
+        deps: {
+          ...createGitWorkflowWorkspaceTestDependencies(),
+          fetchExpectedHead: async () => ({ ok: false, code: 'REMOTE_AUTH_REQUIRED' }),
+        },
+      });
+      expect(result).toEqual({ ok: false, code: 'REMOTE_AUTH_REQUIRED' });
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('pins a saved checkout to a private GitLab merge request update missing from its object database', async () => {
+    const saved = await createTemporaryGitProject();
+    const source = await createTemporaryGitProject();
+    try {
+      // TD.10 used a same-project MR update on an existing checkout, with a different committed head.
+      await writeFile(join(source.root, 'review.txt'), 'new merge request revision\n');
+      await execFileAsync('git', ['add', 'review.txt'], { cwd: source.root });
+      await execFileAsync('git', [
+        '-c', 'user.name=Workflow Test', '-c', 'user.email=workflow-test@example.invalid',
+        'commit', '-m', 'update merge request !2',
+      ], { cwd: source.root });
+      const head = (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: source.root })).stdout.trim();
+      await expect(execFileAsync('git', ['cat-file', '-e', head], { cwd: saved.root })).rejects.toThrow();
+      const deps = {
+        ...createGitWorkflowWorkspaceTestDependencies(),
+        // Stand in for the selected Account's forge transport with a real Git object transfer.
+        async fetchExpectedHead({ sourcePath, expectedHeadSha }: { sourcePath: string; expectedHeadSha: string }) {
+          await execFileAsync('git', ['fetch', '--no-write-fetch-head', '--', source.root, expectedHeadSha], { cwd: sourcePath });
+          return true as const;
+        },
+      };
+      const result = await resolveWorkflowWorkspace({
+        selection: { kind: 'new_worktree', source: { kind: 'original' } },
+        defaultSelection: { kind: 'project_checkout' },
+        projectWorkspace: { machineId: 'machine-1', directory: saved.projectDirectory, checkoutRootPath: saved.root },
+        runId: 'td10-run',
+        logicalInvocationRecordId: 'child-workflow',
+        expectedHeadSha: head,
+        deps,
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(result.code);
+      expect(await deps.inspectCommittedRevision(result.workspace.checkoutRootPath)).toBe(head);
+      expect(await deps.inspectCommittedRevision(saved.root)).toBe(saved.revision);
+    } finally {
+      await Promise.all([saved.root, source.root].map(root => rm(root, { recursive: true, force: true })));
+    }
+  });
+
   it.each(['step', 'workflow'] as const)('keeps commits when a PR-triggered worktree forks from the %s workspace', async kind => {
     const fixture = await createTemporaryGitProject();
     const git = createGitWorkflowWorkspaceTestDependencies();

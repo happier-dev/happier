@@ -3,6 +3,7 @@ import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
+import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { WorkflowAuthoredProducerRefSchema, WorkflowAuthoredResultReferenceSchema } from './workflowReferenceV1.js';
 import { MachinePoolSelectionOriginV1Schema } from '../machines/pools/selectionOriginV1.js';
@@ -225,6 +226,10 @@ export const WorkflowWorkspaceResolutionV1Schema = lazyZodSchema(() => z.discrim
       'conversation_workspace_mismatch', 'source_workspace_unavailable',
       'committed_revision_unavailable', 'workspace_unavailable',
       'workspace_conflict', 'scm_unavailable',
+      'git_selection_unavailable', 'unsupported',
+      SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED, SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND,
+      SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, SCM_OPERATION_ERROR_CODES.COMMAND_TIMEOUT,
+      SCM_OPERATION_ERROR_CODES.COMMAND_OUTPUT_LIMIT_EXCEEDED, SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN,
     ]),
   }),
 ]));

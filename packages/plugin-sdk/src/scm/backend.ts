@@ -494,6 +494,7 @@ export type WorkspaceIntegrationHandlers = Readonly<{
         cloneUrl: string;
         ref: string;
         expectedCommitSha: string;
+        useConnectedAccount?: boolean;
         signal?: AbortSignal;
     }>) => Promise<void>;
     /**

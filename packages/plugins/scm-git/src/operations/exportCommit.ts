@@ -19,7 +19,7 @@ export const fetchGitCommitRef: NonNullable<WorkspaceIntegrationHandlers['fetchC
     input.context.assertFilesystemPathAuthorized?.(cwd);
     try {
         await fetchVerifiedGitCommitRef({ repoRoot: cwd, cloneUrl: input.cloneUrl, ref: input.ref,
-            expectedCommitSha: input.expectedCommitSha, signal: input.signal });
+            expectedCommitSha: input.expectedCommitSha, useConnectedAccount: input.useConnectedAccount, signal: input.signal });
     } catch (error) {
         input.signal?.throwIfAborted();
         if (error instanceof Error && !('code' in error)) {

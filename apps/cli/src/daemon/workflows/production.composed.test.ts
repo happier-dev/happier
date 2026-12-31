@@ -4,7 +4,12 @@ import { buildAutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/pr
 import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { join } from 'node:path';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { createRunRepositoryAccounts, RUN_REPOSITORY, startRunRepositoryForge } from './runRepository.testkit';
 import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
 
 installVitestRnShim();
@@ -8558,14 +8563,49 @@ describe('production workflow coordinator', () => {
     { author: 'CONTRIBUTOR', association: 'opened-event-external', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: undefined, association: 'opened-event-polled', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     { author: 'CONTRIBUTOR', association: 'missing-head', mode: 'plain', state: 'failed', workspacePrepares: 0, stepStarts: 0 },
-  ])('admits a PR Workflow before workspace preparation ($association, $mode)', async ({
+  ] as const)('admits a PR Workflow before workspace preparation ($association, $mode)', checkPullRequestWorkflow);
+
+  async function checkPullRequestWorkflow({
     author, association, mode, state, workspacePrepares, stepStarts,
-  }) => {
+  }: { author?: string; association: string; mode: 'plain' | 'e2ee'; state: string;
+    workspacePrepares: number; stepStarts: number }) {
     const captured = capturedRepositoryPullRequestEvent;
-    const repository = { v: 1 as const, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' };
-    const headSha = captured.payload.pull_request.head.sha;
+    const brokered = association.startsWith('brokered-fork-head');
+    const hasOrdinaryRemoteCommit = association === 'brokered-fork-head-remote-available';
+    const privateFork = brokered || association.startsWith('private-fork-head');
+    const refusedAccount = association.endsWith('-unusable-account');
+    const movedHead = association === 'private-fork-head-pushed-again';
+    const repository = privateFork
+      ? { v: 1 as const, repositoryId: '77', owner: 'octocat', name: 'selected', nameWithOwner: 'octocat/selected' }
+      : { v: 1 as const, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' };
+    const forge = privateFork ? await startRunRepositoryForge('token-saved') : undefined;
+    const checkout = forge ? join(forge.rootDirectory, 'saved') : '/repo';
+    const usedAccounts: string[] = [];
+    let headSha = captured.payload.pull_request.head.sha;
+    if (forge) {
+      const git = (cwd: string, ...args: string[]) => runScmExecutable(cwd, 'git', args).trim();
+      headSha = git(forge.sourceRepositoryPath, 'rev-parse', 'HEAD');
+      const number = captured.payload.pull_request.number;
+      git(forge.bareRepositoryPath, 'update-ref', `refs/pull/${number}/head`, headSha);
+      git(forge.bareRepositoryPath, 'update-ref', '-d', `refs/heads/${forge.branch}`);
+      git(forge.rootDirectory, 'clone', '--no-local', '--single-branch', forge.bareRepositoryPath, checkout);
+      expect(() => git(checkout, 'cat-file', '-e', `${headSha}^{commit}`)).toThrow();
+      if (movedHead) git(forge.bareRepositoryPath, 'update-ref', `refs/pull/${number}/head`, git(checkout, 'rev-parse', 'HEAD'));
+      if (brokered) {
+        const remotePath = hasOrdinaryRemoteCommit ? forge.bareRepositoryPath : join(forge.rootDirectory, 'empty.git');
+        if (!hasOrdinaryRemoteCommit) git(forge.rootDirectory, 'init', '--bare', remotePath);
+        git(checkout, 'remote', 'set-url', 'origin', remotePath);
+      } else {
+        git(checkout, 'remote', 'set-url', 'origin', 'https://github.com/octocat/selected.git');
+      }
+      const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        runtimeOptions: { pluginIds: [...RUN_REPOSITORY.pluginIds, 'happier.agent.codex'],
+          connectedAccounts: createRunRepositoryAccounts(refusedAccount ? ['default'] : ['default', 'saved'], usedAccounts) } });
+      onTestFinished(runtime.dispose);
+      onTestFinished(() => { vi.unstubAllGlobals(); });
+    }
     const updatedHead = 'f'.repeat(40);
-    const advanced = association === 'advanced-head' || association === 'advanced-default-checkout'
+    const advanced = privateFork || association === 'advanced-head' || association === 'advanced-default-checkout'
       || association === 'unavailable-approved-head';
     const fork = advanced || association === 'internal-fork' || association === 'external-fork' || association === 'unanswered-fork';
     const mergeCommitSha = 'c'.repeat(40);
@@ -8616,9 +8656,10 @@ describe('production workflow coordinator', () => {
         state: 'passed', complete: true, passed: true },
     }) : normalizeGithubRepositoryEventForAutomation({
       ...captured,
+      ...(privateFork ? { repo: { ...captured.repo, name: repository.nameWithOwner } } : {}),
       payload: { ...captured.payload, ...(fork ? { action: 'synchronize' } : {}), pull_request: { ...captured.payload.pull_request,
         title: 'Update the project', user: { id: 101, login: 'contributor', type: 'User' }, author_association: author,
-        ...(fork ? { head: { ...captured.payload.pull_request.head,
+        ...(fork ? { head: { ...captured.payload.pull_request.head, sha: headSha,
           repo: { id: 88, name: 'widgets', url: 'https://api.github.com/repos/fork-owner/widgets' } } } : {}),
         ...(association === 'unnamed-source' ? { head: { ...captured.payload.pull_request.head, repo: null } } : {}),
       } },
@@ -8653,8 +8694,8 @@ describe('production workflow coordinator', () => {
       ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind, material: material.material, payload, randomBytes: getRandomBytes }) }
       : { t: 'plain', v: payload });
-    const buildStorage = (id: string) => createWorkflowRunStorageTestkit({ accountId, runId: id, machineId,
-      origin: { kind: 'automation', automationId },
+    const buildStorage = (id: string, cause?: ReturnType<typeof AutomationRunCauseSchema.parse>) => createWorkflowRunStorageTestkit({ accountId, runId: id, machineId,
+      origin: { kind: 'automation', automationId, ...(cause ? { cause } : {}) },
       keyCensus: { runId: id, ownerAccountId: accountId, access: 'owner', visibleTeamId: null,
         ownerAccountCurrentness: accountCurrentness, encryptionMode: accountCurrentness.mode, dataEncryptionKey: null,
         callerDataEncryptionKey: null, recipients: [], ...(recipientPublicKey ? {
@@ -8662,9 +8703,8 @@ describe('production workflow coordinator', () => {
             bindingFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) },
         } : {}) },
     });
-    const storage = buildStorage(runId);
     const prepareAcceptedWorkspaceTarget = vi.fn(async () => ({ ok: true as const,
-      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }));
+      workspaceTarget: { project: { machineId, directory: checkout, checkoutRootPath: checkout } } }));
     const enqueue = vi.fn<NonNullable<WorkflowProductionExecutionDeps['sessionInput']>['enqueue']>(
       async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
     );
@@ -8680,25 +8720,31 @@ describe('production workflow coordinator', () => {
     const workspaceScm: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['workspaceScm']> = {
       inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available',
       ...(pinned ? {
-        inspectCommittedRevision: async directory => directory === '/repo' ? remoteHead : checkouts.at(-1) ?? null,
-        realizeWorktree: async intent => {
+        inspectCommittedRevision: async directory => directory === checkout ? remoteHead
+          : brokered ? runScmExecutable(directory, 'git', ['rev-parse', 'HEAD']).trim() : checkouts.at(-1) ?? null,
+        ...(!brokered ? { realizeWorktree: async intent => {
           const revision = intent.baseRef === 'preview' ? remoteHead : intent.baseRef;
-          if (association === 'unavailable-approved-head' && revision === headSha) {
-            throw Object.assign(new Error('The selected Git ref is unavailable'), { code: 'ref_unavailable' });
+          if (revision === headSha && (association === 'unavailable-approved-head' || forge)) {
+            try {
+              if (!forge) throw new Error('fixture head removed');
+              runScmExecutable(checkout, 'git', ['cat-file', '-e', `${headSha}^{commit}`]);
+            } catch {
+              throw Object.assign(new Error('The selected Git ref is unavailable'), { code: 'ref_unavailable' });
+            }
           }
           checkouts.push(revision);
           const directory = `/worktrees/${revision}`;
           return { directory, checkoutRootPath: directory, branchName: 'workflow-preview' };
-        },
+        } } : {}),
       } : {}),
     };
-    const buildCoordinator = (targetStorage: typeof storage) => createProductionWorkflowRunCoordinator({
+    const buildCoordinator = (targetStorage: ReturnType<typeof buildStorage>) => createProductionWorkflowRunCoordinator({
       token: 'token', accountId, machineId, storage: targetStorage, prepareAcceptedWorkspaceTarget,
       resolveAccountEncryption,
       isAcceptedAuthorizationCurrent: async () => true,
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
       resolveMaterializationHost: productionMaterializationHost,
-      workspaceScm,
+      workspaceScm, ...(privateFork ? { machineOwnRuntime: true } : {}),
       execution: { ...productionExecution({ enqueue, observe: async ({ sessionId, localId }) => ({ ok: true, sessionId,
         localId, result: { kind: 'final_text', text: 'Finished' } }) }), credentials,
         ...(pinned ? { sessionStartup: async () => ({ sessionId: 'session-1' }), action: {
@@ -8707,7 +8753,6 @@ describe('production workflow coordinator', () => {
           observeRun: async () => { throw new Error('unexpected child Run'); },
         } } : {}) },
     });
-    const coordinate = buildCoordinator(storage);
     const occurrence = {
       v: 1 as const, kind: 'pluginEvent' as const, occurredAt: 1, occurrenceId: 'pr-opened',
       eventRef: event.eventRef, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
@@ -8722,8 +8767,21 @@ describe('production workflow coordinator', () => {
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
       evidence: { eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId },
     });
+    const storage = buildStorage(runId, privateFork ? cause : undefined);
+    const coordinate = buildCoordinator(storage);
     const claim = { runId, attempt: 0, expectedRevision: 0, automationId,
       accountCurrentness, automationCause: cause, causeWorkDepth: 0,
+      ...(privateFork ? { signal: new AbortController().signal,
+        triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent',
+            eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId },
+          definition: { v: 1, sourceInstanceId: evidence.sourceInstanceId, displayLabel: 'Pull request', filter: null,
+            maximumObservationAgeMs: null, sourceConfig: { v: 1, repository,
+              credentialRef: brokered ? { teamId: 'fixture-team', selection: {
+                source: 'team_resource', resourceId: 'fixture-resource', deliveryMode: 'brokered',
+              } } : { service: RUN_REPOSITORY.service, accountId: 'saved' } } },
+        })),
+      } : {}),
       automationEvidenceEnvelope: seal('automation_trigger_evidence', evidence),
       // An encrypted Account always saves the event's definition with its trigger.
       ...(material ? { triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
@@ -8735,7 +8793,7 @@ describe('production workflow coordinator', () => {
           maximumObservationAgeMs: null, sourceConfig: {} },
       })) } : {}),
       definitionEnvelope: seal('automation_template_payload', {
-        workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: {
+        workspace: { directory: checkout }, executionTarget: { kind: 'session' }, inlineDefinition: {
           version: 1, inputs: pinned ? [{ name: 'expectedHeadSha', valueType: 'string', required: false }] : [], defaults: {
             agentTarget: { kind: 'agent', identity: pinned
               ? { pluginId: 'happier.agent.codex', localId: 'codex' }
@@ -8791,6 +8849,40 @@ describe('production workflow coordinator', () => {
       context: { surface: 'ui', authority: 'present_user' } });
     remoteHead = updatedHead;
     const approved = await buildCoordinator(storage)({ ...claim, attempt: 1, expectedRevision: storage.run().revision });
+    if (brokered) {
+      expect(approved).toMatchObject(hasOrdinaryRemoteCommit ? { state: 'succeeded' }
+        : { reason: 'committed_revision_unavailable' });
+      expect(usedAccounts).toEqual([]);
+      expect(forge?.requests).toEqual([]);
+      if (hasOrdinaryRemoteCommit) {
+        expect(enqueue).toHaveBeenCalledOnce();
+        expect(runScmExecutable(checkout, 'git', ['rev-parse', `${headSha}^{commit}`]).trim()).toBe(headSha);
+      } else {
+        expect(enqueue).not.toHaveBeenCalled();
+      }
+      return;
+    }
+    if (refusedAccount) {
+      expect(approved).toMatchObject({ reason: 'REMOTE_AUTH_REQUIRED' });
+      expect(storage.run().errorCode).toBe('REMOTE_AUTH_REQUIRED');
+      expect(usedAccounts).toEqual([]);
+      expect(forge?.requests).toEqual([]);
+      expect(enqueue).not.toHaveBeenCalled();
+      return;
+    }
+    if (movedHead) {
+      expect(approved).toMatchObject({ reason: 'committed_revision_unavailable' });
+      expect(enqueue).not.toHaveBeenCalled();
+      return;
+    }
+    if (forge) {
+      expect(approved).toMatchObject({ state: 'succeeded' });
+      expect(checkouts).toEqual([headSha]);
+      expect([...new Set(usedAccounts)]).toEqual(['saved']);
+      expect(forge.requests).toContainEqual(expect.objectContaining({
+        path: '/repository.git/git-upload-pack', status: 200, hadAuthorizationHeader: true,
+      }));
+    }
     if (advanced) {
       if (association === 'unavailable-approved-head') {
         expect.soft(approved).toMatchObject({ reason: 'committed_revision_unavailable' });
@@ -8846,7 +8938,7 @@ describe('production workflow coordinator', () => {
     })).toMatchObject({ state: 'waiting_for_review' });
     expect(prepareAcceptedWorkspaceTarget).toHaveBeenCalledTimes(1);
     expect(enqueue).toHaveBeenCalledTimes(1);
-  });
+  }
 
   it('freezes an Automation definition and evidence before durable row admission, Session execution, and parent settlement', async () => {
     const definition = {
@@ -9077,4 +9169,11 @@ describe('production workflow coordinator', () => {
     expect(onCommittedTransition).toHaveBeenCalledOnce();
     expect(lostFinalTransitionResponse).toBe(true);
   });
+
+  it.each(['private-fork-head', 'private-fork-head-unusable-account', 'private-fork-head-pushed-again',
+    'brokered-fork-head-remote-available', 'brokered-fork-head-remote-missing'])(
+    'admits a PR Workflow before workspace preparation (%s)', association => checkPullRequestWorkflow({
+      author: 'CONTRIBUTOR', association, mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0,
+    }),
+  );
 });

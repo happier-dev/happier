@@ -76,7 +76,7 @@ import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automa
 import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1, type WorkflowDefinitionSavedByV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -84,13 +84,15 @@ import { projectWorkflowActionTriggerEventOccurrenceV1, projectWorkflowSessionAt
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
 import { deriveAdmittedRepositoryWorkflowLookupKeyV1, projectRepositoryWorkflowLookupSourceV1 } from '@happier-dev/protocol/workflows/repositoryWorkflowLookupV1';
+import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { ScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication';
 import { TriagePullRequestReviewTargetV1Schema } from '@happier-dev/triage-protocol/v1';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import type { WorkflowRepositoryDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { bindReviewWorkflowTurnScopeV1, readAdmittedReviewWorkflowDocumentV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
-import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowWorkspaceResolutionV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { resolveWorkflowRunTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -121,6 +123,8 @@ import { runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSourc
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
+import { withRepositoryAccountSelection } from '@/scm/withRepositoryAccountSelection';
+import { fetchWorkspacePullRequestHead } from '@/scm/workspace/workspaceCommitExport';
 import { readWorkflowRunStorageFailure } from './workflowRunStorageClient';
 import { createAutomationStoredContentReader } from './openAutomationStoredContent';
 import { readWorkflowDiscussionRoundBindingV1, WorkflowDiscussionRoundProjectResultV1Schema,
@@ -5086,6 +5090,70 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ? { expectedHeadSha: accepted.workspaceTarget.expectedHeadSha } : {}),
         ...(claim.signal ? { signal: claim.signal } : {}),
         ...(params.workspaceScm ? { scm: params.workspaceScm } : {}),
+        ...(params.machineOwnRuntime && accountEncryption && !cannotBeContinued && !workspaceSource && claim.signal
+          && automationOrigin && pullRequestCause?.kind === 'trigger' && pullRequestCause.triggerKind === 'pluginEvent'
+          && accepted.workspaceTarget.expectedHeadSha ? {
+          async fetchExpectedHead({ sourcePath, expectedHeadSha }) {
+            const { signal, automationEvidenceEnvelope, triggerDefinitionEnvelope } = claim;
+            const pluginId = pullRequestCause.evidence.eventRef.pluginId;
+            const provider = pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId ? 'github'
+              : pluginId === GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1.pluginId ? 'gitlab' : null;
+            if (!provider || automationEvidenceEnvelope == null || triggerDefinitionEnvelope == null) return null;
+            const reader = createAutomationStoredContentReader(accountEncryption, signal);
+            try {
+              signal?.throwIfAborted();
+              const [triggerPayload, triggerEvidence] = await Promise.all([
+                reader.open(triggerDefinitionEnvelope, 'automation_trigger_definition'),
+                reader.open(automationEvidenceEnvelope, 'automation_trigger_evidence'),
+              ]);
+              const trigger = readBoundPluginEventTrigger(automationOrigin.automationId, pullRequestCause, triggerPayload);
+              if (trigger?.kind !== 'available') return null;
+              const definition = AutomationEventTriggerDefinitionStoredPayloadV1Schema.safeParse(trigger.definition);
+              if (!definition.success) return null;
+              const fullOccurrence = AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse(triggerEvidence);
+              const occurrence = fullOccurrence.success ? fullOccurrence : AutomationPluginEventOccurrenceEvidenceV1Schema.safeParse(triggerEvidence);
+              if (!occurrence.success || !matchesCauseEvidence(pullRequestCause, occurrence.data)
+                || (fullOccurrence.success && fullOccurrence.data.sourceInstanceId !== definition.data.sourceInstanceId)) return null;
+
+              const pr = ScmHostingPullRequestLifecycleV1Schema.safeParse(asRecord(occurrence.data.payload).pullRequest);
+              const config = asRecord(definition.data.sourceConfig);
+              const saved = asRecord(config.repository);
+              const base = normalizeScmHostingRepositoryIdentity({ kind: provider,
+                deployment: provider === 'github' ? 'https://github.com' : saved.baseUrl, repository: saved.nameWithOwner });
+              if (!pr.success || pr.data.headSha?.toLowerCase() !== expectedHeadSha || !base
+                || !sameScmHostingRepositoryIdentity(pr.data.baseRepository, base)
+                || (pr.data.baseRepositoryId !== undefined && pr.data.baseRepositoryId !== saved.repositoryId)) return null;
+
+              const account = provider === 'github' ? await readTriggerPublicationAccount(trigger)
+                : QualifiedConnectedAccountRefSchema.safeParse(config.credentialRef).data;
+              if (!account) return null;
+              const providerId = provider === 'github'
+                ? (await import('@happier-dev/plugins-scm-github/daemon')).GITHUB_SCM_HOSTING_PROVIDER_ID
+                : (await import('@happier-dev/plugins-scm-gitlab')).GITLAB_SCM_HOSTING_PROVIDER_ID;
+              // GitLab's saved deployment can include a mount path. Both forges serve change refs from the base repository.
+              const repositoryPath = String(saved.nameWithOwner).split('/').map(encodeURIComponent).join('/');
+              const cloneUrl = `${base.deployment}/${repositoryPath}.git`;
+              const selected = await withRepositoryAccountSelection({ providerId, account, operationId: claim.runId, signal },
+                async registry => {
+                  await fetchWorkspacePullRequestHead({ provider, number: pr.data.number, sourcePath, cloneUrl,
+                    expectedCommitSha: expectedHeadSha, useConnectedAccount: true, registry, signal });
+                  return true;
+                });
+              signal?.throwIfAborted();
+              return selected === null ? { ok: false, code: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED } : true;
+            } catch (error) {
+              signal?.throwIfAborted();
+              const code = asRecord(error).code;
+              // Another push moved the change on: the admitted commit is no longer served.
+              if (code === 'approval_stale') return null;
+              const failure = WorkflowWorkspaceResolutionV1Schema.safeParse({ ok: false, code });
+              if (failure.success && !failure.data.ok) return failure.data;
+              throw error;
+            } finally {
+              reader.dispose();
+            }
+          },
+        } : {}),
       }),
     });
     claim.registerReviewHoldRefresh?.(coordinator.refreshReviewHolds);

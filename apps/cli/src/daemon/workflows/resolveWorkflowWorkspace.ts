@@ -66,6 +66,8 @@ type Dependencies = Readonly<{
     inspection: Readonly<{ rootPath: string }>;
   }> | null>;
   inspectCommittedRevision?: (directory: string) => Promise<string | null>;
+  fetchExpectedHead?: (input: Readonly<{ sourcePath: string; expectedHeadSha: string }>) =>
+    Promise<true | Extract<WorkflowWorkspaceResolution, { ok: false }> | null>;
   realizeWorktree?: (intent: WorkflowWorkspaceCreationIntent & { preferredDisplayName?: string }) => Promise<Readonly<{ directory: string; checkoutRootPath: string; branchName: string }> | null>;
   persistCreationIntent?: (intent: WorkflowWorkspaceCreationIntent) => Promise<void>;
   persistWorkspace?: (workspace: WorkflowWorkspaceDescriptor) => Promise<void>;
@@ -668,21 +670,30 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   if (expectedHeadSha && creationIntent.baseRef !== expectedHeadSha) {
     return { ok: false, code: 'committed_revision_unavailable' };
   }
-  let realized;
-  try {
-    // A recorded descriptor above reopens the exact workspace. An intent
-    // without that receipt can reconstruct the Run's unique fallback.
-    realized = await (input.deps.realizeWorktree ?? realizeWorktree)({
-      ...creationIntent,
-      ...(!intent && selection.displayName !== undefined ? { preferredDisplayName: selection.displayName } : {}),
-    });
-  } catch (error) {
-    if ((expectedHeadSha || selection.baseRevision)
-      && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {
-      return { ok: false, code: 'committed_revision_unavailable' };
+  const realize = input.deps.realizeWorktree ?? realizeWorktree;
+  const realizationIntent = {
+    ...creationIntent,
+    ...(!intent && selection.displayName !== undefined ? { preferredDisplayName: selection.displayName } : {}),
+  };
+  const attemptRealization = async () => {
+    try {
+      return await realize(realizationIntent);
+    } catch (error) {
+      if ((expectedHeadSha || selection.baseRevision)
+        && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {
+        return 'ref_unavailable' as const;
+      }
+      throw error;
     }
-    throw error;
+  };
+  // First let the Machine's Git resolve the exact object through its existing remotes.
+  let realized = await attemptRealization();
+  if (realized === 'ref_unavailable' && expectedHeadSha && input.deps.fetchExpectedHead) {
+    const fetched = await input.deps.fetchExpectedHead({ sourcePath: sourceWorkspace.checkoutRootPath, expectedHeadSha });
+    if (fetched === true) realized = await attemptRealization();
+    else if (fetched !== null) return fetched;
   }
+  if (realized === 'ref_unavailable') return { ok: false, code: 'committed_revision_unavailable' };
   if (expectedHeadSha && (!realized
     || await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(realized.checkoutRootPath) !== expectedHeadSha)) {
     return { ok: false, code: 'committed_revision_unavailable' };
@@ -751,6 +762,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
   originalCommittedRevision?: string;
   expectedHeadSha?: string;
   signal?: AbortSignal;
+  fetchExpectedHead?: Dependencies['fetchExpectedHead'];
   scm?: Pick<Dependencies, 'inspectLocation' | 'inspectCommittedRevision' | 'realizeWorktree' | 'verifyRecordedWorkspace'>;
 }>): (params: CoordinatorWorkspaceResolveInput) => Promise<WorkflowWorkspaceResolution & { publishWithAdmission?: true }> {
   // Claim-scoped, stat-guarded SCM verification cache (strictly bound to this claim & AbortSignal; never a TTL cache).
@@ -852,6 +864,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
     };
     const dependencies = (owner: WorkflowCoordinatorInvocation, selectedProject = false): Dependencies => ({
       resolveBaseRevision: params.resolveBaseRevision,
+      ...(input.fetchExpectedHead ? { fetchExpectedHead: input.fetchExpectedHead } : {}),
       ...(input.scm?.inspectCommittedRevision ? { inspectCommittedRevision: input.scm.inspectCommittedRevision } : {}),
       ...(input.scm?.realizeWorktree ? { realizeWorktree: input.scm.realizeWorktree } : {}),
       resolveProducerWorkspace: async (producer) => {
