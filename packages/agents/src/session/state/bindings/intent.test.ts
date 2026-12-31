@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { SessionMetadata } from '@happier-dev/protocol';
 
 import {
   readSessionModelSelectionIntentSourceV1,
@@ -184,6 +185,19 @@ describe('intent session-state bindings', () => {
       sessionModeOverrideV1: { v: 1, updatedAt: 11, modeId: 'build' },
       acpSessionModeOverrideV1: { v: 1, updatedAt: 11, modeId: 'build' },
     });
+  });
+
+  it('remembers Ask first only under a chosen Plan and only until another Mode is chosen', () => {
+    const askFirst = { flavor: 'claude', sessionModeOverrideV1: { v: 1, updatedAt: 1, modeId: 'ask-first' } };
+    const choose = (metadata: SessionMetadata, modeId: string | null, updatedAt: number) =>
+      writeAcpSessionModeIntentToMetadata(metadata, { modeId, updatedAt });
+
+    const plan = choose(askFirst, 'plan', 2);
+    expect(readAcpSessionModeIntentFromMetadata(plan)).toMatchObject({ modeId: 'plan', resumeModeId: 'ask-first' });
+    const cleared = choose(plan, null, 3);
+    expect(readAcpSessionModeIntentFromMetadata(choose(cleared, 'plan', 4))?.resumeModeId).toBeUndefined();
+    expect(readAcpSessionModeIntentFromMetadata(choose({ ...askFirst, flavor: 'opencode' }, 'plan', 2))?.resumeModeId)
+      .toBeUndefined();
   });
 
   it('arbitrates ACP session mode writes against the newest alias value', () => {

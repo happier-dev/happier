@@ -699,10 +699,7 @@ function createHappierMcpToolRuntime(
           if (!confinement) return refuseSessionPlanConfinement();
           let updatedAt = Date.now();
           await client.updateMetadataAsCurrentPublisher(current => {
-            const replacedModeId = resolveSessionModeKind(current) === 'ask-first' ? readAcpSessionModeIntentFromMetadata(current)?.modeId : null;
-            const next = applyAcpSessionModeIntentSessionMetadata(current, {
-              v: 1, modeId, updatedAt, ...(replacedModeId ? { resumeModeId: replacedModeId } : {}),
-            });
+            const next = applyAcpSessionModeIntentSessionMetadata(current, { v: 1, modeId, updatedAt });
             updatedAt = readAcpSessionModeIntentFromMetadata(next)?.updatedAt ?? updatedAt;
             return next;
           });

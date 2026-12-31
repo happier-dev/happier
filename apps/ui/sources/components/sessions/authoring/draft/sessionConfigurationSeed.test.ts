@@ -9,6 +9,7 @@ import {
     LEGACY_ACP_CONFIG_OPTION_OVERRIDES_KEY,
     SESSION_MODE_OVERRIDE_KEY,
 } from '@happier-dev/agents';
+import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
 import { buildNewSessionConfigurationDraft, buildNewSessionTempDataFromSessionConfiguration } from './sessionConfigurationSeed';
 import { buildNewSessionAuthoringDraftFromPersistedDraft, buildNewSessionTempDataFromAuthoringDraft, resolveSessionAuthoringDirectoryIntent } from './sessionAuthoringDraftAdapters';
@@ -142,15 +143,20 @@ describe('sessionConfigurationSeed', () => {
             }
         },
     );
-    it('copies Ask first, not the Plan that replaced it, to a new Session', () => {
+    it.each([
+        { before: 'Ask first', modeId: 'ask-first', copied: 'ask-first' },
+        // What ran without asking never comes back in a copy: the person sees Plan and copies that.
+        { before: 'Full access', modeId: null, copied: 'plan' },
+    ])('copies $copied to a new Session when Plan was chosen over $before', ({ modeId, copied }) => {
+        const before = applyAcpSessionModeIntentSessionMetadata({
+            path: '/workspace/source', host: 'dev-host', flavor: 'claude', permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+        }, { v: 1, modeId, updatedAt: 1 });
         const seed = buildNewSessionTempDataFromSessionConfiguration({
-            session: { id: 'source-session', encryptionMode: 'plain', metadata: {
-                path: '/workspace/source', host: 'dev-host', flavor: 'claude',
-                [SESSION_MODE_OVERRIDE_KEY]: { v: 1, modeId: 'plan', updatedAt: 2, resumeModeId: 'ask-first' },
-            } },
+            session: { id: 'source-session', encryptionMode: 'plain',
+                metadata: applyAcpSessionModeIntentSessionMetadata(before, { v: 1, modeId: 'plan', updatedAt: 2 }) },
             machineId: 'machine-source',
         });
-        expect(seed.acpSessionModeId).toBe('ask-first');
+        expect(seed.acpSessionModeId).toBe(copied);
     });
 
     it('builds a promptless new-session seed from an existing session configuration', () => {

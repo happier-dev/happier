@@ -16,6 +16,8 @@ import { MODEL_BOUND_SESSION_CONFIG_OPTION_CATEGORY } from '@happier-dev/protoco
 import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { parsePermissionIntentAlias } from '../../../permissions/index.js';
+import { resolveAgentIdFromSessionMetadata } from '../../../resolveAgentIdFromSessionMetadata.js';
+import { resolveSessionModeKind, resolveSessionPlanModeId } from '../../../sessionModes.js';
 import { resolveTimestampedFieldUpdate, type TimestampedFieldStaleBehavior } from '../../timestamps/resolveTimestampedFieldUpdate.js';
 import { readAcpSessionModeIntentFromMetadata } from './sessionModeIntent.js';
 export { readAcpSessionModeIntentFromMetadata };
@@ -202,6 +204,15 @@ export function writePermissionModeIntentToMetadata(
   } as SessionMetadata;
 }
 
+/** Plan remembers the "Ask first" it replaces, whoever chose Plan, so that Start does not give more than before. */
+function readModeReplacedByPlan(metadata: SessionMetadata, modeId: string | null): string | undefined {
+  if (!modeId || resolveSessionModeKind(metadata) !== 'ask-first') return undefined;
+  const agentId = resolveAgentIdFromSessionMetadata(metadata);
+  return agentId && modeId === resolveSessionPlanModeId(agentId)
+    ? readAcpSessionModeIntentFromMetadata(metadata)?.modeId ?? undefined
+    : undefined;
+}
+
 export function writeAcpSessionModeIntentToMetadata<TMetadata extends SessionMetadata>(
   metadata: TMetadata,
   update: Readonly<{ modeId: string | null; updatedAt: number; resumeModeId?: string }>,
@@ -217,7 +228,8 @@ export function writeAcpSessionModeIntentToMetadata<TMetadata extends SessionMet
   if (!result.accepted) return metadata;
 
   // Another Mode ends it; the same Mode written again keeps it.
-  const resumeModeId = update.resumeModeId ?? (current?.modeId === modeId ? current.resumeModeId : undefined);
+  const resumeModeId = update.resumeModeId
+    ?? (current?.modeId === modeId ? current.resumeModeId : readModeReplacedByPlan(metadata, modeId));
   const nextOverride = { v: 1, modeId, updatedAt: result.updatedAt, ...(modeId && resumeModeId ? { resumeModeId } : {}) };
   const nextMetadata: MetadataRecord = { ...metadata };
   for (const key of getIntentMetadataKeysForAlias(SESSION_MODE_OVERRIDE_KEY)) {

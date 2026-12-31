@@ -536,13 +536,16 @@ export function mergeSessionMetadataForStartup(opts: {
         mode,
     });
     if (sessionMode) {
-        const currentMode = readAcpSessionModeIntentFromMetadata(opts.current);
+        // The Session's own Mode decides what this start replaces, before it is cleared below.
+        const resumeModeId = readAcpSessionModeIntentFromMetadata(applyAcpSessionModeIntentSessionMetadata(opts.current, {
+            v: 1, modeId: sessionMode.modeId, updatedAt: sessionMode.updatedAt,
+        }))?.resumeModeId;
         const sessionModeBase = clearAcpSessionModeIntentSessionMetadata(merged);
         merged = applyAcpSessionModeIntentSessionMetadata(sessionModeBase, {
             v: 1,
             modeId: sessionMode.modeId,
             updatedAt: sessionMode.updatedAt,
-            ...(currentMode?.resumeModeId && currentMode.modeId === sessionMode.modeId ? { resumeModeId: currentMode.resumeModeId } : {}),
+            ...(resumeModeId ? { resumeModeId } : {}),
         }) as Metadata;
     } else if (mode === 'attach') {
         // Attach safety: explicitly remove any next-derived override fields.

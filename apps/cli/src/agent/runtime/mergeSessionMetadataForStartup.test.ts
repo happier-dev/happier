@@ -486,6 +486,18 @@ describe('mergeSessionMetadataForStartup', () => {
         expect((merged as any).acpSessionModeOverrideV1).toEqual({ v: 1, updatedAt: 101, modeId: 'plan' });
     });
 
+    it.each(['start', 'attach'] as const)('remembers the Ask first that a Plan chosen for an %s replaces', mode => {
+        const merged = mergeSessionMetadataForStartup({
+            current: { flavor: 'claude', sessionModeOverrideV1: { v: 1, updatedAt: 100, modeId: 'ask-first' } } as any,
+            next: { flavor: 'claude' } as any,
+            nowMs: 50,
+            sessionModeOverride: { modeId: 'plan', updatedAt: 1 },
+            mode,
+        });
+
+        expect((merged as any).sessionModeOverrideV1).toMatchObject({ modeId: 'plan', resumeModeId: 'ask-first' });
+    });
+
     it('preserves a newer session-mode clear tombstone instead of resurrecting next metadata', () => {
         const merged = mergeSessionMetadataForStartup({
             current: {

@@ -713,9 +713,12 @@ describe('limited API token input to a held Session', () => {
     { entry: 'its big work must show the plan first', meanwhile: 'the Session reopens' },
     { entry: 'the Agent asks for Plan', meanwhile: 'nothing happens' },
     { entry: 'the Agent asks for Plan', meanwhile: 'Plan is chosen again' },
+    { entry: 'the person chooses Plan', meanwhile: 'nothing happens' },
+    { entry: 'the person chooses Plan', meanwhile: 'the Session reopens' },
   ])('asks before every step again after Start when $entry and $meanwhile while the plan waits',
     ({ entry, meanwhile }) => withClaudeEngine(async engine => {
       const askedByAgent = entry === 'the Agent asks for Plan';
+      const chosenByPerson = entry === 'the person chooses Plan';
       const text = 'Implement the new invoice export and delegate its verification.';
       const stored = await home.createSession(text, {
         enqueueImmediately: false, enqueueViaAccountHttp: true,
@@ -723,7 +726,7 @@ describe('limited API token input to a held Session', () => {
           path: engine.cwd, flavor: engine.agentId, permissionMode: 'yolo', permissionModeUpdatedAt: 1,
         }, { v: 1, modeId: 'ask-first', updatedAt: 1 }),
       });
-      const preferences = askedByAgent ? undefined : { workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first' } };
+      const preferences = askedByAgent || chosenByPerson ? undefined : { workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first' } };
       const accountSettings = accountSettingsParse({});
       const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: stored.accountId })).toString('base64url')}.signature`, encryption: null };
       const daemon = await createSessionDaemonAuthorityFixture({
@@ -742,6 +745,7 @@ describe('limited API token input to a held Session', () => {
           await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
           expect(resolveSessionModeKind(conversation.readMetadata())).toBe('ask-first');
           if (askedByAgent) expect(await call('session.mode.set', { modeId: 'plan' })).toMatchObject({ ok: true });
+          else if (chosenByPerson) await conversation.chooseMode('plan');
           else expect(await spawn()).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
           expect(resolveSessionModeKind(conversation.readMetadata())).toBe('plan');
 
