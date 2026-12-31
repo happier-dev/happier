@@ -10,7 +10,7 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
 import { decodeBoundedJsonResponseBody, decodeBoundedResponseText, parseFeatureResponseJson, parseServerFeatures } from './serverFeaturesParse';
-import { isHomeRefusalBody, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { isHomeGatewayPageStatus, isHomeRefusalBody, readHomeGatewayPageError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { isSilentHome, recordSilentHome, resolveHomeAnswerTimeoutMs } from '@/api/client/silentHomeWait';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
@@ -32,6 +32,7 @@ export type CliServerFeaturesSnapshot =
       status: 'error';
       reason: 'network' | 'timeout' | 'response_status';
       httpStatus?: number;
+      homeGatewayPage?: true;
       presentUserApprovalRequired?: true;
       /** The Home itself answered so, and not something in front of it. Only with `readHomeRefusal`. */
       homeRefused?: true;
@@ -216,7 +217,8 @@ async function requestServerFeaturesSnapshot(
       }
 
       if (!response.ok) {
-        const refusalText = (params.readHomeRefusal && response.status < 500)
+        const readHomeRefusal = params.readHomeRefusal && response.status < 500;
+        const refusalText = readHomeRefusal || isHomeGatewayPageStatus(response.status)
           || (params.readPresentUserApprovalRefusal && provenance === 'authenticated' && response.status === 403)
           ? await decodeBoundedResponseText(
             response.body, response.headers.get('content-length'), FEATURES_RESPONSE_MAX_UTF8_BYTES_V1,
@@ -232,8 +234,9 @@ async function requestServerFeaturesSnapshot(
           throw new HomeClientCertificateUnavailableError('missing', response.status);
         }
         const refusal = parseFeatureResponseJson(refusalText);
-        const homeRefused = params.readHomeRefusal && isHomeRefusalBody(refusal) ? { homeRefused: true as const } : {};
-        const homeRefusalCode = params.readHomeRefusal ? readServerRefusalCode(refusal) : null;
+        const homeRefused = readHomeRefusal && isHomeRefusalBody(refusal) ? { homeRefused: true as const } : {};
+        const homeRefusalCode = readHomeRefusal ? readServerRefusalCode(refusal) : null;
+        const homeGatewayPage = readHomeGatewayPageError(response.status, refusal);
         return isEndpointMissing(response.status)
           ? { status: 'unsupported', reason: 'endpoint_missing', ...homeRefused }
           : {
@@ -242,6 +245,7 @@ async function requestServerFeaturesSnapshot(
             httpStatus: response.status,
             ...homeRefused,
             ...(homeRefusalCode ? { homeRefusalCode } : {}),
+            ...(homeGatewayPage ? { homeGatewayPage: true as const } : {}),
             ...(isPresentUserApprovalRefusal(response.status, refusal) ? { presentUserApprovalRequired: true as const } : {}),
             ...withRetryLater(readRetryLaterHints(response.headers)),
           };

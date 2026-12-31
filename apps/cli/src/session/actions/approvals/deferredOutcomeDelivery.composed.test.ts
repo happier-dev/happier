@@ -747,6 +747,8 @@ it.each([
   { name: 'encrypted Account good control', mode: 'e2ee', fault: 200 },
   { name: '429 on the third of fifty reads stops until Retry-After', mode: 'plain', fault: 429, largePage: true },
   { name: '429 on an encrypted Account', mode: 'e2ee', fault: 429 },
+  { name: '502 gateway on the second result in a page', mode: 'plain', fault: 502, twoResults: true },
+  { name: '504 gateway on the second result in a page', mode: 'plain', fault: 504, twoResults: true },
   { name: '503 on the second result in a page', mode: 'plain', fault: 503, twoResults: true },
   { name: 'approval HTTP connection cut', mode: 'plain', fault: 'cut' },
   { name: '503 on the third and fifth results', mode: 'plain', fault: 503, twoRefusals: true },
@@ -861,6 +863,10 @@ it.each([
           }
           if (reply === 'no key') {
             response.writeHead(409).end(JSON.stringify({ error: 'artifact_content_unavailable', reason: 'key_not_held' }));
+            return;
+          }
+          if (reply === 502 || reply === 504) {
+            response.writeHead(reply, { 'content-type': 'text/html' }).end('<html>Gateway unavailable</html>');
             return;
           }
           if (reply === 429) rateLimitedAt = performance.now();
@@ -981,7 +987,7 @@ it.each([
     };
     const artifactId = await settle('first-approval');
     const otherId = 'twoResults' in scenario ? await settle('second-approval') : undefined;
-    const readBlocksFeed = fault === 429 || fault === 503 || fault === 'cut';
+    const readBlocksFeed = fault === 429 || fault === 502 || fault === 503 || fault === 504 || fault === 'cut';
     faultArtifactIds.add(readBlocksFeed ? (otherId ?? artifactId) : artifactId);
     if ('twoRefusals' in scenario) {
       faultArtifactIds.clear();

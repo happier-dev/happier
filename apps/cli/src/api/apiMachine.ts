@@ -391,10 +391,9 @@ import {
     resolveServerSocketIoTransports,
     runWithServerHttpBaseUrl,
 } from './client/serverHttpBaseUrl';
-import { createAuthenticationHttpStatusError, isAuthenticationError, isAuthenticationStatus, readHttpStatus } from './client/httpStatusError';
+import { createAuthenticationHttpStatusError, HomeGatewayPageError, isAuthenticationError, isAuthenticationStatus, readHomeGatewayPageError, readHttpStatus, readServerRefusalCode } from './client/httpStatusError';
 import { MachineKeyUnconfirmedError } from './machine/installedMachineKey';
 import { classifyServerEndpointError, type ServerEndpointErrorClassification } from './client/classifyServerEndpointError';
-import { readAxiosResponseErrorCode } from './client/readAxiosResponseErrorCode';
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
 import { handleRequestAuthenticationFailure } from '@/api/connection/requestSupervision/reportRequestOutcomeToSupervisor';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
@@ -1438,8 +1437,16 @@ export class ApiMachineClient {
     private readonly wakeMachineContentRootUpgrades: (signal: AbortSignal,
         options?: Readonly<{ startAfterInFlight?: boolean }>) => Promise<void>;
     private readonly prepareMachineRecipientEnvelopes: (machineIds: readonly string[], signal: AbortSignal,
-        options?: Readonly<{ startAfterInFlight?: boolean }>) => Promise<void>;
-    private readonly prepareSessionRecipientEnvelopes: (sessionIds: readonly string[], signal: AbortSignal) => Promise<void>;
+        options?: Readonly<{
+            startAfterInFlight?: boolean;
+            beforeRequest?: () => void;
+            onRowFailure?: (error: unknown, machineId: string) => boolean;
+        }>) => Promise<void>;
+    private readonly prepareSessionRecipientEnvelopes: (sessionIds: readonly string[], signal: AbortSignal,
+        options: Readonly<{
+            beforeRequest: () => void;
+            onRowFailure: (error: unknown, sessionId: string) => boolean;
+        }>) => Promise<void>;
     private machineContentContext: Readonly<{ codec: MachineContentCodec; ready: boolean }>;
     private machineKeyUnconfirmed = false;
     private get machineContentCodec(): MachineContentCodec { return this.machineContentContext.codec; }
@@ -2257,6 +2264,7 @@ export class ApiMachineClient {
             if (!authority?.credential.encryption) return;
             const { credential, accountId, isCurrent } = authority;
             const serverHttpBaseUrl = readMachineRuntimeServerHttpBaseUrl();
+            options?.beforeRequest?.();
             const response = await axios.post<unknown>(`${serverHttpBaseUrl}/v1/machines/read-batch`,
                 MachineReadBatchRequestV1Schema.parse({ machineIds: [...new Set(machineIds)] }), {
                     headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credential.token}` },
@@ -2283,15 +2291,19 @@ export class ApiMachineClient {
                     const result = eligibleMachines[nextMachineIndex++]!;
                     if (result.status !== 'found') continue;
                     const { machineId, machine } = result;
+                    const onRowFailure = options?.onRowFailure;
                     await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'machine-data-key-envelopes', machineId]),
                         () => prepareMachineAccessKeyEnvelopes({ credentials: credential, serverId: machineRuntimeServerId,
                             serverHttpBaseUrl, machineId, signal, initialMachineRow: machine,
                             serverIdentityId: this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? undefined,
-                            isCredentialCurrent: isCurrent, settleOnEmptyFirstPage: true }), options);
+                            isCredentialCurrent: isCurrent, settleOnEmptyFirstPage: true,
+                            beforeRequest: options?.beforeRequest,
+                            onRequestFailure: onRowFailure ? error => onRowFailure(error, machineId) : undefined,
+                        }), options);
                 }
             }));
         };
-        this.prepareSessionRecipientEnvelopes = async (sessionIds, signal) => {
+        this.prepareSessionRecipientEnvelopes = async (sessionIds, signal, options) => {
             if (sessionIds.length === 0) return;
             const authority = await captureRecipientPreparationAuthority(signal);
             // A Plain Account holds no content key, so it has nothing to deliver.
@@ -2312,11 +2324,12 @@ export class ApiMachineClient {
                         await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'session-data-key-envelopes', sessionId]),
                             () => prepareSessionRecipientEnvelopes({ credentials: credential, sessionId, signal,
                                 serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
+                                beforeRequest: options.beforeRequest,
                                 isScopeCurrent: () => !this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration) }));
                     } catch (error) {
                         signal.throwIfAborted();
-                        // Delivery never holds the Account cursor: a queued `share` can outlive this
-                        // holder's Manage access, and an undelivered key stays visibly pending.
+                        if (options.onRowFailure(error, sessionId)) continue;
+                        // A queued share can outlive this holder's Manage access.
                         logger.warn('[API MACHINE] Session recipient key delivery stopped', {
                             sessionId, code: error instanceof Error && 'code' in error ? error.code : 'unknown',
                         });
@@ -9161,6 +9174,39 @@ export class ApiMachineClient {
                     this.accountChangesObserverTransportGeneration = null;
                 }
 
+                const consumption: {
+                    refusal?: { cursor: number; cause: unknown };
+                    rateLimit?: { cause: unknown; retryAfterMs: number };
+                } = {};
+                const beforeRecipientRequest = () => {
+                    if (consumption.rateLimit) throw consumption.rateLimit.cause;
+                };
+                const onRowFailure = (error: unknown, cursor: number | undefined): boolean => {
+                    if (cursor === undefined) return false;
+                    const failure = classifyServerEndpointError(error, {
+                        allowMessageHeuristics: false, allowRetryableHint: false,
+                    });
+                    const errorRecord = asRecord(error);
+                    const response = asRecord(errorRecord?.response);
+                    const gateway = error instanceof HomeGatewayPageError || errorRecord?.cause instanceof HomeGatewayPageError
+                        || (response && 'data' in response && failure.statusCode !== undefined
+                            && readHomeGatewayPageError(failure.statusCode, response.data));
+                    const code = readServerRefusalCode(response?.data) ?? errorRecord?.code ?? errorRecord?.errorCode;
+                    const rowAuthenticationFailure = code === 'team_authentication_unavailable'
+                        || code === 'session_access_authentication_unavailable';
+                    if (!gateway && failure.statusCode !== 429 && !(failure.statusCode === 503 && !rowAuthenticationFailure)
+                        && failure.kind !== 'network' && failure.kind !== 'timeout') return false;
+                    if (failure.kind === 'rate_limited') {
+                        const retryAfterMs = failure.retryAfterMs ?? 0;
+                        if (!consumption.rateLimit || retryAfterMs > consumption.rateLimit.retryAfterMs) {
+                            consumption.rateLimit = { cause: error, retryAfterMs };
+                        }
+                    }
+                    if (!consumption.refusal || cursor < consumption.refusal.cursor) {
+                        consumption.refusal = { cursor, cause: error };
+                    }
+                    return true;
+                };
                 if (result.status === 'cursor-gone') {
                     void this.accountDeliveryPresence?.refresh();
                     await this.notifySessionFollowRulesChanged({ full: true, workflowRunIds: [], continuityReset: true, receiverContinuityLost: true });
@@ -9171,7 +9217,10 @@ export class ApiMachineClient {
                     signal.throwIfAborted();
                     await this.refreshMachineFromServer(signal);
                     signal.throwIfAborted();
-                    await this.prepareMachineRecipientEnvelopes([this.machine.id], signal);
+                    await this.prepareMachineRecipientEnvelopes([this.machine.id], signal).catch(() => {
+                        signal.throwIfAborted();
+                        logger.debug('[API MACHINE] Own Machine recipient probe failed during cursor recovery');
+                    });
                     signal.throwIfAborted();
                     await this.notifyAccountProjectRowsChanged({ source: 'cursor-gone', signal });
                     await this.notifyAccountSettingsVersionHint({ settingsVersion: null, source: 'cursor-gone' });
@@ -9241,25 +9290,6 @@ export class ApiMachineClient {
                 }
 
                 const changes = result.response.changes;
-                const consumption: {
-                    refusal?: { cursor: number; cause: unknown };
-                    rateLimit?: { cause: unknown };
-                } = {};
-                const onApprovalRefusal = (error: unknown, cursor: number): boolean => {
-                    const failure = classifyServerEndpointError(error, {
-                        allowMessageHeuristics: false, allowRetryableHint: false,
-                    });
-                    const code = readAxiosResponseErrorCode(error) ?? asRecord(error)?.code;
-                    const rowAuthenticationFailure = code === 'team_authentication_unavailable'
-                        || code === 'session_access_authentication_unavailable';
-                    if (failure.statusCode !== 429 && !(failure.statusCode === 503 && !rowAuthenticationFailure)
-                        && failure.kind !== 'network' && failure.kind !== 'timeout') return false;
-                    if (failure.kind === 'rate_limited') consumption.rateLimit = { cause: error };
-                    if (!consumption.refusal || cursor < consumption.refusal.cursor) {
-                        consumption.refusal = { cursor, cause: error };
-                    }
-                    return true;
-                };
                 // A pushed page arrived in the Account wake that already refreshed presence.
                 if (!pushed && changes.some(change => change.kind === 'account' && isAccountDeliveryPresenceEntity(change.entityId))) {
                     void this.accountDeliveryPresence?.refresh();
@@ -9498,20 +9528,6 @@ export class ApiMachineClient {
                     await this.refreshMachineFromServer(signal);
                     signal.throwIfAborted();
                 }
-                // Grant and Team changes wake current Manage holders. Content changes can also
-                // make pending keys deliverable. The batch projects current recipient work for both.
-                // An own `machine` row this daemon already holds is its own content write (the same
-                // proof that skips the refresh above): it changed no recipient.
-                await this.prepareMachineRecipientEnvelopes([
-                    ...(reason !== 'live' ? [this.machine.id] : []),
-                    ...changes.filter(change => isMachineProjectionChangeKindV1(change.kind)
-                        && !(change.kind === 'machine' && change.entityId === this.machine.id && !hasRelevantMachineChange))
-                        .map(change => change.entityId),
-                ], signal);
-                signal.throwIfAborted();
-                await this.prepareSessionRecipientEnvelopes(
-                    changes.filter(change => change.kind === 'share').map(change => change.entityId), signal);
-                signal.throwIfAborted();
                 if (reason !== 'live' || changedProjectRowKeys.length > 0) {
                     await this.notifyAccountProjectRowsChanged({
                         source: reason === 'live' ? 'changes' : reason,
@@ -9790,7 +9806,7 @@ export class ApiMachineClient {
                             publishRecordedResultForMachineId: this.machine.id,
                             currentAccount: { accountId, serverId: approvalIngress.currentServerId, serverIdentityId },
                             onUnconsumedFailure: error => {
-                                const retain = onApprovalRefusal(error, change.cursor);
+                                const retain = onRowFailure(error, change.cursor);
                                 if (retain) homeUnavailable = true;
                                 return retain;
                             } });
@@ -9812,6 +9828,37 @@ export class ApiMachineClient {
                         signal.throwIfAborted();
                     }
                 }
+                // Grant and Team changes wake current Manage holders. Content changes can also
+                // make pending keys deliverable. The batch projects current recipient work for both.
+                // An own `machine` row this daemon already holds is its own content write (the same
+                // proof that skips the refresh above): it changed no recipient.
+                const machineRows = changes.filter(change => isMachineProjectionChangeKindV1(change.kind)
+                    && !(change.kind === 'machine' && change.entityId === this.machine.id && !hasRelevantMachineChange));
+                await this.prepareMachineRecipientEnvelopes([
+                    ...(reason !== 'live' ? [this.machine.id] : []),
+                    ...machineRows.map(change => change.entityId),
+                ], signal, {
+                    // An explicit Machine share pass may already be running without this page's failure observer.
+                    startAfterInFlight: true,
+                    beforeRequest: beforeRecipientRequest,
+                    onRowFailure: (error, machineId) =>
+                        onRowFailure(error, machineRows.find(change => change.entityId === machineId)?.cursor),
+                }).catch(error => {
+                    signal.throwIfAborted();
+                    if (machineRows.length === 0) {
+                        logger.debug('[API MACHINE] Own Machine recipient probe failed during reconnect');
+                        return;
+                    }
+                    if (!onRowFailure(error, machineRows[0]!.cursor)) throw error;
+                });
+                signal.throwIfAborted();
+                const shareRows = changes.filter(change => change.kind === 'share');
+                await this.prepareSessionRecipientEnvelopes(shareRows.map(change => change.entityId), signal, {
+                    beforeRequest: beforeRecipientRequest,
+                    onRowFailure: (error, sessionId) =>
+                        onRowFailure(error, shareRows.find(change => change.entityId === sessionId)?.cursor),
+                });
+                signal.throwIfAborted();
                 const { refusal } = consumption;
                 const prefix = refusal ? changes.filter(change => change.cursor < refusal.cursor) : changes;
                 const consumedThrough = refusal ? prefix.at(-1)?.cursor ?? after : nextCursor;

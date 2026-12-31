@@ -56,7 +56,7 @@ import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBin
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, isAuthenticationStatus, readHomeGatewayPageError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import {
   buildCurrentAccountStoredContentCompatibilityHttpHeaders,
@@ -523,9 +523,11 @@ async function readSessionByIdPayloadOnce(params: SessionByIdRequest, onHttpRefu
     }
   }
   if (response.status !== 200) {
-    const retryAfterMs = response.status === 429 || params.publisherOutagePollIntervalMs !== undefined
+    const gateway = readHomeGatewayPageError(response.status, response.data);
+    const retryAfterMs = gateway || response.status === 429 || params.publisherOutagePollIntervalMs !== undefined
       ? classifyServerEndpointError({ response }).retryAfterMs
       : undefined;
+    if (gateway) throw retryAfterMs === undefined ? gateway : Object.assign(gateway, { retryAfterMs });
     throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, response.status, response.data, retryAfterMs);
   }
 

@@ -433,6 +433,20 @@ describe('fetchServerFeaturesSnapshot', () => {
     })).resolves.toEqual({ status: 'error', reason: 'response_status', httpStatus: 400 });
   });
 
+  it.each([502, 504])('distinguishes an HTTP %s gateway page from a Home response on the shared public read', async (status) => {
+    const page = '<html>Gateway unavailable</html>';
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(page, { status, headers: { 'retry-after': '30' } }))
+      .mockResolvedValueOnce(Response.json({ error: 'home_error' }, { status })));
+
+    await expect(fetchServerFeaturesSnapshot({ serverUrl: 'https://gateway.example.test' })).resolves.toMatchObject({
+      status: 'error', httpStatus: status, homeGatewayPage: true, retryLater: { retryAfterMs: 30_000 },
+    });
+    await expect(fetchServerFeaturesSnapshot({ serverUrl: 'https://home.example.test' })).resolves.toEqual({
+      status: 'error', reason: 'response_status', httpStatus: status,
+    });
+  });
+
   it('keeps the HTTP status when an authenticated refusal body is interrupted', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(interruptedJsonResponse(403));
 

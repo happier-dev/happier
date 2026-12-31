@@ -127,6 +127,7 @@ export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
   session: ServedSessionKeyRow;
   signal?: AbortSignal;
   history?: ResourceDataKeyHistory;
+  beforeRequest?: () => void;
 }>): Promise<(ProvenSessionDataKey & Readonly<{ renewedDataEncryptionKey?: string }>) | null> {
   const { credential, session, signal } = params;
   const open = async (history: ResourceDataKeyHistory) => {
@@ -137,7 +138,7 @@ export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
       const { isOwnServedSession, refreshOwnSessionDataKey } = await import('../session/refreshOwnSessionDataKey');
       if (!readProtectedSessionDataKeyScope(credential) && isOwnServedSession(session)) {
         renewedDataEncryptionKey = await refreshOwnSessionDataKey({
-          credentials: credential, sessionId: session.id, session, history, signal,
+          credentials: credential, sessionId: session.id, session, history, signal, beforeRequest: params.beforeRequest,
         });
         if (renewedDataEncryptionKey) {
           opened = await openServedSessionDataEncryptionKey({ credential, session: { ...session, dataEncryptionKey: renewedDataEncryptionKey } });

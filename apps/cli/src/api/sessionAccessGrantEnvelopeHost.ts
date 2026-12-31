@@ -172,6 +172,7 @@ export async function prepareSessionRecipientEnvelopes(params: Readonly<{
   sessionId: string;
   signal: AbortSignal;
   isScopeCurrent: () => boolean;
+  beforeRequest?: () => void;
 }>): Promise<void> {
   const result = await runSessionRecipientEnvelopePass({
     credentials: params.credentials,
@@ -181,6 +182,7 @@ export async function prepareSessionRecipientEnvelopes(params: Readonly<{
     serverHttpBaseUrl: params.serverHttpBaseUrl,
     signal: params.signal,
     isScopeCurrent: params.isScopeCurrent,
+    beforeRequest: params.beforeRequest,
     resolveSessionKey: async () => {
       const session = await fetchSessionById({
         reason: 'session-control',
@@ -188,9 +190,12 @@ export async function prepareSessionRecipientEnvelopes(params: Readonly<{
         serverUrl: params.serverHttpBaseUrl,
         sessionId: params.sessionId,
         signal: params.signal,
+        runAttempt: params.beforeRequest ? async attempt => { params.beforeRequest?.(); return await attempt(); } : undefined,
       });
       if (!session) return null;
-      return await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session });
+      params.beforeRequest?.();
+      return await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session,
+        beforeRequest: params.beforeRequest, ...(params.beforeRequest ? { signal: params.signal } : {}) });
     },
   });
   // A recipient without a signed current key stays owed at the Home; record only the count.

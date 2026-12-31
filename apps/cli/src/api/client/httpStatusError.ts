@@ -44,10 +44,16 @@ export function createHttpStatusError(status: number, message: string, code?: st
   return error;
 }
 
+export class HomeGatewayPageError extends HttpStatusError {}
+
+export function isHomeGatewayPageStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
 /** A gateway page received in place of a Home read response. Call after decoding the Home's result. */
-export function readHomeGatewayPageError(status: number, body: unknown): HttpStatusError | undefined {
-  if ((status === 502 || status === 503 || status === 504) && !isRecord(body)) {
-    return new HttpStatusError(status, 'The Home did not answer');
+export function readHomeGatewayPageError(status: number, body: unknown): HomeGatewayPageError | undefined {
+  if (isHomeGatewayPageStatus(status) && !isRecord(body)) {
+    return new HomeGatewayPageError(status, 'The Home did not answer');
   }
   return undefined;
 }

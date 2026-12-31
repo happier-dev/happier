@@ -157,7 +157,7 @@ import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions
 import { MemoryDecisionSourceErrorCodeV1Schema, type MemoryDecisionSourceErrorCodeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { requesterAccountEncryptionMode, type RequesterAccountAuthorizationHeaders } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { carryServerRetryAfter, classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, NOT_AUTHENTICATED_MESSAGE, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, NOT_AUTHENTICATED_MESSAGE, readHomeGatewayPageError, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { projectUnsignedHomeAuthorizationHttpFailure, readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
@@ -180,7 +180,9 @@ function artifactReadHttpError(status: number, payload?: unknown, authorizationH
   const failure = { ...refusal,
     failureCause: refusal.failureCause ?? projectActionFailureCauseV1(error, 'artifacts.read') };
   const cause = status === 503 ? projectConfirmedActionHttpRefusal(failure, status, payload) : failure;
-  return Object.assign(createActionExecuteFailureError(cause), { name: error.name, response: error.response, status, cause });
+  return Object.assign(createActionExecuteFailureError(cause), {
+    name: error.name, response: error.response, status, cause: readHomeGatewayPageError(status, payload) ?? cause,
+  });
 }
 
 export type AccountArtifactRevision = Readonly<{ headerVersion: number; bodyVersion: number }>;

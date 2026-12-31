@@ -1,3 +1,4 @@
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -326,16 +327,26 @@ describe('trusted Machine key envelope continuation', () => {
     expect(converted).toBe(true);
   });
 
-  it('delivers the key when the computer reported its state after the owner opened it', async () => {
+  it.each([
+    { modeRecheckRefused: false, outcome: 'delivers the key' },
+    { modeRecheckRefused: true, outcome: 'keeps the transport refusal' },
+  ])('$outcome when the computer needs owner key preparation', async ({ modeRecheckRefused }) => {
     let row = { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: manager.secretKey, encryptionVariant: 'legacy' }).encodeStored(sharedMetadata),
       metadataVersion: 1, daemonState: null, daemonStateVersion: 1, dataEncryptionKey: null as string | null };
     const machine = () => ({ id: 'machine', installationId, managedMachineRef: null, ...row,
       keyBasis: { dataEncryptionKey: row.dataEncryptionKey, metadataVersion: row.metadataVersion, daemonStateVersion: row.daemonStateVersion },
       access: { custodian: { accountId: ownerAccountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } });
     let delivered = false;
+    let modeReads = 0;
     vi.mocked(axios.get).mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (path === '/v1/account/encryption') {
+        modeReads += 1;
+        if (modeRecheckRefused && modeReads === 2) {
+          return { status: 429, headers: { 'retry-after': '30' }, data: { error: 'rate_limited' } };
+        }
+        return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      }
       if (path === '/v1/machines/machine') return { status: 200, data: { machine: machine() } };
       if (path.endsWith('/content-key/transition')) return { status: 200, data: { machine: machine(), accountRecipient: ownerRecipient } };
       return { status: 200, data: { ...page, callerDataEncryptionKey: row.dataEncryptionKey,
@@ -355,8 +366,20 @@ describe('trusted Machine key envelope continuation', () => {
       delivered = true;
       return { status: 200, data: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } };
     });
-    expect(await prepareMachineAccessKeyEnvelopes({ ...params,
-      credentials: { token: ownerCredentials.token, encryption: { type: 'legacy', secret: manager.secretKey } } })).toEqual({ kind: 'prepared' });
+    const failures: unknown[] = [];
+    const result = await prepareMachineAccessKeyEnvelopes({ ...params,
+      credentials: { token: ownerCredentials.token, encryption: { type: 'legacy', secret: manager.secretKey } },
+      onRequestFailure: (error: unknown) => { failures.push(error); return true; },
+    });
+    if (modeRecheckRefused) {
+      expect(failures.map(error => classifyServerEndpointError(error))).toEqual([
+        expect.objectContaining({ statusCode: 429, retryAfterMs: 30_000 }),
+      ]);
+      expect(row.dataEncryptionKey).toBeNull();
+      expect(delivered).toBe(false);
+      return;
+    }
+    expect(result).toEqual({ kind: 'prepared' });
     expect(delivered).toBe(true);
   });
 
