@@ -11520,6 +11520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "Нет задач для связывания",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Не удалось прочитать связанные задачи.",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Не удалось отвязать: {task}. Попробуйте ещё раз.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier не смог связаться ни с одним компьютером, чтобы это прочитать. Страница прочитает всё сама, как только компьютер вернётся.",
   "plugins.triage.surface.detail.moreActions": "Другие действия",
   "plugins.triage.surface.detail.mountError.description": "Happier не удалось открыть собственное представление источника для этой записи. Сводка выше — всё, что этот список уже о ней знает.",
   "plugins.triage.surface.detail.mountError.title": "Представление в виде этого источника недоступно",

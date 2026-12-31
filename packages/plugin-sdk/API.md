@@ -1517,6 +1517,7 @@
 | `./agents/runtime` | `HandoffRuntimeLocalMetadataRequestV1` | type | daemon |
 | `./agents/runtime` | `HandoffRuntimeLocalMetadataV1` | type | daemon |
 | `./agents/runtime` | `HandoffSurfaceV1` | type | daemon |
+| `./agents/runtime` | `MODEL_BOUND_SESSION_CONFIG_OPTION_CATEGORY` | value | daemon |
 | `./agents/runtime` | `McpToolIdentityV1` | type | daemon |
 | `./agents/runtime` | `OPENAI_GPT56_PROMPT_CACHE_QUALIFICATION` | value | daemon |
 | `./agents/runtime` | `OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG` | value | any |

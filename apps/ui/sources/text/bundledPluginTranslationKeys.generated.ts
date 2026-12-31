@@ -11530,6 +11530,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.linkedTasks.none'
     | 'plugins.triage.surface.detail.linkedTasks.readFailed'
     | 'plugins.triage.surface.detail.linkedTasks.unlinkFailed'
+    | 'plugins.triage.surface.detail.machineUnreachable.description'
     | 'plugins.triage.surface.detail.moreActions'
     | 'plugins.triage.surface.detail.mountError.description'
     | 'plugins.triage.surface.detail.mountError.title'
@@ -24269,6 +24270,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.linkedTasks.none",
   "plugins.triage.surface.detail.linkedTasks.readFailed",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed",
+  "plugins.triage.surface.detail.machineUnreachable.description",
   "plugins.triage.surface.detail.moreActions",
   "plugins.triage.surface.detail.mountError.description",
   "plugins.triage.surface.detail.mountError.title",

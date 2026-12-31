@@ -902,6 +902,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "workflow_run_review_draft_set",
   "workflow_run_start",
   "workflow_run_summaries",
+  "workflow_run_update",
   "workflow_run_wait",
   "workflow_starters_list",
   "workflow_starters_resolve",

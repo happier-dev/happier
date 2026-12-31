@@ -11520,6 +11520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "No hi ha cap tasca per enllaçar",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "No s’han pogut llegir les tasques enllaçades.",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "No s’ha pogut desenllaçar {task}. Torna-ho a provar.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier no ha pogut contactar amb cap ordinador per llegir això. La pàgina ho torna a llegir sola quan n’hi torna a haver un.",
   "plugins.triage.surface.detail.moreActions": "Més accions",
   "plugins.triage.surface.detail.mountError.description": "Happier no ha pogut obrir la vista pròpia de l'origen per a aquesta entrada. El resum de dalt és el que aquesta llista ja en sap.",
   "plugins.triage.surface.detail.mountError.title": "Aquesta vista detallada d'origen no està disponible",

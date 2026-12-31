@@ -11520,6 +11520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "リンクできるタスクがありません",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "リンクされたタスクを読み取れませんでした。",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "{task}のリンクを解除できませんでした。もう一度お試しください。",
+  "plugins.triage.surface.detail.machineUnreachable.description": "これを読み取るコンピューターに接続できませんでした。コンピューターが戻ると、このページは自動で読み直します。",
   "plugins.triage.surface.detail.moreActions": "その他のアクション",
   "plugins.triage.surface.detail.mountError.description": "Happier はこの項目のソース独自の表示を開けませんでした。上の概要は、このリストがすでに把握している内容です。",
   "plugins.triage.surface.detail.mountError.title": "このソースの詳細表示は利用できません",

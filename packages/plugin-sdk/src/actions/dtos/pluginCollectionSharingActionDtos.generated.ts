@@ -51,8 +51,8 @@ export type PluginCollectionSharingActionInputById = {
     readonly "plugins.collections.shared.grants.set": {
         expectedRevision: number;
         principal: ActionDtoShape_b72d4ec032684819;
-        accessLevel: 'edit' | 'view';
         rowId: string;
+        accessLevel: 'edit' | 'view';
         collectionRef: ActionDtoShape_0209542ace379966;
     } & {
         clientId?: string | undefined;

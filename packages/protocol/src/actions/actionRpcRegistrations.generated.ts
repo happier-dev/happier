@@ -392,6 +392,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["workflow.run.edit",{"mcpToolName":"workflow_run_edit","rpcMethod":"workflow.run.edit","voiceClientToolName":"workflow_run_edit"}],
     ["workflow.run.pause",{"mcpToolName":"workflow_run_pause","rpcMethod":"workflow.run.pause","voiceClientToolName":"workflow_run_pause"}],
     ["workflow.run.resume",{"mcpToolName":"workflow_run_resume","rpcMethod":"workflow.run.resume","voiceClientToolName":"workflow_run_resume"}],
+    ["workflow.run.update",{"mcpToolName":"workflow_run_update","rpcMethod":"workflow.run.update","voiceClientToolName":"workflow_run_update"}],
     ["workflow.run.cancel",{"mcpToolName":"workflow_run_cancel","rpcMethod":"workflow.run.cancel","voiceClientToolName":"workflow_run_cancel"}],
     ["workflow.run.invocations.list",{"mcpToolName":"workflow_run_invocations_list","rpcMethod":"workflow.run.invocations.list","voiceClientToolName":"workflow_run_invocations_list"}],
     ["workflow.run.invocations.get",{"mcpToolName":"workflow_run_invocations_get","rpcMethod":"workflow.run.invocations.get","voiceClientToolName":"workflow_run_invocations_get"}],

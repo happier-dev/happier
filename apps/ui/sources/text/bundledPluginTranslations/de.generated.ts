@@ -11520,6 +11520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "Keine Aufgabe zum Verknüpfen",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Die verknüpften Aufgaben konnten nicht gelesen werden.",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Die Verknüpfung mit {task} konnte nicht gelöst werden. Versuche es noch einmal.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier konnte keinen Computer erreichen, um das zu lesen. Die Seite liest von selbst neu, sobald wieder einer da ist.",
   "plugins.triage.surface.detail.moreActions": "Weitere Aktionen",
   "plugins.triage.surface.detail.mountError.description": "Happier konnte die Ansicht der Quelle für diesen Eintrag nicht öffnen. Die Zusammenfassung oben ist alles, was diese Liste bereits darüber weiß.",
   "plugins.triage.surface.detail.mountError.title": "Die Detailansicht dieser Quelle ist nicht verfügbar",

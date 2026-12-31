@@ -107,11 +107,11 @@ export type ReviewReadsActionResultById = {
         };
         steps: {
             address: {
-                targetId: string;
-                scenarioId: string;
-                stepId: string;
-                occurrence: number;
                 attempt: number;
+                targetId: string;
+                stepId: string;
+                scenarioId: string;
+                occurrence: number;
                 row?: string | undefined;
             };
             before: ActionDtoShape_b2a8395e2919f74f | {
