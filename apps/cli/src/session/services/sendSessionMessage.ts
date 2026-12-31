@@ -3047,7 +3047,7 @@ export async function sendSessionMessage(
     if (typeof turnOutcome === 'object' && turnOutcome?.kind === 'blocked') {
       if (turnOutcome.reason === 'session_input_target_unavailable' && !turnOutcome.inputDeliveryIssue && !turnOutcome.runtimeIssueV1) {
         const refusal = await readFinishedRunInputRefusal();
-        if (refusal) return refusal;
+        if (refusal) return refuseFinishedExecutionRunInput(localId, refusal);
       }
       return projectBlockedPromptDelivery(turnOutcome, localId).sendResult;
     }

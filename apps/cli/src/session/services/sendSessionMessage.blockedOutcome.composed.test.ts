@@ -206,6 +206,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'session', reason: 'session_input_target_unavailable', uncertain: false },
     { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false },
     { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false, missingRun: true },
+    { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false, finishedRun: true },
   ] as const)('$target: projects $reason (committed refusal: $committedRefusal, during read: $refusalDuringRead)', async row => {
     const { target, uncertain } = row;
     const reason = 'voice' in row ? 'provider_rejected_before_acceptance' : row.reason;
@@ -311,6 +312,11 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         credentials: { token: 'requester', encryption: null }, idOrPrefix: sessionId,
         message: 'Run pwd', localId: inputId, ...(recipient ? { recipient } : {}),
         requestedAction: { v: 1, kind: 'send_now' }, wait, timeoutMs: 1000,
+        ...('finishedRun' in row && wait ? { readExecutionRun: async () => ({ run: {
+          runId: 'run-a', callId: 'call-a', sidechainId: 'sidechain-a', intent: 'delegate',
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read-only',
+          retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming', status: 'succeeded', startedAtMs: 1,
+        } }) } : {}),
       }));
       // The same real admission path must work before its blocked observation
       // can count as evidence about the projection.
@@ -324,6 +330,9 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       };
       const sent = 'earlierBlocked' in row || 'deliveredNoReply' in row ? null : await send(true, localId);
       if (!providerIssue && !('runtimeConfigBlock' in row) && !('earlierBlocked' in row) && !('deliveredNoReply' in row)) expect(sent).toMatchObject({ ok: false, code: 'wait_failed', admissionResult });
+      if ('finishedRun' in row) {
+        expect(sent).toMatchObject({ admissionResult: { failureCause: { errorCode: 'execution_run_not_running' } } });
+      }
       if (missingRunIssue) {
         expect.soft(sent).toMatchObject({ ok: false, message: expect.stringContaining('This Run'),
           settlementResult: { status: 'failed', runtimeIssueV1: missingRunIssue } });
