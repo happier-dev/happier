@@ -81,7 +81,8 @@ async function targetFixture(actionId: RecoveryActionId, approval: boolean | 'as
 describe('registered UI Pending recovery Action delivery', () => {
     it.each([
         { workflowsEnabled: false, indexReply: 'missing', reads: [0, 0, 0] },
-        { workflowsEnabled: true, indexReply: 'missing', reads: [1, 0, 0] },
+        // Each new invocation can recover a failed index read.
+        { workflowsEnabled: true, indexReply: 'missing', reads: [1, 1, 1] },
         { workflowsEnabled: true, indexReply: 'empty', reads: [1, 0, 0] },
         // A dropped idempotent Home request gets one transport retry per demanded read.
         { workflowsEnabled: true, indexReply: 'unreachable', reads: [2, 2, 2] },
