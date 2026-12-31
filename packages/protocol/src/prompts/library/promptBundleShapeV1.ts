@@ -1,11 +1,11 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { decodeBase64, readPaddedBase64DecodedLength } from '../../crypto/base64.js';
+import { decodeBase64, encodeBase64, readPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { createPortablePathCollisionRegistry, isWindowsReservedPathSegment } from '../../filesystem/portablePathSegment.js';
 import { PromptLibrarySaveOrganizationFieldsV1, isPromptLibrarySaveFolderAssignmentV1 } from './promptFolderActionSchemasV1.js';
-import { readStoredSkillFrontmatterV1 } from './skills/skillLibraryItemV1.js';
+import { readStoredSkillFrontmatterV1, splitSkillMarkdownV1, writeSkillFrontmatterV1 } from './skills/skillLibraryItemV1.js';
 import { computePromptBundleDigestV1 } from './promptLibraryDigests.js';
 
 import { PromptBundleArtifactHeaderV1Schema, PromptBundleSchemaIdV1Schema, type PromptBundleSchemaIdV1 } from './promptBundleHeaderV1.js';
@@ -58,6 +58,9 @@ export type SkillBundleContentV1 = Readonly<{
   frontmatter: ReturnType<typeof readStoredSkillFrontmatterV1> & Readonly<{ name: string }>;
   /** The command and folder an Agent gets: the written name, else one made from the document's title. */
   agentName: string;
+  /** The files an Agent gets. They say `agentName`, whatever the stored SKILL.md says. */
+  agentBody: PromptBundleBodyV1;
+  /** Of `agentBody`: two Skills with the same text and different names are two copies. */
   digest: string;
 }>;
 
@@ -66,10 +69,18 @@ const utf8Decoder = new TextDecoder();
 /** Released 0.2 starts every new Skill with `name: skill`, whatever title the person gives it. */
 const RELEASED_PREFILLED_SKILL_NAME = 'skill';
 
-function skillAgentNameFromTitle(title: string, digest: string): string {
+function skillAgentNameFromTitle(title: string, body: PromptBundleBodyV1): string {
   const name = title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').slice(0, 64).replace(/^-|-$/g, '');
-  return name || `skill-${digest.slice(-8)}`;
+  return name || `skill-${computePromptBundleDigestV1(body).slice(-8)}`;
+}
+
+function withSkillName(body: PromptBundleBodyV1, skillMd: string, name: string, description: string | undefined): PromptBundleBodyV1 {
+  // A header that isn't valid YAML can't take a name, so the copy starts with a new one.
+  const named = writeSkillFrontmatterV1(skillMd, { name })
+    ?? writeSkillFrontmatterV1(splitSkillMarkdownV1(skillMd).body, { name, description })!;
+  const contentBase64 = encodeBase64(new TextEncoder().encode(named), 'base64');
+  return { ...body, entries: body.entries.map(entry => entry.path === 'SKILL.md' ? { ...entry, contentBase64 } : entry) };
 }
 
 /** Validate an already schema-parsed bundle body against its schema id. */
@@ -139,12 +150,12 @@ export function readAdmittedSkillBundleContentV1(
     if (skillMd === null) return null;
     const frontmatter = readFrontmatter(skillMd);
     // Released 0.2 names a Skill by its document title and saves SKILL.md with any name or none.
-    const written = storedTitle && frontmatter.name === RELEASED_PREFILLED_SKILL_NAME ? undefined : frontmatter.name;
+    const written = storedTitle && storedTitle !== RELEASED_PREFILLED_SKILL_NAME && frontmatter.name === RELEASED_PREFILLED_SKILL_NAME ? undefined : frontmatter.name;
     const name = written ?? storedTitle;
     if (!name || !written && body.entries.some(entry => readPaddedBase64DecodedLength(entry.contentBase64) === null)) return null;
-    const digest = computePromptBundleDigestV1(body);
-    return { body, skillMd, frontmatter: { ...frontmatter, name }, digest,
-      agentName: written ?? skillAgentNameFromTitle(name, digest) };
+    const agentName = written ?? skillAgentNameFromTitle(name, body);
+    const agentBody = written ? body : withSkillName(body, skillMd, agentName, frontmatter.description);
+    return { body, skillMd, frontmatter: { ...frontmatter, name }, agentName, agentBody, digest: computePromptBundleDigestV1(agentBody) };
   } catch { return null; }
 }
 

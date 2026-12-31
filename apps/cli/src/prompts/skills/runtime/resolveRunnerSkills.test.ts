@@ -784,15 +784,20 @@ describe('runner skill resolution', () => {
       expect(await readFile(join(result.delivery!.skillsRoot, legacy.expectedName, 'SKILL.md'), 'utf8')).toBe(legacy.input.skillMarkdown);
     } finally { await app.close(); }
   });
-  it('gives an Agent a Skill that released 0.2 saved without a name, in a folder made from its title', async () => {
+  it('gives an Agent every Skill that released 0.2 saved with the same first name, each under its own title', async () => {
     const f = await fixture();
-    const text = 'Write the notes.';
-    const unnamed = { ...bundle('library', 'unused'), header: { ...retained.header, title: 'Release notes / App' }, body: JSON.stringify({
-      ...retained.body, entries: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(text).toString('base64') }] }) };
-    const artifacts: SkillArtifactStore = { list: async () => ({ items: [unnamed], coverage: 'complete' }), read: async () => unnamed };
-    const result = await resolveRunnerSkills(f.input, { artifacts, ensureSessionDir: content => f.store.ensureSkillSessionDir(content) });
-    expect(result.delivery?.items).toEqual([expect.objectContaining({ skillId: 'library', name: 'release-notes-app' })]);
-    expect(await readFile(join(result.delivery!.skillsRoot, 'release-notes-app', 'SKILL.md'), 'utf8')).toBe(text);
+    const text = '---\nname: skill\ndescription: Useful\n---\nWrite the notes.\n';
+    const unnamed = (id: string, title: string) => ({ ...bundle(id, 'unused'), header: { ...retained.header, title }, body: JSON.stringify({
+      ...retained.body, entries: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(text).toString('base64') }] }) });
+    const stored = [unnamed('first', 'Release notes / App'), unnamed('second', 'Customer letters')];
+    const artifacts: SkillArtifactStore = { list: async () => ({ items: stored, coverage: 'complete' }), read: async id => stored.find(item => item.artifactId === id) ?? null };
+    const input = { ...f.input, sessionMetadata: { skillSelectionV1: {
+      v: 1, forceIncludeSkillIds: ['first', 'second'], forceExcludeSkillIds: [], excludeNativeSkillNames: [] } } };
+    const result = await resolveRunnerSkills(input, { artifacts, ensureSessionDir: content => f.store.ensureSkillSessionDir(content) });
+    expect(result.delivery?.items.map(item => item.name).sort()).toEqual(['customer-letters', 'release-notes-app']);
+    for (const name of ['customer-letters', 'release-notes-app']) {
+      expect(await readFile(join(result.delivery!.skillsRoot, name, 'SKILL.md'), 'utf8')).toBe(text.replace('name: skill', `name: ${name}`));
+    }
   });
   it.each(['body', 'base64', 'header'] as const)('keeps a malformed stored %s out of the shared name catalog while a valid neighbour remains deliverable', async fault => {
     const f = await fixture();

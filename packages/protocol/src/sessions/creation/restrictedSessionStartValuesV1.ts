@@ -55,14 +55,14 @@ import { readSessionStartSourceV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionSpawnNewSelectionV2 } from './sessionSpawnNewSelectionV2.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import { SessionWorkDepthV1Schema } from './sessionWorkDepthV1.js';
-import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
+import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1, readSkillBundleMarkdownV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { readBackgroundRunAgentTargetV1 } from '../../execution/runs/runPrimitives.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionCapabilitySelectionV1Schema, setSessionCapabilitySelectionItemV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { isCrewRowPresetEligibleV1 } from '../crews/openCrewStartDocumentsV1.js';
 import type { RunStartContentOmissionsV1 } from '../messages/sessionCapabilityNoticeV1.js';
 import { FIRST_PARTY_SKILL_METADATA_V1 } from '../../prompts/library/skills/firstPartySkillReachV1.js';
-import { isPluginSkillIdV1, readSkillLockV1, type SkillLockV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
+import { isPluginSkillIdV1, readSkillLockV1, readStoredSkillFrontmatterV1, type SkillLockV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 
 type ProfileEnvironmentVariable = Readonly<{ name: string; value: string; isSecret?: boolean | undefined }>;
 
@@ -497,16 +497,15 @@ type StoredSkillV1 = Readonly<{ header: unknown; body?: unknown }>;
 function projectStartSkill(skillId: string, artifact: StoredSkillV1) {
   const content = readSkillBundleContentV1(artifact);
   if (!content) return null;
-  const { frontmatter: { name }, agentName } = content;
-  const sourceFolderName = readSkillLockV1(artifact.header).sourceFolderName ?? (agentName === name ? undefined : agentName);
-  return { name, digest: content.digest, skill: { skillId, ...(sourceFolderName ? { sourceFolderName } : {}),
-    files: projectPromptBundleActionEntriesV1(content.body.entries) } satisfies StartSkillV1 };
+  const { sourceFolderName } = readSkillLockV1(artifact.header);
+  return { name: content.frontmatter.name, digest: content.digest, skill: { skillId, ...(sourceFolderName ? { sourceFolderName } : {}),
+    files: projectPromptBundleActionEntriesV1(content.agentBody.entries) } satisfies StartSkillV1 };
 }
 
 /** The stored form every Skill reader opens, made again from the files a start brought. */
 export function readStartSkillArtifactV1({ skillId, sourceFolderName, files }: StartSkillV1): Readonly<{ header: Readonly<Record<string, unknown>>; body: string }> {
   const skillLock: SkillLockV1 = { provenance: { kind: 'written' }, updatePolicy: 'manual', ...(sourceFolderName ? { sourceFolderName } : {}) };
-  return { header: { v: 1, kind: 'prompt_bundle.v2', title: sourceFolderName ?? skillId, bundleSchemaId: 'skills.skill_md_v1', skillLock },
+  return { header: { v: 1, kind: 'prompt_bundle.v2', title: readStoredSkillFrontmatterV1(readSkillBundleMarkdownV1(files) ?? '').name ?? skillId, bundleSchemaId: 'skills.skill_md_v1', skillLock },
     body: JSON.stringify({ v: 1, entries: files, createdAtMs: 0, updatedAtMs: 0 }) };
 }
 

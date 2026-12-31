@@ -772,7 +772,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
           const items = await Promise.all(input.skillIds.map(async id => {
             const opened = await read(id, signal);
             return { name: opened.content.agentName, sourceFolderName: opened.lock.sourceFolderName,
-              files: projectPromptBundleActionEntriesV1(opened.content.body.entries) };
+              files: projectPromptBundleActionEntriesV1(opened.content.agentBody.entries) };
           }));
           result = await exportSkillBundlesAsZipV1(items); break;
         }

@@ -19,6 +19,7 @@ import {
   PromptBundleCreateActionInputV1Schema,
   validatePromptBundleBodyV1AgainstSchemaId,
   readSkillBundleContentV1,
+  readSkillBundleMarkdownV1,
   projectPromptBundleActionEntriesV1,
   type PromptBundleBodyV1,
   type PromptBundleEntryV1,
@@ -170,7 +171,10 @@ export async function readSkillInLibrary(params: Readonly<{
   if (!bundled && (!artifact || artifact.id !== skillId)) return notFound;
   const content = bundled ?? (artifact ? readSkillBundleContentV1(artifact) : null);
   if (!content || sessionItem && sessionItem.digest !== content.digest) return notFound;
-  const { body, skillMd, frontmatter: { name } } = content;
+  const { frontmatter: { name } } = content;
+  // An Agent reads the copy it was given; the library shows the stored one.
+  const body = sessionItem ? content.agentBody : content.body;
+  const skillMd = readSkillBundleMarkdownV1(body.entries) ?? content.skillMd;
   if (sessionItem && sessionItem.name !== content.agentName) return notFound;
   const file = request.file === undefined ? undefined : body.entries.find(entry => entry.path === request.file);
   if (request.file !== undefined && !file) return notFound;

@@ -1,3 +1,4 @@
+import { readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogSchemasV1.js';
@@ -584,6 +585,10 @@ describe('start values for another person\'s Machine', () => {
     expect(reads.readSkillArtifact.mock.calls).toEqual([['library'], ['deleted']]);
     expect(prepared.startSkills).toEqual([{ skillId: 'library', sourceFolderName: 'Release_Notes', files }]);
     expect(readStartSkillArtifactV1(prepared.startSkills![0]!)).toMatchObject({ header: { kind: 'prompt_bundle.v2', skillLock: { sourceFolderName: 'Release_Notes' } } });
+    // A Skill really called "skill" keeps that name on the other Machine.
+    const named = readStartSkillArtifactV1({ skillId: 'library', files: [{ path: 'SKILL.md', contentKind: 'utf8',
+      contentBase64: Buffer.from('---\nname: skill\n---\nSteps').toString('base64') }] });
+    expect(readSkillBundleContentV1(named)).toMatchObject({ agentName: 'skill' });
   });
 
   describe('Skills the person turned on by a rule', () => {

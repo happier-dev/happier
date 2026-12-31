@@ -38,6 +38,11 @@ describe('validatePromptBundleBodyV1AgainstSchemaId', () => {
     const content = readSkillBundleContentV1({ header: { ...vector.header, title }, body });
     expect(content).toMatchObject({ skillMd: markdown, frontmatter: { name: title }, agentName });
     expect(content?.frontmatter.description).toBe(description);
+    // The Agent's copy says the same name as its folder; the stored files stay as they are.
+    const delivered = readSkillBundleContentV1({ header: { ...vector.header, title }, body: JSON.stringify(content!.agentBody) })!;
+    expect(delivered).toMatchObject({ agentName: content!.agentName, frontmatter: { name: content!.agentName }, digest: content!.digest });
+    expect(delivered.frontmatter.description).toBe(description);
+    expect(delivered.skillMd).toContain('Instructions.');
   });
   it('keeps predecessor relative paths readable without weakening current writes or stored containment', () => {
     const body = PromptBundleBodyV1Schema.parse(retained.body);

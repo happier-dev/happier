@@ -792,7 +792,7 @@ describe('skill library Actions', () => {
     expect((await list()).items.find(item => item.skillId === 'unnamed')).toMatchObject({ name: 'Release notes' });
     const exported = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.export'].parse(await h.execute('skills.export', { skillIds: ['unnamed'] }, { surface: 'ui' }));
     expect(await readSkillZipFilesV1(decodeBase64(exported.bytes, 'base64')))
-      .toMatchObject([{ path: 'release-notes/SKILL.md', contentBase64: saved('Write shorter notes.').contentBase64 }]);
+      .toMatchObject([{ path: 'release-notes/SKILL.md', contentBase64: saved('---\nname: release-notes\n---\nWrite shorter notes.').contentBase64 }]);
   });
   it('keeps a title that released 0.2 stored beside the name when the text is edited', async () => {
     const h = harness();
