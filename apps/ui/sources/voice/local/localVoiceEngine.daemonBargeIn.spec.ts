@@ -1,4 +1,6 @@
 import { createConnection, createServer } from 'node:net';
+import { createElement } from 'react';
+import { installBrowserAudioRecorderBoundary, loadExpoWebAudioRecorder } from '@/dev/testkit/harness/browserAudioRecorder';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
@@ -26,6 +28,7 @@ import {
     getStorage,
     loadLocalVoiceEngineWithCompatState,
     localVoicePendingEnqueue,
+    localVoiceHomeId,
     machineRpcWithServerScope,
     publishLocalVoiceAssistantMessage,
     publishLocalVoiceSubmittedUserMessage,
@@ -35,6 +38,7 @@ import {
     warmLocalVoiceEngineHarnessGraph,
 } from './localVoiceEngine.testHarness';
 
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/voice/runtime/mic/createLiveMicSession', () => import('@/voice/runtime/mic/createLiveMicSession.web'));
 vi.mock('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture', () => import('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture.web'));
 vi.mock('@/voice/runtime/daemonInference/resolveDaemonSpeechPcmCaptureAvailability',
@@ -85,7 +89,7 @@ describe('browser playback interrupted by daemon recognition', () => {
         vad.stream = undefined;
     });
 
-    async function startReply(handsFree = true, holdFirstReply = false) {
+    async function prepareBrowserLocalVoice(handsFree: boolean, holdFirstReply: boolean, recorded = false) {
         setPlatformOs('web');
         const context = Object.assign(new TestVoiceAudioContext(), {
             decodeAudioData: async () => ({ duration: 20 }),
@@ -109,7 +113,10 @@ describe('browser playback interrupted by daemon recognition', () => {
                         conversationMode: 'direct_session',
                         handsFree: { enabled: handsFree, endpointing: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS },
                         stt: { ...config.stt, provider: 'local_neural', localNeural: {
-                            assetId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', language: 'en', execution: 'daemon',
+                            assetId: recorded
+                                ? 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8'
+                                : 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17',
+                            language: 'en', execution: 'daemon',
                         } },
                         tts: { ...config.tts, provider: 'local_neural', autoSpeakReplies: true, bargeInEnabled: true,
                             localNeural: { model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
@@ -177,6 +184,11 @@ describe('browser playback interrupted by daemon recognition', () => {
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(receivedChunks.mock.calls.length).toBeGreaterThan(count);
         };
+        return { context, frame, finishedAt, publishFirstReply, receivedChunks };
+    }
+
+    async function startReply(handsFree = true, holdFirstReply = false) {
+        const { context, frame, finishedAt, publishFirstReply } = await prepareBrowserLocalVoice(handsFree, holdFirstReply);
         const engine = await loadLocalVoiceEngineWithCompatState();
         await engine.toggleLocalVoiceTurn('s1');
         const turn = holdFirstReply
@@ -212,8 +224,88 @@ describe('browser playback interrupted by daemon recognition', () => {
             await vi.advanceTimersByTimeAsync(advanceMs);
         };
         return { engine, turn, source, context, now, setTime, frame, finishedAt, publishFirstReply,
-            sharedStream: browser.micStream, micTrack: browser.micTrack };
+            sharedStream: browser!.micStream, micTrack: browser!.micTrack };
     }
+
+    it.each(['recorded', 'streaming'] as const)('releases the Local microphone during private entry with %s recognition', async (recognition) => {
+        const recorded = recognition === 'recorded';
+        const { context, frame, receivedChunks, finishedAt } = await prepareBrowserLocalVoice(true, false, recorded);
+        const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+        const { renderScreen } = await import('@/dev/testkit');
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        await (await import('@/sync/api/capabilities/serverFeaturesClient')).getServerFeaturesSnapshot();
+        registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId('local_conversation');
+
+        const target = { serverId: localVoiceHomeId, sessionId: 's1' };
+        const { AudioModule, RecordingPresets } = await import('expo-audio');
+        const restoreRecorder = recorded ? await (async () => {
+            const webRecorder = await loadExpoWebAudioRecorder();
+            const previousRecorder = Object.getOwnPropertyDescriptor(AudioModule, 'AudioRecorderWeb');
+            const previousPreset = Object.getOwnPropertyDescriptor(RecordingPresets.HIGH_QUALITY, 'web');
+            Object.defineProperty(AudioModule, 'AudioRecorderWeb', { configurable: true, value: webRecorder });
+            Object.defineProperty(RecordingPresets.HIGH_QUALITY, 'web', {
+                configurable: true, value: { mimeType: 'audio/webm' },
+            });
+            const boundary = installBrowserAudioRecorderBoundary({ uri: 'file:///tmp/rec.m4a' });
+            return () => {
+                if (previousRecorder) Object.defineProperty(AudioModule, 'AudioRecorderWeb', previousRecorder);
+                else Reflect.deleteProperty(AudioModule, 'AudioRecorderWeb');
+                if (previousPreset) Object.defineProperty(RecordingPresets.HIGH_QUALITY, 'web', previousPreset);
+                else Reflect.deleteProperty(RecordingPresets.HIGH_QUALITY, 'web');
+                boundary.restoreObjectURL();
+            };
+        })() : undefined;
+        const recorderPause = recorded ? vi.spyOn(MediaRecorder.prototype, 'pause') : undefined;
+        const recorderStop = recorded ? vi.spyOn(MediaRecorder.prototype, 'stop') : undefined;
+        try {
+            await lifecycle.toggle(target);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected' });
+            expect(lifecycle.getSnapshot().micMuted).not.toBe(true);
+            expect(browser!.micTrack).toMatchObject({ readyState: 'live', enabled: true });
+            if (!recorded) {
+                await frame(seq => ({ type: 'partial', seq, text: 'Unsubmitted words', isEndpoint: false, confidence: null }));
+            }
+            const publicFrames = receivedChunks.mock.calls.length;
+            const form = await renderScreen(createElement(FieldTextInput, {
+                value: '', onChangeText: () => {}, accessibilityLabel: 'Secret', secureTextEntry: true,
+            }));
+            try {
+                await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true }));
+                if (recorded) {
+                    const methods = machineRpcWithServerScope.mock.calls.map(([request]) => request.method);
+                    expect.soft(methods).not.toContain(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT);
+                    expect.soft(methods).not.toContain(RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE);
+                    expect.soft(recorderPause).not.toHaveBeenCalled();
+                    expect.soft(recorderStop).toHaveBeenCalled();
+                } else {
+                    context.emitInput(new Float32Array(481).fill(0.25));
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                    expect.soft(receivedChunks).toHaveBeenCalledTimes(publicFrames);
+                    expect.soft(finishedAt).toHaveLength(0);
+                }
+                expect.soft(localVoicePendingEnqueue).not.toHaveBeenCalled();
+                expect.soft(browser!.micTrack.readyState).toBe('ended');
+            } finally {
+                await form.unmount();
+            }
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+            expect.soft(browser!.micTracks.every(track => track.readyState === 'ended')).toBe(true);
+            await lifecycle.setMuted(lifecycle.getSnapshot().sessionId!, false);
+            expect(browser!.micTrack).toMatchObject({ readyState: 'live', enabled: true });
+            if (!recorded) await frame(undefined);
+        } finally {
+            try {
+                await lifecycle.stop(lifecycle.getSnapshot().sessionId ?? '');
+                await lifecycle.dispose();
+            } finally {
+                restoreRecorder?.();
+            }
+        }
+    });
 
     it('stops a playing reply for a hold and discards the cancelled input', async () => {
         const reply = await startReply();

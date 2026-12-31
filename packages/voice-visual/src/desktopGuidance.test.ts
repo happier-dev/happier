@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { VoiceVisualComputerBinding, VoiceVisualGuidanceRenderer } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import type { VoiceVisualComputerBinding, VoiceVisualComputerFrameSubscription, VoiceVisualGuidanceRenderer } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { createVoicePictureMarks } from './computerSharing.js';
 import { connectDesktopGuidancePresenter, createComputerDesktopGuidanceSource, presentDesktopGuidance } from './desktopGuidancePresentation.js';
@@ -108,7 +108,7 @@ it.each(['ready', 'retired', 'unavailable'] as const)('settles presentation only
     } finally { controller.abort(); }
 });
 
-it('moves the native overlay with the shared window and keeps the mark on the same window point', async () => {
+it('follows a moved window, ignores a caret outside the pointer, and retires when content scrolls under it', async () => {
     const { invoke, controller, presentation } = fixture();
     const marks = createVoicePictureMarks(controller.signal);
     const target = { kind: 'window', displayId: 'main', windowId: 'window', pid: 12 } as const;
@@ -125,34 +125,58 @@ it('moves the native overlay with the shared window and keeps the mark on the sa
             originX: 80, originY: 40, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 300, height: 200 } },
     };
     marks.present(picture);
+    marks.update(picture, 'voice', [{ id: 'arrow', kind: 'arrow', color: 'blue', size: 'm', from: { x: 20, y: 30 }, to: { x: 40, y: 50 } }]);
+    let emitFrame: ((pixels?: readonly (readonly [number, number])[]) => void) | undefined;
+    const subscribeFrames: VoiceVisualComputerFrameSubscription = (receive, _signal, selectRegion) => {
+        emitFrame = (pixels = []) => {
+            const { x, y, width, height } = selectRegion({ width: 300, height: 200 });
+            const rgba = new Uint8Array(width * height * 4);
+            for (const [px, py] of pixels) {
+                if (px >= x && px < x + width && py >= y && py < y + height) rgba[((py - y) * width + px - x) * 4] = 255;
+            }
+            receive({ status: 'frame', rgba, width, height });
+        };
+        emitFrame();
+        return () => { emitFrame = undefined; };
+    };
     let bounds = { x: 80, y: 40, width: 300, height: 200 };
     let onFrame: (() => void) | undefined;
-    const source = createComputerDesktopGuidanceSource(binding, {
+    const picturePort = {
+        subscribeFrames,
+        readGuidanceBounds: () => ({ x: 15, y: 25, width: 30, height: 30 }),
         primaryDisplayHeight: 900,
-        read: () => ({ up: true, nativeGeometry: { kind: 'window', bounds, scaleFactor: 1 } }),
-        subscribe(listener) {
+        read: () => ({ up: true, nativeGeometry: { kind: 'window' as const, bounds, scaleFactor: 1 } }),
+        subscribe(listener: () => void) {
             onFrame = listener;
             return () => { onFrame = undefined; };
         },
-    }, controller.signal, () => 'point');
+    };
+    const source = createComputerDesktopGuidanceSource(binding, picturePort, controller.signal, () => 'point');
     if (!source) throw new Error('Expected the held window to be guideable');
     const shown = await showDesktopGuidance(invoke, source, presentation);
     if (!shown.ok) throw new Error('Expected to open guidance');
 
     try {
         expect(invoke).toHaveBeenCalledWith('desktop_native_overlay_open', { ...presentation, bounds: [80, 660, 300, 200] });
+        emitFrame?.([[200, 150]]);
         bounds = { ...bounds, x: -120, y: 110 };
         onFrame?.();
+        emitFrame?.([[200, 150]]);
         await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_native_overlay_set_bounds', { bounds: [-120, 590, 300, 200] }));
         await shown.setInput('pointer');
         const point = { x: 30, y: 40 };
         expect(shown.point({ pictureKey: picture.id, point })).toBe(true);
         expect(marks.read()?.person.marks).toMatchObject([{ kind: 'step', at: point }]);
+        emitFrame?.([[200, 150], [35, 40]]);
+        expect(shown.point({ pictureKey: picture.id, point })).toBe(false);
+        await expect(shown.done).resolves.toEqual({ code: 'picture_retired' });
+        expect(marks.read()?.voice.marks).toMatchObject([{ id: 'arrow' }]);
     } finally {
         controller.abort();
         await shown.done;
     }
     expect(onFrame).toBeUndefined();
+    expect(emitFrame).toBeUndefined();
 });
 
 it('preserves native unsupported status and leaves viewer fallback to the host', async () => {

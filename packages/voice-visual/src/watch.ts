@@ -15,6 +15,7 @@ import type {
 export type { VoiceWatchEvent, VoiceWatchSource } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 type Region = Readonly<ImageRectV1>;
+type HeldRegion = Readonly<{ image: ImageMarksImageV1; region: Region }>;
 
 function markBounds(mark: ImageMarksDocumentV1['marks'][number]): readonly Readonly<{ x: number; y: number }>[] {
     switch (mark.kind) {
@@ -47,7 +48,7 @@ export function readHeldRegion(document: ImageMarksDocumentV1): Region | null {
 }
 
 /** Select pixels in the decoded frame's own dimensions. Without a held picture, watch the whole frame. */
-function frameRegion(frame: Readonly<{ width: number; height: number }>, held: Readonly<{ image: ImageMarksImageV1; region: Region }> | null): Region {
+function frameRegion(frame: Readonly<{ width: number; height: number }>, held: HeldRegion | null): Region {
     if (!held) return { x: 0, y: 0, width: frame.width, height: frame.height };
     const { image, region } = held;
     const scaleX = frame.width / image.width;
@@ -59,6 +60,50 @@ function frameRegion(frame: Readonly<{ width: number; height: number }>, held: R
     return {
         x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0),
     };
+}
+
+/** Compare only the selected pixels, shared by Watch and live desktop guidance. */
+export function subscribeComputerRegionChanges(
+    subscribeFrames: VoiceVisualComputerFrameSubscription,
+    held: HeldRegion | null,
+    receive: (event: VoiceWatchEvent<'region'>) => void,
+    operation: AbortSignal,
+    continueOnChange = false,
+): () => void {
+    let baseline: Uint8Array | undefined;
+    let width = 0;
+    let height = 0;
+    return subscribeFrames(frame => {
+        if (operation.aborted) return;
+        if (frame.status === 'unavailable') {
+            receive(frame);
+            return;
+        }
+        const current = baseline;
+        if (current && (width !== frame.width || height !== frame.height)) {
+            receive({ status: 'unavailable', code: 'region_geometry_changed' });
+            return;
+        }
+        width = frame.width;
+        height = frame.height;
+        let changed = false;
+        if (current) {
+            for (let byte = 0; byte < frame.rgba.length; byte += 1) {
+                if (frame.rgba[byte] !== current[byte]) {
+                    changed = true;
+                    break;
+                }
+            }
+            if (!changed) return;
+        }
+        // Copy only the seed or the next baseline of a continuing watch.
+        if (!current || continueOnChange) {
+            baseline = current ?? new Uint8Array(frame.rgba.length);
+            baseline.set(frame.rgba);
+        }
+        if (!current) receive({ status: 'observing' });
+        else if (changed) receive({ status: 'changed' });
+    }, operation, frame => frameRegion(frame, held));
 }
 
 /**
@@ -80,40 +125,7 @@ export function createComputerRegionWatchSource(
         signal: binding.signal,
         continueOnChange,
         subscribe(receive, operation) {
-            let baseline: Uint8Array | undefined;
-            let width = 0;
-            let height = 0;
-            return subscribeFrames(frame => {
-                if (operation.aborted) return;
-                if (frame.status === 'unavailable') {
-                    receive(frame);
-                    return;
-                }
-                const current = baseline;
-                if (current && (width !== frame.width || height !== frame.height)) {
-                    receive({ status: 'unavailable', code: 'region_geometry_changed' });
-                    return;
-                }
-                width = frame.width;
-                height = frame.height;
-                let changed = false;
-                if (current) {
-                    for (let byte = 0; byte < frame.rgba.length; byte += 1) {
-                        if (frame.rgba[byte] !== current[byte]) {
-                            changed = true;
-                            break;
-                        }
-                    }
-                    if (!changed) return;
-                }
-                // Copy only the seed or the next baseline of a continuing watch.
-                if (!current || continueOnChange) {
-                    baseline = current ?? new Uint8Array(frame.rgba.length);
-                    baseline.set(frame.rgba);
-                }
-                if (!current) receive({ status: 'observing' });
-                else if (changed) receive({ status: 'changed' });
-            }, operation, frame => frameRegion(frame, held));
+            return subscribeComputerRegionChanges(subscribeFrames, held, receive, operation, continueOnChange);
         },
     };
 }

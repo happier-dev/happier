@@ -256,10 +256,11 @@ export function createLocalVoiceCaptureOwner(
             micPlateauTimer = null;
         }
     };
-    const teardownMicSessionOnce = (session: MicSession | RecordingMicSession): Promise<void> => {
+    const teardownMicSessionOnce = (session: MicSession | RecordingMicSession, finalize?: () => Promise<void>): Promise<void> => {
         const existing = retiredMicSessions.get(session);
         if (existing) return existing;
         const teardown = (async () => {
+            if (finalize) await finalize();
             await session.teardown().catch(() => {});
             if ('hasUnretiredRecording' in session && !session.hasUnretiredRecording()) {
                 unretiredRecordingSessions.delete(session);
@@ -1188,7 +1189,7 @@ export function createLocalVoiceCaptureOwner(
                 ? activeCaptureSessionId
                 : null;
             const retiringSttControllers = options?.mode === 'read_aloud' ? [...unretiredSttControllers] : [];
-            const retiringRecordingSessions = options?.mode === 'read_aloud' ? [...unretiredRecordingSessions] : [];
+            const retiringRecordingSessions = [...unretiredRecordingSessions];
             if (options?.mode === 'read_aloud') {
                 (['device', 'local_neural'] as const).forEach(provider => {
                     runtimeTurnPolicyController.clearHandsFreeCaptureSession({ provider, sessionId: normalizedSessionId });
@@ -1231,6 +1232,25 @@ export function createLocalVoiceCaptureOwner(
             activeCaptureProvider = null;
             activeCaptureSettings = null;
 
+            // Share finalization and teardown when concurrent End calls see a detached recorder.
+            const recordingTeardown = options?.mode !== 'read_aloud' && activeRecordingMicSession
+                ? teardownMicSessionOnce(activeRecordingMicSession, async () => {
+                    if (!recordingCaptureSessionId) return;
+                    // End consumes the artifact through the same cleanup owner as stop-and-send.
+                    const artifactCleanup = createRecordedAudioArtifactCleanup(deleteRecordedAudioArtifact);
+                    try {
+                        artifactCleanup.admit(await activeRecordingMicSession.stopRecording());
+                    } catch {
+                        // `stopRecording` releases its lease in its own finally.
+                    }
+                    const cleanupResult = await artifactCleanup.cleanup();
+                    if (cleanupResult.kind === 'failed') {
+                        terminalRecordingCleanupError = cleanupResult.error;
+                        terminalRecordingCleanupFailed = true;
+                    }
+                })
+                : null;
+
             // End releases the owned microphone before joining any pending
             // startup, failure cleanup, recognizer or remote STT teardown.
             if (activeLiveMicSession) {
@@ -1241,7 +1261,14 @@ export function createLocalVoiceCaptureOwner(
             // recording facades which still own actual pending native resources.
             if (options?.mode !== 'read_aloud') {
                 await waitUntilTerminalBound(captureStart, terminalDeadlineAt);
-                await waitUntilTerminalBound(waitForPendingFailureCleanup(), terminalDeadlineAt);
+                // Strict retirement can detach a recorder before its physical stop acknowledges.
+                // End still owns those recorders, even after losing the active capture slot.
+                await waitUntilTerminalBound(Promise.all([
+                    waitForPendingFailureCleanup(),
+                    ...retiringRecordingSessions
+                        .filter(session => session !== activeRecordingMicSession)
+                        .map(session => teardownMicSessionOnce(session)),
+                ]), terminalDeadlineAt);
             }
 
             if (stoppedNativeVadController) {
@@ -1288,31 +1315,7 @@ export function createLocalVoiceCaptureOwner(
             });
 
 
-            if (activeRecordingMicSession) {
-                if (recordingCaptureSessionId) {
-                    // A normal recorded stop clears the active provider before
-                    // transferring its URI to Local Voice's stop-and-send
-                    // cleanup. Terminal teardown has no consumer, so it
-                    // finalizes and consumes the artifact through that same
-                    // attempt-local cleanup owner before releasing the session.
-                    const artifactCleanup = createRecordedAudioArtifactCleanup(
-                        deleteRecordedAudioArtifact,
-                    );
-                    try {
-                        // This releases physical recording input, not remote
-                        // provider work: End must join its actual completion.
-                        artifactCleanup.admit(await activeRecordingMicSession.stopRecording());
-                    } catch {
-                        // `stopRecording` releases its lease in its own finally.
-                    }
-                    const cleanupResult = await artifactCleanup.cleanup();
-                    if (cleanupResult.kind === 'failed') {
-                        terminalRecordingCleanupError = cleanupResult.error;
-                        terminalRecordingCleanupFailed = true;
-                    }
-                }
-                await teardownMicSessionOnce(activeRecordingMicSession);
-            }
+            await recordingTeardown;
             mutedSessionId = null;
             muted = false;
             pruneRetiredSttControllers();

@@ -461,6 +461,11 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
         },
         getStream: () => stream,
         getAudioContext: () => audioContext,
+        ensurePlaybackContext: () => {
+            const context = ensureAudioContext();
+            resumeAudioContext();
+            return context;
+        },
         getCaptureInvalidation: () => lifecycleInvalidated.invalidated,
     };
 }

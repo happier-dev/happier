@@ -61,6 +61,7 @@ export type BundledVoiceMicSession = Readonly<{
   teardown(): Promise<void>;
   getStream(): MediaStream | null;
   getAudioContext?(): AudioContext | null;
+  ensurePlaybackContext?(): AudioContext | null;
 }>;
 
 export type BundledVoicePcmCaptureError =
@@ -76,6 +77,7 @@ export type BundledVoicePcmCaptureError =
 
 export type BundledVoicePcmMediaController = Readonly<{
   pcm: VoicePcmConnectionMedia;
+  startInput?(): Promise<void>;
   enqueueOutput(base64Pcm16Le: string): boolean;
   clearOutput(): void;
   waitForOutputDrain(signal: AbortSignal): Promise<import('@happier-dev/plugin-sdk/voice/client').VoiceOutputDrainResult | void>;
@@ -215,6 +217,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
     output: Readonly<{ sampleRate: number }>;
     onInputChunk(base64Pcm16Le: string): void;
     onInputError?(code: BundledVoicePcmCaptureError): void;
+    onInputReady?(): void;
     onOutputLevel(level: number): void;
   }>): BundledVoicePcmMediaController;
   createWebSocketPcmConnection(input: Readonly<{

@@ -1098,8 +1098,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(XaiVoiceWebSocket.instances[2]?.protocols).toEqual(first.protocols);
       expect(call.controller?.getOwnedAttemptId()).toBe(attemptId);
       expect(call.adapter.getSnapshot().micMuted).toBe(true);
-      expect(captureEnabled.length).toBeGreaterThan(0);
-      expect(captureEnabled).not.toContain(true);
+      // A call started muted never opens the microphone, reconnecting included.
+      expect(captureEnabled).toEqual([]);
       expect(voiceRequest.mock.calls.map(([path]) => path).filter(path => path.startsWith('/v1/voice/')))
         .toEqual(['/v1/voice/token']);
     } finally {
@@ -1701,6 +1701,102 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       if (path === '/v1/voice/session/release') return Response.json({ ok: true });
     });
   }
+
+  it('sends from an idle Voice card before acquiring a microphone and starts capture on Unmute', async () => {
+    const { changeTextTestInstance } = await import('@/dev/testkit');
+    const { t } = await import('@/text');
+    const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+    const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+    const context = new TestVoiceAudioContext();
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => context as unknown as AudioContext });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible', getElementById: () => ({}) }));
+    serveHostedVoiceCalls();
+    const { createSessionPendingHttpBoundary } = await import('@/dev/testkit/harness/sessionPendingHttpBoundary');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { DEFAULT_SESSION_CAPABILITIES } = await import('@happier-dev/protocol/features/payload/capabilities/sessionCapabilities');
+    const { PENDING_INPUT_PROTOCOL_VERSION_V5 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+    const answerHostedRequest = voiceRequest.getMockImplementation();
+    const pending = new Map<string, ReturnType<typeof createSessionPendingHttpBoundary>>();
+    voiceRequest.mockImplementation((path, init, url) => {
+      if (path === '/v1/features' || path === '/v1/features/authenticated') {
+        return Response.json(createRootLayoutFeaturesResponse({
+          features: { voice: { enabled: true, happierVoice: { enabled: true } } },
+          capabilities: { session: { ...DEFAULT_SESSION_CAPABILITIES,
+            pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 } } },
+        }));
+      }
+      const pendingSession = /^\/v2\/sessions\/([^/]+)\/pending$/.exec(path)?.[1];
+      if (pendingSession && url) {
+        const sessionId = decodeURIComponent(pendingSession);
+        if (!pending.has(sessionId)) pending.set(sessionId, createSessionPendingHttpBoundary(sessionId));
+        const response = pending.get(sessionId)?.handle(url, init);
+        if (response) return response;
+      }
+      return answerHostedRequest?.(path, init, url);
+    });
+
+    resetServerFeaturesClientForTests();
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...voice, providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+
+    function Card() {
+      const model = useVoiceSurfaceModel({ variant: 'sidebar', sessionId: null });
+      return model ? React.createElement(VoiceGlance, { model, presentation: 'popover' }) : null;
+    }
+    const disposeActionLoader = await installRealActionExecutorModuleLoader();
+    const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: accountConnection.credentials,
+      children: React.createElement(React.Fragment, null, React.createElement(VoiceSessionRuntime), React.createElement(Card)) }));
+    const lifecycle = getVoiceSessionLifecycleController();
+    try {
+      if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
+      const words = 'Say lemon please.';
+      const field = screen.findAll(node => node.props?.accessibilityLabel === t('voicePresence.typeToVoice')
+        && (node.props.onChangeText || node.props.onComposerChange || node.props.onChange))[0]!;
+      await act(async () => { changeTextTestInstance(field, words); });
+      const send = screen.findAll(node => node.props?.accessibilityLabel === t('common.send')
+        && typeof node.props.onPress === 'function')[0]!;
+      await act(async () => { send.props.onPress(); });
+      const sent = () => XaiVoiceWebSocket.instances.flatMap(socket => socket.sent.map(frame => JSON.parse(frame)));
+      await act(async () => {
+        await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true }));
+      });
+      const active = lifecycle.getSnapshot();
+      expect(active).toMatchObject({ status: 'connected', micMuted: true });
+      context.emitInput(new Float32Array(2_400).fill(0.25));
+      expect(sent()).not.toContainEqual(expect.objectContaining({ type: 'input_audio_buffer.append' }));
+      expect({
+        acquisitions: vi.mocked(navigator.mediaDevices.getUserMedia).mock.calls.length,
+        tracks: browser.micTracks.map(track => ({ enabled: track.enabled, readyState: track.readyState })),
+      }).toEqual({ acquisitions: 0, tracks: [] });
+
+      await vi.waitFor(() => {
+        const sentUserText = sent().filter(frame => frame.type === 'conversation.item.create' && frame.item?.role === 'user')
+          .flatMap(frame => frame.item.content.map((part: { text?: string }) => part.text));
+        expect(sentUserText).toEqual([expect.stringContaining(words)]);
+      });
+
+      const sessionId = active.sessionId;
+      if (!sessionId) throw new Error('Expected an active control session');
+      await act(async () => { await lifecycle.setMuted(sessionId, false); });
+      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+      expect(lifecycle.getSnapshot().micMuted).not.toBe(true);
+      context.emitInput(new Float32Array(2_400).fill(0.25));
+      await vi.waitFor(() => {
+        expect(sent()).toContainEqual(expect.objectContaining({ type: 'input_audio_buffer.append' }));
+      });
+    } finally {
+      await screen.unmount();
+      disposeActionLoader();
+      await lifecycle?.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it.each(['Privacy row', 'another device'] as const)('ends a Hosted call and asks again after withdrawal from %s', async source => {
     const [{ VoicePrivacySettingsScreen }, { Modal }, { installRealActionExecutorModuleLoader }] = await Promise.all([

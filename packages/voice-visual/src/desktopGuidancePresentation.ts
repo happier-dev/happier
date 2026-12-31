@@ -1,5 +1,7 @@
 import {
     ImageMarksDocumentV1Schema,
+    type ImageMarksDocumentV1,
+    type ImageRectV1,
     ImagePointV1Schema,
 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import type { ComputerNativeGeometryV1 } from '@happier-dev/protocol/computer/v1';
@@ -8,6 +10,7 @@ import type {
     DesktopOverlayOwnerPort,
     DesktopOverlayPort,
     VoiceVisualComputerBinding,
+    VoiceVisualComputerFrameSubscription,
     VoiceVisualGuidanceMode,
     VoiceVisualGuidancePresentationResult,
     VoiceVisualGuidancePresentationSource,
@@ -19,22 +22,25 @@ import type {
 
 import { acknowledgeDesktopGuidancePaint } from './desktopGuidance.js';
 import { recordComputerPicturePoint } from './computerSharing.js';
+import { readHeldRegion, subscribeComputerRegionChanges } from './watch.js';
 
 type OpenGuidance = (source: VoiceVisualGuidanceSource, options: VoiceVisualOverlayPresentation) => Promise<VoiceVisualGuidanceResult>;
 type Snapshot = Pick<VoiceVisualGuidanceRenderer, 'pictureKey' | 'mode' | 'assistantDocument' | 'personDocument'>;
 type Shown = Extract<VoiceVisualGuidanceResult, { ok: true }>;
 type PaintResult = { ok: true } | { ok: false; error: unknown };
 
-type ComputerPicturePort = Readonly<{
+export type ComputerGuidancePicturePort = Readonly<{
     primaryDisplayHeight: number;
     read(): Readonly<{ up: boolean; nativeGeometry?: ComputerNativeGeometryV1 }> | null;
     subscribe(listener: () => void): () => void;
+    subscribeFrames: VoiceVisualComputerFrameSubscription;
+    readGuidanceBounds(document: ImageMarksDocumentV1): ImageRectV1 | undefined;
 }>;
 
 /** Project an admitted picture onto its native target while the coordinate transform still matches. */
 export function createComputerDesktopGuidanceSource(
     binding: VoiceVisualComputerBinding,
-    picture: ComputerPicturePort,
+    picture: ComputerGuidancePicturePort,
     signal: AbortSignal,
     makeMarkId: () => string,
 ): VoiceVisualGuidancePresentationSource | null {
@@ -49,11 +55,12 @@ export function createComputerDesktopGuidanceSource(
         || capture.crop.width !== capture.nativeWidth || capture.crop.height !== capture.nativeHeight
         || !Number.isFinite(primaryHeight) || primaryHeight <= 0 || signal.aborted) return null;
 
+    let contentStale = false;
     function read(): VoiceVisualGuidancePresentationSource['initial'] | null {
         const current = picture.read();
         const geometry = current?.nativeGeometry;
         const marks = binding.marks.read();
-        if (!held || marks?.picture !== held || !transform || !current?.up || !geometry) return null;
+        if (contentStale || !held || marks?.picture !== held || !transform || !current?.up || !geometry) return null;
         const { x, y, width, height } = geometry.bounds;
         if (geometry.kind !== transform.kind || geometry.scaleFactor !== transform.scaleFactor
             || width !== transform.bounds.width || height !== transform.bounds.height) return null;
@@ -73,11 +80,36 @@ export function createComputerDesktopGuidanceSource(
             if (read()?.pictureKey === pictureKey) binding.marks.update(held, 'person', document.marks);
         },
         subscribe(receive) {
-            const update = () => { void receive(read()); };
+            let observed: ImageMarksDocumentV1 | undefined;
+            let stopFrames: (() => void) | undefined;
+            const update = () => {
+                const current = read();
+                const document = current?.assistantDocument;
+                // The DISPLAY relay can include our own panel; window capture isolates its target.
+                if (transform.kind === 'window' && document !== observed) {
+                    observed = document;
+                    stopFrames?.();
+                    stopFrames = undefined;
+                    const bounds = document && picture.readGuidanceBounds(document);
+                    const region = document && bounds && readHeldRegion({ ...document, crop: bounds });
+                    if (document && region) {
+                        stopFrames = subscribeComputerRegionChanges(picture.subscribeFrames, { image: document.image, region }, event => {
+                            if (event.status === 'observing') return;
+                            contentStale = true;
+                            void receive(null);
+                        }, signal);
+                    }
+                }
+                if (!contentStale) void receive(current);
+            };
             const stopPicture = picture.subscribe(update);
             const stopMarks = binding.marks.subscribe(update);
             update();
-            return () => { stopPicture(); stopMarks(); };
+            return () => {
+                stopFrames?.();
+                stopPicture();
+                stopMarks();
+            };
         },
     };
 }

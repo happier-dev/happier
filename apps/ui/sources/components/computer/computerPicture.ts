@@ -6,11 +6,13 @@ import {
 } from '@happier-dev/protocol/computer/v1';
 import { decodeBase64, decodeCanonicalPaddedBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { VoiceVisualComputerBinding, VoiceVisualComputerFrameSubscription } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import { readDrawnMarksBounds } from '@/components/ui/media/annotation/imageMarkDisclosure';
+import type { LiveStreamPlayerState } from '@/sync/domains/machines/peer/mediation/stream/player';
 import { decodeImageRgba } from '@/utils/image/decodeImageRgba';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 
-import { createComputerWatchStream, type ComputerScreenStreamRequest, type ComputerWatchStream } from './ComputerScreenStreamScope';
+import { createComputerWatchStream, type ComputerScreenStreamRequest } from './ComputerScreenStreamScope';
 
 const FRAME_DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,/;
 
@@ -28,26 +30,37 @@ export function startComputerRegionWatch(
         // The call owns this relay from outside the viewer's page, where the desktop workspace hides everything.
         readsWhileHidden: true,
     });
-    return watch.start(binding, subscribeComputerWatchFrames(stream), stream, continuing);
+    const subscribeFrames = subscribeComputerFrames({
+        read: () => stream.read()?.playerState,
+        subscribe: stream.subscribe,
+    });
+    return watch.start(binding, subscribeFrames, stream, continuing);
 }
 
+type ComputerFrameSource = Readonly<{
+    read(): Pick<LiveStreamPlayerState, 'lastFrameUrl' | 'phase' | 'diagnostic'> | undefined;
+    subscribe(listener: () => void): () => void;
+}>;
+
 /** Decode one frame at a time; the latest waiting frame replaces the previous one. */
-function subscribeComputerWatchFrames(stream: ComputerWatchStream): VoiceVisualComputerFrameSubscription {
+function subscribeComputerFrames(source: ComputerFrameSource): VoiceVisualComputerFrameSubscription {
     return (receive, signal, selectRegion) => {
         let last: string | undefined;
         let waiting: string | undefined;
         let decoding = false;
-        const end = (code: string, cause?: unknown) => { if (!signal.aborted) receive({ status: 'unavailable', code, cause }); };
+        let closed = false;
+        const stopped = () => closed || signal.aborted;
+        const end = (code: string, cause?: unknown) => { if (!stopped()) receive({ status: 'unavailable', code, cause }); };
         async function drain() {
             decoding = true;
-            while (waiting && !signal.aborted) {
+            while (waiting && !stopped()) {
                 const url = waiting;
                 waiting = undefined;
                 const header = FRAME_DATA_URL.exec(url);
                 if (!header) { end('computer_frame_unreadable'); break; }
                 try {
                     const { width, height, rgba } = await decodeImageRgba(decodeBase64(url.slice(header[0].length)), header[1]!, selectRegion);
-                    if (!signal.aborted) receive({ status: 'frame', width, height, rgba });
+                    if (!stopped()) receive({ status: 'frame', width, height, rgba });
                 } catch (cause) {
                     end('computer_frame_unreadable', cause);
                     break;
@@ -56,7 +69,7 @@ function subscribeComputerWatchFrames(stream: ComputerWatchStream): VoiceVisualC
             decoding = false;
         }
         const onPicture = () => {
-            const state = stream.read()?.playerState;
+            const state = source.read();
             if (state?.phase === 'stopped' || state?.phase === 'error' || state?.diagnostic?.reasonCode === 'socket_disconnected') {
                 end(state.diagnostic?.reasonCode ?? 'computer_picture_unavailable', state.diagnostic?.failureCause);
                 return;
@@ -67,9 +80,13 @@ function subscribeComputerWatchFrames(stream: ComputerWatchStream): VoiceVisualC
             waiting = url;
             if (!decoding) void drain();
         };
-        const unsubscribe = stream.subscribe(onPicture);
+        const unsubscribe = source.subscribe(onPicture);
         onPicture();
-        return unsubscribe;
+        return () => {
+            closed = true;
+            waiting = undefined;
+            unsubscribe();
+        };
     };
 }
 
@@ -78,6 +95,37 @@ export type ComputerScreenPicture = Readonly<{
     size: Readonly<{ width: number; height: number }> | null;
     nativeGeometry?: ComputerNativeGeometryV1;
 }>;
+
+export function createComputerGuidancePicture() {
+    let current: ComputerScreenPicture | null = null;
+    let lastFrameUrl: string | undefined;
+    const pictureListeners = new Set<() => void>();
+    const frameListeners = new Set<() => void>();
+    return {
+        read: () => current,
+        available: () => current?.up === true && !!current.nativeGeometry,
+        subscribe(listener: () => void) {
+            pictureListeners.add(listener);
+            return () => { pictureListeners.delete(listener); };
+        },
+        report(next: ComputerScreenPicture) {
+            current = next;
+            for (const listener of pictureListeners) listener();
+        },
+        readGuidanceBounds: readDrawnMarksBounds,
+        subscribeFrames: subscribeComputerFrames({
+            read: () => ({ phase: lastFrameUrl ? 'playing' : 'stopped', lastFrameUrl }),
+            subscribe(listener) {
+                frameListeners.add(listener);
+                return () => { frameListeners.delete(listener); };
+            },
+        }),
+        reportFrame(url: string | null) {
+            lastFrameUrl = url ?? undefined;
+            for (const listener of frameListeners) listener();
+        },
+    };
+}
 
 const geometryBase64Length = Math.ceil(COMPUTER_PNG_NATIVE_GEOMETRY_PREFIX_BYTES / 3) * 4;
 
@@ -92,12 +140,13 @@ function readComputerPictureNativeGeometry(frameUrl: string | null | undefined):
     return bytes ? readComputerPngNativeGeometry(bytes) : undefined;
 }
 
-export function ComputerPictureReporter({ up, width, height, frameUrl, onChange }: Readonly<{
+export function ComputerPictureReporter({ up, width, height, frameUrl, onChange, onFrameChange }: Readonly<{
     up: boolean;
     width?: number;
     height?: number;
     frameUrl?: string | null;
     onChange: (picture: ComputerScreenPicture) => void;
+    onFrameChange?: (url: string | null) => void;
 }>): null {
     const geometry = up ? readComputerPictureNativeGeometry(frameUrl) : undefined;
     const kind = geometry?.kind;
@@ -110,5 +159,6 @@ export function ComputerPictureReporter({ up, width, height, frameUrl, onChange 
             ...(kind ? { nativeGeometry: { kind, bounds: { x, y, width: nativeWidth, height: nativeHeight }, scaleFactor } } : {}),
         });
     }, [height, kind, nativeHeight, nativeWidth, onChange, scaleFactor, up, width, x, y]);
+    useEffect(() => { onFrameChange?.(up ? frameUrl ?? null : null); }, [frameUrl, onFrameChange, up]);
     return null;
 }

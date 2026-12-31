@@ -138,7 +138,7 @@ it.each(['query', 'held marked capture'] as const)('allows Computer input after 
     expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceId: 'selected-source' }), expect.anything());
 });
 
-it('moves and removes what Voice drew before on the new picture of the same page', () => {
+it('moves guidance onto a fresh picture and removes a mark from the held picture', () => {
     let draft: VoiceVisualBrowserPictureDraft | null = null;
     const { feature, disclose, scope, second } = setup({ readNavigation: () => 1, readDraft: () => draft, subscribe: () => () => {} });
     expect(disclose('second')?.share()).toBe(true);
@@ -177,9 +177,9 @@ it('moves and removes what Voice drew before on the new picture of the same page
     present('two', 500);
     expect(apply('two', { kind: 'mark.update', mark: arrow('save', 600) })).toEqual({ status: 'replaced' });
     expect(shown()).toEqual(['two', 'save:300', 'name:100']);
-    present('three', 500);
+    present('three', 250);
     expect(apply('three', { kind: 'mark.remove', id: 'save' })).toEqual({ status: 'replaced' });
-    expect(shown()).toEqual(['three', 'name:100']);
+    expect(shown()).toEqual(['two', 'name:100']);
     present('four', 500);
     expect(apply('four', { kind: 'mark.add', mark: arrow('name', 800) })).toEqual({ status: 'replaced' });
     expect(shown()).toEqual(['four', 'name:400']);

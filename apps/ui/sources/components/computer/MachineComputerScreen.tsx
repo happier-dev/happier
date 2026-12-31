@@ -91,6 +91,7 @@ function MachineComputerScreenBody(props: Readonly<{
             <ComputerScreenViewer {...model} watchStream={voice.watchStream} inPage compact={compact} testID="machine-computer-screen"
                 heldAnnotation={voice.heldAnnotation}
                 onPictureChange={voice.onPictureChange}
+                onFrameChange={voice.onFrameChange}
                 onStopSharing={() => { voice.stopVoiceSharing(); return model.onStopSharing(); }}
                 recording={visualReady || recording?.recording ? recording : null} />
             {voice.controls}

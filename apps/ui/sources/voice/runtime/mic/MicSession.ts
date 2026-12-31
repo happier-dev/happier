@@ -40,6 +40,8 @@ export type MicSession = Readonly<{
      * sessions return `null`.
      */
     getAudioContext?: () => AudioContext | null;
+    /** Open the shared web audio context for playback without acquiring input. */
+    ensurePlaybackContext?: () => AudioContext | null;
     /** Settles when the current shared web capture lifetime is retired. */
     getCaptureInvalidation?: () => Promise<void>;
 }>;

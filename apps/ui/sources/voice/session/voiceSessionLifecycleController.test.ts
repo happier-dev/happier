@@ -2219,7 +2219,12 @@ describe('createVoiceSessionLifecycleController', () => {
             }
         });
 
-        it.each(['acknowledges', 'rejects'] as const)('keeps Local Voice private when the recorder %s mute after private entry', async outcome => {
+        it.each([
+            { capture: 'hands-free', outcome: 'acknowledges' },
+            { capture: 'hands-free', outcome: 'rejects' },
+            { capture: 'Hold', outcome: 'acknowledges' },
+            { capture: 'Hold', outcome: 'rejects' },
+        ] as const)('keeps Local $capture private when the recorder $outcome stop', async ({ capture, outcome }) => {
             const state = await getStorage();
             const settings = state.getState().settings;
             state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
@@ -2228,6 +2233,21 @@ describe('createVoiceSessionLifecycleController', () => {
             const { VoiceSessionRuntime } = await import('./VoiceSessionRuntime');
             const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
             const { ConfidentialSecretApproval } = await import('@/components/approvals/ConfidentialSecretApproval');
+            const recording = localVoiceSpeechOutputBoundary.fileRecording;
+            const liveRecordings = new Set<string>();
+            let nextRecordingId = 0;
+            recording.start.mockImplementation(async () => {
+                const recordingId = `private-entry-${++nextRecordingId}`;
+                liveRecordings.add(recordingId);
+                return { recordingId };
+            });
+            const stopRecording = ({ recordingId }: { recordingId: string }) => {
+                // Native Stop acknowledges a recorder that is already gone.
+                return liveRecordings.delete(recordingId) ? { uri: `file:///${recordingId}.m4a` } : {};
+            };
+            recording.stop.mockImplementation(async input => stopRecording(input));
+            localVoiceSpeechTranscription.mockResolvedValue('Words from the retired recording');
+
             const runtime = await renderScreen(React.createElement(VoiceSessionRuntime));
             try {
                 const controller = getVoiceSessionLifecycleController();
@@ -2237,10 +2257,25 @@ describe('createVoiceSessionLifecycleController', () => {
                 if (!sessionId) throw new Error('Expected the Local Voice control Session');
                 expect(controller.getSnapshot().status).toBe('connected');
                 expect(controller.getSnapshot().micMuted).not.toBe(true);
-                const recording = localVoiceSpeechOutputBoundary.fileRecording;
-                recording.setMuted.mockClear();
-                const mute = createDeferred<void>();
-                recording.setMuted.mockImplementationOnce(() => mute.promise);
+                let releaseHold: (() => Promise<void>) | undefined;
+                if (capture === 'Hold') {
+                    await act(async () => {
+                        const hold = controller.beginHoldToTalk(sessionId);
+                        if (!hold) throw new Error('The active Local call did not admit Hold');
+                        expect(await hold.ready).toBe(true);
+                        releaseHold = () => hold.release();
+                    });
+                }
+
+                expect(liveRecordings.size).toBe(1);
+                const [privateRecording] = liveRecordings;
+                if (!privateRecording) throw new Error('Expected an active recording');
+                const recordingsBeforeEntry = recording.start.mock.calls.length;
+                const closeCapture = createDeferred<void>();
+                recording.stop.mockClear().mockImplementationOnce(async input => {
+                    await closeCapture.promise;
+                    return stopRecording(input);
+                });
                 const form = await renderScreen(React.createElement(ConfidentialSecretApproval, {
                     artifactId: 'secret-approval', serverId: localVoiceHomeId, isOpen: true, isDeciding: false, blocked: null,
                     approval: { kind: 'action_inputs', actionId: 'secrets.request', requestId: 'test-secret', request: {}, machineId: null,
@@ -2248,76 +2283,35 @@ describe('createVoiceSessionLifecycleController', () => {
                     onDecision: async () => {},
                 }));
                 try {
-                    expect(recording.setMuted).toHaveBeenCalledWith(expect.objectContaining({ muted: true }));
+                    // Retirement must start while the field is open, including an admitted Hold.
+                    expect(recording.stop).toHaveBeenCalledWith({ recordingId: privateRecording });
+                    expect(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry);
                 } finally {
                     await form.unmount();
                 }
                 if (outcome === 'rejects') {
-                    await act(async () => { mute.reject(new Error('file_recording_mute_failed')); });
-                    expect.soft(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
-                    expect(controller.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
-                } else {
-                    await act(async () => { mute.resolve(); });
-                    expect.soft(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
-                    expect.soft(controller.getSnapshot()).toMatchObject({ micMuted: true });
-                    await act(async () => { await controller.setMuted(sessionId, false); });
-                    expect(recording.setMuted).toHaveBeenLastCalledWith(expect.objectContaining({ muted: false }));
-                    expect(controller.getSnapshot().micMuted).not.toBe(true);
-                }
-            } finally { await runtime.unmount(); }
-        });
-
-        it.each(['acknowledges', 'rejects'] as const)('keeps the Local microphone closed when the recorder %s the held capture cancellation during private entry', async outcome => {
-            const state = await getStorage();
-            const settings = state.getState().settings;
-            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
-            await loadLocalVoiceEngineWithCompatState();
-            const { renderScreen } = await import('@/dev/testkit');
-            const { VoiceSessionRuntime } = await import('./VoiceSessionRuntime');
-            const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
-            const { usePrivateEntry } = await import('@/components/ui/forms/privateEntry');
-            function PrivateEntry() {
-                usePrivateEntry(true);
-                return null;
-            }
-            const runtime = await renderScreen(React.createElement(VoiceSessionRuntime));
-            const closeCapture = createDeferred<void>();
-            try {
-                const controller = getVoiceSessionLifecycleController();
-                if (!controller) throw new Error('Mounted Voice lifecycle unavailable');
-                await act(async () => { await controller.toggle({ serverId: localVoiceHomeId, sessionId: 's1' }); });
-                const sessionId = controller.getSnapshot().sessionId;
-                if (!sessionId) throw new Error('Expected the Local Voice control Session');
-                await act(async () => {
-                    const hold = controller.beginHoldToTalk(sessionId);
-                    if (!hold) throw new Error('The active Local call did not admit Hold');
-                    expect(await hold.ready).toBe(true);
-                });
-                const recording = localVoiceSpeechOutputBoundary.fileRecording;
-                const recordingsBeforeEntry = recording.start.mock.calls.length;
-                recording.setMuted.mockClear().mockImplementationOnce(() => closeCapture.promise);
-                const form = await renderScreen(React.createElement(PrivateEntry));
-                try {
-                    expect(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
-                } finally {
-                    await form.unmount();
-                }
-                if (outcome === 'rejects') {
-                    await act(async () => { closeCapture.reject(new Error('held_recording_mute_failed')); });
-                    expect.soft(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry);
-                    expect(controller.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+                    await act(async () => { closeCapture.reject(new Error('file_recording_stop_failed')); });
+                    expect.soft(controller.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+                    expect.soft(liveRecordings.size).toBe(0);
+                    expect(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry);
                 } else {
                     await act(async () => { closeCapture.resolve(); });
                     expect(controller.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+                    expect(liveRecordings.size).toBe(0);
                     expect(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry);
+                }
+                await act(async () => { await releaseHold?.(); });
+                expect(localVoiceSpeechTranscription).not.toHaveBeenCalled();
+                expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+
+                if (outcome === 'acknowledges') {
                     await act(async () => { await controller.setMuted(sessionId, false); });
                     expect(controller.getSnapshot().micMuted).not.toBe(true);
                     expect(recording.start).toHaveBeenCalledTimes(recordingsBeforeEntry + 1);
+                    expect(liveRecordings.size).toBe(1);
+                    expect(liveRecordings.has(privateRecording)).toBe(false);
                 }
-            } finally {
-                closeCapture.resolve();
-                await runtime.unmount();
-            }
+            } finally { await runtime.unmount(); }
         });
 
         it('keeps the ended local conversation muted with no live microphone controls', async () => {

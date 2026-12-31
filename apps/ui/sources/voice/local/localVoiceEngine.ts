@@ -1,6 +1,6 @@
 import type { VoiceCaptureHold } from '@/voice/runtime/controller/VoiceConversationController';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
-import { isPrivateEntryOpen, readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
+import { isPrivateEntryOpen, readPrivateEntryMediaSignal, subscribeToPrivateEntry } from '@/components/ui/forms/privateEntry';
 import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createAttemptGuard } from '@/utils/timing/attemptGuard';
@@ -341,6 +341,16 @@ function acquireCaptureAdmission(
     } : {}),
   };
   captureAdmission = nextAdmission;
+  const unsubscribePrivateEntry = subscribeToPrivateEntry(() => {
+    if (!isCaptureAdmissionCurrent(nextAdmission)) return;
+    nextAdmission.inputEnabled = false;
+    closeInputLevel();
+    // Read aloud and private entry both discard physical input while retaining the call and its submitted turns.
+    void localVoiceCaptureOwner.stopSession(controlSessionId, { mode: 'read_aloud' }).catch(async () => {
+      if (isCaptureAdmissionCurrent(nextAdmission)) await stopLocalVoiceSession().catch(() => undefined);
+    });
+  });
+  nextAdmission.captureAbortController.signal.addEventListener('abort', unsubscribePrivateEntry, { once: true });
   const localDecisionLedger = beginLocalVoiceSpokenDecisionLedger();
   nextAdmission.captureAbortController.signal.addEventListener('abort', localDecisionLedger.dispose, { once: true });
   if (currentUiContext) {
@@ -455,7 +465,7 @@ async function startCaptureForAdmission(
   const enabled = heldInput
     ? admission.heldInput === heldInput && isCaptureAttemptCurrent(admission, captureAttempt)
     : isCaptureInputEnabled(admission, captureAttempt);
-  if (!enabled || signal?.aborted) return;
+  if (!enabled || signal?.aborted || isPrivateEntryOpen()) return;
   localVoiceTtsController.stopSay();
   await startCaptureWithInputLevel({
     sessionId: captureAttempt.controlSessionId,

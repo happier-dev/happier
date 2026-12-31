@@ -202,6 +202,8 @@ export function createBundledRealtimeProviderRuntime(
     holdCaptureOpen: boolean | null;
     appliedInputMuted: boolean;
     inputMuteTail: Promise<void>;
+    startPcmInput?: () => Promise<void>;
+    startWebVad?: () => void;
     preparePromise: Promise<void | Readonly<{ kind: 'declined'; code: string }>> | null;
     releasePromise: Promise<void> | null;
     /** The last `isAnswering` told to the adapter's subscribers. */
@@ -458,6 +460,7 @@ export function createBundledRealtimeProviderRuntime(
         }
         const muted = readMuted();
         await config.setInputMuted?.(isPrivateEntryOpen() || (attempt.holdCaptureOpen === null ? muted : !attempt.holdCaptureOpen));
+        if (!isPrivateEntryOpen() && (attempt.holdCaptureOpen ?? !muted)) await attempt.startPcmInput?.();
         return muted;
       };
       if (!config.setInputMuted) return await applyInputMute();
@@ -735,10 +738,7 @@ export function createBundledRealtimeProviderRuntime(
           }
           try {
             if (host.getPlatform() === 'web') {
-              // Web PCM capture reads the mic-owned AudioContext, which only
-              // exists once the mic session has been acquired. Permission alone
-              // would leave `getAudioContext()` null and fail media start.
-              await mic.ensureActive();
+              if (!mic.isMuted()) await mic.ensureActive();
             } else {
               if (!mic.ensurePermission) {
                 throw Object.assign(new Error('voice_pcm_capture_permission_unavailable'), {
@@ -799,12 +799,15 @@ export function createBundledRealtimeProviderRuntime(
           const capabilities = config.resolveSurfaceCapabilities(host.getSettings());
           if (capabilities?.localSpeechDetector === 'web_vad' && resolveInterruptionPolicy(capabilities) === 'client_two_stage') {
             const { confirmMs, silenceMs } = VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.endpointHysteresis;
-            fireAndForget(getWebVad().startSession({
-              sessionId: String(input.attemptId),
-              minSpeechMs: confirmMs,
-              redemptionMs: silenceMs,
-              micSession: mic,
-            }), { tag: 'VoiceConversation.webVad' });
+            attempt.startWebVad = () => {
+              attempt.startWebVad = undefined;
+              fireAndForget(getWebVad().startSession({
+                sessionId: String(input.attemptId),
+                minSpeechMs: confirmMs,
+                redemptionMs: silenceMs,
+                micSession: mic,
+              }), { tag: 'VoiceConversation.webVad' });
+            };
           }
         }
       })();
@@ -1110,16 +1113,19 @@ export function createBundledRealtimeProviderRuntime(
           if (microphoneMode !== 'host_pcm') {
             throw new Error('voice_pcm_microphone_mode_required');
           }
+          const attempt = resourceAttempts.get(attemptId);
           const pcmMedia = host.createWebSocketPcmMedia({
             mic,
             input: input.input,
             output: input.output,
             onInputChunk: input.onInputChunk,
             ...(input.onInputError ? { onInputError: input.onInputError } : {}),
+            onInputReady: () => attempt?.startWebVad?.(),
             onOutputLevel: (level) => {
               if (outputLevelWriter === attemptOutputWriter) attemptOutputWriter?.write(level);
             },
           });
+          if (attempt) attempt.startPcmInput = pcmMedia.startInput;
           const connection = host.createWebSocketPcmConnection({
             driver: hostedLease && reason === 'initial' ? {
               ...input.driver,

@@ -24,7 +24,7 @@ import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoic
 import { resolveComputerRegionWatchMessage } from '@/voice/visual/resolveComputerRegionWatchMessage';
 
 import type { HeldComputerAnnotationProps } from './HeldComputerAnnotation';
-import { startComputerRegionWatch, type ComputerScreenPicture } from './computerPicture';
+import { createComputerGuidancePicture, startComputerRegionWatch } from './computerPicture';
 import type { ComputerScreenStreamRequest } from './ComputerScreenStreamScope';
 
 type NativeGuidance = Extract<VoiceVisualGuidancePresentationResult, { ok: true }>;
@@ -89,22 +89,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const nativeHere = !!active && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos'
         && readProductionMachineRpcLocalMachineId(accountLifetime.scope.serverId) === scope.machineId;
     const { pointOnScreenEnabled: pointsOnScreen } = useVoiceVisualPreferences(nativeHere ? accountLifetime.scope : null, VOICE_VISUAL_DEFAULTS);
-    const nativePicture = React.useMemo(() => {
-        let current: ComputerScreenPicture | null = null;
-        const listeners = new Set<() => void>();
-        return {
-            read: () => current,
-            available: () => current?.up === true && !!current.nativeGeometry,
-            subscribe(listener: () => void) {
-                listeners.add(listener);
-                return () => { listeners.delete(listener); };
-            },
-            report(next: ComputerScreenPicture) {
-                current = next;
-                for (const listener of listeners) listener();
-            },
-        };
-    }, [active]);
+    const nativePicture = React.useMemo(createComputerGuidancePicture, [active]);
     const nativeReady = React.useSyncExternalStore(nativePicture.subscribe, nativePicture.available, nativePicture.available);
     const guidedPictureId = guidance?.marks.length ? picture?.id : null;
     const [presentation, setPresentation] = React.useState<GuidancePresentation | null>(null);
@@ -127,7 +112,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                 if (lifetime.signal.aborted) return;
                 if (!monitor) { publish({ code: 'surface_unavailable' }); return; }
                 const shown = await feature.showComputerDesktopGuidance(active, {
-                    read: nativePicture.read, subscribe: nativePicture.subscribe,
+                    ...nativePicture,
                     primaryDisplayHeight: monitor.size.height / monitor.scaleFactor,
                 }, lifetime.signal);
                 if (!shown.ok) { publish({ code: readGuidanceFailureCode(shown.error) }); return; }
@@ -164,6 +149,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         if (active && startRegionWatch) regionWatch?.offer(active, startRegionWatch);
     });
     const onPictureChange = nativeHere ? nativePicture.report : undefined;
+    const onFrameChange = nativeHere ? nativePicture.reportFrame : undefined;
     function toggleRegionWatch() {
         const viewer = mount.current?.signal;
         if (!active || !regionWatch || !viewer || viewer.aborted) return;
@@ -195,7 +181,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         setPending(false);
     }
 
-    if (!feature || !sourceId || !target || !provider) return { heldAnnotation, controls: null, stopVoiceSharing, onPictureChange, watchStream };
+    if (!feature || !sourceId || !target || !provider) return { heldAnnotation, controls: null, stopVoiceSharing, onPictureChange, onFrameChange, watchStream };
     const registered = feature;
 
     async function share(processingDestination: string) {
@@ -278,7 +264,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     }
 
     return {
-        heldAnnotation, stopVoiceSharing, onPictureChange, watchStream,
+        heldAnnotation, stopVoiceSharing, onPictureChange, onFrameChange, watchStream,
         controls: <View style={styles.actions}>
             {active ? <>
                 {nativeHandle ? <>

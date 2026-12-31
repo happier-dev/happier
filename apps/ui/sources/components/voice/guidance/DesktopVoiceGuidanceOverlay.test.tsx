@@ -7,7 +7,8 @@ import { registerVoiceVisualFeature } from '@/voice/visual/registerVoiceVisualFe
 import { withComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
-import { ComputerPictureReporter, type ComputerScreenPicture } from '@/components/computer/computerPicture';
+import { ComputerPictureReporter, createComputerGuidancePicture } from '@/components/computer/computerPicture';
+import { installVoicePictureCanvas } from '@/dev/testkit/harness/voicePictureCanvas';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 vi.mock('@tauri-apps/api/window', () => ({
@@ -119,6 +120,7 @@ afterEach(async () => {
     await act(async () => { attempt.abort(); root.unmount(); });
     history.replaceState(null, '', '/');
     node.remove();
+    vi.unstubAllGlobals();
 });
 
 describe('Desktop Voice guidance overlay', () => {
@@ -127,6 +129,7 @@ describe('Desktop Voice guidance overlay', () => {
         const target = { kind: 'window', displayId: 'display', pid: 1, windowId: 'window' } as const;
         const feature = await registerVoiceVisualFeature({ attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => scope });
         if (!feature.available) throw new Error('Expected the installed visual feature');
+        await installVoicePictureCanvas();
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValue(true);
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const selection = {
@@ -147,7 +150,7 @@ describe('Desktop Voice guidance overlay', () => {
                 scope: { serverId: scope.serverId, machineId: 'machine', source: { kind: 'machine-person', personId: scope.accountId } },
             });
             return <>{voice.controls}{voice.onPictureChange && <ComputerPictureReporter
-                up width={1000} height={500} onChange={voice.onPictureChange}
+                up width={1000} height={500} onChange={voice.onPictureChange} onFrameChange={voice.onFrameChange}
                 frameUrl="data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAKWhnRU8BwILAAAAAAABAUYAAAAAAAEB/QAAAAAAAQG9AAAAAAABAAAAAAAAAAGutI60AAAALSURBVHjaY/z/HwADAwIA76KnWwAAAABJRU5ErkJggg==" />}</>;
         }
         const overlay = createRoot(document.createElement('div'));
@@ -211,6 +214,7 @@ describe('Desktop Voice guidance overlay', () => {
     });
 
     it('keeps new viewer marks in Draw as native bounds move and retires when the picture changes', async () => {
+        await installVoicePictureCanvas();
         const legacy = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
         const bounds = { x: -600, y: 70, width: 500, height: 250 };
         const frameAt = (x: number, y: number) => Buffer.from(withComputerPngNativeGeometry(
@@ -219,11 +223,11 @@ describe('Desktop Voice guidance overlay', () => {
         const held = frameAt(bounds.x, bounds.y);
         const moved = frameAt(90, 120);
         const reporter = createRoot(document.createElement('div'));
-        const onChange = vi.fn<(picture: ComputerScreenPicture) => void>();
+        const nativePicture = createComputerGuidancePicture();
         const report = async (png: string) => {
             await act(async () => reporter.render(<ComputerPictureReporter
-                up width={1} height={1} frameUrl={`data:image/jpeg;base64,${png}`} onChange={onChange} />));
-            const picture = onChange.mock.lastCall?.[0];
+                up width={1} height={1} frameUrl={`data:image/jpeg;base64,${png}`} onChange={nativePicture.report} onFrameChange={nativePicture.reportFrame} />));
+            const picture = nativePicture.read();
             if (!picture) throw new Error('Expected the Computer viewer to report its picture');
             return picture;
         };
@@ -255,11 +259,7 @@ describe('Desktop Voice guidance overlay', () => {
             share.marks.update(captured, 'person', personDocument.marks);
             const opening = feature.showComputerDesktopGuidance(share, {
                 primaryDisplayHeight: 900,
-                read: () => onChange.mock.lastCall?.[0] ?? null,
-                subscribe(listener) {
-                    onChange.mockImplementation(listener);
-                    return () => { onChange.mockImplementation(() => {}); };
-                },
+                ...nativePicture,
             }, attempt.signal);
             await vi.waitFor(() => expect(calls('desktop_native_overlay_open')).toEqual([expect.objectContaining({ bounds: [-600, 580, 500, 250] })]));
             host.label = 'native_overlay';

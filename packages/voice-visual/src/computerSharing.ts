@@ -116,7 +116,8 @@ export function executeComputerAnnotation(
     // An edit to existing marks continues the earlier drawing. A new drawing starts on the clean picture.
     const continues = earlier && operations.some(operation =>
         operation.kind === 'mark.update' || operation.kind === 'mark.remove' || operation.kind === 'mark.reorder');
-    const picture = continues && operations.every(operation => operation.kind === 'mark.reorder') ? earlier.picture : current.picture;
+    const picture = continues && operations.every(operation => operation.kind === 'mark.remove' || operation.kind === 'mark.reorder')
+        ? earlier.picture : current.picture;
     const drawn = continues ? {
         ...earlier.voice, image: picture.image,
         marks: picture === earlier.picture ? earlier.voice.marks

@@ -20,7 +20,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
-import type { ComputerActionResultV1, ComputerNativeGeometryV1 } from '@happier-dev/protocol/computer/v1';
+import type { ComputerActionResultV1 } from '@happier-dev/protocol/computer/v1';
 import type { ImageMarksDocumentV1, ImageMarksImageV1, ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { getVoiceActionToolName, VOICE_ACTION_EXECUTE_TOOL_NAME, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import {
@@ -320,11 +320,9 @@ export type RegionWatchState = (
     VoiceVisualWatchState | Readonly<{ kind: 'region'; status: 'watching'; changes: number }>
 ) & Readonly<{ area: VoiceVisualComputerWatchSource['area'] }>;
 
-type ComputerGuidancePicturePort = Readonly<{
-    primaryDisplayHeight: number;
-    read(): Readonly<{ up: boolean; nativeGeometry?: ComputerNativeGeometryV1 }> | null;
-    subscribe(listener: () => void): () => void;
-}>;
+type ComputerGuidancePicturePort = Parameters<
+    typeof import('../../../../../packages/voice-visual/src/desktopGuidancePresentation').createComputerDesktopGuidanceSource
+>[1];
 
 export type { MountedVoiceVisualTurn };
 

@@ -1,6 +1,6 @@
 import { formatStepNotes, type ImageMarksDocumentV1, type ImageMarkV1, type ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
-import { getMarkGeometry, stepMarkRadius } from './markGeometry';
+import { boundsOfPoints, getMarkGeometry, stepMarkRadius } from './markGeometry';
 import { measureMarkText } from './markTextFont';
 
 /** The raster includes every pixel touched by the crop or cover. */
@@ -41,6 +41,14 @@ function drawnRects(mark: ImageMarkV1, image: ImageMarksDocumentV1['image']): Im
     const stroke = Math.max(0, ...paths.map(path => path.strokeWidth ?? 0)) / 2;
     return [{ x: bounds.x - stroke, y: bounds.y - stroke, width: bounds.width + 2 * stroke, height: bounds.height + 2 * stroke },
         ...(labelBounds ? [labelBounds] : [])];
+}
+
+/** Bounds of the visible ink, including strokes, arrowheads and labels. */
+export function readDrawnMarksBounds(document: ImageMarksDocumentV1): ImageRectV1 | undefined {
+    if (!document.marks.length) return undefined;
+    return boundsOfPoints(document.marks.flatMap(mark => drawnRects(mark, document.image).flatMap(rect => [
+        { x: rect.x, y: rect.y }, { x: rect.x + rect.width, y: rect.y + rect.height },
+    ])));
 }
 
 /** Marks beside a picture without the words a cover touches. A box or arrow says nothing about what is covered, so it stays. */

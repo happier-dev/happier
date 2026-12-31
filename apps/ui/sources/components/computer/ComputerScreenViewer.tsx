@@ -213,6 +213,7 @@ export type ComputerScreenViewerProps = Readonly<{
      * reports its lifecycle, pixel size and optional authoritative native geometry for the held frame.
      */
     onPictureChange?: (picture: ComputerScreenPicture) => void;
+    onFrameChange?: React.ComponentProps<typeof ComputerPictureReporter>['onFrameChange'];
     heldAnnotation?: HeldComputerAnnotationProps;
     testID?: string;
 }>;
@@ -730,7 +731,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
             >
                 {props.onPictureChange ? <ComputerPictureChanges up={pictureUp} width={frameSize?.width}
                     live={surfaceState === 'live' && !hasRecovery && !props.stopping && !needsPermission}
-                    height={frameSize?.height} onChange={props.onPictureChange} /> : null}
+                    height={frameSize?.height} onChange={props.onPictureChange} onFrameChange={props.onFrameChange} /> : null}
                 {stage}
                 {!annotation && pictureUp && props.presence.kind === 'agent' ? (
                     <BrowserAgentCursor
