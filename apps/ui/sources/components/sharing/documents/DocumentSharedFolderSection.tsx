@@ -8,7 +8,6 @@ import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDis
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { SHARE_SHEET_HOST } from '../shareSheetHost';
 import type { ShareUiError } from '../shareSheetTypes';
-import { retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
@@ -147,7 +146,6 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
   const moveTo = React.useCallback(
     async function move(targetFolderId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) {
       if (busy) return;
-      retirePresentationNotice(noticeKey);
       setBusy(true);
       setErrorMessage(null);
       try {
@@ -189,7 +187,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
         setBusy(false);
       }
     },
-    [artifactId, busy, currentFolder, folders, noticeKey, onRemovedFromSharedFolder, placementKey, scope, showKeyPreparation, showMoveNotice],
+    [artifactId, busy, currentFolder, folders, onRemovedFromSharedFolder, placementKey, scope, showKeyPreparation, showMoveNotice],
   );
 
   const createFolder = React.useCallback(async (name: string) => {

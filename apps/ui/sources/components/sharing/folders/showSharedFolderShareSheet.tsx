@@ -2,7 +2,6 @@ import * as React from 'react';
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { ShareSheet, type SelectionListOption, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 
-import { retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -113,7 +112,6 @@ function useSharedFolderParentSection(
   if (destinations.length === 0 && folder.parentId === null && !listIssue) return;
   const moveTo = async (parentId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) => {
     if (busy || (!undoing && parentId === folder.parentId)) return;
-    retirePresentationNotice(noticeKey);
     setBusy(true);
     setIssue(null);
     setGained('');

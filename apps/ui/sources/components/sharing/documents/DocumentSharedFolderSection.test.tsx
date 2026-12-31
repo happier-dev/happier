@@ -554,6 +554,13 @@ describe('DocumentSharedFolderSection', () => {
         expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull(),
       );
       expect(screen.findByTestId('document-shared-folder.undo')).toBeNull();
+      if (undoConfirmation === false) {
+        // The document hasn't moved again, so the finished move can still be taken back.
+        modal.confirm = false;
+        await screen.pressByTestIdAsync('document-shared-folder.remove');
+        await vi.waitFor(() => expect(modal.lastBody).toContain('New Reader'));
+        expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull();
+      }
 
       // A new reader appears only in the reverse preview.
       modal.lastBody = '';
@@ -688,6 +695,13 @@ describe('DocumentSharedFolderSection', () => {
       const undo = 'current-session-presentation-notice-undo';
       await vi.waitFor(() => expect(screen.findByTestId(undo)).not.toBeNull());
       expect(writes).toEqual(['folder-2']);
+      if (undoConfirmation === false) {
+        modal.confirm = false;
+        await screen.pressByTestIdAsync('shared-folder-share.parent.top');
+        await vi.waitFor(() => expect(modal.lastBody).toContain('New Reader'));
+        expect(screen.findByTestId(undo)).not.toBeNull();
+        modal.lastBody = '';
+      }
       modal.confirm = undoConfirmation !== false;
       await screen.pressByTestIdAsync(undo);
       if (undoConfirmation !== null) await vi.waitFor(() => expect(modal.lastBody).toContain('New Reader'));
