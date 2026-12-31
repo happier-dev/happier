@@ -696,6 +696,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
   let files: ComparisonFileEvidence[] = [];
   let attributionScope: ScmComparison['attributionScope'] = 'unknown';
   let freshness: ScmComparison['freshness'] = 'current';
+  let unavailableCode: ScmComparison['inventory']['unavailableCode'];
   const temporaryRefs: Array<{ checkpointRef: RepositoryCheckpointRef; expectedOid: string }> = [];
   let turnId = source.kind === 'turnCheckpoint' ? source.turnId ?? input.turnId : undefined;
   const receiptId = source.kind === 'turnCheckpoint' ? source.checkpointReceiptId ?? input.checkpointReceiptId : undefined;
@@ -729,7 +730,11 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
         await recoverRepositoryCheckpointEvidence({ cwd: rootPath, scopeId, sessionId, readTranscriptPage: input.readTranscriptPage });
         initial = await readRepositoryCheckpointInitialEvidence({ cwd: rootPath, scopeId });
       }
-      if (!initial || initial.state !== 'available') throw new Error(initial?.reason ?? 'Initial pre-dispatch checkpoint is unavailable; inspect individual turns');
+      if (!initial || initial.state !== 'available') {
+        // No start was ever saved, and recovery found none. A capture that failed keeps its own reason.
+        if (!initial || initial.recoverable) unavailableCode = 'session_start_not_saved';
+        throw new Error(initial?.reason ?? 'Initial pre-dispatch checkpoint is unavailable; inspect individual turns');
+      }
       before = await revision(rootPath, initial.ref);
       if (before !== initial.commitSha) throw new Error('Initial checkpoint no longer matches its retained receipt');
       after = await snapshot();
@@ -854,7 +859,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
     endpoints: { ...(before ? { before } : {}), ...(after ? { after } : {}) },
     ...(pullRequest ? { pullRequest } : {}),
     inventory: { state, ...(enumerationComplete === undefined ? {} : { enumerationComplete }),
-      files: inventoryFiles(id, files), reasons }, freshness, attributionScope });
+      files: inventoryFiles(id, files), reasons, ...(unavailableCode ? { unavailableCode } : {}) }, freshness, attributionScope });
   const metadata: ScmDiffSummaryMetadata = { source: capturedSource,
     sourceKey: comparison.id,
     ...(turnId ? { turnId } : {}), ...(receiptId ? { checkpointReceiptId: receiptId } : {}),

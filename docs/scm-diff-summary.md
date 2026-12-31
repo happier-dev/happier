@@ -1025,7 +1025,11 @@ open; source and owner checks alone do not close that gate.
 
 The initial Session basis is retained/recovered by the existing checkpoint
 lifecycle. Missing, pruned or mismatched receipts produce unavailable evidence
-with a reason, never substitution of HEAD or current pending changes. A shared
+with a reason, never substitution of HEAD or current pending changes. When no
+start was ever saved and recovery finds none, the inventory also carries
+`unavailableCode: 'session_start_not_saved'`: the App explains it in its own
+words, points to the other scopes and offers no Retry. A failed start capture
+keeps only its reason. A shared
 worktree comparison is not exclusive Agent authorship: attribution is separate
 from exact content. Chronological turn fragments remain useful for navigation
 but cannot establish the net Session tree.

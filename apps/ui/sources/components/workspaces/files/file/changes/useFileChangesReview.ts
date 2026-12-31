@@ -138,7 +138,9 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
   const turnNumber = useSessionTurnNumber(sessionId, scope.serverId, turnId);
   const machineName = reachability.machineName;
 
-  const capturedUnavailableReason = captured?.inventory.state === 'unavailable'
+  // Nothing failed and Retry can't help: the start of this Session was never saved.
+  const noSessionStart = captured?.inventory.unavailableCode === 'session_start_not_saved';
+  const capturedUnavailableReason = noSessionStart ? null : captured?.inventory.state === 'unavailable'
     ? captured.inventory.reasons.join(' · ') || t('hunkReview.noticeUnavailable')
     : capturedFile?.evidence.state === 'unavailable'
       ? capturedFile.evidence.reason
@@ -321,6 +323,7 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
     turnNumber,
     status,
     error,
+    noSessionStart,
     ...(changes.failure ? { failure: changes.failure } : {}),
     unifiedDiff,
     capturedFile,

@@ -1989,6 +1989,10 @@ const hunkReviewTranslations = {
     noTurnChanges: 'Nenhuma alteração deste turno neste arquivo.',
     noChanges: 'Nenhuma alteração neste arquivo.',
     showSession: 'Mostrar esta sessão',
+    noSessionStart: 'O Happier não tem um estado salvo do início desta sessão.',
+    noSessionStartNext: ({ turn, uncommitted }) => turn
+      ? `Escolha “${turn}” ou “${uncommitted}” para ver alterações.`
+      : `Escolha “${uncommitted}” para ver as alterações atuais.`,
     discardNeeds: ({ machine }) => `Descartar precisa de ${machine}`,
     agentWriting: ({ agent }) => `${agent} está escrevendo este arquivo`,
     turn: ({ turn }) => `turno ${turn}`,

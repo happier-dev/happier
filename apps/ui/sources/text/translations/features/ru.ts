@@ -1984,6 +1984,10 @@ const hunkReviewTranslations = {
     noTurnChanges: 'В этом файле нет изменений из этого хода.',
     noChanges: 'В этом файле нет изменений.',
     showSession: 'Показать этот сеанс',
+    noSessionStart: 'У Happier нет сохранённого состояния на начало этого сеанса.',
+    noSessionStartNext: ({ turn, uncommitted }) => turn
+      ? `Выберите «${turn}» или «${uncommitted}», чтобы увидеть изменения.`
+      : `Выберите «${uncommitted}», чтобы увидеть текущие изменения.`,
     discardNeeds: ({ machine }) => `Для отмены нужен ${machine}`,
     agentWriting: ({ agent }) => `${agent} пишет в этот файл`,
     turn: ({ turn }) => `ход ${turn}`,

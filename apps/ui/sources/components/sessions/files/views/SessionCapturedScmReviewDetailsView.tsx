@@ -163,6 +163,7 @@ export function SessionCapturedScmReviewDetailsView(props: SessionScmReviewDetai
                 serverId={props.serverId} page={captured.page} onLoadMore={captured.loadMore} loadingMore={captured.loading}
                 active={props.active !== false && view === 'files'}
                 workspaceScope={workspaceScope} marks={marks} discardEnabled={scmWriteEnabled} onRefresh={captured.retry}
+                scopeChoice={{ latestTurnId }}
                 comparisonChrome={chrome} initialCollapsedPaths={mountedInitialReviewState.collapsedPaths}
                 onCollapsedPathsChange={onCollapsedPathsChange} initialScrollTop={mountedInitialReviewState.scrollTop}
                 onScrollTopChange={onScrollTopChange} maxFiles={maxFiles}

@@ -1977,6 +1977,10 @@ const hunkReviewTranslations = {
     noTurnChanges: 'Brak zmian z tej tury w tym pliku.',
     noChanges: 'Brak zmian w tym pliku.',
     showSession: 'Pokaż tę sesję',
+    noSessionStart: 'Happier nie ma zapisanego stanu z początku tej sesji.',
+    noSessionStartNext: ({ turn, uncommitted }) => turn
+      ? `Wybierz „${turn}” lub „${uncommitted}”, aby zobaczyć zmiany.`
+      : `Wybierz „${uncommitted}”, aby zobaczyć bieżące zmiany.`,
     discardNeeds: ({ machine }) => `Odrzucenie wymaga ${machine}`,
     agentWriting: ({ agent }) => `${agent} zapisuje ten plik`,
     turn: ({ turn }) => `tura ${turn}`,

@@ -1957,6 +1957,10 @@ const hunkReviewTranslations = {
     noTurnChanges: '此文件中没有本轮的更改。',
     noChanges: '此文件没有更改。',
     showSession: '显示本会话',
+    noSessionStart: 'Happier 没有保存本会话开始时的状态。',
+    noSessionStartNext: ({ turn, uncommitted }) => turn
+      ? `选择“${turn}”或“${uncommitted}”可查看更改。`
+      : `选择“${uncommitted}”可查看当前更改。`,
     discardNeeds: ({ machine }) => `放弃需要 ${machine}`,
     agentWriting: ({ agent }) => `${agent} 正在写入此文件`,
     turn: ({ turn }) => `第 ${turn} 轮`,

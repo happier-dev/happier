@@ -57,6 +57,8 @@ export function CapturedComparisonFilesView(props: Readonly<{
     marks?: ScmReviewedMarks;
     discardEnabled?: boolean;
     onRefresh?: () => void;
+    /** Hosts with a scope picker: the scopes a Session without a saved start can point to. */
+    scopeChoice?: Readonly<{ latestTurnId: string | null }>;
     serverId?: string | null;
     host?: ScmComparisonReadHost;
     comparisonSessionId?: string;
@@ -146,7 +148,13 @@ export function CapturedComparisonFilesView(props: Readonly<{
             : { success: false, errorCode: response.errorCode ?? 'invalid_action_output', error: response.error ?? t('scmComparison.unsupportedReason') };
     }, [readEvidence]);
     const unavailableEmpty = comparison.inventory.state !== 'complete' && comparison.inventory.files.length === 0;
-    const emptyState = unavailableEmpty ? <SurfaceStateCard testID="captured-comparison-unavailable" kind="error"
+    const emptyState = comparison.inventory.unavailableCode === 'session_start_not_saved' ? <SurfaceStateCard
+        testID="captured-comparison-no-session-start" kind="empty" title={t('hunkReview.noSessionStart')}
+        reason={props.scopeChoice ? t('hunkReview.noSessionStartNext', {
+            turn: props.scopeChoice.latestTurnId ? resolveFilesComparisonLabel({ kind: 'turnCheckpoint',
+                turnId: props.scopeChoice.latestTurnId }, props.scopeChoice.latestTurnId) : null,
+            uncommitted: resolveFilesComparisonLabel({ kind: 'workingTree' }, null),
+        }) : null} /> : unavailableEmpty ? <SurfaceStateCard testID="captured-comparison-unavailable" kind="error"
         title={comparison.inventory.reasons.join(' · ') || t('hunkReview.noticeUnavailable')}
         action={props.onRefresh ? { label: t('common.retry'), onPress: props.onRefresh } : undefined} /> : undefined;
     const renderReview = (hunkReview?: ReviewProps['hunkReview'], viewed?: ViewedControls) => <ChangedFilesReview activeReviewFile={props.activeReviewFile} theme={theme} sessionId={props.sessionId} fileViewedTotal={props.page?.totalFiles}

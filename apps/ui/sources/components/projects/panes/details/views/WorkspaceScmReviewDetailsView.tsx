@@ -513,6 +513,7 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                         workspaceScope={scope} discardEnabled={scmWriteEnabled && snapshot?.capabilities?.writeDiscard === true}
                         sessionId={props.evidenceSessionId ?? props.host.sessionId ?? undefined}
                         marks={bound.capturedComparison?.id === capture.comparison.id ? marks : undefined} onRefresh={capture.retry}
+                        scopeChoice={{ latestTurnId }}
                         host={props.host} serverId={props.serverId} page={capture.page} onLoadMore={capture.loadMore} loadingMore={capture.loading}
                         comparisonChrome={comparisonChrome} maxFiles={maxFiles} maxChangedLines={maxChangedLines}
                         initialScrollTop={mountedInitialReviewState.scrollTop} onScrollTopChange={onScrollTopChange}

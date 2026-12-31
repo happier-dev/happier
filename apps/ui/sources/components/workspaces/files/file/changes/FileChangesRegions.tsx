@@ -196,6 +196,22 @@ export function FileChangesBody(
     <SurfaceFreshnessLine testID="file-changes-stale" reason={review.error} tone="warning"
       action={{ label: t('common.retry'), onPress: review.refresh }} />
   ) : null;
+  if (review.noSessionStart) {
+    const labelOf = (id: FileChangesScopeKind) => review.scopeTabs.find((tab) => tab.id === id)?.label ?? null;
+    const uncommitted = labelOf('workingTree');
+    return (
+      <>
+      {retainedFailure}
+      <SurfaceStateCard
+        testID="file-changes-no-session-start"
+        kind="empty"
+        size="line"
+        title={t('hunkReview.noSessionStart')}
+        reason={uncommitted ? t('hunkReview.noSessionStartNext', { turn: labelOf('turn'), uncommitted }) : null}
+      />
+      </>
+    );
+  }
   const viewer = props.image ? resolveFileViewerKind({ path: props.image.filePath }) : null;
   if (props.image && viewer && (viewer.kind === 'image' || viewer.kind === 'svg') && review.status !== 'loading' && review.status !== 'error') {
     const imageCompare = (

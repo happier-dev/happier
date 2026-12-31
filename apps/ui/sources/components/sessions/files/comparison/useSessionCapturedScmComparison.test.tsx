@@ -283,6 +283,38 @@ describe('Files reads the canonical captured comparison through authenticated RP
         }
     });
 
+    it.each([
+        { latestTurnId: null, host: 'without a turn' },
+        { latestTurnId: 'turn-1', host: 'with a turn' },
+        { latestTurnId: undefined, host: 'without a scope picker' },
+    ])('explains a Session start that was never saved $host without an error or Retry', async ({ latestTurnId }) => {
+        const prior = await mount({ kind: 'session' }, false);
+        await prior.unmount();
+        const sessionId = 'capture-session';
+        const serverId = getStorage().getState().sessions[sessionId]!.serverId!;
+        const { CapturedComparisonFilesView } = await import('./CapturedComparisonFilesView');
+        const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { t } = await import('@/text');
+        const reason = 'Internal diagnostic for a missing start';
+        const comparison = ScmComparisonSchema.parse({ id: 'e'.repeat(64), source: { kind: 'session', sessionId },
+            repository: { rootPath: '/repo/exact' }, endpoints: {}, inventory: { state: 'unavailable',
+                unavailableCode: 'session_start_not_saved', reasons: [reason], files: [] } });
+        const screen = await renderScreen(React.createElement(KeyboardShortcutProvider, null,
+            React.createElement(CapturedComparisonFilesView, { comparison, sessionId, serverId, maxFiles: 1, maxChangedLines: 100,
+                onRefresh: () => {}, ...(latestTurnId === undefined ? {} : { scopeChoice: { latestTurnId } }) })));
+        try {
+            expect(screen.findByTestId('captured-comparison-no-session-start')).not.toBeNull();
+            expect(screen.findByTestId('captured-comparison-unavailable')).toBeNull();
+            expect(screen.findByTestId('captured-comparison-no-session-start-action')).toBeNull();
+            const text = screen.getTextContent();
+            expect(text).not.toContain(reason);
+            expect(text.includes(t('scmComparison.scope.workingTree'))).toBe(latestTurnId !== undefined);
+            expect(text.includes(t('scmComparison.scope.latestTurn'))).toBe(Boolean(latestTurnId));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps captured hydration from replacing unchanged review rows or the pending-read fetcher', async () => {
         const prior = await mount({ kind: 'session' }, false);
         await prior.unmount();

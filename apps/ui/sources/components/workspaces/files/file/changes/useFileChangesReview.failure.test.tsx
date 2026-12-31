@@ -17,6 +17,7 @@ import type { FileChangesReview } from './useFileChangesReview';
 installSessionFilesViewBoundaries();
 await prepareSessionFilesViewTestkit();
 const { useFileChangesReview } = await import('./useFileChangesReview');
+const { t } = await import('@/text');
 const { FileChangesBody, FileChangesStrip } = await import('./FileChangesRegions');
 const { useCapturedScmComparison } = await import('@/components/sessions/files/comparison/useCapturedScmComparison');
 const { CapturedComparisonFilesView } = await import('@/components/sessions/files/comparison/CapturedComparisonFilesView');
@@ -181,6 +182,34 @@ describe('File changes dependency settlement', () => {
         expect(screen.getTextContent()).toContain(reason);
         expect(screen.findByTestId('file-changes-empty')).toBeNull();
         expect(screen.getTextContent()).not.toContain('unexpected-diff');
+    });
+
+    it.each([
+        { filePath: 'a.ts', readOnly: false },
+        { filePath: 'logo.svg', readOnly: false },
+        { filePath: 'a.ts', readOnly: true },
+    ])('says that no Session start was saved for $filePath (read-only: $readOnly) without an error or Retry', async ({ filePath, readOnly }) => {
+        const reason = 'Internal diagnostic for a missing start';
+        const unavailable = ScmComparisonSchema.parse({ ...comparison,
+            inventory: { state: 'unavailable', unavailableCode: 'session_start_not_saved', reasons: [reason], files: [] } });
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+            return { success: true, comparison: unavailable, metadata: { sourceKey: unavailable.id, source: unavailable.source } };
+        } });
+        const currentFixture = fixture;
+        function Probe() {
+            const review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath, readOnly,
+                ...(readOnly ? { initialChanges: { kind: 'session' as const } } : { view: { changesScope: { kind: 'session' as const } } }),
+                liveDiff: null, refreshLiveDiff: () => {}, onChangesScopeChange: () => {}, active: true });
+            return <FileChangesBody review={review} keyboardActive={false} image={{ scope: currentFixture.scope, filePath }}>{() => null}</FileChangesBody>;
+        }
+        const screen = await fixture.render(<Probe />);
+        await vi.waitFor(() => expect(screen.findByTestId('file-changes-no-session-start')).not.toBeNull());
+        expect(screen.findByTestId('file-changes-error')).toBeNull();
+        expect(screen.findByTestId('file-changes-no-session-start-action')).toBeNull();
+        expect(screen.getTextContent()).not.toContain(reason);
+        // Another scope is offered only where the page has one to choose.
+        expect(screen.getTextContent().includes(t('hunkReview.scopeUncommitted'))).toBe(!readOnly);
     });
 
     it('shows an unavailable pull-request file patch as an error', async () => {

@@ -309,6 +309,7 @@ describe('captured SCM comparison storage', () => {
       source: { kind: 'revisionRange', baseOid: 'f'.repeat(40), headOid: fixture.headCommit } });
     try {
       expect(captured.comparison.inventory.state).toBe('unavailable');
+      expect(captured.comparison.inventory.unavailableCode).toBeUndefined();
       expect(captured.comparison.inventory.files).toEqual([]);
       expect(captured.comparison.inventory.reasons.length).toBeGreaterThan(0);
     } finally { await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId: captured.comparison.id }); }
@@ -398,7 +399,8 @@ describe('captured SCM comparison storage', () => {
       readTranscriptPage: async () => ({ messages: [], hasMore: false, nextAfterSeq: null }) });
     try {
       expect(captured.comparison.endpoints).toEqual({});
-      expect(captured.comparison.inventory).toMatchObject({ state: 'unavailable', files: [] });
+      expect(captured.comparison.inventory).toMatchObject({ state: 'unavailable', files: [],
+        unavailableCode: 'session_start_not_saved' });
       expect(captured.comparison.inventory.reasons).not.toHaveLength(0);
       expect(captured.metadata.contentConfidence).toBe('unavailable');
       expect(captured.files).toEqual([]);

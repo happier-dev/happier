@@ -6,6 +6,13 @@ Update Home and the App together before giving a Review or giving a Task that ca
 Older strict readers reject Review list and detail handover fields and the Review reference inside Task Ask content.
 Only a Task Give that carries a Review sends the replaced Account id, in the Task mutation; an older Home refuses it. Task Inbox notices retain their existing shape.
 
+## Session comparison without a saved start (unreleased 0.3)
+
+A captured comparison inventory can carry the optional `unavailableCode`.
+Current readers accept captures without it and show their reason as before.
+Earlier strict 0.3 development readers reject a capture that carries it, so load
+matching App and daemon builds. There is no database change.
+
 ## Crew starts with a missing folder (unreleased 0.3)
 
 Crew Session and Subagent start refusals reuse `invalid_parameters` with

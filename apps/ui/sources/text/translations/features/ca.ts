@@ -1991,6 +1991,10 @@ const hunkReviewTranslations = {
     noTurnChanges: 'No hi ha canvis d’aquest torn en aquest fitxer.',
     noChanges: 'No hi ha canvis en aquest fitxer.',
     showSession: 'Mostrar aquesta sessió',
+    noSessionStart: 'Happier no té cap estat desat de l’inici d’aquesta sessió.',
+    noSessionStartNext: ({ turn, uncommitted }) => turn
+      ? `Tria «${turn}» o «${uncommitted}» per veure canvis.`
+      : `Tria «${uncommitted}» per veure els canvis actuals.`,
     discardNeeds: ({ machine }) => `Descartar necessita ${machine}`,
     agentWriting: ({ agent }) => `${agent} està escrivint aquest fitxer`,
     turn: ({ turn }) => `torn ${turn}`,
