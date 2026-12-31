@@ -188,8 +188,11 @@ export async function executeVoiceAttemptRecovery(params: Readonly<{
     const providerError = context.providerError;
     if (providerError && !quotaBinding && recoveryAction !== 'connect_agent') {
         let openProviderPage: (() => Promise<boolean>) | undefined;
+        const machine = context.runtimeRecoveryTarget;
         const handled = await dispatchProviderRecoveryAction({
             error: providerError,
+            machine: machine && machine.machineId === (providerError.machineId ?? machine.machineId)
+                ? { serverIdentityId: machine.serverIdentityId, machineId: machine.machineId } : null,
             router: { push: href => { openProviderPage = () => navigate(href); } },
             ...(retry ? { retry } : {}),
         });

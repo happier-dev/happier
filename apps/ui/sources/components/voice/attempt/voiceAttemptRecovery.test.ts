@@ -19,6 +19,7 @@ import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/session
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { answerElevenLabsProviderApi, createElevenLabsByoSettings } from '@/dev/testkit/harness/elevenLabsVoiceRuntime';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { classifyRealtimeProviderFailure, createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
@@ -74,6 +75,7 @@ function context(overrides: Partial<{
   attemptSessionId: string | null;
   startSessionId: string | null;
   globalStartAuthorized: boolean;
+  providerError: ReturnType<typeof createProviderErrorV1>;
 }> = {}) {
   return {
     connectRecoveryTarget: { kind: 'default' as const },
@@ -175,6 +177,17 @@ describe('the one Voice recovery dispatch every placement fires', () => {
       params: { setting: 'voiceConversations.provider' } });
     expect(state.openSettings).not.toHaveBeenCalled();
     expect(state.startSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['m2', '?serverIdentityId=server-identity-1&machineId=m2'],
+    ['another-machine', ''],
+  ])('opens a refused Provider on the computer that refused it (%s)', async (machineId, query) => {
+    const navigate = vi.fn();
+    const providerError = createProviderErrorV1('provider_not_enabled_on_machine', { connectionId: 'pc_a', machineId });
+    expect(providerError.action).toBe('enable_on_machine');
+    expect(await (await dispatch('review_credentials', navigate, { providerError }))()).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(`/(app)/settings/providers/pc_a${query}`);
   });
 
   it('opens the declared provider row for credential review', async () => {
@@ -353,7 +366,7 @@ describe('the one Voice recovery dispatch every placement fires', () => {
     await admitFailedConversation('s1');
     await (await dispatch('retry'))();
     await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.status === 'connected');
-    expect(lifecycle.getSnapshot()).toMatchObject({ sessionId: 's1', status: 'connected', mode: 'idle', canStop: true });
+    expect(lifecycle.getSnapshot()).toMatchObject({ sessionId: 's1', status: 'connected', mode: 'listening', canStop: true });
     expect(lifecycle.getAttemptTargetSessionAddress()).toEqual({ serverId: account.home.id, sessionId: 's1' });
   });
 
