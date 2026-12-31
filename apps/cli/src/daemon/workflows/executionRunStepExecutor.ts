@@ -299,6 +299,9 @@ function classifyActionFailure(
       nativeErrorReason: failureCause && !('kind' in failureCause) ? failureCause.nativeErrorReason : undefined,
     });
   }
+  if (start && result.errorCode === 'session_not_selected') {
+    return { kind: 'failed', code: result.errorCode, ...diagnostic };
+  }
   if ((start && runCreation !== 'noRunCreated') || isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
     return { kind: 'outcome_uncertain', code: result.errorCode, ...diagnostic };
   }

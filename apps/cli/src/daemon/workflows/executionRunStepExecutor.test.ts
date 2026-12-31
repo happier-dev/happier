@@ -1189,6 +1189,31 @@ describe('workflow detached Execution Run step executor', () => {
     expect(executionRunGet).not.toHaveBeenCalled();
   });
 
+  it('records a no-Session delegate refusal as a plain failed step', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+    const executionRunGet = vi.fn(async () => completedRun('unexpected-run', 'unexpected-input', {}));
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async () => ({ ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' }),
+      executionRunGet,
+    });
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+
+    await expect(coordinator.run({ runId: params.runId,
+      definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+    })).resolves.toEqual({ state: 'interrupted', reason: 'session_not_selected' });
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({
+      lifecycle: 'failed', reason: 'session_not_selected',
+    });
+    expect(executionRunGet).not.toHaveBeenCalled();
+  });
+
   it.each([
     { disposition: 'rejected', errorCode: 'execution_run_not_allowed', lifecycle: 'failed' },
     { disposition: 'acknowledgement_lost', errorCode: 'execution_run_send_outcome_unknown', lifecycle: 'outcome_uncertain' },
