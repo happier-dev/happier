@@ -905,14 +905,33 @@ const selectedResourceSchema = lazyZodSchema(() => z.strictObject({
   content: MachineSessionSecretGrantContentV1Schema,
 }).check(z.refine(({ content }) => content.kind !== 'savedSecret' || isAutomationArmingSecretAllowedV1(content.value))));
 
-const scopedClaimWorkflowDefinitionSchema: z.ZodMiniType<AutomationStoredWorkflowDefinitionV2> =
-  AutomationStoredWorkflowDefinitionV2ReadSchema;
-// Named types keep the claim's declaration within the compiler's length limit.
-const scopedClaimSignInsSchema: z.ZodMiniType<WorkflowRunSignInsV1> = lazyZodSchema(() => WorkflowRunSignInsV1Schema);
-const scopedClaimLaunchFactsSchema: z.ZodMiniType<z.infer<typeof WorkflowMaterializationLaunchFactsSchema>> =
-  WorkflowMaterializationLaunchFactsSchema;
+/** Written out: the inferred type is longer than the compiler writes into a declaration (TS7056). */
+type ScopedClaimPlaintextV1 = {
+  v: 1;
+  stepApprovalAccountMlDsa65Pk?: string | undefined;
+  observationReservation?: { triggerId: string; key: string } | undefined;
+  accountId: string;
+  automationId: string;
+  templateVersion: number;
+  armingGrantId: string;
+  runId: string;
+  automationRunId: string;
+  accountCurrentness: z.infer<typeof AutomationAccountCurrentnessWitnessV1Schema>;
+  definition: AutomationStoredWorkflowDefinitionV2;
+  workflowCopy?: z.infer<typeof ArmedWorkflowCopyV1Schema> | undefined;
+  roles?: z.infer<typeof RequesterRolesV1Schema> | undefined;
+  signIns?: WorkflowRunSignInsV1 | undefined;
+  triggerEvidence: z.infer<typeof StrictJsonValueSchema> | null;
+  triggerDefinition: z.infer<typeof StrictJsonValueSchema> | null;
+  resources: z.infer<typeof selectedResourceSchema>[];
+  launchFacts: z.infer<typeof WorkflowMaterializationLaunchFactsSchema>;
+  runDataKey: string;
+  recipientKeyEnvelopes: z.infer<typeof WorkflowRunRecipientKeyEnvelopesV1Schema>;
+  ownerWriteRecipient: z.infer<typeof WorkflowRunOwnerWriteRecipientV1Schema>;
+  creationSetup?: z.infer<typeof ManagedMachinePrivateCreationSetupV1Schema> | undefined;
+};
 
-const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
+const scopedClaimPlaintextSchema: z.ZodMiniType<ScopedClaimPlaintextV1> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   stepApprovalAccountMlDsa65Pk: z.optional(z.string()),
   observationReservation: z.optional(z.strictObject({ triggerId: AutomationTriggerIdSchema, key: dataKeySchema })),
@@ -923,15 +942,15 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   runId: z.string().check(z.minLength(1)),
   automationRunId: z.string().check(z.minLength(1)),
   accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
-  definition: scopedClaimWorkflowDefinitionSchema,
+  definition: AutomationStoredWorkflowDefinitionV2ReadSchema,
   workflowCopy: z.optional(ArmedWorkflowCopyV1Schema),
   roles: z.optional(RequesterRolesV1Schema),
   /** The accounts the steps' Agents sign in with, read by the person's own computer when the Run is due. No saved start holds one. */
-  signIns: z.optional(scopedClaimSignInsSchema),
+  signIns: z.optional(WorkflowRunSignInsV1Schema),
   triggerEvidence: z.nullable(StrictJsonValueSchema),
   triggerDefinition: z.nullable(StrictJsonValueSchema),
   resources: z.array(selectedResourceSchema),
-  launchFacts: scopedClaimLaunchFactsSchema,
+  launchFacts: WorkflowMaterializationLaunchFactsSchema,
   runDataKey: dataKeySchema,
   recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema,
   /** From the person's own arm. The computer seals to this key and to no other the Home may name. */
@@ -941,7 +960,7 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
 }));
 
 export type RestrictedWorkflowFirstStart = Readonly<
-  Omit<z.infer<typeof scopedClaimPlaintextSchema>, 'runDataKey'> & { runDataKey: Uint8Array; launchProfiles?: RestrictedStartLaunchProfileV1[]; approvalProfiles?: SessionApprovalProfilePolicyV1[] }
+  Omit<ScopedClaimPlaintextV1, 'runDataKey'> & { runDataKey: Uint8Array; launchProfiles?: RestrictedStartLaunchProfileV1[]; approvalProfiles?: SessionApprovalProfilePolicyV1[] }
 >;
 
 /** Called only after the installed registration's origin and X-Wing box have verified. */
