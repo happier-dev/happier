@@ -12243,6 +12243,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.nothingFree": "Nada pode começar agora. Outras estão em andamento e, quando terminarem, mais poderão começar.",
   "plugins.triage.tasks.job.nothingHere": "Nada aqui",
   "plugins.triage.tasks.job.onlyPlace": "Só o seu lugar. O que espera por quê não muda.",
+  "plugins.triage.tasks.job.openChat": "Abrir o chat",
   "plugins.triage.tasks.job.orderStays": "O que espera por quê não muda.",
   "plugins.triage.tasks.job.outsidePhases": "Nenhuma fase",
   "plugins.triage.tasks.job.partOf": "Parte de {job}",

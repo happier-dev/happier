@@ -4,7 +4,7 @@
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
 import type { ScmComparisonSource } from '../../scm/comparisonSource.js';
-import type { ActionDtoShape_0a8aac78932a078d, ActionDtoShape_1130a70707132d3e, ActionDtoShape_11b62f098caad48c, ActionDtoShape_2f9394d7bd8ade4f, ActionDtoShape_337c40ee5bb860d0, ActionDtoShape_352404a0da56eeca, ActionDtoShape_35743730220635d7, ActionDtoShape_4a484e757d89cb30, ActionDtoShape_75d60449a6358807, ActionDtoShape_7e70243f5c6f3470, ActionDtoShape_80cc5cd1e22c26ba, ActionDtoShape_891ebe6247f30588, ActionDtoShape_97bcbe20dfb506da, ActionDtoShape_9cdba00146d9098d, ActionDtoShape_a99382ec81d21442, ActionDtoShape_b2a8395e2919f74f, ActionDtoShape_b43fa7ef89d45798, ActionDtoShape_b5243c8c4dd0ce0a, ActionDtoShape_b5be75b8cfad0859, ActionDtoShape_bc31415efdbb8fe2, ActionDtoShape_bd6bf58fc96728d3, ActionDtoShape_c7a57fb6d1994dd4, ActionDtoShape_c9deafdeb0d6f7d9, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_d95bf4eeed0c4027, ActionDtoShape_e6bfb1e0d8289160, ActionDtoShape_fc4c60fe1ce83594, ActionDtoShape_fe8dc90784b66ff3 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0a8aac78932a078d, ActionDtoShape_1130a70707132d3e, ActionDtoShape_2f9394d7bd8ade4f, ActionDtoShape_337c40ee5bb860d0, ActionDtoShape_352404a0da56eeca, ActionDtoShape_35743730220635d7, ActionDtoShape_3bceba8626983642, ActionDtoShape_4a484e757d89cb30, ActionDtoShape_75d60449a6358807, ActionDtoShape_7e70243f5c6f3470, ActionDtoShape_80cc5cd1e22c26ba, ActionDtoShape_891ebe6247f30588, ActionDtoShape_97bcbe20dfb506da, ActionDtoShape_9cdba00146d9098d, ActionDtoShape_a99382ec81d21442, ActionDtoShape_b2a8395e2919f74f, ActionDtoShape_b43fa7ef89d45798, ActionDtoShape_b5243c8c4dd0ce0a, ActionDtoShape_b5be75b8cfad0859, ActionDtoShape_bc31415efdbb8fe2, ActionDtoShape_bd6bf58fc96728d3, ActionDtoShape_c7a57fb6d1994dd4, ActionDtoShape_c9deafdeb0d6f7d9, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_d95bf4eeed0c4027, ActionDtoShape_e6bfb1e0d8289160, ActionDtoShape_fc4c60fe1ce83594, ActionDtoShape_fe8dc90784b66ff3 } from './pluginActionDtoShapes.generated.js';
 import type { JSONType } from './pluginActionDtoSupport.generated.js';
 
 export type ReviewReadsActionInputById = {
@@ -361,7 +361,7 @@ export type ReviewReadsActionResultById = {
                 summary?: string | undefined;
             }[];
         };
-        reviewFindings?: undefined | ActionDtoShape_11b62f098caad48c[];
+        reviewFindings?: undefined | ActionDtoShape_3bceba8626983642[];
     };
     readonly "review.publication.preview": {
         status: 'current';

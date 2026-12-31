@@ -298,8 +298,8 @@ export type TeamsActionInputById = {
         expectedRevision: number;
         providerId: string;
         teamId: string;
-        removeWithoutBrokerWithdrawal?: true | undefined;
         withdrawal?: ActionDtoShape_58a2eb38cf893767;
+        removeWithoutBrokerWithdrawal?: true | undefined;
         includeMemberOverrides?: true | undefined;
         includeProviderPolicy?: true | undefined;
         includeOperatorDetails?: true | undefined;

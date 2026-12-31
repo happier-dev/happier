@@ -12243,6 +12243,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.nothingFree": "现在没有可以开始的任务。其他任务正在进行，完成后会有更多任务可以开始。",
   "plugins.triage.tasks.job.nothingHere": "这里没有内容",
   "plugins.triage.tasks.job.onlyPlace": "只改变位置。谁等待谁保持不变。",
+  "plugins.triage.tasks.job.openChat": "打开聊天",
   "plugins.triage.tasks.job.orderStays": "谁等待谁保持不变。",
   "plugins.triage.tasks.job.outsidePhases": "不属于任何阶段",
   "plugins.triage.tasks.job.partOf": "属于 {job}",

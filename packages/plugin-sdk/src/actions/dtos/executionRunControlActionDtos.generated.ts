@@ -12,7 +12,7 @@ export type ExecutionRunControlActionInputById = {
         ioMode: 'request_response' | 'streaming';
         sharedWorkspacePlacement?: ActionDtoShape_23b90132f7ac3730;
         poolWorkerStart?: ActionDtoShape_8089b0c8410d4f5b;
-        workspaceWrites?: 'deny' | undefined;
+        workspaceWrites?: 'allow' | 'ask' | 'deny' | undefined;
         kind?: 'scm_commit_message.v1' | 'scm_diff_summary.v1' | undefined;
         roleId?: string | undefined;
         launchProfileId?: string | undefined;
@@ -117,7 +117,7 @@ export type ExecutionRunControlActionInputById = {
             ioMode: 'request_response' | 'streaming';
             sharedWorkspacePlacement?: ActionDtoShape_23b90132f7ac3730;
             poolWorkerStart?: ActionDtoShape_8089b0c8410d4f5b;
-            workspaceWrites?: 'deny' | undefined;
+            workspaceWrites?: 'allow' | 'ask' | 'deny' | undefined;
             kind?: 'scm_commit_message.v1' | 'scm_diff_summary.v1' | undefined;
             roleId?: string | undefined;
             launchProfileId?: string | undefined;
