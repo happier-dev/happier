@@ -15,16 +15,16 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import type { useDeploymentReleaseGap as UseReleaseGap } from './useDeploymentReleaseGap';
 
-const frontDoor = vi.hoisted(() => ({ execute: null as null | ((...args: never[]) => unknown) }));
+type Execute = NonNullable<Parameters<typeof UseReleaseGap>[1]>;
+
+const frontDoor = vi.hoisted((): { execute: Execute | null } => ({ execute: null }));
 // The Git answers come from the computer that has the code: the front door is the transport to it.
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
     const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
     return { ...original, createFrontDoorActionExecute: (...made: Parameters<typeof original.createFrontDoorActionExecute>) => {
         const real = original.createFrontDoorActionExecute(...made);
-        const execute: typeof real = (...args) => frontDoor.execute
-            ? (frontDoor.execute as unknown as typeof real)(...args)
-            : real(...args);
-        return execute;
+        const execute: Execute = (...args) => (frontDoor.execute ?? real)(...args);
+        return Object.assign(execute, real);
     } };
 });
 installApprovalCommonModuleMocks({
@@ -64,7 +64,6 @@ if (!('platformRollback' in reviewed)) throw new Error('Expected rollback review
 const source = { platformRollback: reviewed.platformRollback, providerReview: reviewed.providerReview };
 const review = source.platformRollback;
 const ok = (result: unknown) => ({ ok: true as const, result });
-type Execute = NonNullable<Parameters<typeof UseReleaseGap>[1]>;
 
 function git(range: () => Promise<ActionExecuteResult>, mergeCommitSha = mergeSha): ReturnType<typeof vi.fn<Execute>> {
     return vi.fn<Execute>(async (id, input, context) => {
@@ -239,7 +238,7 @@ describe('what a person reads before an older release goes back online', () => {
     const block = 'approvals.deployment-review.releaseGap';
     async function page(rows: readonly Row[], execute: Execute, decided = false) {
         const lifetime = await home(rows);
-        frontDoor.execute = execute as never;
+        frontDoor.execute = execute;
         const reading = readDeploymentRequest(request as never);
         if (!reading) throw new Error('Expected a rollback review');
         return await renderScreen(<DeploymentRequestFacts reading={reading} request={request as never}
@@ -256,7 +255,7 @@ describe('what a person reads before an older release goes back online', () => {
     it('says the results get a gap while a test runs, also in the direct confirmation, which never waits for it', async () => {
         const lifetime = await home([{ key: 'checkout', running: true }]);
         const pending = createDeferred<ActionExecuteResult>();
-        frontDoor.execute = git(() => pending.promise) as never;
+        frontDoor.execute = git(() => pending.promise);
         const screen = await renderScreen(<ModalProvider />);
         let answer: Promise<boolean> | undefined;
         await act(async () => {

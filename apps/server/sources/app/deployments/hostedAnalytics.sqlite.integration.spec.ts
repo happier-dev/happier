@@ -30,6 +30,7 @@ import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_ASK_ACTI
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { decideDeploymentVersionV1, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema, DeploymentVersionWriteResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
+import type { ProjectSourcesCreateInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { db } from '@/storage/db';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { DeploymentContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
@@ -93,7 +94,7 @@ const env = {
     }], teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] } }),
 };
 
-async function fixture(verified = true, existingOwnerId?: string, audience: Parameters<typeof createProjectSourceInTx>[2]['audience'] = []) {
+async function fixture(verified = true, existingOwnerId?: string, audience: ProjectSourcesCreateInputV1['audience'] = []) {
     const owner = existingOwnerId
         ? await db.account.findUniqueOrThrow({ where: { id: existingOwnerId } })
         : await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
@@ -1998,8 +1999,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 const response = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
                     headers, payload: { serverId, projectSourceId: f.sourceId } });
                 expect(response.statusCode, response.body).toBe(200);
-                const item = DeploymentVersionListResultV1Schema.parse(response.json()).items.find(value => value.key === key);
-                if (!item || !('serving' in item)) throw new Error('Expected the readable counted version');
+                const item = DeploymentVersionListResultV1Schema.parse(response.json()).items.find(value => value.mayChange && value.key === key);
+                if (!item?.mayChange) throw new Error('Expected the readable counted version');
                 return item;
             };
             const readFromStore = async () => {

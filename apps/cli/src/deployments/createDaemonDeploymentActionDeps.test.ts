@@ -1736,7 +1736,7 @@ describe('installed deployment storage and target composition', () => {
                 if (!visitorRelease) return createActionExecutor(transportDeps);
                 expect(admitted.credentials.token).toBe(credentials.token);
                 return createActionExecutor({ ...transportDeps,
-                    getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+                    readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
                     resolveSessionReference: async ({ actionId, sessionId, context }) => {
                         expect(context.expectedSessionAddress).toEqual({ serverId: 'home', sessionId });
                         expect(context.runtimeAccountId).toBe('owner');

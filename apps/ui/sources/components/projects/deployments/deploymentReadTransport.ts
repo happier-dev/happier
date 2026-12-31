@@ -307,7 +307,7 @@ export type PublicCollectorDomainPage = Readonly<{
 
 export type DeploymentEnvironmentHeaderPage = Readonly<Pick<EnvironmentPage, 'items' | 'nextCursor' | 'coverage' | 'currentDeployments'>>;
 
-type UiDeploymentReadTransport = Omit<DeploymentReadTransportV1, 'readEnvironment'>
+type UiDeploymentReadTransport = Omit<DeploymentReadTransportV1, 'readEnvironment' | 'readReceipt'>
     & Required<Pick<DeploymentReadTransportV1, 'listVersionRows'>> & Readonly<{
     readEnvironmentHeader: (scope: DeploymentReadScopeV1, environmentId: string, options: DeploymentReadOptionsV1)
         => Promise<DeploymentReadResultV1<DeploymentEnvironmentDetailV1['environment']>>;
@@ -333,6 +333,8 @@ type UiDeploymentReadTransport = Omit<DeploymentReadTransportV1, 'readEnvironmen
         options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<DeploymentEnvironmentNamePage>>;
     readEnvironment: (scope: DeploymentReadScopeV1, environmentId: string, options: DeploymentReadOptionsV1)
         => Promise<DeploymentReadResultV1<DeploymentEnvironmentDetailV1>>;
+    readReceipt: (scope: DeploymentReadScopeV1, environmentId: string, deploymentId: string, options: DeploymentReadOptionsV1)
+        => Promise<DeploymentReadResultV1<DeploymentObservedReceiptV1>>;
     readEnvironmentTargetIdentity: (scope: DeploymentReadScopeV1, environmentId: string, targetLinkId: string,
         options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<DeploymentTargetIdentity>>;
     readTargetLinks: (scope: DeploymentReadScopeV1,
