@@ -1588,7 +1588,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
 
   // Read the worker's current root facts. Neither list nor detail recounts invocations or infers a wait.
-  const openRootProgress = (run: Pick<WorkflowRunSummaryV1, 'id'> & Partial<Pick<WorkflowRunSummaryV1, 'state'>>, raw: unknown, enc: WorkflowRunEncryptionV1 | undefined, accountId: string, errorCode?: string | null) => {
+  const openRootProgress = (
+    run: Pick<WorkflowRunSummaryV1, 'id'> & Partial<Pick<WorkflowRunSummaryV1, 'state'>>,
+    raw: unknown,
+    enc: WorkflowRunEncryptionV1 | undefined,
+    accountId: string,
+    errorCode?: string | null,
+    openProgressEnvelope: typeof openWorkflowProgressSnapshotV1 = openWorkflowProgressSnapshotV1,
+  ) => {
     const runId = run.id;
     // A storage read may omit the root observation. Omission does
     // not revoke an already-opened count; an observed invalid/unreadable root
@@ -1615,7 +1622,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         && index.memberOrdinal === '0' && index.attempt === '0') {
         stepProgressCurrentness = { recordId: index.id, attempt: index.attempt, contentRevision: index.contentRevision };
         if (!enc) return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, outsideServiceOrigins, startWaitReason, observedAgentTurns, skippedSummary, checkReading };
-        const opened = openWorkflowProgressSnapshotV1({ ...openMode(enc),
+        const opened = openProgressEnvelope({ ...openMode(enc),
           destinationEnvelopes: root.destinationEnvelopes,
           binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
             sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
@@ -6549,7 +6556,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           hasUnreadableReadings = true;
           continue;
         }
-        const { checkReading, rootContentAvailable } = openRootProgress({ id: runId }, rootProgress, encryption, keyCensus.ownerAccountId);
+        // Readings carry the bound root envelope alone. The destinations belong to the full Run snapshot.
+        const { checkReading, rootContentAvailable } = openRootProgress(
+          { id: runId }, rootProgress, encryption, keyCensus.ownerAccountId, undefined, openWorkflowProgressStoredEnvelopeV1,
+        );
         if (!rootContentAvailable) hasUnreadableReadings = true;
         if (checkReading) readings.push({ ...checkReading, runId });
       }

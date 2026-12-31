@@ -1,3 +1,16 @@
+import { randomBytes } from 'node:crypto';
+
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { openWorkflowProgressStoredEnvelopeV1, prepareWorkflowDestinationPublicationV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WORKFLOW_TRIGGER_LIST_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -115,4 +128,84 @@ it('opens an encrypted Account’s check from Monitoring and says that the numbe
         expect(screen.findByTestId('number-check.happened')).toBeNull();
         expect(screen.findByTestId('number-check.facts')).not.toBeNull();
     } finally { await screen.unmount(); }
+}, 60_000);
+
+it('shows the computer’s encrypted script and page/Agent readings with the reading kept from before encryption', async () => {
+    const secret = new Uint8Array(32).fill(7);
+    const accountId = 'owner-account';
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret, contentRoot } });
+    const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
+    const witness = { mode: 'e2ee', version: 1, contentKeyFingerprint:
+        convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } as const;
+
+    async function writeReading(runId: string, blockId: string, reading: WorkflowCheckReadingV1, mode: 'plain' | 'e2ee') {
+        const date = new Date(reading.at).toISOString();
+        const index: WorkflowRunInvocationIndexV1 = { id: runId, runId, sequence: '0', parentRecordId: null,
+            memberOrdinal: '0', attempt: '0', contentRevision: '1', lifecycle: 'completed', createdAt: date, updatedAt: date };
+        const binding = { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
+            sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt } as const;
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'root',
+            invocationPath: { blockId: '$root', scope: [] }, attempt: index.attempt, logicalInvocationRecordId: index.id,
+            stepProgress: { completed: 1, total: 1, destinations: [{ sourceKey: '$root', blockId, sessionIds: [] }] },
+            checkReading: reading };
+        const publish = (sealMode: Parameters<typeof prepareWorkflowDestinationPublicationV1>[0]) => {
+            const publication = prepareWorkflowDestinationPublicationV1(sealMode);
+            return sealWorkflowProgressStoredEnvelopeV1({ ...sealMode, binding, progress: publication.progress });
+        };
+        if (mode === 'plain') {
+            const envelope = publish({ mode, accountId, runId, progress });
+            const opened = openWorkflowProgressStoredEnvelopeV1({ mode, binding, envelope });
+            if (opened.kind !== 'available' || !opened.content.checkReading) throw new Error('Expected the plain Run reading');
+            return { runId, reading: opened.content.checkReading };
+        }
+        const census: WorkflowRunRecipientCensusResponseV1 = { runId, ownerAccountId: accountId, visibleTeamId: null,
+            encryptionMode: mode, access: 'owner', ownerAccountCurrentness: witness, dataEncryptionKey: null,
+            callerDataEncryptionKey: null, recipients: [] };
+        const { runCrypto, recipientKeyEnvelopes } = await prepareWorkflowRunDataKeyV1({
+            accountId, encryption: { kind: 'available', witness, material }, randomBytes,
+            census: { ...census, ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(publicKey),
+                bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) } },
+        });
+        if (runCrypto.mode !== 'e2ee' || !recipientKeyEnvelopes[0]) throw new Error('Expected the computer’s Run key');
+        const { encryptedDataKey } = recipientKeyEnvelopes[0];
+        return { runId, keyCensus: { ...census, dataEncryptionKey: encryptedDataKey, callerDataEncryptionKey: encryptedDataKey },
+            rootProgress: { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(publish({
+                mode, runDataKey: runCrypto.runDataKey, accountId, runId, progress, randomBytes,
+            })) } };
+    }
+
+    const plainScript = await writeReading('plain-script-run', 'report-script', { at: 1000, value: 2, limits: [4], outcome: 'good' }, 'plain');
+    const encryptedScript = await writeReading('encrypted-script-run', 'report-script', { at: 2000, value: 7, limits: [4], outcome: 'crossed',
+        told: { title: 'Signups passed the limit' } }, 'e2ee');
+    const encryptedPageAgent = await writeReading('encrypted-page-agent-run', 'read-page-agent', { at: 3000, value: 11, limits: [12], outcome: 'good' }, 'e2ee');
+    const groups = { [TRIGGER]: [encryptedScript, plainScript], [OTHER_TRIGGER]: [encryptedPageAgent] };
+    const { serverId } = await account.restore({
+        accountId, currentAccount: true, serverIdentityId: `srv_${'f'.repeat(32)}`, e2eeSecret: secret,
+        httpAnswers: {
+            [`POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`]: { select: input => {
+                const { triggerIds } = input as { triggerIds: (keyof typeof groups)[] };
+                return { status: 200, body: WorkflowRunReadingsResultV1Schema.parse({
+                    readingsByTriggerId: Object.fromEntries(triggerIds.map(id => [id, groups[id]])),
+                }) };
+            } },
+        },
+    });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { readMonitoringMetricCheckPage } = await import('./monitoringMetricChecks');
+    const action = await captureLazyActionAccountContext(serverId);
+    try {
+        const script = await readMonitoringMetricCheckPage({ automationId: AUTOMATION, triggerId: TRIGGER }, action.accountLifetime);
+        const pageAgent = await readMonitoringMetricCheckPage({ automationId: 'orders-check', triggerId: OTHER_TRIGGER }, action.accountLifetime);
+        expect({ script, pageAgent }).toEqual({
+            script: { readings: [
+                { runId: 'plain-script-run', at: 1000, value: { kind: 'available', value: 2 }, state: 'fine', limits: [4] },
+                { runId: 'encrypted-script-run', at: 2000, value: { kind: 'available', value: 7 }, state: 'crossed',
+                    limits: [4], told: { title: 'Signups passed the limit' } },
+            ] },
+            pageAgent: { readings: [
+                { runId: 'encrypted-page-agent-run', at: 3000, value: { kind: 'available', value: 11 }, state: 'fine', limits: [12] },
+            ] },
+        });
+    } finally { action.dispose(); }
 }, 60_000);
