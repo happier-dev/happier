@@ -2538,6 +2538,7 @@ describe('WorkflowRunScreen', () => {
     it.each([
         ['names the step that stopped where its reason has no words', 'visitor-pr', { code: 'invalid_condition' }, 'workflows.run.failedStepOnlySentence: Translated pull request step'],
         ['says it in words where the site refused the start', 'visitor-switch', { code: 'deployment_invalid', message: 'deployment_invalid' }, 'workflows.problem.deploymentInvalid'],
+        ['keeps the Machine refusal visible', 'visitor-deploy', { code: 'effect_in_progress', message: 'effect_in_progress' }, 'errors.machineChangeInProgress'],
     ] as const)('%s, on the page of an experiment with visitors', async (_, blockId, reason, words) => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: 'workflow_failed', origin: { kind: 'direct' }, availability: { cancel: false, pause: false } });
         const details = [visitorRow(run.id, 'visitor-plan', 1, '1', 'completed', {}), visitorRow(run.id, blockId, 1, '2', 'failed', undefined, reason)];
@@ -2549,6 +2550,30 @@ describe('WorkflowRunScreen', () => {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('experiments.endFailed')));
             expect(screen.getTextContent()).toContain(words);
             expect(screen.getTextContent()).not.toContain(reason.code);
+            expect(screen.getTextContent()).not.toContain(t('experiments.endStays'));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('opens the existing Run again review from a failed visitor experiment', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: 'workflow_failed', origin: { kind: 'direct' }, availability: { cancel: false, pause: false } });
+        const details = [...shownRound(run.id), visitorRow(run.id, 'visitor-deploy', 2, '4', 'failed', undefined, { code: 'native_build_failed' })];
+        const screen = await renderRunScreen({
+            run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN },
+            invocations: details.map(({ index }) => index), invocationDetails: details,
+            acceptedContext: { ...ACCEPTED_CONTEXT, source: { kind: 'catalog', ref: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, version: 1 } },
+        });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-run-again')).not.toBeNull());
+            await screen.pressByTestIdAsync('experiment-run-again');
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+            expect(runStartCalls()).toHaveLength(0);
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+            const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+            expect(request.source).toMatchObject({ replay: { runId: run.id } });
+            expect(request.runId).not.toBe(run.id);
         } finally {
             await screen.unmount();
         }
@@ -2570,9 +2595,11 @@ describe('WorkflowRunScreen', () => {
             expect(screen.findByTestId('experiment-stop')).toBeNull();
 
             detailActions.cancelRun.mockResolvedValueOnce({ run: { ...cancelled, revision: cancelled.revision + 1, availability: { ...cancelled.availability, cancel: false } }, intent: 'cancelled',
-                onStop: { actionId: 'deployment.version.stop', status: 'confirmed', result: {} } });
+                onStop: { actionId: 'deployment.version.stop', status: 'confirmed', result: { environmentId: 'site', key: 'signup', revision: 14 } } });
             await screen.pressByTestIdAsync('experiment-visitor-try-again');
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain('experimentVisitors.back.done'));
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-try-again')).toBeNull());
+            expect(screen.getTextContent()).not.toContain('experimentVisitors.back.done');
+            expect(screen.getTextContent()).not.toContain(t('experiments.endStays'));
             expect(detailActions.cancelRun).toHaveBeenCalledTimes(2);
             expect(screen.findByTestId('experiment-visitor-try-again')).toBeNull();
         } finally {

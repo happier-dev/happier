@@ -5,6 +5,8 @@ import { createActionExecutor, type ActionExecuteFailure } from '@happier-dev/pr
 import { createWorkflowAccountRunActionOwner, openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
+import { resolveBuiltinWorkflowDefinitionV1,
+  type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowActionOutputSchemasV1, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -15,6 +17,9 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testi
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTeardownNothingDeployedInputV1Schema, DeploymentTeardownRequestInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
+import { buildOwnServerDeploymentReceipt } from '@/deployments/targets/ownServer/buildReceipt';
+import { withOwnServerBuildFixture } from '@/deployments/targets/ownServer/buildReceipt.testkit';
+import { createOwnServerDeploymentExecutor } from '@/deployments/targets/ownServer/ownServerDeploymentExecutor';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { buildWorkflowActionContext } from './workflowActionContext';
@@ -403,4 +408,85 @@ it.each([
   expect(deployCalls).toBe(1);
   expect(await coordinator.run(runInput)).toMatchObject({ state: 'outcome_uncertain' });
   expect(deployCalls).toBe(1);
+});
+
+
+it('retains a terminal native build failure from Deploy without authorizing replay', async () => {
+  await withOwnServerBuildFixture(async ({ host, request, receipt, environment, nativeRequests }) => {
+    receipt.deployment.state = 'queued';
+    const admittedRequest = { ...request, receipt: { ...request.receipt, state: 'queued' as const } };
+    const target = createOwnServerDeploymentExecutor({
+      ...host,
+      machineId: environment.environment.controllerMachineId,
+      dispatchMember: async () => { throw new Error('A failed build cannot reach activation'); },
+      dispatchBuild: deploy => buildOwnServerDeploymentReceipt(host, deploy),
+    });
+    let outcome: ActionExecuteFailure | undefined;
+    const transport: NonNullable<Parameters<typeof createActionExecutor>[0]['deploymentAction']> = async id => {
+      if (id === 'deployments.environments.get') {
+        return { ok: true, environment: environment.environment, targetLinks: environment.targetLinks.map(item => item.targetLink) };
+      }
+      const result = await target.execute(admittedRequest);
+      if (result.ok) throw new Error('Expected the native build to fail');
+      outcome = result;
+      return result;
+    };
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      deploymentAction: transport,
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(transport),
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      executeStep: async () => { throw new Error('No Agent step'); },
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: host.machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
+      action: {
+        executor,
+        buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true, serverId: host.serverId }),
+        observeRun: async () => { throw new Error('No Agent Run'); },
+        observeOperation: async () => { throw new Error('The receiving Deploy returns directly'); },
+      },
+    });
+    const authored = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments')?.definition;
+    const authoredRounds = authored?.blocks.find(block => block.id === 'visitor-rounds');
+    const finish = authored?.blocks.find(block => block.id === 'visitor-finish');
+    if (authoredRounds?.kind !== 'loop' || finish?.kind !== 'action') throw new Error('Expected the visitor loop and its cleanup');
+    const authoredDeploy = authoredRounds.body.find(block => block.id === 'visitor-deploy');
+    if (authoredDeploy?.kind !== 'action') throw new Error('Expected the visitor Deploy');
+    const literal = (value: string | number | Record<string, string>) => ({ kind: 'literal' as const, value });
+    const blocks: WorkflowBlock[] = [{
+      ...authoredRounds,
+      onlyWhen: undefined,
+      repetition: { kind: 'until', maxIterations: 1, stopWhen: { kind: 'exists', value: literal('done') } },
+      body: [{ ...authoredDeploy, onlyWhen: undefined,
+        input: Object.fromEntries(Object.entries(request.input).map(([key, value]) => [key, { kind: 'literal' as const, value }])),
+      }],
+    }, { ...finish, onlyWhen: undefined,
+      input: { ...finish.input, address: literal({ kind: 'visitors', serverId: host.serverId, environmentId: environment.environment.id, key: 'signup' }),
+        endsAtMs: literal(2_000_000_000_000) },
+    }];
+    const runInput = {
+      runId: randomUUID(),
+      definition: { version: 1, inputs: [], defaults: {}, blocks } satisfies WorkflowDefinitionV1,
+      inputs: {},
+      executionTarget: { kind: 'session' as const },
+      authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
+      originSessionId: 'origin',
+    };
+    const first = await coordinator.run(runInput);
+    const row = store.list().find(row => row.blockId === 'visitor-deploy');
+    expect(receipt.deployment.state, JSON.stringify({ outcome, first, reason: row?.reason })).toBe('failed');
+    expect(outcome).toMatchObject({ errorCode: 'native_build_failed', effectAttempted: true,
+      details: { deploymentId: receipt.deployment.id, failure: { phase: 'build' } } });
+    expect(row).toMatchObject({
+      lifecycle: 'failed', reason: 'native_build_failed', failureCause: outcome?.failureCause, result: outcome?.details,
+    });
+    expect(first).toMatchObject({ state: 'failed', reason: 'native_build_failed' });
+    expect(store.list().find(row => row.blockId === 'visitor-finish')).toMatchObject({ lifecycle: 'completed' });
+    await expect(coordinator.run(runInput)).resolves.toMatchObject({ state: 'failed', reason: 'native_build_failed' });
+    expect(nativeRequests.filter(request => request.args[0] === 'buildx' && request.args[1] === 'bake'
+      && !request.args.includes('--print'))).toHaveLength(1);
+    expect(nativeRequests.some(request => request.args.includes('up'))).toBe(false);
+  }, { failBuild: true });
 });

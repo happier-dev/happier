@@ -114,14 +114,15 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
     const best = readExperimentBestValue(view);
     const before = view.before.value;
     const bestName = view.tries.find((item) => item.id === view.bestId)?.name ?? null;
-    if (before === null && (view.end !== null || view.before.problem !== undefined)) {
+    const visitorFailure = view.visitors !== undefined && view.end === 'failed';
+    if (!visitorFailure && before === null && (view.end !== null || view.before.problem !== undefined)) {
         return { sentence: t('experiments.headlineUnmeasured'), tally: t('experiments.tallyUnmeasured', { count: view.tries.length }) };
     }
     const helped = view.tries.filter((item) => item.outcome === 'kept').length;
     // A round is over once its versions were read.
     const rounds = new Set(view.tries.map((item) => item.order)).size;
     return {
-        sentence: isBeforeFirstVisitors(view) ? null : before === null || best === null ? t('experiments.headlineMeasuring')
+        sentence: visitorFailure || isBeforeFirstVisitors(view) ? null : before === null || best === null ? t('experiments.headlineMeasuring')
             : best !== before ? t(view.end ? 'experiments.headlineBetter' : 'experiments.headlineBetterSoFar', { now: measure.formatBare(best), before: measure.formatSpelled(before) })
             : view.end ? t('experiments.headlineStays', { value: measure.formatSpelled(before) }) : t('experiments.headlineSame', { value: measure.formatSpelled(before) }),
         tally: view.visitors ? rounds === 1 && helped === 0 && view.tries.some((item) => item.outcome === 'left_out' && item.verdict === undefined) ? t('experimentVisitors.tallyLeftOut')

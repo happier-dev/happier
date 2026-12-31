@@ -14,7 +14,7 @@ import { validateExecutionRunProfileResult } from '../execution/runs/resultContr
 import { normalizePluginJsonSchema } from '../plugins/actions/protocolComposableSchema.js';
 import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
-import { isActionOutcomeUnknownErrorCodeV1, isActionRefusedBeforeEffectV1, readActionErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from './actionExecutionResult.js';
+import { isActionOutcomeUnknownErrorCodeV1, isActionRefusedBeforeEffectV1, readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult, type ActionFailureCauseV1 } from './actionExecutionResult.js';
 import { readActionFailureEnvelope } from './executor/actionFailureEnvelope.js';
 import type { ExecutionRunGetResponse } from '../execution/runs/responseSchemas.js';
 import { ExecutionRunUsageV1Schema, type ExecutionRunUsageV1 } from '../execution/runs/runPrimitives.js';
@@ -24,6 +24,7 @@ import { ScmDiffSummaryGenerateOutputSchema, type ScmDiffSummaryReviewRun } from
 import { ScmDiffSummaryResultErrorCodeSchema } from '../scm/diffSummaryResult.js';
 import { projectReviewQuestionSummaryV1, projectReviewRunReasonV1, ReviewPublicationEvidenceSchema, type ReviewPublicationMaterialization, ReviewReviewerOutcomeV1Schema, type ReviewReviewerOutcomeV1 } from '../reviews/reviewPublicationEvidence.js';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from './operations/v1.js';
+import { DeploymentExecutionFailureDetailsV1Schema } from '../deployments/deploymentReceiptEventsV1.js';
 import type { DeploymentReceiptResultV1 } from '../deployments/deploymentActionsV1.js';
 import type { WorkflowRunWaitResultV1 } from '../workflows/actionsV1.js';
 import { isTerminalAutomationRunStateV3 } from '../automations/automationRunStateV3.js';
@@ -163,6 +164,8 @@ export type ExecutionRunCompletionDeclaration = Readonly<{
 
 type OperationCompletionDeclaration = Readonly<{
   awaits: 'action_operations';
+  /** Whether a direct response carries evidence of a terminal operation failure. */
+  terminalFailure?: (failure: Pick<ActionExecuteFailure, 'errorCode' | 'details'>) => boolean;
   /** Explicit producer evidence that no finite launch is required. Never readiness. */
   immediateResultSchema?: z.ZodMiniType;
   launched: (output: unknown, context?: ActionCompletionContextV1) => Readonly<{
@@ -228,7 +231,7 @@ export type ActionCompletionStateV1 = z.infer<typeof ActionCompletionStateV1Sche
 export type ActionCompletionResult =
   | Readonly<{ kind: 'completed'; value: JsonValue }>
   | Readonly<{ kind: 'skipped'; errorCode: string; value?: JsonValue }>
-  | Readonly<{ kind: 'failed'; errorCode: string; error?: string; value?: JsonValue; failureCause?: ActionFailureCauseV1 }>
+  | Readonly<{ kind: 'failed'; errorCode: string; error?: string; value?: JsonValue; failureCause?: ActionFailureCauseV1; terminalFailure?: true }>
   | Readonly<{ kind: 'cancelled'; errorCode: 'cancelled'; value?: JsonValue }>
   | Readonly<{ kind: 'outcome_uncertain'; errorCode: 'outcome_uncertain'; value?: JsonValue }>;
 
@@ -366,7 +369,8 @@ export function prepareActionCompletionV1(
     const noEffectAttempted = declaration !== undefined && isActionRefusedBeforeEffectV1(executed);
     return { kind: 'failed', errorCode: executed.errorCode, error: executed.error, ...(details.success ? { value: details.data } : {}),
       ...(executed.failureCause === undefined ? {} : { failureCause: executed.failureCause }),
-      ...(noEffectAttempted ? { noRunsLaunched: true as const } : {}) };
+      ...(noEffectAttempted ? { noRunsLaunched: true as const } : {}),
+      ...(declaration?.awaits === 'action_operations' && declaration.terminalFailure?.(executed) ? { terminalFailure: true as const } : {}) };
   }
   let output: JsonValue;
   try {
@@ -681,6 +685,11 @@ export function createDeploymentDeployActionCompletionV1(resultSchema: z.ZodMini
   return {
     awaits: 'action_operations',
     immediateResultSchema: completedResultSchema,
+    terminalFailure: failure => {
+      const details = DeploymentExecutionFailureDetailsV1Schema.safeParse(failure.details);
+      return details.success && details.data.failure.phase === 'build' && details.data.failure.code === failure.errorCode
+        && !isActionOutcomeUnknownErrorCodeV1(failure.errorCode);
+    },
     terminalOutputSchema: lazyZodSchema(() => z.union([completedResultSchema, ActionOperationCompletionOutputV1Schema])),
     launched: output => {
       const pending = resultSchema.parse(output);

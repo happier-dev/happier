@@ -73,6 +73,7 @@ export function ExperimentPage(props: Readonly<{
     /** Today has no number: measure it once more, or have an agent repair the measurement. */
     onMeasureToday?: () => void;
     onRepair?: () => void;
+    onRunAgain?: () => void;
     onKeepVersion?: (id: string) => void;
     /** For a version that broke something or didn't hold: kept only when the person says so. */
     onKeepAnyway?: (id: string) => void;
@@ -153,9 +154,11 @@ export function ExperimentPage(props: Readonly<{
         : view.confirmed === 'held' ? bestReview ? <ExperimentReviewButton action={bestReview} size="normal" style={grow} /> : null
         : props.onKeep ? <RoundButton testID="experiment-keep" size="normal" style={grow} title={t('experiments.keep')} onPress={props.onKeep} /> : null;
 
-    const ending = ended === null && more === null ? null : (
+    const runAgain = view.visitors && view.end === 'failed' ? props.onRunAgain : undefined;
+    const ending = ended === null && more === null && !runAgain ? null : (
         <View style={grow ? [styles.controls, styles.share] : styles.controls}>
             {ended}
+            {runAgain ? <RoundButton testID="experiment-run-again" size="normal" style={grow} display="secondary" title={t('workflows.run.runAgain')} onPress={runAgain} /> : null}
             {more ? <RoundButton testID="experiment-more" size="normal" style={grow} display="secondary" title={t('experiments.rounds.more', { count: more.tries })} onPress={more.onStart} /> : null}
         </View>
     );

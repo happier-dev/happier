@@ -368,6 +368,9 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     ExecutionRunCompletionDeclarationSchema,
     z.strictObject({
       awaits: z.literal('action_operations'),
+      terminalFailure: z.optional(z.custom<NonNullable<Extract<ActionCompletionDeclaration, { awaits: 'action_operations' }>['terminalFailure']>>(
+        (value) => typeof value === 'function',
+      )),
       immediateResultSchema: z.optional(ZodSchemaLike),
       terminalOutputSchema: ZodSchemaLike,
       launched: z.custom<Extract<ActionCompletionDeclaration, { awaits: 'action_operations' }>['launched']>(

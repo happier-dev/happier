@@ -1044,10 +1044,13 @@ export function describeKnownWorkflowRunFailure(
 
 /** Why a step stopped, for a surface that has room for one sentence: its known cause, its own words, or that this step didn't finish. Never its code. */
 export function describeWorkflowStepStop(reason: NonNullable<WorkflowProgressEnvelopeV1['reason']>, stepName: string | null): string | undefined {
-    return describeWorkflowStepEnding({ reason })
-        ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message
-        ?? (reason.message === reason.code ? undefined : reason.message)
-        ?? (stepName ? t('workflows.run.failedStepOnlySentence', { step: stepName }) : undefined);
+    const text = describeWorkflowStepEnding({ reason })
+        ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message;
+    if (text) return text;
+    return resolveActionExecutionFailureMessage({
+        ok: false, errorCode: reason.code, error: reason.message ?? reason.code, failureCause: reason.failureCause,
+    }, reason.message !== reason.code && reason.message
+        || (stepName ? t('workflows.run.failedStepOnlySentence', { step: stepName }) : '')) || undefined;
 }
 
 /**

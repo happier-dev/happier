@@ -58,7 +58,13 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     if (!about) return {};
     const rounds = [...byRound].sort(([left], [right]) => left - right).map(([index, steps]) => ({ round: index + 1, steps }));
     const last = rounds.at(-1);
-    const ended = ENDED.has(run.state);
+    const failedRun = run.state === 'failed' || run.state === 'outcome_uncertain'
+        || run.state === 'interrupted' && !run.availability.resumeBoundary;
+    // The step that broke the round says why it ended; the Run around it only knows that a step failed.
+    const failed = failedRun ? [...last?.steps.values() ?? []].filter(({ index, progress }) =>
+        (index.lifecycle === 'failed' || index.lifecycle === 'outcome_uncertain') && progress.invocationPath.blockId !== 'visitor-keep')
+        .sort((left, right) => compareInvocationOrder(left.index, right.index))[0]?.progress : undefined;
+    const ended = ENDED.has(run.state) || run.state === 'outcome_uncertain' || failed !== undefined;
     const recorded = recordWorkflowVisitorRoundsV1(rounds.flatMap(({ round, steps }) => readRound(round, steps) ?? []));
 
     const decided = new Map<string, ExperimentVisitorOutcome>();
@@ -83,9 +89,6 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     const { question, wait } = readQuestion(last?.steps, recorded.question);
     const restore = readRestore(run, rows, rounds.some(({ steps }) => ran(steps.get('visitor-switch'))), stop) ?? recorded.restore;
     const { place, unnamedPlaceId } = readPlace(rounds.map(({ steps }) => steps), recorded.rounds.flatMap((round) => 'split' in round ? [round.split.environmentId] : [])[0]);
-    // The step that broke the round says why it ended; the Run around it only knows that a step failed.
-    const failed = run.state === 'failed' || run.state === 'interrupted' && !run.availability.resumeBoundary ? [...last?.steps.values() ?? []].filter(({ index, progress }) => index.lifecycle === 'failed' && progress.invocationPath.blockId !== 'visitor-keep')
-        .sort((left, right) => compareInvocationOrder(left.index, right.index))[0]?.progress : undefined;
     const makes = last !== undefined && (stage === 'making' || stage === 'checking' || stage === 'publishing') && !recorded.rounds.some(({ round }) => round === last.round);
     return {
         visitors: {
@@ -172,8 +175,7 @@ function readRestore(run: WorkflowRunSummaryV1, rows: readonly Row[], shown: boo
     const code = text(object(refusal?.details)?.reason) ?? text(refusal?.error);
     if (cancelled) {
         if (run.availability.cancel) return { state: 'unconfirmed', ...(code === undefined ? {} : { code }) };
-        if (answer === undefined) return undefined;
-        if (answer.status === 'confirmed') return { state: 'confirmed' };
+        if (answer === undefined || answer.status === 'confirmed') return undefined;
         return code === 'deployment_version_allocation_changed' ? { state: 'superseded' } : { state: 'unconfirmed', ...(code === undefined ? {} : { code }) };
     }
     return !ENDED.has(run.state) && rows.some(({ index }) => index.lifecycle === 'cancel_requested') ? { state: 'asked' } : undefined;

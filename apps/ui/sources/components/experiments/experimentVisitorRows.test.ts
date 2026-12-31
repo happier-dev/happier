@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { DeploymentVersionReadableItemV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DeploymentVersionReadableItemV1Schema, DeploymentVersionWriteResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { executeWorkflowVisitorPhaseV1 } from '@happier-dev/protocol/workflows/workflowVisitorReleaseV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -35,7 +35,7 @@ const BARE: ExperimentView = {
 function visitorRun(winner: Winner = 'person', environmentName = 'Shop, live') {
     const runId = 'run-a';
     const rows: ExperimentInvocation[] = [];
-    const put = (blockId: string, round: number | null, value?: unknown, lifecycle: Lifecycle = 'completed', reason?: { code: string; message?: string }, inner: readonly { kind: 'iteration'; blockId: string; index: number }[] = [], input?: unknown) => {
+    const put = (blockId: string, round: number | null, value?: unknown, lifecycle: Lifecycle = 'completed', reason?: NonNullable<ExperimentInvocation['progress']>['reason'], inner: readonly { kind: 'iteration'; blockId: string; index: number }[] = [], input?: unknown) => {
         const id = `${blockId}-${rows.length}`;
         const index = createWorkflowInvocationIndexFixture({ id, runId, sequence: String(rows.length), lifecycle });
         rows.push({ index, progress: WorkflowProgressEnvelopeV1Schema.parse({
@@ -374,14 +374,14 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
     it.each([
         ['while Stop is on its way', 'running', true, { pending: true }, { state: 'asked' }],
         ['while the site is asked once more', 'cancelled', true, { pending: true }, { state: 'asked', again: true }],
-        ['once the site confirmed it', 'cancelled', false, { pending: false, answer: { actionId: 'stop', status: 'confirmed', result: {} } }, { state: 'confirmed' }],
+        ['once the site confirmed the write', 'cancelled', false, { pending: false, answer: { actionId: 'deployment.version.stop', status: 'confirmed', result: { environmentId: 'site', key: 'signup', revision: 14 } } }, null],
         ['when somebody else changed the site since', 'cancelled', false, { pending: false, answer: { actionId: 'stop', status: 'refused', result: { ok: false, error: 'deployment_conflict', details: { reason: 'deployment_version_allocation_changed' } } } }, { state: 'superseded' }],
         ['with the reason when it isn’t confirmed', 'cancelled', true, { pending: false, answer: { actionId: 'stop', status: 'unconfirmed', result: { ok: false, error: 'deployment_access_denied' } } }, { state: 'unconfirmed', code: 'deployment_access_denied' }],
         ['also when the page is opened again', 'cancelled', true, undefined, { state: 'unconfirmed' }],
     ] as const)('says what Stop did to the visitors %s', async (_when, state, cancel, stop, back) => {
         const run = visitorRun();
         await run.first();
-        expect(run.look(state, cancel, stop as ExperimentVisitorStop).now).toEqual({ kind: 'back', place: 'Shop, live', ...back });
+        expect(run.look(state, cancel, stop as ExperimentVisitorStop).now).toEqual(back === null ? null : { kind: 'back', place: 'Shop, live', ...back });
     });
 
     it('leaves the site’s name to the App where the Home can only list its ID', async () => {
@@ -400,6 +400,42 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         run.put('visitor-pr', 1, undefined, 'failed', reason);
         run.put('visitor-record', 1, undefined, 'failed', { code: 'later' });
         expect(run.look(state).experiment.endReason).toEqual(reason);
+    });
+
+    it('shows the same kept version just after Stop and on reopening', async () => {
+        const run = visitorRun();
+        const first = await run.first();
+        const reading = await run.read(5 * DAY);
+        const next = await run.make(5 * DAY, 2, { state: 'settled', revision: reading.revision });
+        const question = await run.ask(5 * DAY, 2, reading, next);
+        const choice = { choice: 'keep_and_show', versionId: first.planned.versions[0].id };
+        run.answer(2, 'completed', choice);
+        const decision = await run.decide(5 * DAY, 2, question, choice, reading);
+        const kept = DeploymentVersionWriteResultV1Schema.parse({ environmentId: address.environmentId, key: address.key, revision: decision.keep.expectedRevision + 1 });
+        run.put('visitor-keep', 2, kept);
+        await run.show(5 * DAY, 2, next);
+        const reopened = run.look('cancelled', false).now;
+        expect(reopened).toMatchObject({ kind: 'kept', state: 'confirmed', name: choice.versionId });
+        expect(run.look('cancelled', false, {
+            pending: false, answer: { status: 'confirmed', actionId: 'deployment.version.stop', result: DeploymentVersionWriteResultV1Schema.parse({ ...kept, revision: kept.revision + 2 }) },
+        }).now).toEqual(reopened);
+        const reason = { code: 'effect_in_progress' };
+        run.put('visitor-deploy', 3, undefined, 'failed', reason);
+        const refused = run.look('interrupted', true);
+        expect(refused.now).toEqual(reopened);
+        expect(refused.experiment.endReason).toEqual(reason);
+    });
+
+    it('shows the versions made and retains the typed cause of a deploy with uncertain lifecycle', async () => {
+        const run = visitorRun();
+        const made = await run.make(DAY, 1);
+        const reason = { code: 'native_build_failed', failureCause: { phase: 'deployment.native.build.build_failed', errorClass: 'Error' as const, errorCode: 'native_build_failed', httpStatus: null } };
+        run.put('visitor-deploy', 1, undefined, 'outcome_uncertain', reason);
+        const { experiment } = run.look('outcome_uncertain');
+        const view = drawn(experiment);
+        expect(experiment.endReason).toEqual(reason);
+        expect(view.visitors?.rounds[0]?.ideas?.map(({ id }) => id)).toEqual(made.previews.ideas.map(({ versionId }: { versionId: string }) => versionId));
+        expect(describeExperimentHeadline(view).sentence).toBeNull();
     });
 
     it('claims nothing it can’t know: nobody saw a version, or a finished Stop nobody recorded', async () => {

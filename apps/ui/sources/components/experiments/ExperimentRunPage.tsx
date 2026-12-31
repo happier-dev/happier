@@ -48,6 +48,7 @@ export function ExperimentRunPage(props: Readonly<{
     onMeasure?: (inputs: Readonly<Record<string, JsonValue>>) => void;
     /** Starts another round with the same agreement, which knows what this one learned, and opens it. */
     onAnotherRound?: () => void;
+    onRunAgain?: () => void;
     canAnswer: boolean;
     /** What the start of either says: on its way, waiting for an approval, or why it was refused. */
     startStatus?: React.ReactNode;

@@ -928,7 +928,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
             return t(`plugins.database.failure.${code}`);
     }
     // Telemetry setup repairs its own unconfirmed key; the shared sentence is about a computer.
-    const deploymentRefusal = code === 'template_domain_required' || code === 'deployment_docker_socket_access_denied' || code === 'artifact_encryption_material_unavailable'
+    const deploymentRefusal = code === 'template_domain_required' || code === 'deployment_docker_socket_access_denied' || code === 'artifact_encryption_material_unavailable' || code === 'native_build_failed'
         || (code === 'installation_key_unbound' && asRecord(record.details)?.recovery !== 'telemetry_setup') ? readDeploymentRefusalRecoveryText(code, record.details) : null;
     if (deploymentRefusal) return deploymentRefusal.remedy;
     if (code === 'installation_key_mismatch' && asRecord(record.details)?.recovery === 'restart_daemon') {

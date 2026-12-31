@@ -1316,6 +1316,14 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       return new WorkflowLeafFailure(recoverable ? 'interrupted' : 'outcome_uncertain', code);
     }
     case 'failed': {
+      if (record.execution?.kind === 'action') {
+        const action = ActionIdSchema.safeParse(record.execution.actionId);
+        const completion = action.success ? getActionSpec(action.data).completion : undefined;
+        if (completion?.awaits === 'action_operations'
+          && completion.terminalFailure?.({ errorCode: code, details: record.result })) {
+          return new WorkflowLeafFailure('failed', code, true, undefined, record.reasonMessage, record.failureCause);
+        }
+      }
       const savedItemFailure = code === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? record.failureCause : undefined;
       const savedItemMessage = savedItemFailure === undefined ? undefined : record.reasonMessage;
       // Before-Action checks settle one admitted observation. Ordinary Workflows
@@ -4974,7 +4982,7 @@ async function executeActionBlock(
   };
   const fail = async (code: string, state: 'failed' | 'outcome_uncertain' = 'failed', collectable = false,
     result?: WorkflowJsonValue, failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'], message?: string,
-    capturedActionOutput?: WorkflowJsonValue, runtimeIssueV1?: WorkflowCoordinatorInvocation['runtimeIssueV1']) => {
+    capturedActionOutput?: WorkflowJsonValue, runtimeIssueV1?: WorkflowCoordinatorInvocation['runtimeIssueV1'], terminalFailure = false) => {
     if (!persisted) await ensurePersisted();
     if (actionId === REVIEW_START_ACTION_ID_V1 && code === EMPTY_REVIEW_REASON && scope.length === 0
       && !leaf.onFailure && !context.definition.onRunFailure?.length && !frame.readsPriorOutcomes
@@ -5002,6 +5010,7 @@ async function executeActionBlock(
     if (paidSourceUsage.length) await settleRetainedActionObservation(context, row);
     // An admitted Action keeps its failed/uncertain leaf for exact invocation recovery,
     // just like an admitted Session step; terminal Run failure forbids retry.
+    if (terminalFailure) throw new WorkflowLeafFailure('failed', code, collectable, undefined, message, failureCause);
     const parentState = row.execution?.kind === 'action' ? persistedFailure(row, context.automationCause)!.state : state;
     const savedItemFailure = code === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? failureCause : undefined;
     throw new WorkflowLeafFailure(parentState, code, collectable, undefined, savedItemFailure ? message : undefined, savedItemFailure);
@@ -5872,16 +5881,15 @@ async function executeActionBlock(
       errorCode: completed.errorCode,
       resultValue: completed.kind === 'failed' ? result : undefined,
     });
-    // Declaring Actions need evidence of a refusal or non-creation, or
-    // persisted correspondence and terminal observation.
+    // Declaring Actions need evidence of a refusal, non-creation or terminal operation.
     const collectable = completed.kind === 'failed'
-      && (!frozen.actionContract.completion || noRunsLaunched || completionState !== undefined);
+      && (!frozen.actionContract.completion || noRunsLaunched || completed.terminalFailure === true || completionState !== undefined);
     const reviewFailure = actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && isWorkflowJsonObject(result) ? result : undefined;
     const runtimeIssue = reviewFailure && SessionRuntimeIssueV1Schema.safeParse(reviewFailure.runtimeIssueV1);
     return await fail(completed.errorCode, collectable ? 'failed' : 'outcome_uncertain', collectable,
       runtimeIssue?.success ? reviewFailure?.details : result, completed.kind === 'failed' ? completed.failureCause : undefined,
       completed.kind === 'failed' ? completed.error : undefined, refusalBeforeEffect,
-      runtimeIssue?.success ? runtimeIssue.data : undefined);
+      runtimeIssue?.success ? runtimeIssue.data : undefined, completed.kind === 'failed' && completed.terminalFailure === true);
   }
   // A paired teardown needs its private capture even when the Workflow rejects the result.
   const capturedOutput = !resultHeld && result !== undefined ? captureResult?.(result) : undefined;

@@ -20,9 +20,22 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
     const { theme } = useUnistyles();
     const { end, visitors } = view;
     if (end === null && view.hold !== undefined) return <ExperimentNowLine testID="experiment-hold" icon={<Icon name="clock" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} title={view.hold} beside={props.beside} />;
-    if (visitors?.now) return <ExperimentVisitorsNow now={visitors.now} beside={props.beside} dock={props.dock} answering={props.visitorQuestion} onTryAgain={props.onTryAgain} />;
-    // Visitors decide in rounds: what the Run doesn’t say about one isn’t guessed from the tries.
-    if (visitors && end === null) return null;
+    if (visitors) {
+        const online = visitors.now ? <ExperimentVisitorsNow now={visitors.now} beside={props.beside} dock={props.dock} answering={props.visitorQuestion} onTryAgain={props.onTryAgain} /> : null;
+        if (end === 'failed') {
+            return (
+                <View style={styles.visitorEnding}>
+                    <ExperimentNowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />}
+                        title={describeExperimentEnd(end, view.measure)} line={view.endReason} />
+                    {online}
+                </View>
+            );
+        }
+        if (online || end === null) return online;
+        if (end === 'stopped') {
+            return <ExperimentNowLine icon={<Icon name="stop" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />} title={describeExperimentEnd(end, view.measure)} />;
+        }
+    }
     if (end !== null) {
         if (view.before.problem !== undefined) {
             return <ExperimentNowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />} title={view.before.problem} line={t('experiments.endStays')} />;
@@ -88,6 +101,7 @@ function readNext(view: ExperimentView) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+    visitorEnding: { gap: theme.space.s8 },
     pips: { flexDirection: 'row', gap: theme.space.s4, marginTop: theme.space.s8 },
     pipsBeside: { width: 120, marginTop: 0, alignSelf: 'center' },
     pip: { flex: 1, height: 4, borderRadius: 2, backgroundColor: theme.colors.border.default },
