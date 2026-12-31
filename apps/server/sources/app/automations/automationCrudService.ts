@@ -3800,27 +3800,35 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
     if (!runsUpdated) throw new AutomationAccountEncryptionMigrationConflictError();
 
     if (accountFence.account.currentness.encryptionMode === "plain" && params.toMode === "e2ee") {
-        const events = await params.tx.automationRunEvent.findMany({
-            where: { run: { accountId: params.accountId }, type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] } },
-            select: { id: true, payload: true },
-        });
-        const readingsUpdated = await updateRowsFromValuesInTx(params.tx, {
-            table: "AutomationRunEvent",
-            setTypes: { payload: "jsonb" },
-            rows: events.flatMap(({ id, payload }) => {
-                const { reading, sealedReading, sealedInboxOwed, ...rest } = readRecord(payload);
-                const seal = BrokerDataViewSealedReadingV1Schema.safeParse(sealedReading).data;
-                const readingAlreadyPublic = reading === undefined || WorkflowPublicCheckReadingV1Schema.safeParse(reading).success;
-                if (readingAlreadyPublic && (sealedReading === undefined || seal) && sealedInboxOwed === undefined) return [];
-                const parsed = WorkflowCheckReadingV1Schema.safeParse(reading).data;
-                const projected = { ...rest,
-                    ...(parsed && { reading: projectBrokerDataViewReadingV1(parsed, "e2ee") }),
-                    ...(seal && { sealedReading: seal }),
-                };
-                return [{ where: { id }, set: { payload: JSON.stringify(projected) } }];
-            }),
-        });
-        if (!readingsUpdated) throw new AutomationAccountEncryptionMigrationConflictError();
+        let afterId: string | undefined;
+        while (true) {
+            const events = await params.tx.automationRunEvent.findMany({
+                where: { run: { accountId: params.accountId }, type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] },
+                    ...(afterId === undefined ? {} : { id: { gt: afterId } }) },
+                select: { id: true, payload: true },
+                orderBy: { id: "asc" },
+                take: AUTOMATION_V3_RUN_LIST_MAX_ITEMS,
+            });
+            const readingsUpdated = await updateRowsFromValuesInTx(params.tx, {
+                table: "AutomationRunEvent",
+                setTypes: { payload: "jsonb" },
+                rows: events.flatMap(({ id, payload }) => {
+                    const { reading, sealedReading, sealedInboxOwed, ...rest } = readRecord(payload);
+                    const seal = BrokerDataViewSealedReadingV1Schema.safeParse(sealedReading).data;
+                    const readingAlreadyPublic = reading === undefined || WorkflowPublicCheckReadingV1Schema.safeParse(reading).success;
+                    if (readingAlreadyPublic && (sealedReading === undefined || seal) && sealedInboxOwed === undefined) return [];
+                    const parsed = WorkflowCheckReadingV1Schema.safeParse(reading).data;
+                    const projected = { ...rest,
+                        ...(parsed && { reading: projectBrokerDataViewReadingV1(parsed, "e2ee") }),
+                        ...(seal && { sealedReading: seal }),
+                    };
+                    return [{ where: { id }, set: { payload: JSON.stringify(projected) } }];
+                }),
+            });
+            if (!readingsUpdated) throw new AutomationAccountEncryptionMigrationConflictError();
+            if (events.length < AUTOMATION_V3_RUN_LIST_MAX_ITEMS) break;
+            afterId = events[events.length - 1]!.id;
+        }
     }
 
     const invocationUpdates: RowValueUpdate[] = [];

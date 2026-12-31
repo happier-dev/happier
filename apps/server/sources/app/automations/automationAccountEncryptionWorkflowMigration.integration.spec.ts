@@ -33,11 +33,16 @@ import {
 } from "./automationCrudService";
 import { encodeAutomationRunCause } from "./automationRunCauseCodec";
 import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 } from "@happier-dev/protocol/workflows/workflowDefinitionRefV1";
+import { AUTOMATION_V3_RUN_LIST_MAX_ITEMS } from "@happier-dev/protocol/automations/automationApiV3";
 
 describe("active Account migration of current Workflow content (real SQLite)", () => {
     let harness: LightSqliteHarness;
+    let sqlStatements: string[] = [];
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-workflow-account-transition-" });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-workflow-account-transition-",
+            onSqliteStatementAttempt: sql => sqlStatements.push(sql),
+        });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
@@ -142,6 +147,12 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         } });
         const authenticShape = await db.automationRunEvent.create({ data: { runId: run.id, type, payload: { reading, sealedReading } } });
         const written = await db.automationRunEvent.create({ data: { runId: run.id, type, payload: { reading: writtenReading } } });
+        const pagedWritten = await Promise.all(Array.from({ length: AUTOMATION_V3_RUN_LIST_MAX_ITEMS + 1 }, (_, index) =>
+            db.automationRunEvent.create({ data: { runId: run.id, type,
+                payload: { reading: { ...writtenReading, told: { ...writtenReading.told, body: `Private notice ${index}` } } },
+            } })
+        ));
+        sqlStatements = [];
         expect(await inTx(tx => migrateAutomationAccountEncryptionInTx({
             tx, accountId: account.id, toMode: "e2ee", directive: { action: "migrate", runs: [], templates: [{
                 automationId: automation.id, expectedTemplateVersion: 1, triggerDefinitionEnvelopes: [],
@@ -153,6 +164,11 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         expect(await payload(legacyWithInboxOwed.id)).toEqual({ reading: publicReading });
         expect(await payload(authenticShape.id)).toEqual({ reading: publicReading, sealedReading });
         expect(await payload(written.id)).toEqual({ reading: { ...publicReading, told: true } });
+        expect(sqlStatements.filter(sql => sql.includes('`AutomationRunEvent`.`id` ASC') && sql.includes('LIMIT')).length)
+            .toBeGreaterThan(1);
+        for (const event of pagedWritten) {
+            expect(await payload(event.id)).toEqual({ reading: { ...publicReading, told: true } });
+        }
     });
 
     async function fixture() {
