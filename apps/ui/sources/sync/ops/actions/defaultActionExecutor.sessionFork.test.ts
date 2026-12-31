@@ -36,12 +36,11 @@ import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/extern
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionRpcBoundary, installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '@happier-dev/protocol/sessions/replaySeedBudget';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { getAgentCore, publishRuntimeCapabilities } from '@happier-dev/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -121,6 +120,7 @@ let serverId = '';
 let machineCensus: Machine[] = [];
 let webLocks: ReturnType<typeof installWebLockManagerMock> | undefined;
 const context = () => ({ surface: 'ui' as const, authority: 'present_user' as const, serverId });
+const draftScope = () => ({ serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice' });
 
 function installSession(overrides: Partial<Session> = {}) {
   return installSessionActionFixture({ homes, storage, serverId, session: { id: 'sess_parent', ...overrides } });
@@ -227,11 +227,14 @@ describe('default Action executor Session lifecycle contracts', () => {
 
   it('hydrates the expected child and opens it in the parent Home after a successful fork', async () => {
     installSession();
-    answerFork();
+    answerFork({ v: 1, text: 'continue in the fork', sourceMessageId: 'original-prompt', createdAtMs: 1 });
     // The daemon has published the child, but this device has not hydrated it yet.
     storage.setState({ sessions: { sess_parent: storage.getState().sessions.sess_parent! },
       sessionListRowsByServerId: { [serverId]: { sess_parent: storage.getState().sessions.sess_parent! } } });
-    const openSession = vi.fn();
+    const openSession = vi.fn(() => {
+      expect(getExistingSessionDraftProjection(draftScope(), 'sess_child'))
+        .toMatchObject({ text: 'continue in the fork' });
+    });
     const result = await executor({ openSession, resolveServerIdForSessionId: () => serverId }).execute(
       'session.fork', { sessionId: 'sess_parent' }, context());
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, childSessionId: 'sess_child' } });
@@ -376,7 +379,7 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(parseSocketRpcAuthorizationContext(forkRequest?.authorization)).toEqual({
       kind: 'session.write', sessionId: forkParams.parentSessionId,
     });
-    expect(getExistingSessionDraftProjection({ serverId, accountId: 'alice' }, 'sess_child'))
+    expect(getExistingSessionDraftProjection(draftScope(), 'sess_child'))
       .toMatchObject({ text: 'owner-selected draft' });
     expect(navigate).toHaveBeenCalledExactlyOnceWith('sess_child', { serverId });
     expect(onNavigated).toHaveBeenCalledTimes(1);
@@ -483,7 +486,7 @@ describe('default Action executor Session lifecycle contracts', () => {
         parentCutoffSeqInclusive: 11, requestId: attempt.requestId } } });
     homes.answer(serverId, '/v2/sessions/active', { body: { sessions: [parent, child].map(
       session => createPlainSessionByIdResponseFixture(session).session), hasNext: false, nextCursor: null } });
-    const scope = { serverId, accountId: 'alice' };
+    const scope = draftScope();
     writeExistingSessionDraft({ scope, sessionId: 'sess_child', patch: { text: 'held child draft' } });
     await act(async () => { await harness.getCurrent().checkForFork(); });
     expect(getExistingSessionDraftProjection(scope, 'sess_child')).toMatchObject({ text: 'held child draft' });
@@ -531,7 +534,7 @@ describe('default Action executor Session lifecycle contracts', () => {
     await act(async () => { await harness.getCurrent().retryOpen(); });
     expect(harness.getCurrent().phase).toEqual({ type: 'navigated' });
     expect(navigate).toHaveBeenCalledExactlyOnceWith('sess_child', { serverId });
-    expect(getExistingSessionDraftProjection({ serverId, accountId: 'alice' }, 'sess_child'))
+    expect(getExistingSessionDraftProjection(draftScope(), 'sess_child'))
       .toMatchObject({ text: 'restored draft' });
     expect(rpcRequests(RPC_METHODS.SESSION_FORK)).toHaveLength(1);
   });
@@ -1188,13 +1191,10 @@ describe('default Action executor Session lifecycle contracts', () => {
       const identity = { pluginId: externalPlugin.manifest.id, localId: 'lifecycle' };
       const agentId = buildQualifiedPluginContributionKey(identity);
       const currentAgent = currentCapabilities(externalPlugin.manifest, identity.localId, agentId);
-      const core = getAgentCore('grok');
-      if (!core) throw new Error('Missing Grok runtime declaration');
       installSession({ active: false, metadata: {
         path: '/repo', host: 'tester.local', machineId: 'machine_1',
         runtimeDescriptorV1: { v: 1, agentId, agent: { providerSessionId: 'external_native_1' } },
         nativeResumeIdentityV1: AgentNativeResumeIdentityV1Schema.parse({ v: 1, vendorResumeId: 'external_native_1' }),
-        agentRuntimeCapabilitiesV1: publishRuntimeCapabilities({ sessionCapabilities: core.sessionCapabilities }),
         sessionCreationCorrespondenceV1: SessionCreationCorrespondenceV1Schema.parse({ v: 1,
           sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'test:external-agent', creationKey: 'session-parent' }),
           recipe: { execution: { machineId: 'machine_1', directory: { kind: 'path', path: '/repo' } },

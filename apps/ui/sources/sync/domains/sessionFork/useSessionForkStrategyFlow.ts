@@ -10,7 +10,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { randomUUID } from '@/platform/randomUUID';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -66,6 +66,7 @@ export type SessionForkStrategyFlowPhase =
         route: SessionForkOperationRoute;
         childSessionId: string;
         stalled: boolean;
+        accountLifetime: ServerAccountScopeLifetime | null;
         acknowledgedDraftFallback?: AcknowledgedDraftFallback;
     }>
     /** The request was emitted and its outcome cannot be established. */
@@ -74,6 +75,7 @@ export type SessionForkStrategyFlowPhase =
         route: SessionForkOperationRoute;
         checking: boolean;
         lastCheck: 'none' | 'ambiguous' | null;
+        accountLifetime: ServerAccountScopeLifetime | null;
     }>
     | Readonly<{ type: 'navigated' }>;
 
@@ -175,22 +177,18 @@ export function useSessionForkStrategyFlow(params: Readonly<{
     const openChild = React.useCallback(async (
         route: SessionForkOperationRoute,
         childSessionId: string,
-        restoreAcknowledgedDraft: boolean,
+        accountLifetime: ServerAccountScopeLifetime | null,
+        acknowledgedDraftFallback?: AcknowledgedDraftFallback,
     ): Promise<void> => {
-        const acknowledgedDraftFallback = restoreAcknowledgedDraft && request.restoredDraftText ? {
-            forkPoint: request.forkPoint,
-            text: request.restoredDraftText,
-            sourceMessageId: request.sourceMessageId,
-            accountLifetime: request.restoredDraftAccountLifetime,
-        } : undefined;
         if (!mountedRef.current) return;
-        const opening = { type: 'opening', route, childSessionId, stalled: false, acknowledgedDraftFallback } as const;
+        const opening = { type: 'opening', route, childSessionId, stalled: false, accountLifetime, acknowledgedDraftFallback } as const;
         applyPhase(opening);
         try {
             await completeSessionForkNavigation({
                 childSessionId,
                 parentSessionId: request.parentSessionId,
                 serverId: request.serverId,
+                accountLifetime,
                 navigate: async (targetSessionId, options) => {
                     if (!mountedRef.current) return;
                     await navigate(targetSessionId, options);
@@ -207,9 +205,17 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         onNavigated();
     }, [applyPhase, navigate, onNavigated, request]);
 
+    const readAcknowledgedDraft = React.useCallback((): AcknowledgedDraftFallback => request.restoredDraftText ? {
+        forkPoint: request.forkPoint,
+        text: request.restoredDraftText,
+        sourceMessageId: request.sourceMessageId,
+        accountLifetime: request.restoredDraftAccountLifetime,
+    } : undefined, [request]);
+
     const reconcileFork = React.useCallback(async (
         route: SessionForkOperationRoute,
         checked: boolean,
+        accountLifetime: ServerAccountScopeLifetime | null,
     ): Promise<void> => {
         if (!mountedRef.current) return;
         const lookup = findForkChildForRequest({
@@ -222,7 +228,8 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         });
         if (lookup.type === 'found') {
             // Only an exact reconciled request can carry the external Session's typed draft.
-            await openChild(route, lookup.childSessionId, request.restoredDraftAccountLifetime !== undefined);
+            await openChild(route, lookup.childSessionId, accountLifetime,
+                request.restoredDraftAccountLifetime ? readAcknowledgedDraft() : undefined);
             return;
         }
         applyPhase({
@@ -230,8 +237,9 @@ export function useSessionForkStrategyFlow(params: Readonly<{
             route,
             checking: false,
             lastCheck: lookup.type === 'ambiguous' ? 'ambiguous' : checked ? 'none' : null,
+            accountLifetime,
         });
-    }, [applyPhase, openChild, request, requestIdFor]);
+    }, [applyPhase, openChild, readAcknowledgedDraft, request, requestIdFor]);
 
     const submit = React.useCallback(async (route: SessionForkOperationRoute): Promise<void> => {
         if (!execution.ready || inFlightRef.current) return;
@@ -239,6 +247,8 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         // that is exactly how a duplicate provider-side fork gets created.
         if (phase.type !== 'choosing') return;
 
+        // The seeded local draft belongs to this Account, not the chooser's reader.
+        const accountLifetime = execution.binding ? readServerAccountScopeOwnerLifetime(execution.binding) : null;
         inFlightRef.current = true;
         activeRouteRef.current = route;
         setFailure(null);
@@ -290,11 +300,11 @@ export function useSessionForkStrategyFlow(params: Readonly<{
                         ? Reflect.get(action.details, 'errorDetail') : undefined) } };
             const outcome = result.success ? classifySessionForkRpcOutcome(result.data) : { type: 'unknown' } as const;
             if (outcome.type === 'created') {
-                await openChild(route, outcome.childSessionId, true);
+                await openChild(route, outcome.childSessionId, accountLifetime, readAcknowledgedDraft());
                 return;
             }
             if (outcome.type === 'unknown') {
-                await reconcileFork(route, false);
+                await reconcileFork(route, false, accountLifetime);
                 return;
             }
             if (mountedRef.current) {
@@ -313,12 +323,12 @@ export function useSessionForkStrategyFlow(params: Readonly<{
             // The historical request was issued with a stable request id. An
             // ambiguous transport result reconciles that identity and never
             // replays the fork mutation.
-            await reconcileFork(route, false);
+            await reconcileFork(route, false, accountLifetime);
         } finally {
             releaseUserRequestLease();
             inFlightRef.current = false;
         }
-    }, [applyPhase, executeAction, execution.ready, openChild, phase.type, reconcileFork, request, requestIdFor]);
+    }, [applyPhase, executeAction, execution.binding, execution.ready, openChild, phase.type, readAcknowledgedDraft, reconcileFork, request, requestIdFor]);
 
     const checkForFork = React.useCallback(async (): Promise<void> => {
         if (inFlightRef.current) return;
@@ -326,7 +336,7 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         const route = phase.route;
 
         inFlightRef.current = true;
-        applyPhase({ type: 'unknown', route, checking: true, lastCheck: phase.lastCheck });
+        applyPhase({ ...phase, checking: true });
         try {
             try {
                 await sync.refreshSessions({ awaitSessionListHydration: true });
@@ -334,7 +344,7 @@ export function useSessionForkStrategyFlow(params: Readonly<{
                 // A failed refresh only means the local view is still stale; the
                 // lookup below simply will not find anything yet.
             }
-            await reconcileFork(route, true);
+            await reconcileFork(route, true, phase.accountLifetime);
         } finally {
             inFlightRef.current = false;
         }
@@ -345,7 +355,7 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         if (phase.type !== 'opening') return;
         inFlightRef.current = true;
         try {
-            await openChild(phase.route, phase.childSessionId, phase.acknowledgedDraftFallback !== undefined);
+            await openChild(phase.route, phase.childSessionId, phase.accountLifetime, phase.acknowledgedDraftFallback);
         } finally {
             inFlightRef.current = false;
         }

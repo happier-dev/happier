@@ -4548,6 +4548,7 @@ function deferActionPort<T>(create: () => T): () => T {
       await completeSessionForkNavigation({
         childSessionId,
         parentSessionId: sid,
+        accountLifetime: accountContext?.accountLifetime ?? null,
         ...(resolvedServerId ? { serverId: resolvedServerId } : {}),
         navigate: async (targetSessionId, navigationOptions) => {
           const navigationServerId = navigationOptions?.serverId ?? resolvedServerId;
