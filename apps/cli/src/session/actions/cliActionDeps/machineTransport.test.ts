@@ -1072,7 +1072,7 @@ describe('claimed Workflow database invocation over direct Machine Actions', () 
 
   it('looks up the creating step through the receiving Stop executor and refuses a missing creation', async () => {
     // At the Run store boundary, no creation exists under this reference.
-    const workflowAction = vi.fn(async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }));
+    const workflowAction = vi.fn(async () => ({ ok: false as const, errorCode: 'not_found', error: 'not_found' }));
     const featureGate = createLocalServicesDaemonFeatureGate({ env: {}, resolveServerFeaturesSnapshot: () => ({
       status: 'ready', features: FeaturesResponseSchema.parse({ features: {
         localServices: { enabled: true, inventory: { enabled: true }, actions: { enabled: true }, managed: { enabled: true }, launcher: { enabled: true } },
