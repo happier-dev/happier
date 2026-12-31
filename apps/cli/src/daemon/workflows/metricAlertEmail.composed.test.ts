@@ -218,6 +218,24 @@ const owedInvestigationScenario = {
   name: 'owed notice above unreadable history keeps paid work off',
 } as const;
 
+const investigationWithUnreadableHistoryScenario = {
+  name: 'breach and recovery with unreadable history',
+  kind: 'investigation',
+  observed: [[-1, 40], [0, 25], [1, 25], [2, 25], [3, 40], [4, 25], [5, 40], [6, 25], [7, 25]],
+  checks: [],
+} as const;
+
+const catchUpHistoryScenarios = ([
+  { name: 'missed breach after failed reading', priorLook: 'failed',
+    observed: [[-1, 40], [0, 25], [1, 40]] },
+  { name: 'no replay after unreadable reading', priorLook: 'unreadable',
+    observed: [[-1, 40], [0, 25], [1, 40]] },
+  { name: 'catch up after first breach', priorLook: 'first-breach',
+    observed: [[-1, 25], [0, 40], [1, 25]] },
+  { name: 'two bad days across unreadable history', priorLook: 'unreadable-streak',
+    observed: [[-1, 25], [0, 25]] },
+] as const).map(scenario => ({ ...scenario, kind: 'investigation', checks: [] }) as const);
+
 const sharedInboxScenario = {
   name: 'shared chart crossing and recovery',
   kind: 'legacy',
@@ -348,6 +366,8 @@ const deliveries = [
   { scenario: investigationScenario, mode: 'plain', destination: 'inbox' },
   { scenario: investigationScenario, mode: 'e2ee', destination: 'inbox' },
   { scenario: owedInvestigationScenario, mode: 'e2ee', destination: 'inbox' },
+  { scenario: investigationWithUnreadableHistoryScenario, mode: 'e2ee', destination: 'inbox' },
+  ...catchUpHistoryScenarios.map(scenario => ({ scenario, mode: 'e2ee', destination: 'inbox' } as const)),
   ...alertScenarios.map(scenario => ({ scenario, mode: 'plain', destination: 'email' } as const)),
   { scenario: inboxScenario, mode: 'plain', destination: 'email' },
   { scenario: inboxScenario, mode: 'e2ee', destination: 'phone' },
@@ -364,7 +384,10 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
   const ordered = scenario.kind !== 'legacy';
   const granularity = scenario.kind === 'hourly' ? 'hour' : 'day';
   const unit = granularity === 'hour' ? 3_600_000 : 86_400_000;
-  const policy = scenario.kind === 'hourly'
+  const policy = 'priorLook' in scenario || scenario === investigationWithUnreadableHistoryScenario
+    ? { kind: 'threshold' as const, direction: 'below' as const, threshold: 35,
+      consecutiveReadings: 'priorLook' in scenario && scenario.priorLook === 'unreadable-streak' ? 2 : 1 }
+    : scenario.kind === 'hourly'
     ? { kind: 'threshold' as const, direction: 'below' as const, threshold: 50, consecutiveReadings: 1, severeThreshold: 30 }
     : scenario.kind === 'streak'
     ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 15, consecutiveReadings: 2, minimumSampleCount: 7 }
@@ -516,6 +539,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       return {};
     });
     const notify = vi.spyOn(notificationDeps, 'notificationsNotifyMe');
+    let seriesUnavailable = false;
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...notificationDeps,
       ...(experiment ? { machineCommandRun: async (request: { command: string }, context) => {
         expect(context.actionCaller).toMatchObject({ kind: 'workflowRun', authorization: {
@@ -530,12 +554,14 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       } } : {}),
       listContributedActionDefinitions: listDefinitions,
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
-      invokeContributedAction: async request => ({ ok: true, result: await invokeView(ANALYTICS_VIEW_ACTION_IDS.readSeries, request.input as JsonValue) }) });
+      invokeContributedAction: async request => ({ ok: true, result: seriesUnavailable
+        ? { unavailable: 'series_unavailable', provenance: { queryRef: {} } }
+        : await invokeView(ANALYTICS_VIEW_ACTION_IDS.readSeries, request.input as JsonValue) }) });
     let alertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
     let checkReading: WorkflowProgressEnvelopeV1['checkReading'];
     let noticeSettlement: { lifecycle: string; reason?: string } | undefined;
     const starts: { runId: string; input: unknown }[] = [];
-    const sealedRoots = new Map<string, { recordId: string; contentEnvelope: string; key: Uint8Array }>();
+    const sealedRoots = new Map<string, { recordId: string; contentEnvelope: string; key: Uint8Array; state: 'failed' | 'succeeded' }>();
     const sharedClaims = new Map<string, { sharedChartCheckArtifactId?: string }>();
     const runAt = async (runId: string, scheduledFor: number, beforeResume?: () => void, afterClaim?: () => Promise<void>) => {
       const frozen = definitionEnvelope ? {
@@ -655,6 +681,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           await expect(run()).resolves.toMatchObject({ state: 'succeeded' });
         } else if (runId === 'crossing-refused') {
           expect(result).toMatchObject({ state: 'failed', reason: 'notification_delivery_unavailable' });
+        } else if (runId === 'source-failed') {
+          expect(result).toMatchObject({ state: 'failed' });
         } else {
           expect(result).toMatchObject({ state: 'succeeded' });
         }
@@ -676,7 +704,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         if (mode === 'e2ee') {
           expect(JSON.stringify(envelope)).not.toContain('orders-view');
           expect(openWorkflowProgressStoredEnvelopeV1({ mode, binding, envelope })).toEqual({ kind: 'materialUnavailable' });
-          sealedRoots.set(runId, { recordId: root.recordId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(envelope), key });
+          sealedRoots.set(runId, { recordId: root.recordId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(envelope), key,
+            state: runId === 'source-failed' ? 'failed' : 'succeeded' });
         }
         const opened = openWorkflowProgressStoredEnvelopeV1({ mode, binding, envelope, ...(mode === 'e2ee' ? { runDataKey: key } : {}) });
         if (opened.kind !== 'available') throw new Error(opened.kind);
@@ -732,7 +761,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
               ownerAccountCurrentness: witness, dataEncryptionKey, callerDataEncryptionKey: key === 'available' ? dataEncryptionKey : null } });
           await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: 'opaque-checkpoint',
             rootInvocation: { id: root.recordId, contentEnvelope: root.contentEnvelope } });
-          await storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision, state: 'succeeded' });
+          await storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision, state: root.state });
           retained.set(runId, storage);
         };
         const historyReads: string[] = [];
@@ -767,8 +796,95 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         return { retainRoot, historyReads, lookThroughHistory };
       };
       const history = mode === 'e2ee' && credentials.encryption ? createHistory(credentials.encryption.secret) : null;
+      if ('priorLook' in scenario) {
+        if (!history) throw new Error('Expected encrypted Run history');
+        await look('first-reading', 0);
+        await history.retainRoot('first-reading', 'available');
+        expect((await home.readInbox()).items).toHaveLength(0);
+        expect(starts).toHaveLength(0);
+        if (scenario.priorLook === 'unreadable-streak') {
+          await history.lookThroughHistory('repeat-first-day', 0);
+          expect((await home.readInbox()).items).toHaveLength(0);
+          await history.retainRoot('repeat-first-day', 'lost');
+          await history.lookThroughHistory('second-bad-day', 1);
+          expect((await home.readInbox()).items).toHaveLength(1);
+          expect(starts).toHaveLength(0);
+          return;
+        }
+        if (scenario.priorLook === 'failed') {
+          seriesUnavailable = true;
+          await history.lookThroughHistory('source-failed', 1);
+          seriesUnavailable = false;
+          expect(checkReading).toMatchObject({ outcome: 'failed', reason: 'series_unavailable', told: false });
+          await history.retainRoot('source-failed', 'available');
+          expect((await home.readInbox()).items).toHaveLength(0);
+        } else if (scenario.priorLook === 'unreadable') {
+          await history.lookThroughHistory('crossing-before-key-loss', 1);
+          await history.retainRoot('crossing-before-key-loss', 'lost');
+          expect((await home.readInbox()).items).toHaveLength(1);
+        }
+
+        const writesBeforeRead = home.noticeWrites();
+        const startsBeforeRead = starts.length;
+        await history.lookThroughHistory('next-reading', 2);
+        const notices = (await home.readInbox()).items;
+        expect(notices).toHaveLength(1);
+        if (scenario.priorLook === 'unreadable') {
+          expect(home.noticeWrites()).toBe(writesBeforeRead);
+          expect(starts).toHaveLength(startsBeforeRead);
+        } else {
+          const { metricCurve } = await home.openNotice(notices[0]!.artifactId);
+          const missedBreach = scenario.priorLook === 'failed';
+          expect(metricCurve.points).toContainEqual(expect.objectContaining({
+            value: 25, periodStart: jump + (missedBreach ? 0 : unit), periodEnd: jump + (missedBreach ? unit : 2 * unit),
+          }));
+          expect(starts).toHaveLength(missedBreach ? 0 : 1);
+        }
+        expect(checkReading).toMatchObject({ outcome: scenario.priorLook === 'first-breach' ? 'crossed' : 'good' });
+        await history.retainRoot('next-reading', 'available');
+        const writesAfterRead = home.noticeWrites();
+        await history.lookThroughHistory('repeat-next-reading', 2);
+        expect(home.noticeWrites()).toBe(writesAfterRead);
+        return;
+      }
       await look('baseline', 0);
       expect(starts).toEqual([]);
+      if (scenario === investigationWithUnreadableHistoryScenario) {
+        if (!history) throw new Error('Missing encrypted history');
+        const { retainRoot, lookThroughHistory } = history;
+        await look('first-breach', 1);
+        expect((await home.readInbox()).items).toHaveLength(1);
+        expect(starts.map(start => start.runId)).toEqual(['first-breach']);
+        await retainRoot('first-breach', 'available');
+        await look('unreadable-during-breach', 2);
+        await retainRoot('unreadable-during-breach', 'lost');
+
+        const writesBeforeContinuedBreach = home.noticeWrites();
+        await lookThroughHistory('continued-breach', 3);
+        expect(home.noticeWrites()).toBe(writesBeforeContinuedBreach);
+        expect(starts.map(start => start.runId)).toEqual(['first-breach']);
+        expect.soft(alertConditionStates?.notice).toMatchObject({
+          signal: 'active', lastDeliveredAt: expect.any(Number), reaction: { comparable: false },
+        });
+
+        await look('recovered-after-gap', 4);
+        const writesBeforeNextBreach = home.noticeWrites();
+        await look('breach-after-recovery', 5);
+        expect(home.noticeWrites()).toBe(writesBeforeNextBreach + 1);
+        expect(starts.map(start => start.runId)).toEqual(['first-breach', 'breach-after-recovery']);
+
+        await look('healthy-before-gap', 6);
+        await retainRoot('healthy-before-gap', 'available');
+        await look('unreadable-after-healthy', 7);
+        await retainRoot('unreadable-after-healthy', 'lost');
+
+        const inboxBeforeBreach = (await home.readInbox()).items.length;
+        const startsBeforeBreach = starts.length;
+        await lookThroughHistory('breach-after-healthy-gap', 8);
+        expect((await home.readInbox()).items).toHaveLength(inboxBeforeBreach + 1);
+        expect(starts).toHaveLength(startsBeforeBreach);
+        return;
+      }
       home.setInboxFull(true);
       const writesBeforeCrossing = home.noticeWrites();
       await look('crossing-refused', 1);

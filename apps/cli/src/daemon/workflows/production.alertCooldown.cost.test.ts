@@ -576,6 +576,9 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
   const interveningRoots = [
     { newerRoot: 'run_not_found', outcome: 'inherits' },
     { newerRoot: 'history_not_readable', outcome: 'owed' },
+    { newerRoot: 'history_not_readable', outcome: 'delivered' },
+    { newerRoot: 'history_not_readable', outcome: 'healthy' },
+    { newerRoot: 'history_not_readable', outcome: 'mixed' },
     { newerRoot: 'missing inspectable root', outcome: 'owed' },
     { newerRoot: 'content_unavailable', outcome: 'owed' },
     { newerRoot: 'missing alert state', outcome: 'inherits' },
@@ -588,7 +591,6 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
       { newerRoot: 'cancel during open', outcome: 'cancels' },
       { newerRoot: 'failed observation', outcome: 'noncomparable' },
       { newerRoot: 'storage_unavailable', outcome: 'fails' },
-      { newerRoot: 'settled observation after loss', outcome: 'fresh' },
       { newerRoot: 'waiting_for_keys', outcome: 'fails' },
       { newerRoot: 'encryption_setup_required', outcome: 'fails' },
       { newerRoot: 'unrecognized_read_failure', outcome: 'fails' },
@@ -627,12 +629,25 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
         state: 'succeeded',
         alertConditionStates: priorState,
       });
-      const settled = newerRoot === 'settled observation after loss' ? await createRootedPriorRun({
-        priorRunId: makeRunUuid(count + 2),
+      const settledRunId = makeRunUuid(count + 2);
+      const settledStates = outcome === 'delivered' || outcome === 'healthy' || outcome === 'mixed' ? {
+        notice: {
+          ...priorState.notice,
+          signal: outcome === 'healthy' ? 'recovered' as const : 'active' as const,
+          lastDeliveredAt: outcome === 'healthy' ? null : 1_800_000,
+          lastObservedPeriodTo: 1_800_000,
+          reaction: { runId: settledRunId, comparable: true },
+        },
+        ...(outcome === 'mixed' ? { pending: {
+          ...priorState.notice, conditionFingerprint: 'other-condition',
+          reaction: { ...priorState.notice.reaction, runId: settledRunId },
+        } } : {}),
+      } : undefined;
+      const settled = settledStates ? await createRootedPriorRun({
+        priorRunId: settledRunId,
         rootId: 'settled-root',
         state: 'succeeded',
-        alertConditionStates: { notice: { ...priorState.notice, lastDeliveredAt: 1_800_000,
-          reaction: { runId: makeRunUuid(count + 2), comparable: true } } },
+        alertConditionStates: settledStates,
       }) : undefined;
       const priorRuns = [...newer, ...(settled ? [settled] : []), older];
       const openedRunIds: string[] = [];
@@ -668,9 +683,6 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
               controller.abort(cancelled);
               return { ok: false as const, errorCode: 'run_not_found', error: 'run_not_found' };
             }
-            if (newer.includes(prior) && newerRoot === 'settled observation after loss') {
-              return { ok: false as const, errorCode: 'history_not_readable', error: 'history_not_readable' };
-            }
             if (newer.includes(prior) && newerRoot !== 'missing alert state' && newerRoot !== 'empty alert state'
               && newerRoot !== 'failed observation') {
               return { ok: false as const, errorCode: newerRoot, error: newerRoot };
@@ -704,8 +716,16 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
         const root = harness.readInitializedRootProgress();
         expect(root?.kind).toBe('available');
         if (root?.kind !== 'available') throw new Error('root_progress_not_opened');
-        const expected = outcome === 'fresh' ? undefined : outcome === 'noncomparable' || outcome === 'owed' ? {
-          notice: { ...priorState.notice, reaction: { ...priorState.notice.reaction, comparable: false } },
+        const expected = settledStates ? {
+          notice: { ...settledStates.notice, lastObservedPeriodTo: 0,
+            reaction: { ...settledStates.notice.reaction, comparable: false } },
+          ...(settledStates.pending ? {
+            pending: { ...settledStates.pending, lastObservedPeriodTo: 0,
+              reaction: { ...settledStates.pending.reaction, comparable: false } },
+          } : {}),
+        } : outcome === 'noncomparable' || outcome === 'owed' ? {
+          notice: { ...priorState.notice, lastObservedPeriodTo: outcome === 'owed' ? 0 : priorState.notice.lastObservedPeriodTo,
+            reaction: { ...priorState.notice.reaction, comparable: false } },
         } : priorState;
         expect(root.content.alertConditionStates).toEqual(expected);
         expect(openedRunIds).toEqual((outcome === 'noncomparable' ? newer

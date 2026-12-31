@@ -2806,21 +2806,13 @@ export async function readPriorWorkflowAlertHistory(
     if (prior.kind === 'open_failed') return { kind: 'unavailable', reason: prior.failure.errorCode };
     const states = prior.alertConditionStates;
     if (!states || Object.keys(states).length === 0) continue;
-    if (comparisonUnknown) {
-      // The newest readable observation settles older debt. Carry only the notice it still owes.
-      const owed = Object.fromEntries(Object.entries(states).flatMap(([key, state]) => {
-        const reaction = state.reaction;
-        return reaction?.untold ? [[key, { ...state, reaction: {
-          runId: reaction.runId, comparable: false, untold: reaction.untold,
-        } }]] as const : [];
-      }));
-      return Object.keys(owed).length > 0 ? { kind: 'found', states: owed } : { kind: 'empty' };
-    }
-    if (prior.checkReading?.outcome !== 'failed') return { kind: 'found', states };
-    // A failed observation breaks the comparison, while an owed notice stays owed.
-    return { kind: 'found', states: Object.fromEntries(Object.entries(states).map(([key, state]) => [
-      key, state.reaction ? { ...state, reaction: { ...state.reaction, comparable: false } } : state,
-    ])) };
+    if (!comparisonUnknown && prior.checkReading?.outcome !== 'failed') return { kind: 'found', states };
+    return { kind: 'found', states: Object.fromEntries(Object.entries(states).map(([key, state]) => [key, {
+      ...state,
+      // After unreadable progress, start at the newest period. A readable failure keeps the last judged period.
+      ...(comparisonUnknown ? { lastObservedPeriodTo: 0 } : {}),
+      ...(state.reaction ? { reaction: { ...state.reaction, comparable: false } } : {}),
+    }])) };
   }
   return { kind: 'empty' };
 }
