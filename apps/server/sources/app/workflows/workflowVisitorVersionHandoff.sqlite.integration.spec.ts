@@ -380,6 +380,7 @@ describe('visitor round Actions at the Home', () => {
                 expect(confirmed).toMatchObject({
                     run: { state: 'cancelled', availability: { cancel: false } }, onStop: { status: 'confirmed' },
                 });
+                if (!('run' in confirmed)) throw new Error('Expected the owner’s answer with the Run');
                 expect(confirmed.run.revision).toBeGreaterThan(held);
                 expect((await list()).revision).toBe(running.revision + 1);
                 const retained = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { workflowOnStop: true } });
