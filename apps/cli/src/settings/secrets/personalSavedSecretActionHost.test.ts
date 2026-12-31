@@ -100,6 +100,12 @@ describe('personal Saved Secret key rotation', () => {
                         recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
             }
         }
+        const settingsContent = account ? { t: 'encrypted' as const,
+            c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                kind: 'account_settings', material: account.encryption, payload: {},
+                randomBytes: length => new Uint8Array(length).fill(11),
+            }) } : { t: 'plain' as const, v: {} };
         const reads: (readonly string[] | undefined)[] = [];
         const started = new Set<string>();
         let releaseSource: (() => void) | undefined;
@@ -127,7 +133,7 @@ describe('personal Saved Secret key rotation', () => {
                 recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } };
             if (path === '/v2/account/settings') {
                 await sourcePending;
-                return { status: 200, data: { version: settingsVersion, content: { t: 'plain', v: {} } } };
+                return { status: 200, data: { version: settingsVersion, content: settingsContent } };
             }
             if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
             if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: profileRows, nextCursor: null,
@@ -281,6 +287,16 @@ describe('personal Saved Secret key rotation', () => {
             .resolves.toMatchObject({ secrets: expect.arrayContaining([expect.objectContaining({ secretId: 'item-1', name: 'Fixture' })]) });
     });
 
+    it('reads only the requested encrypted Saved Secret materials for an exact list', async () => {
+        const fixture = await finiteFixture('e2ee', false);
+        const execute = createCliPersonalSavedSecretActionExecute({ ...fixture,
+            home: async () => { throw new Error('List must not mutate'); } });
+        await expect(execute({ actionId: 'secrets.list', input: { secretId: 'item-1' }, context: { surface: 'cli' } }))
+            .resolves.toMatchObject({ secrets: [{ secretId: 'item-1', name: 'Fixture' }] });
+        expect(fixture.reads.length).toBeGreaterThan(0);
+        expect(fixture.reads.every(ids => ids?.length === 1 && ids[0] === 'item-1')).toBe(true);
+    });
+
     it('lists an exact Saved Secret after Profile deletion advances the retained Settings revision', async () => {
         const fixture = await finiteFixture();
         fixture.observeDeletedProfile();
@@ -393,7 +409,7 @@ describe('personal Saved Secret key rotation', () => {
             { owner: 'deploymentEnvironment', path: 'deploymentEnvironments.bindings' }]
             : target === 'unavailable' || target === 'unavailable-with-snapshot' ? null : [] });
         expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/saved-secrets/resources/materials'),
-            expect.objectContaining({ params: { includeReferenceCensus: true } }));
+            expect.objectContaining({ params: { includeReferenceCensus: true, resourceIds: ['one'] } }));
         vi.mocked(axios.post).mockClear();
         // A received credential reads no presets here and gets no name, so its answer can't say "not used" either.
         await expect(createCliPersonalSavedSecretActionExecute({ credentials, operationContext, home: vi.fn() })(

@@ -327,10 +327,11 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
         const execute = createPersonalSavedSecretActionExecuteV1({
             usedBy: async secretId => {
                 const { references } = await captureReferences(secretId);
-                const resources = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, refreshCatalog: true,
-                    operationContext: params.operationContext, signal: context.signal, includeReferenceCensus: true });
-                await assertCurrent();
                 const ref = formatSharedSavedSecretRefV1(secretId);
+                const resources = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
+                    references: [{ ref, required: false }], operationContext: params.operationContext,
+                    signal: context.signal, includeReferenceCensus: true });
+                await assertCurrent();
                 const deploymentReferenceState = resources.savedSecretResources?.find(resource => resource.resourceId === secretId)?.deploymentReferenceState;
                 // A received credential only authorizes its admitted Action. The installed Account cannot lend a Preset or Deployment read.
                 const received = Boolean(context.externalActionCredential
@@ -366,10 +367,12 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 }
             },
             sources: () => params.operationContext?.secretSources?.list() ?? [],
-            list: async () => {
-                const resources = await read();
+            list: async secretId => {
+                const resources = await read(secretId === undefined ? undefined : [secretId]);
                 const reader = materializer();
                 return resources.flatMap((resource): Awaited<ReturnType<PersonalSavedSecretActionPortV1['list']>> => {
+                    // Exact reads retain other catalog rows for their consumers.
+                    if (secretId !== undefined && resource.resourceId !== secretId) return [];
                     if (resource.ownerAccountId !== accountId || resource.relationship === 'recipient') return [];
                     const opened = resource.encryptionMode === 'e2ee' || resource.storedContent?.storage?.kind === 'external'
                         ? reader.resolveContent(formatSharedSavedSecretRefV1(resource.resourceId)) : null;

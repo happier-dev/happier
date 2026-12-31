@@ -451,9 +451,9 @@ async function readSavedSecretCatalogAdmission(input: SavedSecretCatalogRefreshI
   ) {
     throw new Error('saved_secret_account_credentials_unavailable');
   }
-  // Imports and census reads need the complete authorized catalog; a finite
-  // operation acquires only the shared references it selected.
-  const selectedResourceIds = input.refreshCatalog === true || input.includeReferenceCensus ? null
+  // Only a full refresh needs the entire catalog. A reference census can
+  // accompany either a full refresh or the selected resources of an operation.
+  const selectedResourceIds = input.refreshCatalog === true ? null
     : [...new Set(sharedReferences.flatMap(reference => {
       const parsed = parseSavedSecretRefV1(reference.ref);
       return parsed.kind === 'shared_resource' ? [parsed.resourceId] : [];
