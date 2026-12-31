@@ -244,10 +244,11 @@ vi.mock('@/ui/tty/resolveHasTTY', () => ({
 }));
 
 vi.mock('@/ui/ink/messageBuffer', () => {
-  function MessageBuffer(this: { addMessage: (message: string, type: string) => void; clear: () => void }) {
+  function MessageBuffer(this: { addMessage: (message: string, type: string) => void; clear: () => void; removeLastMessage: () => void }) {
     this.addMessage = vi.fn((message: string, type: string) => {
       messageBufferRecords.push({ message, type });
     });
+    this.removeLastMessage = vi.fn();
     this.clear = vi.fn();
   }
 
@@ -268,13 +269,6 @@ vi.mock('@/agent/runtime/readyNotificationContext', () => ({
 
 vi.mock('@/agent/runtime/readyNotificationAssistantText', () => ({
   resolveReadyNotificationAssistantText: vi.fn(() => null),
-}));
-
-vi.mock('@/agent/runtime/turnAssistantPreviewTracker', () => ({
-  createTurnAssistantPreviewTracker: vi.fn(() => ({
-    reset: vi.fn(),
-    getPreview: vi.fn(() => null),
-  })),
 }));
 
 let lastResolveRunnerMcpServersParams: any = null;
@@ -363,10 +357,6 @@ vi.mock('@/backends/gemini/utils/config', () => ({
   readGeminiLocalConfig: vi.fn(() => ({ model: null })),
   saveGeminiModelToConfig: vi.fn(),
   getInitialGeminiModel: vi.fn(() => 'gemini-2.5-pro'),
-}));
-
-vi.mock('@/backends/gemini/runtime/createGeminiBackendMessageHandler', () => ({
-  createGeminiBackendMessageHandler: vi.fn(() => vi.fn()),
 }));
 
 vi.mock('@/backends/gemini/runtime/createGeminiBackendInstance', () => ({
@@ -484,7 +474,35 @@ describe('runGemini input consumer migration', () => {
     });
   });
 
-  it('keeps restored history outside an agent message after a mode change', async () => {
+  const example = [
+    'Here is the XML example:',
+    '',
+    '```xml',
+    '<options>',
+    '<option>SQLite</option>',
+    '<option>PostgreSQL</option>',
+    '</options>',
+    '```',
+  ].join('\n');
+
+  it.each([
+    { name: 'literal XML', response: example, message: example, options: undefined },
+    {
+      name: 'literal XML followed by inline choices',
+      response: example + '\n<OPTIONS><option> Continue </option><option>Stop</option></OPTIONS>',
+      message: example + '\n<options>\n    <option>Continue</option>\n    <option>Stop</option>\n</options>',
+      options: ['Continue', 'Stop'],
+    },
+  ])('preserves $name and keeps restored history outside the next agent message', async ({ response, message, options }) => {
+    const { sendGeminiPromptWithRetry } = await vi.importActual<typeof import('./runtime/sendGeminiPromptWithRetry')>(
+      './runtime/sendGeminiPromptWithRetry',
+    );
+    sendGeminiPromptWithRetryMock.mockImplementationOnce(sendGeminiPromptWithRetry);
+    fakeBackend.waitForResponseComplete.mockImplementationOnce(async () => {
+      const onMessage = fakeBackend.onMessage.mock.calls[0]![0];
+      onMessage({ type: 'model-output', textDelta: response });
+      return { kind: 'completed', stopReason: 'end_turn' };
+    });
     const actual = await vi.importActual<typeof import('./runtime/resolveGeminiQueuedPromptWithReplaySeed')>(
       './runtime/resolveGeminiQueuedPromptWithReplaySeed',
     );
@@ -508,7 +526,14 @@ describe('runGemini input consumer migration', () => {
       .mockResolvedValueOnce(null);
     const { runGemini } = await import('./runGemini');
     await runGemini({ credentials });
+    const output = session.sendAgentMessage.mock.calls.find(([provider, payload]) =>
+      provider === 'gemini' && payload.type === 'message',
+    )?.[1];
+    expect.soft(output?.message).toBe(message);
+    expect.soft(output?.options).toEqual(options);
     const prompt = sendGeminiPromptWithRetryMock.mock.calls[1]?.[0].prompt;
+    expect.soft(prompt).toContain('Assistant: ' + example);
+    expect.soft(prompt).not.toMatch(/<option>.*Continue/i);
     expect(prompt).toBeDefined();
     const frame = prompt!.match(/<happier_session_message v="1">\n([\s\S]*?)\n<\/happier_session_message>/)?.[1];
     expect(frame).toBeDefined();
