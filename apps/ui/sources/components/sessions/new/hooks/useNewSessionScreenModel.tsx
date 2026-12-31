@@ -3022,8 +3022,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentEnvironmentSelected: cloudSelected,
     });
     const { sessionPlacement } = projectFilesPlacement;
-    const retainedCopySourceWorkspace = sessionPlacement?.projectFilesSource?.kind === 'managed'
-        ? sessionPlacement.projectFilesSource.workspace : null;
+    const retainedCopySource = readSessionPlacementProjectFilesV1(sessionPlacement).projectFilesSource;
+    const retainedCopySourceWorkspace = retainedCopySource?.kind === 'managed'
+        ? retainedCopySource.workspace : null;
     const retainedCopyLookup = useNewSessionRetainedCopyLookup({
         machineId: selectedMachineId,
         binding: temporaryComputerTargetBinding,
