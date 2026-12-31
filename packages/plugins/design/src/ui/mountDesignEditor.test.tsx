@@ -7871,11 +7871,21 @@ describe('Studio editing commands', () => {
         expect(f.status).toHaveBeenLastCalledWith('');
     });
 
-    it.each([3, 2])('finishes a three-file import when file %i fails before saving', async (failedFile) => {
+    it.each([3, 2, 'after the first save'] as const)('finishes a three-file import after a failure (%s)', async (failure) => {
+        const needsReopen = failure === 'after the first save';
+        const failedFile = needsReopen ? 1 : failure;
         let attempts = 0;
-        const f = await studio({ beforeEdit: async () => {
-            if (++attempts === failedFile) throw new PluginError({ code: 'action_failed' });
-        } });
+        const f = await studio(needsReopen ? { observeSaves: 'plain', sameLayersInCheckout: true } : {
+            beforeEdit: async () => {
+                if (++attempts === failedFile) throw new PluginError({ code: 'action_failed' });
+            },
+        });
+        if (needsReopen) {
+            const otherText = layerIdByName(f.scene(), 'checkout', 'Headline');
+            const text = (f.scene().frames.checkout!.layerTree.nodes[otherText] as { children: string[] }).children[0]!;
+            await f.saveObservedText(text, 'Other frame', undefined, 'checkout');
+            f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        }
         const panel = await openInsertPanel(f.host, 'uploads');
         await act(async () => insertChoice(panel, 'Import assets').click());
 
@@ -7900,12 +7910,13 @@ describe('Studio editing commands', () => {
             return tree?.nodes[tree.roots[0]!]!.attributes.alt;
         });
         expect(attempted()).toEqual(names.slice(0, failedFile));
-        expect(placed()).toEqual(names.slice(0, failedFile - 1));
+        const savedCount = needsReopen ? failedFile : failedFile - 1;
+        expect(placed()).toEqual(names.slice(0, savedCount));
         const retry = f.status.mock.lastCall![1] as { label: string; run(): Promise<void> };
         expect(retry.label).toBe('Retry');
         await act(async () => retry.run());
 
-        expect(attempted()).toEqual([...names.slice(0, failedFile), ...names.slice(failedFile - 1)]);
+        expect(attempted()).toEqual([...names.slice(0, failedFile), ...names.slice(savedCount)]);
         expect(placed()).toEqual(names);
         expect(f.host.querySelector('[aria-label="Import preview"]')).toBeNull();
 
@@ -9009,6 +9020,43 @@ describe('Studio editing commands', () => {
         await act(async () => { f.clipboard('paste', new Map(), [imageFile(Uint8Array.of(1, 2, 3))]); });
         expect(f.writes()).toHaveLength(1);
         expect(f.status).toHaveBeenLastCalledWith('The image does not match its file type.');
+    });
+
+    it.each(['unchanged', 'changed by a colleague'] as const)(
+      'reopens a saved picture replacement with the picture %s', async picture => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const original = createDesignPackageAssetV1('image/gif', gif);
+        const replacement = createDesignPackageAssetV1('image/png', png);
+        vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+            createObjectURL: () => 'blob:design-test-image',
+            revokeObjectURL: () => {},
+        }));
+        const f = await studio({ image: original, observeSaves: 'plain', sameLayersInCheckout: true });
+        const otherText = layerIdByName(f.scene(), 'checkout', 'Headline');
+        const text = (f.scene().frames.checkout!.layerTree.nodes[otherText] as { children: string[] }).children[0]!;
+        await f.saveObservedText(text, 'Other frame', undefined, 'checkout');
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+            .find(tab => tab.textContent === 'Style')!.click());
+        await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Replace image"]')!.click());
+        const picker = f.host.querySelector<HTMLInputElement>('.dci input[aria-label="Replace image file"]')!;
+        Object.defineProperty(picker, 'files', { configurable: true, value: [imageFile(png)] });
+        await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+        if (picture === 'changed by a colleague') {
+            await f.saveObservedEdit([{ op: 'set_asset', nodeId: f.layerId, assetId: original.assetId }]);
+        }
+        await act(async () => retry!.run());
+        expect(f.writes()).toHaveLength(1);
+        if (picture === 'unchanged') {
+            expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+            await act(async () => { f.key('z', { ctrlKey: true }); });
+        }
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: original.assetId });
+        await f.reload();
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: original.assetId });
     });
 
     it('replaces image bytes and layer in one Work write and replays the acknowledged swap', async () => {

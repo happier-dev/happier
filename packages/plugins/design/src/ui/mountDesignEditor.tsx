@@ -149,7 +149,9 @@ export type DesignOperationProgressV1 = NonNullable<NonNullable<
   import('@happier-dev/plugin-sdk/protocol').PluginUiActionOperationHostReadResultV1['operation']
 >['progress']>;
 
-type KeepSaveReopen = (reopen: () => Promise<void>) => void;
+type RefuseSave = (cause: unknown) => void;
+type ReopenSaved = (refuse: RefuseSave) => Promise<void>;
+type KeepSaveReopen = (reopen: ReopenSaved) => void;
 
 type LayerWriteOptions = DesignEditOptions & Readonly<{
   optimistic?: DesignWorkV1;
@@ -476,7 +478,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   let root: Root | null = createRoot(input.element);
   type SaveWrite = ((snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean, keepReopen: KeepSaveReopen) => Promise<void>) & {
-    reopenSaved?: () => Promise<void>;
+    reopenSaved?: ReopenSaved;
     restoreDraft?: () => void;
     keepDraftHistory?: () => void;
     deviceSaved?: Promise<boolean>;
@@ -491,7 +493,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   };
   type SaveRefusal = Readonly<{ cause: unknown; retry?: SaveRetry }>;
   let offlineRetry: SaveRetry | undefined;
-  type RefuseSave = (cause: unknown) => void;
   let pending = Promise.resolve<SaveRefusal | undefined>(undefined);
   // Copies can share layer ids. Give back the last text typed for each frame and layer.
   const unplacedText = new Map<string, Readonly<{ text: string; ids: readonly string[] }>>();
@@ -2177,13 +2178,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const saved = await send(refuse, snapshot, keepReopen);
       if (!saved) return;
       const finish = () => { if (!stopped()) onReopened?.(saved); };
-      const keepReopening: KeepSaveReopen = read => keepReopen(async () => {
-        await read();
+      const keepReopening: KeepSaveReopen = read => keepReopen(async reopenRefuse => {
+        await read(reopenRefuse);
         finish();
       });
       if (!repo) keepReopening(() => reopenWork(saved));
       if (!await adoptMutation(saved.result, undefined, undefined, refuse, keepReopening)) return;
-      if (write.reopenSaved) await write.reopenSaved();
+      if (write.reopenSaved) await write.reopenSaved(refuse);
       else finish();
     };
     return enqueue(write);
@@ -4337,7 +4338,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         failure = prior;
         return;
       }
-      if (write?.reopenSaved) return write.reopenSaved();
+      if (write?.reopenSaved) return write.reopenSaved(refuse);
       if (repo?.failure) { refuse(repo.failure.cause); return; }
       if (!committed) await reopen();
       if (stopped()) return;
@@ -5237,16 +5238,30 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let frameBasis = work.frames[frameId];
     const inserted: string[] = [];
     let offset = 0;
+    const recordPlaced = (ids: readonly string[], snapshot: DesignWorkV1) => {
+      inserted.push(...ids);
+      offset++;
+      frameBasis = snapshot.frames[frameId];
+    };
+
     // Both Retry controls resume this write at the first unacknowledged group.
-    const write: SaveWrite = async (snapshot, refuse, retrying) => {
+    const write: SaveWrite = async (snapshot, refuse, retrying, keepReopen) => {
       try {
         while (offset < groups.length && editable() && !stopped()) {
-          const ids = await placeGroup(frameId, groups[offset]!, snapshot, refuse, retrying);
+          const ids = await placeGroup(frameId, groups[offset]!, snapshot, refuse, retrying, (ids, read) => {
+            keepReopen(async retryRefuse => {
+              await read(retryRefuse);
+              write.reopenSaved = undefined;
+              if (stopped()) return;
+              const latest = committed ?? snapshot;
+              recordPlaced(ids, latest);
+              await write(latest, retryRefuse, false, keepReopen);
+            });
+          });
+          write.reopenSaved = undefined;
           if (!ids?.length) return;
-          inserted.push(...ids);
-          offset++;
           snapshot = committed ?? snapshot;
-          frameBasis = snapshot.frames[frameId];
+          recordPlaced(ids, snapshot);
         }
       } catch (error) {
         if (repo && !stopped()) {
@@ -5302,7 +5317,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return { operations, ids: replace ? [replace] : layers.flatMap(tree => tree.roots) };
     }
 
-    async function placeGroup(frameId: string, group: PreparedMediaGroup, snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) {
+    async function placeGroup(frameId: string, group: PreparedMediaGroup, snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean,
+      keepGroupReopen: (ids: readonly string[], read: ReopenSaved) => void) {
       const frame = snapshot.frames[frameId];
       if (!frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsMissing2', 'The selected frame is missing.'));
       const { prepared: { asset }, pickedFile } = group;
@@ -5311,14 +5327,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const suppliedAsset = alreadyOpened ? undefined : asset;
       const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
       const expectedFrameRevision = repo || retrying ? frame.frameRevision : frameBasis?.frameRevision ?? frame.frameRevision;
+      let acknowledged = false;
       const write: LayerWriteOptions = {
         asset: suppliedAsset,
+        onSaved: () => advanceWaitingFrame(frameId, frameBasis),
+        keepReopen: read => {
+          acknowledged = true;
+          keepGroupReopen(ids, read);
+        },
         ...(existingCheckoutAsset ? { existingCheckoutAsset: true } : {}),
         ...(suppliedAsset && pickedFile ? { pickedFile } : {}),
       };
-      if (!await writeLayers(snapshot, frameId, expectedFrameRevision, operations, refuse, write)) return;
-      advanceWaitingFrame(frameId, frameBasis);
-      return ids;
+      if (await writeLayers(snapshot, frameId, expectedFrameRevision, operations, refuse, write) || acknowledged) return ids;
     }
   }
 
