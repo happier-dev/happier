@@ -39,7 +39,7 @@ const ROWS: readonly ReturnedResultRow[] = [
 ];
 
 function review(id: string, title: string, round: string | null, outcome: string, ageMs: number): ListedReview {
-    return { key: `review:${id}:1`, serverId: 'specimen', reference: { kind: 'review', icon: 'git-diff', title, fact: null }, kind: t('detailsSurface.review.title'), round, outcome,
+    return { key: `review:${id}:1`, serverId: 'specimen', reference: { kind: 'review', icon: 'git-diff', title, fact: null }, kind: t('detailsSurface.review.title'), round, outcome, ordinal: 1, state: 'completed',
         at: NOW - ageMs, sessionId: 'specimen-s1', route: reviewViewRoute(id, { serverId: 'specimen' }) };
 }
 

@@ -778,7 +778,7 @@ it.each(custodyCases)(
           expect(runStorage.operations(), evidence).toEqual(expect.arrayContaining(['get', 'invocations.get']));
           expect(settled, evidence).toMatchObject({ status: 'executed', execution: { ok: true } });
           if (profileFrom) expect(nativeRun.started.map(run => run.readApprovalProfileSelection?.()), evidence).toEqual(recordedProfile);
-          if (verifiedRound) expect(nativeRun.started.map(run => run.reviewVerification), evidence).toEqual([{ reviewId: 'verified-review', verify: true }]);
+          if (verifiedRound) expect(nativeRun.started.map(run => run.reviewVerification), evidence).toEqual([{ reviewId: 'verified-review', roundOrdinal: 1, verify: true }]);
           if (runEnds) {
             const requester = starts[0]!.rpcContext!.requesterSessionBootstrap as AdmittedRequesterSessionBootstrap;
             const scope = { happyHomeDir: configuration.happyHomeDir, serverId, machineId, installationId: installation.installationId, scopeId: runId,
