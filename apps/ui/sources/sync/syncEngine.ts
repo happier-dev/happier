@@ -612,7 +612,7 @@ import {
     createServerRequestWithServerScope,
     runWithServerRequestAuthorityForServerAccountScope,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
+import { isHomeKnownUnreachable, resolveServerAccountRequestContext, ServerScopedTransportUnavailableError, throwIfHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import tweetnacl from 'tweetnacl';
 import type { TransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { readSessionSnapshotForAuthority, readSessionSnapshotsForAuthority, SessionSnapshotReadError, readSessionEncryptionContextsForAuthority, ensureSessionDisplayProjectionsForRead } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -1088,6 +1088,7 @@ type PendingQueueOwnerEncryption = Readonly<{
 
 type PendingQueueOwner = Readonly<{
     readBinding?: PendingSnapshotReadBinding;
+    knownAway?: true;
     outboxScope: ServerAccountScope;
     request: (path: string, init?: RequestInit) => Promise<Response>;
     isCurrent: () => boolean | Promise<boolean>;
@@ -1595,7 +1596,7 @@ class Sync {
       private offerPushedChangesPage?: (page: PushedAccountChangesPageV1) => void;
       private manualResumeGeneration = 0;
       private changesCatchUpQueuedAfterResume: number | 'unknown' | null = null;
-      private pendingOutboxRearmInFlightByScope = new Map<string, Promise<void>>();
+      private pendingOutboxRearmInFlightByScope = new Map<string, Promise<string[]>>();
       private readonly usesPersistentDesktopSync = isDesktopHost();
       private isForeground = this.usesPersistentDesktopSync || AppState.currentState === 'active';
       public encryptionCache = new EncryptionCache();
@@ -6436,6 +6437,10 @@ class Sync {
         localId: string;
         outboxScope: ServerAccountScope;
     }, wakeAfter?: Promise<void>): Promise<void> | undefined {
+        // The applied Home's reconnect wake reserves saved rows in order. A timer started by a
+        // send or a Pending read during the outage can otherwise race that wake after recovery.
+        if (!wakeAfter && this.isAppliedTransportAccountScopeCurrent(params.outboxScope)
+            && isHomeKnownUnreachable(params.outboxScope.serverId)) return;
         const key = pendingOutboxProjectionIdentityKey(params);
         const existing = this.pendingOutboxOperationRetryTimers.get(key);
         if (existing) return wakeAfter && existing.wake(wakeAfter);
@@ -6453,13 +6458,21 @@ class Sync {
                 fireAndForget(start(attempt), { tag: `Sync.pendingOutboxOperationRetry:${key}` });
             }, delayMs);
         };
-        const run = async (attempt: number, fromWake: boolean): Promise<void> => {
-            if (!isCurrent()) return;
+        const reschedule = (attempt: number, fromWake: boolean): void => {
+            const nextAttempt = attempt + 1;
+            // Exhaustion parks the entry until a lifecycle wake. A Pending read alone does not reset the budget.
+            if (nextAttempt < 6 && (fromWake || !wakeInFlight)) {
+                const baseDelayMs = Math.min(30_000, 1_000 * Math.pow(2, nextAttempt));
+                sleep(nextAttempt, baseDelayMs + Math.floor(Math.random() * 250));
+            }
+        };
+        const run = async (): Promise<boolean> => {
+            if (!isCurrent()) return false;
             try {
                 const retry = async (request: ServerFetch, serverWireMode: PendingInputServerWireMode,
                     wakeProofCredentials?: AuthCredentials | null,
-                    encryption?: PendingQueueOwner['encryption']) => {
-                    if (!isCurrent()) return;
+                    encryption?: PendingQueueOwner['encryption']): Promise<boolean> => {
+                    if (!isCurrent()) return false;
                     const result = await retryPendingOutboxOperationV2({
                         sessionId: params.sessionId, localId: params.localId,
                         request: this.createPendingSendRequest(request, params.outboxScope),
@@ -6469,38 +6482,44 @@ class Sync {
                     });
                     if (!isCurrent() || result.accepted || result.arrivalUnproven || !shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
                         clearRetry();
-                        return;
+                        return false;
                     }
-                    const nextAttempt = attempt + 1;
-                    // Exhaustion parks the entry until a lifecycle wake. A Pending read alone does not reset the budget.
-                    if (nextAttempt < 6 && (fromWake || !wakeInFlight)) {
-                        const baseDelayMs = Math.min(30_000, 1_000 * Math.pow(2, nextAttempt));
-                        sleep(nextAttempt, baseDelayMs + Math.floor(Math.random() * 250));
-                    }
+                    return true;
                 };
                 if (embedScope) {
-                    await this.withPendingQueueOwnerContext(params.sessionId,
+                    return await this.withPendingQueueOwnerContext(params.sessionId,
                         ({ request, serverWireMode, wakeProofCredentials, encryption }) => retry(request, serverWireMode, wakeProofCredentials, encryption), params.outboxScope);
-                } else {
-                    await runWithServerRequestAuthorityForServerAccountScope({
-                        scope: params.outboxScope, activeRequest: this.createSessionRequest(params.sessionId),
-                    }, async (authority) => retry(authority.request, resolvePendingInputServerWireMode(
-                        await getServerFeaturesSnapshot({ serverId: params.outboxScope.serverId }),
-                    ), authority.context.credentials, createScopedSessionEncryptionSource(authority.context)));
                 }
+                return await runWithServerRequestAuthorityForServerAccountScope({
+                    scope: params.outboxScope, activeRequest: this.createSessionRequest(params.sessionId),
+                }, async (authority) => retry(authority.request, resolvePendingInputServerWireMode(
+                    await getServerFeaturesSnapshot({ serverId: params.outboxScope.serverId }),
+                ), authority.context.credentials, createScopedSessionEncryptionSource(authority.context)));
             } catch (error) {
-                if (entry.timer !== null) clearTimeout(entry.timer);
-                if (isCurrent() && isTerminalAuthError(error)) {
-                    this.recordTerminalAuthSyncError(error, { serverId: params.outboxScope.serverId });
-                }
+                if (!isCurrent()) return false;
+                if (error instanceof ServerScopedTransportUnavailableError || isTransientConnectivityError(error)) return true;
+                if (isTerminalAuthError(error)) this.recordTerminalAuthSyncError(error, { serverId: params.outboxScope.serverId });
                 clearRetry();
+                return false;
             }
         };
         let running: Promise<void> | null = null;
         let wakeInFlight: Promise<void> | null = null;
         const start = (attempt: number, fromWake = false): Promise<void> => {
             entry.timer = null;
-            running = run(attempt, fromWake).finally(() => { running = null; });
+            running = (async () => {
+                while (isCurrent()) {
+                    const connection = fromWake && this.isAppliedTransportAccountScopeCurrent(params.outboxScope)
+                        ? this.readPendingSendConnection() : undefined;
+                    if (!await run() || !isCurrent()) return;
+                    if (!connection?.aborted) {
+                        reschedule(attempt, fromWake);
+                        return;
+                    }
+                    // Replay on the replacement connection before releasing later reserved rows.
+                    attempt = 0;
+                }
+            })().finally(() => { running = null; });
             return running;
         };
         const entry = {
@@ -7581,7 +7600,6 @@ class Sync {
         recipient?: PendingMessage['recipient'],
         options?: Readonly<Pick<Parameters<typeof fetchAndApplyPendingMessagesV2>[0], 'invalidateSnapshot' | 'reason'> & {
             accountLifetime?: ServerAccountScopeLifetime;
-            wakeOutbox?: true;
         }>,
     ): Promise<void> {
         await this.refreshPendingQueues(sessionId, [recipient], expectedOutboxScope, options);
@@ -7606,7 +7624,7 @@ class Sync {
         sessionId: string,
         recipients: readonly PendingMessage['recipient'][],
         expectedOutboxScope?: ServerAccountScope,
-        options?: Parameters<Sync['fetchPendingMessages']>[3],
+        options?: Parameters<Sync['fetchPendingMessages']>[3] & { outboxAlreadyRearmed?: true },
     ): Promise<void> {
         const openedLifetime = options?.accountLifetime;
         // A Session open on the applied Account keeps its existing outbox replay and socket reader.
@@ -7623,18 +7641,16 @@ class Sync {
         ) {
             return;
         }
+        // Restore the opened Session locally even if acquiring its Home request or feature snapshot fails.
+        const openedPending = options?.reason === 'session_open' && openedLifetime?.isCurrent()
+            ? await replayPersistedPendingOutboxForSession(sessionId, openedLifetime.scope, openedLifetime.isCurrent)
+            : undefined;
         await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, serverWireMode, encryption, readBinding }) => {
             if (expectedScope && !areServerAccountScopesEqual(outboxScope, expectedScope)) return;
-            // A separately scoped read hydrates the retained input without rearming the applied Account's outbox.
-            if (!accountLifetime) {
-                const pending = await replayPersistedPendingOutboxForSession(sessionId, outboxScope);
+            if (!accountLifetime && !options?.outboxAlreadyRearmed) {
+                const pending = openedPending ?? await replayPersistedPendingOutboxForSession(sessionId, outboxScope);
                 if (shouldSchedulePendingOutboxTransportRetry(serverWireMode) && await isCurrent()) {
-                    // Reserve every wake before the first replay so a later row's old timer cannot overtake it.
-                    let wakeAfter = options?.wakeOutbox ? Promise.resolve() : undefined;
-                    for (const localId of pending) {
-                        wakeAfter = this.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope }, wakeAfter);
-                    }
-                    if (wakeAfter) fireAndForget(wakeAfter, { tag: 'Sync.wakePendingOutbox' });
+                    for (const localId of pending) this.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope });
                 }
             }
             reading = true;
@@ -7678,40 +7694,62 @@ class Sync {
         this.getOrCreateMessagesSync(sessionId).invalidateCoalesced();
     }
 
-    private rearmPendingOutboxForActiveScope = (): Promise<void> => {
+    private rearmPendingOutboxForActiveScope = async (): Promise<void> => {
         const outboxScope = getActiveServerAccountScope();
-        if (!outboxScope) {
-            return Promise.resolve();
-        }
+        if (!outboxScope || isHomeKnownUnreachable(outboxScope.serverId)) return;
         const scopeKey = serverAccountScopeKeySuffix(outboxScope);
-        return runWithInFlightDedupe(
-            {
-                get: () => this.pendingOutboxRearmInFlightByScope.get(scopeKey) ?? null,
-                set: (value) => {
-                    if (value) {
-                        this.pendingOutboxRearmInFlightByScope.set(scopeKey, value);
-                    } else {
-                        this.pendingOutboxRearmInFlightByScope.delete(scopeKey);
+        const isCurrent = () => this.isAppliedTransportAccountScopeCurrent(outboxScope);
+
+        // A recovery requested during a listing needs a listing started after that request.
+        const preceding = this.pendingOutboxRearmInFlightByScope.get(scopeKey);
+        if (preceding) await preceding.catch(() => undefined);
+        if (!isCurrent() || isHomeKnownUnreachable(outboxScope.serverId)) return;
+        const following = this.pendingOutboxRearmInFlightByScope.get(scopeKey);
+        if (following) {
+            await following;
+            return;
+        }
+
+        const reservations = (async () => {
+            const sessionIds = await listPendingOutboxSessionIds(outboxScope);
+            const reserved = await runTasksWithLimit(
+                sessionIds.map((sessionId) => async () => {
+                    if (!isCurrent()) return;
+                    try {
+                        const pending = await replayPersistedPendingOutboxForSession(sessionId, outboxScope, isCurrent);
+                        // Reserve every wake before the first replay so a later row's old timer cannot overtake it.
+                        let wakeAfter: Promise<void> = Promise.resolve();
+                        for (const localId of pending) {
+                            wakeAfter = this.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope }, wakeAfter) ?? wakeAfter;
+                        }
+                        fireAndForget(wakeAfter, { tag: 'Sync.wakePendingOutbox' });
+                        return sessionId;
+                    } catch {
+                        // The durable row remains authoritative and the next lifecycle edge retries it.
                     }
-                },
-            },
-            async () => {
-                const sessionIds = await listPendingOutboxSessionIds(outboxScope);
-                await runTasksWithLimit(
-                    sessionIds.map((sessionId) => async () => {
-                        if (!areServerAccountScopesEqual(getActiveServerAccountScope(), outboxScope)) {
-                            return;
-                        }
-                        try {
-                            await this.fetchPendingMessages(sessionId, outboxScope, undefined, { wakeOutbox: true });
-                        } catch {
-                            // The durable row remains authoritative and the next lifecycle edge retries it.
-                        }
-                    }),
-                    this.syncTuning.resumeConcurrencyLimit,
-                );
-            },
-        );
+                }),
+                this.syncTuning.resumeConcurrencyLimit,
+            );
+            return reserved.filter((sessionId) => sessionId !== undefined);
+        })();
+        this.pendingOutboxRearmInFlightByScope.set(scopeKey, reservations);
+        let sessionIds: string[];
+        try {
+            sessionIds = await reservations;
+        } finally {
+            this.pendingOutboxRearmInFlightByScope.delete(scopeKey);
+        }
+
+        // A Pending read can hang or join a read already in flight for this Session.
+        // Its lifetime must never hold a later recovery's write reservations.
+        fireAndForget(runTasksWithLimit(
+            sessionIds.map((sessionId) => async () => {
+                if (!isCurrent()) return;
+                await this.refreshPendingQueues(sessionId, [undefined], outboxScope, { outboxAlreadyRearmed: true })
+                    .catch(() => undefined); // A failed read does not stop the rest of the batch.
+            }),
+            this.syncTuning.resumeConcurrencyLimit,
+        ), { tag: 'Sync.refreshRearmedPendingOutbox' });
     };
 
     /** Refuses a reset that no longer holds; the hold it returns names the time for another person's computer. */
@@ -7829,7 +7867,8 @@ class Sync {
             inheritSessionExecutionOptions?: boolean;
         }>,
     ): Promise<PendingMessageEnqueueResultV2> {
-        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request: ownerRequest, isCurrent, serverWireMode, encryption, wakeProofCredentials }) => {
+        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request: ownerRequest, isCurrent, serverWireMode, encryption, wakeProofCredentials, knownAway }) => {
+        if (knownAway && serverWireMode === 'indeterminate') throw new ServerScopedTransportUnavailableError();
         const request = this.createPendingSendRequest(ownerRequest, outboxScope);
         if (!await isCurrent()) throw new Error('Pending owner server-account scope changed');
         const requestedAction = options?.requestedAction?.kind === 'reset_start'
@@ -7959,17 +7998,19 @@ class Sync {
     ): Promise<PendingQueueOwner & Readonly<{ serverWireMode: PendingInputServerWireMode }>> {
         const withServerWireMode = async (
             owner: PendingQueueOwner,
+            knownAway: boolean = false,
         ): Promise<PendingQueueOwner & Readonly<{ serverWireMode: PendingInputServerWireMode }>> => {
             try {
+                const serverWireMode = resolvePendingInputServerWireMode(this.embedSessionScope ? this.embedFeaturesSnapshot
+                    : knownAway ? getCachedServerFeaturesSnapshot({ serverId: owner.outboxScope.serverId }) ?? { status: 'loading' }
+                        : await getServerFeaturesSnapshot({ serverId: owner.outboxScope.serverId }));
                 return {
                     ...owner,
                     request: createPendingQueueRequest({
                         request: owner.request,
                         writeTimeoutMs: readServerFetchWriteTimeoutMs(),
                     }),
-                    serverWireMode: resolvePendingInputServerWireMode(
-                        this.embedSessionScope ? this.embedFeaturesSnapshot : await getServerFeaturesSnapshot({ serverId: owner.outboxScope.serverId }),
-                    ),
+                    serverWireMode,
                 };
             } catch (error) {
                 await releaseCompletedServerRequest(owner);
@@ -7987,6 +8028,23 @@ class Sync {
         if (expectedAccountLifetime) {
             if (!expectedAccountLifetime.isCurrent()) {
                 throw new Error('Pending owner server-account scope changed');
+            }
+            const { scope } = expectedAccountLifetime;
+            if (areServerAccountScopesEqual(this.getAppliedTransportAccountScope(), scope)
+                && (!expectedServerId || areServerProfileIdentifiersEquivalent(expectedServerId, scope.serverId))
+                && isHomeKnownUnreachable(scope.serverId)) {
+                const owner = this.resolveAppliedPendingQueueOwner(scope);
+                const isCurrent = async (): Promise<boolean> => expectedAccountLifetime.isCurrent() && await owner.isCurrent();
+                return await withServerWireMode({
+                    ...owner,
+                    isCurrent,
+                    knownAway: true,
+                    request: async (path: string, init?: RequestInit): Promise<Response> => {
+                        if (!await isCurrent()) throw new StaleServerGenerationError();
+                        throwIfHomeKnownUnreachable(scope.serverId);
+                        return await owner.request(path, init);
+                    },
+                }, true);
             }
             const authority = await captureServerRequestAuthorityForServerAccountScope({
                 scope: expectedAccountLifetime.scope,

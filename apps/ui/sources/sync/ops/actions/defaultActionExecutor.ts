@@ -542,6 +542,9 @@ import {
 import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { teleportVoiceAgentToSessionRoot } from '@/voice/agent/teleportVoiceAgentToSessionRoot';
+import { SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionPendingWithdrawInputV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
+import { findPendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 import { storage } from '@/sync/domains/state/storage';
 import { readRememberedEngineSelection } from '@/sync/domains/session/authoring/rememberedEngineSelections';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -8514,7 +8517,21 @@ async function recheckHomeForActionPress(account: LazyActionAccountContext, invo
   const parsed = spec.executionPlacementForInput ? spec.inputSchema.safeParse(input) : undefined;
   const placement = parsed?.success
     ? resolveActionExecutionPlacementForInput(spec, parsed.data, context?.actionCaller, surface) : spec.executionPlacement;
-  if (placement !== 'client') throwIfHomeKnownUnreachable(account.serverId);
+  if (placement === 'client' || !isHomeKnownUnreachable(account.serverId)) return;
+  if (actionId === SESSION_PENDING_WITHDRAW_ACTION_ID_V1 && surface === 'ui' && credential === 'account') {
+    const withdrawal = SessionPendingWithdrawInputV1Schema.safeParse(input);
+    if (withdrawal.success) {
+      const { sessionId, localId, serverId, targetExecutionRunId, reason } = withdrawal.data;
+      if (!targetExecutionRunId && !reason && (serverId === undefined || areServerProfileIdentifiersEquivalent(serverId, account.serverId))) {
+        const saved = await findPendingOutboxMessage(sessionId, localId, account.accountLifetime.scope);
+        account.assertCurrent();
+        throwIfAborted(signal);
+        // Pending owns settlement. Its durable cancel can be written before Home answers.
+        if (saved && !saved.request.recipient && saved.operation !== 'quarantined') return;
+      }
+    }
+  }
+  throwIfHomeKnownUnreachable(account.serverId);
 }
 
 /** A failed policy read precedes Action admission: no mutation has entered its transport. */

@@ -1,6 +1,7 @@
 import { readWorkStartPreferencesV1, resolveWorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { markManagedSessionDefaultsUnavailable, readManagedSessionDefaultsContext, readSessionManagedDefaultsTeamSelection } from '@/sync/ops/teams/managedSessionDefaults';
 import { createFrontDoorActionExecute, requireActionSuccess } from './frontDoorRuntimeActionExecutor';
@@ -9,18 +10,27 @@ import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/pro
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildExistingSessionMessageActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1, readSessionAttachmentEnvelopeRecordsV1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { buildOutgoingUserTextRecord, withoutComputerHeldModelNote } from '@/sync/domains/messages/outgoingUserMessage';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { HappyError } from '@/utils/errors/errors';
 import { projectServerScopedSessionSendMessageResult, SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { projectHomeSessionInputReceipt, submitSessionUserMessage } from '@/sync/domains/session/input/submitSessionUserMessage';
-import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE, type HomeResumeIntent, type SessionSubmitPort, type SubmitSessionUserMessageOptions, type SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
+import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE, type DirectMessageSubmitResult, type HomeResumeIntent, type SessionSubmitPort, type SubmitSessionUserMessageOptions, type SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import { storage } from '@/sync/domains/state/storage';
-import type { SessionMessageDelivery } from './sessionMessageDelivery';
+import { projectSessionMessageTarget, readSessionMessageStartDecision, type SessionMessageDelivery } from './sessionMessageDelivery';
 import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readActionSettingsEnablementV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { readHeldAccountSettings, resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
+import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 
 /** Home's answer to an Embed's visitor whose message may not start the owner's stopped computer. */
@@ -139,6 +149,81 @@ function readAuthoredWorkStartPreferences(
     return resolveWorkStartPreferencesV1({ context });
 }
 
+/** Keep the same authored input and intent through the saved Pending owner when Home did not take custody. */
+async function keepComposerSendOnDevice(
+    port: SessionSubmitPort,
+    options: SubmitSessionUserMessageOptions,
+    metaOverrides: Record<string, unknown> | undefined,
+): Promise<SubmitSessionUserMessageResult | undefined> {
+    const { accountLifetime, session, localId, actionContext } = options;
+    if (!accountLifetime?.isCurrent() || !localId || options.callerSurface !== 'session_composer'
+        || (options.serverId && !areServerProfileIdentifiersEquivalent(options.serverId, accountLifetime.scope.serverId))
+        || (session.serverId && !areServerProfileIdentifiersEquivalent(session.serverId, accountLifetime.scope.serverId))
+        || options.recipient || options.hostAdmissionOrigin || options.existingDurablePendingMessage
+        || options.requestedAction?.kind === 'reset_start' || options.homePictureSubmission || options.homeKeepsMessage
+        || session.runtimePlacement?.kind === 'home' || session.archivedAt != null || session.historicalContentReadOnly
+        || !hasSessionAgentInputAccess(session)) return;
+    if (hasRawSessionAttachmentSelectionV1(metaOverrides) || hasRawComposerAttachmentSelectionV1(metaOverrides)
+        || readSessionAttachmentEnvelopeRecordsV1(metaOverrides).length
+        || readHappierStructuredInputV1FromMeta(metaOverrides)?.imageInputs?.length) return;
+
+    const context: ActionExecutorContext = {
+        ...actionContext, surface: actionContext?.surface ?? 'ui', authority: actionContext?.authority ?? 'present_user',
+        actionCaller: actionContext?.actionCaller ?? { kind: 'host' }, defaultSessionId: options.sessionId,
+    };
+    if (context.surface !== 'ui' || !isPresentUserHostInvocation(context) || context.approvedActionReplay
+        || context.externalActionCredential || context.externalActionExecutionAuthorization || context.agentAuthoredContent
+        || context.signal?.aborted) return;
+    const { scope } = accountLifetime;
+    const held = readHeldAccountSettings(scope, { requireSynchronized: true });
+    if (!held) return;
+    const settings = resolveExecutorActionsSettingsV1(held);
+    const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    const { enabled } = readActionSettingsEnablementV1(actionId, settings, context);
+    if (!enabled) return;
+    const spec = getActionSpec(actionId);
+    const input = spec.inputSchema.safeParse({ sessionId: options.sessionId, message: options.text, localId,
+        ...(metaOverrides?.happierStructuredInputV1 !== undefined ? { structuredInput: metaOverrides.happierStructuredInputV1 } : {}) });
+    if (!input.success) return;
+    const approval = resolveActionApprovalRouting({ actionId, spec, input: input.data, settings,
+        context: { ...context, bypassApprovals: undefined } });
+    if (approval.required || approval.uiConfirmationRequired) return;
+
+    const workStartPreferences = readAuthoredWorkStartPreferences(options, scope);
+    const pendingStartIntent = (sessionId: string, requestedAction: Parameters<SessionMessageDelivery>[0]['requestedAction'],
+        homeResume?: HomeResumeIntent) => {
+        const target = projectSessionMessageTarget({ session, target: readMachineControlTargetForSession({ ...scope, sessionId }) });
+        const { asksForStart, defaultResumeWhenAvailable } = readSessionMessageStartDecision(scope, target, requestedAction, homeResume);
+        return defaultResumeWhenAvailable ?? (asksForStart ? true : undefined);
+    };
+    const pendingPort: SessionSubmitPort = {
+        ...port,
+        refreshSessionForSubmit: undefined,
+        // The saved input carries a deferred start only when the person's Send allows one.
+        shouldDelegatePendingActivationToDaemon: async (): Promise<boolean> => true,
+        enqueuePendingMessage: (sessionId, text, displayText, meta, enqueueOptions) => {
+            const resumeWhenAvailable = pendingStartIntent(sessionId, enqueueOptions?.requestedAction ?? { v: 1, kind: 'enqueue' },
+                enqueueOptions?.homeResume);
+            return port.enqueuePendingMessage(sessionId, text, displayText, meta, { ...enqueueOptions, resumeWhenAvailable });
+        },
+        sendMessage: async (sessionId, text, displayText, meta, sendOptions): Promise<DirectMessageSubmitResult> => {
+            const requestedAction = { v: 1, kind: 'send_now' } as const;
+            const sent = await port.enqueuePendingMessage(sessionId, text, displayText, meta, {
+                ...sendOptions, requestedAction, resumeWhenAvailable: pendingStartIntent(sessionId, requestedAction),
+            });
+            if (sent?.cancelled) throw new HappyError('PENDING_MESSAGE_CANCELLED', false, { code: 'PENDING_MESSAGE_CANCELLED' });
+            if (!sent) return;
+            return { localId: sent.localId, persistence: 'pending', providerAcceptancePending: sent.accepted === false };
+        },
+    };
+    const kept = await submitSessionUserMessage(pendingPort, {
+        ...options,
+        requestRemoteControlAfterPendingEnqueue: false,
+        metaOverrides: workStartPreferences ? { ...metaOverrides, workStartPreferencesV1: workStartPreferences } : metaOverrides,
+    });
+    return kept.persistence === 'none' ? undefined : kept;
+}
+
 /** Composer and option-chip Send share Action admission; the incumbent submit owner keeps delivery and draft custody. */
 async function sendUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
     const embedded = isEmbedWindowContext();
@@ -242,6 +327,13 @@ async function sendUiSessionMessage(port: SessionSubmitPort, options: SubmitSess
         message: options.text,
         ...(structuredInput !== undefined ? { structuredInput } : {}),
     }, { ...options.actionContext, surface, defaultSessionId: options.sessionId, ...(options.serverId ? { serverId: options.serverId } : {}) });
+    const failedBeforeHandoff = submitted
+        ? submitted.persistence === 'none' && submitted.errorCode === 'server_unreachable'
+        : !execution.ok && execution.errorCode === 'server_unreachable';
+    if (!embedded && failedBeforeHandoff) {
+        const kept = await keepComposerSendOnDevice(port, options, metaOverrides);
+        if (kept) return kept;
+    }
     // An admitted local effect retains the submit owner's failure/custody result.
     // Admission refusals still throw below because no local effect ran.
     if (submitted && (submitted.type === 'send_failed' || submitted.type === 'wake_failed' || submitted.type === 'rejected')) return submitted;

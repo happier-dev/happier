@@ -29,7 +29,7 @@ import { isSessionMachineNotSharedV1, refuseSessionMachineNotSharedV1 } from '@h
 import { isMachineAwayUntilOwnDeviceStartsIt, isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
@@ -68,6 +68,30 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
     hostOccurrence: [metadata?.hostPid ?? null, typeof processStartTime === 'number' ? processStartTime : null,
       typeof processFingerprint === 'string' ? processFingerprint : null] as const };
+}
+
+export function readSessionMessageStartDecision(
+  scope: ServerAccountScope,
+  { machineId, isRecipient, stopped }: Pick<ReturnType<typeof projectSessionMessageTarget>, 'machineId' | 'isRecipient' | 'stopped'>,
+  requestedAction: Parameters<SessionMessageDelivery>[0]['requestedAction'],
+  homeResume?: HomeResumeIntent,
+  resumedOnReplacement = false,
+) {
+  const machine = !isRecipient && machineId !== null
+    ? resolveServerScopedMachine(storage.getState(), scope.serverId, machineId) : null;
+  // Home keeps the message and starts the cloud computer while the sender moves on.
+  const pendingForManagedStart = !resumedOnReplacement && (machine?.managedInputRuntime?.state === 'starting'
+    || machine?.managedInputRuntime?.wakeState === 'asleep'
+    || machine != null && isMachineAwayUntilOwnDeviceStartsIt(scope, machine))
+    && requestedAction?.kind !== 'reset_start';
+  const reachability = machine ? resolveMachineReachability(scope, machine) : 'unknown';
+  // Guests may not see the owner's computer. Home decides whether it answers.
+  const asksForStart = pendingForManagedStart ? homeResume !== 'queue_only'
+    : requestedAction?.kind === 'enqueue'
+      ? homeResume === 'when_available' || homeResume === 'while_reachable' && (isRecipient || reachability === 'reachable')
+      : stopped && requestedAction?.kind !== 'reset_start';
+  return { machine, pendingForManagedStart, reachability, asksForStart,
+    defaultResumeWhenAvailable: homeResume === 'queue_only' ? false : undefined };
 }
 
 type AuthoredStructuredInput = Extract<Parameters<SessionMessageDelivery>[0]['authoredInput'], { message: string }>['structuredInput'];
@@ -273,14 +297,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         resumedOnReplacement = true;
       }
       const { machineId, isRecipient, hostOccurrence } = target;
-      const machine = !isRecipient && machineId !== null
-        ? resolveServerScopedMachine(storage.getState(), account.serverId, machineId) : null;
-      // The Home keeps the message and starts the computer for it, so this request need not stay open meanwhile.
-      const pendingForManagedStart = !resumedOnReplacement && (machine?.managedInputRuntime?.state === 'starting'
-          || machine?.managedInputRuntime?.wakeState === 'asleep'
-          || machine != null && isMachineAwayUntilOwnDeviceStartsIt(account.accountLifetime.scope, machine))
-        && args.requestedAction?.kind !== 'reset_start';
-      const reachability = machine ? resolveMachineReachability(account.accountLifetime.scope, machine) : 'unknown';
+      const { machine, pendingForManagedStart, reachability, asksForStart, defaultResumeWhenAvailable } =
+        readSessionMessageStartDecision(account.accountLifetime.scope, target, args.requestedAction, homeResume, resumedOnReplacement);
       // An ordinary message waits for a Machine that is away, unless the Home itself starts that Machine.
       // One that would join the running turn when it can is as ordinary: without that turn it waits too.
       const ordinarySend = args.requestedAction?.kind === 'enqueue' || args.requestedAction?.kind === 'steer_if_active';
@@ -306,12 +324,6 @@ export function createSessionMessageDelivery(params: Readonly<{
         && (requiresTargetInputSchema || startsWithoutSignIn)
         && (await readActionMachineAtHome(account, machineId, signal)).notFound;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
-      // A message to a Session that isn't running asks for its start; one that is only queued follows its sender's setting.
-      // A guest rarely sees the owner's computer, so the Home decides for them whether it answers.
-      const asksForStart = pendingForManagedStart ? homeResume !== 'queue_only'
-        : args.requestedAction?.kind === 'enqueue'
-        ? homeResume === 'when_available' || homeResume === 'while_reachable' && (isRecipient || reachability === 'reachable')
-        : target.stopped && args.requestedAction?.kind !== 'reset_start';
       // The Machine starts a stopped Session for any message it is handed, so one that is only queued isn't handed to it.
       const onlyQueued = homeResume === 'queue_only' && target.stopped;
       // The Home keeps the original Send if the computer disconnects before answering.
@@ -372,7 +384,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
           deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
             inputAdmission: homeAdmission },
-          resumeWhenAvailable ?? (homeResume === 'queue_only' ? false : undefined), { retainForRetry,
+          resumeWhenAvailable ?? defaultResumeWhenAvailable, { retainForRetry,
             reviewApplyRetrySelection: isMountedReviewApply ? actionContext.reviewApplyRetrySelection : undefined }));
         if (resumeWhenAvailable && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
           endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold });

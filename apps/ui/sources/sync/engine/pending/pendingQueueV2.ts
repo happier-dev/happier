@@ -3292,8 +3292,9 @@ async function enqueuePendingMessageV2Owned(params: {
 export async function replayPersistedPendingOutboxForSession(
     sessionId: string,
     outboxScope: ServerAccountScope,
+    isCurrent?: () => boolean,
 ): Promise<string[]> {
-    const persisted = (await loadPendingOutboxForSession(sessionId, outboxScope));
+    const persisted = await loadPendingOutboxForSession(sessionId, outboxScope);
     if (persisted.length === 0) return [];
     const existing = storage.getState().sessionPending[sessionId]?.messages ?? [];
     const serverOwnedMessagesByLocalId = new Map(existing
@@ -3318,6 +3319,7 @@ export async function replayPersistedPendingOutboxForSession(
     const occupiedProjectionIds = collectOccupiedPendingCollectionIds(sessionId);
     const localIdsNeedingRetry: string[] = [];
     for (const row of persisted) {
+        if (isCurrent && !isCurrent()) return [];
         if (isPendingOutboxMessageQuarantined(row)) {
             const projection = upsertPendingOutboxQuarantineDiagnostic(row, outboxScope);
             occupiedProjectionIds.add(projection.id);
