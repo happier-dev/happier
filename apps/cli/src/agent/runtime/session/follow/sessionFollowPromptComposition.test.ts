@@ -82,8 +82,9 @@ async function runCollectedTurns(
   const binding = createSessionProviderInputOutcomeBinding({
     getTarget: () => ({ sessionId: 'destination', hasPendingProviderInput: id => pendingIds.includes(id),
       observeProviderInputSettlement: async outcome => {
-        if (outcome.kind === 'accepted') settled.push(outcome.localId);
-        else return session.observeProviderInputSettlement(outcome);
+        if (outcome.kind !== 'accepted') return session.observeProviderInputSettlement(outcome);
+        settled.push(outcome.localId);
+        return undefined;
       } }),
   });
   const unbind = bindSessionProviderInputOutcome({ runtime, observe: binding.observeProviderInputOutcome, wakePendingMaterialization() {} });
@@ -752,8 +753,12 @@ describe('Session Follow prompt composition through the canonical owner', () => 
         ] }),
       acknowledgeSessionFollow: async request => {
         if ('localInputId' in request) acknowledged.add(request.localInputId);
-        return { ok: true, v: 1, destinationSessionId: 'destination', localInputId: 'localInputId' in request ? request.localInputId : '',
-          original: sessionDelivery.original };
+        if ('original' in request) {
+          return { ok: true, v: 1, destinationSessionId: 'destination', localInputId: request.localInputId,
+            original: request.original };
+        }
+        return { ok: true, v: 1, destinationSessionId: 'destination', sourceSessionId: request.sourceSessionId,
+          delivered: request.consumed };
       },
     } });
     session.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));

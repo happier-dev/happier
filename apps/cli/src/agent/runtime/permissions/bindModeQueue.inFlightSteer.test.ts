@@ -304,7 +304,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     const { queue } = createQueue();
     const visitor = { requestRef: 'opening-input', requester: null, fromAnotherPerson: true as const,
       persona: { serverId: 'home', sessionId: 'receiver' }, origin: null };
-    const admitted = { turnId: 'turn', inputId: 'opening-input', userMessageSeq: 1, actionRequestAttributionV1: visitor };
+    const admitted = { turnId: 'turn', inputId: 'opening-input', userMessageSeq: 1, userMessageSeqs: [1], actionRequestAttributionV1: visitor };
     const steerText = vi.fn(async () => {});
     registerPermissionModeMessageQueueBinding({
       session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},

@@ -2,6 +2,7 @@ import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
+import type { RuntimeTurnMessageHandler } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -29,11 +30,11 @@ describe('native turn completion and Pending delivery', () => {
         await options.onAfterStart?.();
         return promptLoop.promise;
       } });
-      let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      let listener: RuntimeTurnMessageHandler | undefined;
       let sequence = 0;
       const runtime = {
-        ...base.runtime,
-        subscribeRuntimeEvents(handler: (event: AgentSessionRuntimeEvent) => void) {
+        ...base.hookRuntime,
+        subscribeRuntimeEvents(handler: RuntimeTurnMessageHandler) {
           listener = handler;
           return () => { listener = undefined; };
         },

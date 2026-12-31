@@ -1183,8 +1183,9 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await writeInvocation(rootId, null, 0n, 0n, 'root');
         await writeInvocation(invocationId, rootId, 1n, 0n, declared ? 'step' : 'wait');
         const forgeInvocation = async () => {
-            const forged = await writeInvocation(crypto.randomUUID(), rootId, 2n, 1n, 'step');
-            return forged.id;
+            const id = crypto.randomUUID();
+            await writeInvocation(id, rootId, 2n, 1n, 'step');
+            return id;
         };
         const homeId = await getOrCreateServerIdentityId();
         const signIn = await db.accountSignIn.create({ data: { accountId: viewer.id, kind: 'terminal', method: 'approval' } });

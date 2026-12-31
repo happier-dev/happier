@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskEditInputSchema, InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
@@ -58,9 +58,11 @@ function harness(initial: InternalTaskSnapshot, options: { group?: boolean; list
         }
         if (action === 'tasks.internal.edit') {
             if (options.edit) return options.edit(input);
-            const ask = (input as { ask?: { ask: string; accessBefore?: AccessLevel | 'none' } | 'take_back' }).ask;
+            const edit = InternalTaskEditInputSchema.parse(input);
+            const ask = 'ask' in edit ? edit.ask : undefined;
+            if (ask !== 'take_back' && typeof ask !== 'object') throw new Error('Expected to offer or take back the Task');
             task = { ...task, version: (task.version ?? 1) + 1,
-                ask: ask === 'take_back' ? undefined : { to: ask!.ask, by: 'home', at: (task.version ?? 1) + 1, ...(ask!.accessBefore ? { accessBefore: ask!.accessBefore } : {}) } };
+                ask: ask === 'take_back' ? undefined : { to: ask.ask, by: 'home', at: (task.version ?? 1) + 1, ...(ask.accessBefore ? { accessBefore: ask.accessBefore } : {}) } };
             return { ok: true, result: { status: 'applied', scope, todo: task } };
         }
         throw new Error(`unexpected ${action}`);
@@ -115,7 +117,7 @@ describe('changePersonTaskOffer access ownership', () => {
         h.execute = async (action, input) => {
             if (action === 'tasks.internal.unshare') {
                 writes.push('end Sam’s access');
-                return { ok: false, errorCode: 'task_access_forbidden' };
+                return { ok: false, errorCode: 'task_access_forbidden', error: 'Task access forbidden' };
             }
             if (action === 'tasks.internal.share' && (input as { taskId: string }).taskId === 'piece') writes.push('share piece with Eve');
             return original(action, input);
@@ -317,7 +319,7 @@ it.each([false, true])('takes back a question on a second device while the first
     let withdrawn: Awaited<ReturnType<typeof takeBack>> | undefined;
     const execute: PersonTaskActions = async (action, input) => {
         if (action === 'tasks.internal.share' && (input as { taskId: string }).taskId === 'piece') withdrawn = await takeBack();
-        if (action === 'tasks.internal.unshare' && cleanupFails) return { ok: false, errorCode: 'task_access_forbidden' };
+        if (action === 'tasks.internal.unshare' && cleanupFails) return { ok: false, errorCode: 'task_access_forbidden', error: 'Task access forbidden' };
         return h.execute(action, input);
     };
 
