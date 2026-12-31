@@ -19,6 +19,7 @@ import {
 import {
     useVoiceAttemptControl,
     VOICE_ATTEMPT_IDLE_TARGET_DEFAULT,
+    type VoiceAttemptControlProjection,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
 import { readDocumentFocusReturnRef, type FocusReturnRef } from '@/keyboard/focusReturn';
@@ -119,7 +120,7 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
 type VoiceVisibleFloatingPresenceProps = Readonly<{
     container: 'island' | 'orb';
     readAloud: VoiceReadAloud;
-    voice: ReturnType<typeof useVoiceAttemptControl>;
+    voice: VoiceAttemptControlProjection;
     phone: boolean;
     open: boolean;
     focusReturnRef?: FocusReturnRef;
