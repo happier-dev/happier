@@ -6,7 +6,7 @@ import type { WorkProjection } from './workProjection';
 /** One part of the job in Flow: its pieces, and the parts that come before it. The pieces of a job without parts are one with no name. */
 export type WorkFlowPart = Readonly<{
     key: string; title: string | null; pieces: readonly WorkPiece[]; after: readonly string[];
-    edges: ReturnType<typeof projectTaskFlow>['edges']; finished: number;
+    edges: ReturnType<typeof projectTaskFlow>['rows'][number][number]['edges']; finished: number;
 }>;
 
 export type WorkFlow = Readonly<{
