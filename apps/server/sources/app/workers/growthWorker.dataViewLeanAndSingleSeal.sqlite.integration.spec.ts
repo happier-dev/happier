@@ -535,9 +535,8 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
         expect(sent).toHaveLength(2);
         expect(sent[1]).toMatchObject({
             pathname: BROKER_JOBS_PATH_V1,
-            body: { input: brokerDelivery.input, ...(refused ? {} : { runtime: { previousObservation: observation } }) },
+            body: { input: brokerDelivery.input, runtime: { previousObservation: observation } },
         });
-        if (refused) expect(sent[1]?.body).not.toHaveProperty('runtime');
     });
 
     it('delivers and reopens every point of an hourly chart after a retry', async () => {
