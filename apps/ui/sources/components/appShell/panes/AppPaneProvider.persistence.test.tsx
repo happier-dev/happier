@@ -1176,4 +1176,42 @@ describe('AppPaneProvider persistence', () => {
             }),
         }));
     });
+    it('opens a restored file tab without the viewer that ran before the reload', async () => {
+        const { AppPaneProvider } = await import('./AppPaneProvider');
+        const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+        const { DetailsTabLifetimeScope, useDetailsTabPresentationField } = await import('./details/workspace/detailsTabLifetime');
+        const { DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD } = await import('./details/workspace/detailsWorkspaceTypes');
+        const scopeId = 'project:running-viewer';
+        const tabKey = 'file:/repo/kiln.xlsx';
+        const wrapper = ({ children }: React.PropsWithChildren) => (
+            <AppPaneProvider><DetailsTabLifetimeScope scopeId={scopeId} tabKey={tabKey}>{children}</DetailsTabLifetimeScope></AppPaneProvider>
+        );
+        const useFileTab = () => ({ pane: useAppPaneScope(scopeId), viewer: useDetailsTabPresentationField(DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD) });
+        // The lifetime carries functions, which is why its saved copy can never run again.
+        const launch = { authority: { accountLifetime: captureActiveServerAccountScopeLifetime() }, input: { filePath: 'kiln.xlsx' } };
+        const savedTab = () => JSON.parse(getPersistenceStorage().getString(savedPaneKey(scopeId))!) as { details: { tabState: Record<string, unknown> } };
+
+        const before = await renderHook(useFileTab, { wrapper });
+        await act(async () => {
+            before.getCurrent().pane.openDetailsTab({ key: tabKey, kind: 'file', title: 'kiln.xlsx', resource: { kind: 'file', path: '/repo/kiln.xlsx' } }, { intent: 'pinned' });
+            before.getCurrent().viewer?.setValue(launch);
+        });
+        expect(before.getCurrent().viewer?.value).toBe(launch);
+        await act(async () => { before.getCurrent().pane.setDetailsTabState(tabKey, { ...before.getCurrent().pane.scopeState?.details.tabState[tabKey] as object, draft: 'kept' }); });
+        expect(before.getCurrent().viewer?.value).toBe(launch);
+        const saved = savedTab();
+        await before.unmount();
+        expect(saved.details.tabState[tabKey]).toEqual({ draft: 'kept' });
+
+        // A tab saved before this repair still carries the dead copy.
+        saved.details.tabState[tabKey] = { draft: 'kept', [DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD]: JSON.parse(JSON.stringify(launch)) };
+        paneUiState.set(scopeId, saved as never);
+        const after = await renderHook(useFileTab, { wrapper });
+        try {
+            expect(after.getCurrent().viewer?.value).toBeUndefined();
+            expect(after.getCurrent().pane.scopeState?.details.tabState[tabKey]).toEqual({ draft: 'kept' });
+        } finally {
+            await after.unmount();
+        }
+    });
 });

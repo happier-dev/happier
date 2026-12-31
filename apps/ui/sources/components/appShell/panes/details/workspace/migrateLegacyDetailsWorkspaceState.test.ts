@@ -567,4 +567,31 @@ describe('migrateLegacyDetailsWorkspaceState', () => {
         expect(restored.groupsById['group:1']?.tabKeys).toEqual([tab.key]);
         expect(restored.tabsByKey[tab.key]).toMatchObject({ resource: tab.resource });
     });
+
+    it('drops a runtime file viewer launch from builtin file tab state on write and old-state read', () => {
+        const tab = createFileTab('editor-trial.xlsx');
+        const opened = applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab, openAs: 'pinned' });
+        const oldState = {
+            ...opened,
+            tabState: {
+                [tab.key]: {
+                    draft: 'keep this ordinary state',
+                    fileViewerLaunch: {
+                        authority: { accountLifetime: { scope: { serverId: 'srv', accountId: 'acct' } } },
+                        input: { filePath: 'editor-trial.xlsx' },
+                        binding: { openableContent: { ref: { kind: 'workspaceFile', handle: 'opaque' } } },
+                    },
+                },
+            },
+        };
+
+        const serialized = serializeDetailsWorkspaceState(oldState);
+        expect(serialized.tabState[tab.key]).toEqual({ draft: 'keep this ordinary state' });
+
+        const restored = migrateLegacyDetailsWorkspaceState(JSON.parse(JSON.stringify({
+            ...serialized,
+            tabState: oldState.tabState,
+        })));
+        expect(restored.tabState[tab.key]).toEqual({ draft: 'keep this ordinary state' });
+    });
 });

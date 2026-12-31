@@ -53,7 +53,7 @@ export function setOwnDetailsWorkspaceRecordEntry<T>(
 }
 
 export const DETAILS_TAB_REHYDRATION_FALLBACK_KIND = 'restore-builtin-details-tab-on-rehydrate';
-/** Host-private File launch; the plugin-tab serializer drops runtime presentation fields. */
+/** The running viewer of a file's tab, for this page only; a saved tab never holds it. */
 export const DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD = 'fileViewerLaunch';
 
 export type DetailsTabRehydrationFallbackState = Readonly<{

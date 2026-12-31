@@ -18,6 +18,7 @@ import {
     getOwnDetailsWorkspaceRecordEntry,
     hasOwnDetailsWorkspaceRecordEntry,
     readDetailsTabRehydrationFallbackState,
+    DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD,
 } from './detailsWorkspaceTypes';
 import type {
     DetailsTabState,
@@ -158,6 +159,15 @@ function normalizePersistedDetailsTabState(tab: DetailsTabState): DetailsTabStat
 
 function shouldPersistDetailsTabState(tab: DetailsTabState | undefined): boolean {
     return !isPluginDetailsDestinationResourceCandidate(tab?.resource);
+}
+
+/** A running file viewer's launch holds live functions, so it is never saved: a restored tab opens its file anew. */
+function withoutRunningViewers(entries: ReadonlyArray<readonly [string, unknown]>): Record<string, unknown> {
+    return Object.fromEntries(entries.map(([tabKey, state]) => {
+        if (!isObjectRecord(state)) return [tabKey, state];
+        const { [DETAILS_TAB_FILE_VIEWER_LAUNCH_FIELD]: _launch, ...kept } = state;
+        return [tabKey, kept];
+    }));
 }
 
 function resolveSerializedDetailsTabs(value: PaneDetailsState): Readonly<{
@@ -328,7 +338,7 @@ function migrateLegacyDetailsState(value: LegacyPaneDetailsState): PaneDetailsSt
         return {
             ...createEmptyPaneDetailsState(),
             isOpen: value.isOpen,
-            tabState: value.tabState,
+            tabState: withoutRunningViewers(Object.entries(value.tabState)),
             nextGroupOrdinal: 2,
         };
     }
@@ -347,7 +357,7 @@ function migrateLegacyDetailsState(value: LegacyPaneDetailsState): PaneDetailsSt
 
     return {
         isOpen: value.isOpen,
-        tabState: Object.fromEntries(
+        tabState: withoutRunningViewers(
             Object.entries(value.tabState).filter(([tabKey]) => (
                 shouldPersistDetailsTabState(getOwnDetailsWorkspaceRecordEntry(tabsByKey, tabKey))
             )),
@@ -416,13 +426,13 @@ function normalizeCanonicalDetailsWorkspaceState(value: PersistedDetailsWorkspac
     const normalizedTabsByKey = Object.fromEntries(
         Object.entries(tabsByKey).filter(([tabKey]) => referencedTabKeys.has(tabKey)),
     ) as Record<string, DetailsTabState>;
-    const normalizedTabState = Object.fromEntries(
+    const normalizedTabState = withoutRunningViewers(
         Object.entries(isObjectRecord(value.tabState) ? value.tabState : {})
             .filter(([tabKey]) => (
                 referencedTabKeys.has(tabKey)
                 && shouldPersistDetailsTabState(getOwnDetailsWorkspaceRecordEntry(normalizedTabsByKey, tabKey))
             )),
-    ) as Record<string, unknown>;
+    );
     const focusedGroupId = typeof value.focusedGroupId === 'string' && groupIdsInTreeSet.has(value.focusedGroupId)
         ? value.focusedGroupId
         : groupIdsInTree[0] ?? null;
@@ -471,7 +481,7 @@ export function serializeDetailsWorkspaceState(value: PaneDetailsState): Seriali
     const serializedTabs = resolveSerializedDetailsTabs(value);
     return {
         isOpen: value.isOpen,
-        tabState: Object.fromEntries(
+        tabState: withoutRunningViewers(
             Object.entries(value.tabState).filter(([tabKey]) => (
                 !serializedTabs.rehydratedCurrentTabKeys.has(tabKey)
                 && shouldPersistDetailsTabState(getOwnDetailsWorkspaceRecordEntry(value.tabsByKey, tabKey))
