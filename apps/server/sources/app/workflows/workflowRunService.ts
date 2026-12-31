@@ -1837,7 +1837,15 @@ export async function readWorkflowOriginSessionBindingsInTx(
             originatedWorkflowRuns: { some: acceptedWorkflowRunWhere(params.accountId) } },
         select: { id: true },
     });
-    return new Set(rows.map(row => row.id));
+    const bound = new Set(rows.map(row => row.id));
+    // A Session a result was handed to reads its deliveries too, though it never started a Workflow.
+    const others = params.sessionIds.filter(id => !bound.has(id));
+    const received = others.length === 0 ? [] : await tx.automationRun.findMany({
+        where: { ...acceptedWorkflowRunWhere(params.accountId), resultRecipientSessionId: { in: others } },
+        distinct: ["resultRecipientSessionId"], select: { resultRecipientSessionId: true },
+    });
+    for (const { resultRecipientSessionId } of received) if (resultRecipientSessionId) bound.add(resultRecipientSessionId);
+    return bound;
 }
 
 /** Projects the context admitted for this live Run and verified Machine installation. */

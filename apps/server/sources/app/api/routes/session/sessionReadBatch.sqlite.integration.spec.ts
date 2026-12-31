@@ -283,12 +283,20 @@ describe('Session id-batched reads (SQLite integration)', () => {
                 try {
                     const [bound] = await readBatch(`?${projection}`);
                     expect(bound?.detail).toMatchObject({ status: 200, body: { session: { workflowOriginBound: true } } });
+                    // A result handed to another Session is that Session's too, though it never started a Workflow.
+                    const receiver = await db.session.create({ data: { id: crypto.randomUUID(), tag: crypto.randomUUID(), accountId: owner.id,
+                        encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: '{"v":1}', ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }) } });
+                    const readReceiver = async () => V2SessionByIdResponseSchema.parse((await app.inject({ method: 'GET',
+                        url: `/v2/sessions/${receiver.id}?${projection}`, headers })).json()).session.workflowOriginBound;
+                    expect(await readReceiver()).toBe(false);
+                    await db.automationRun.update({ where: { id: run.id }, data: { resultRecipientSessionId: receiver.id } });
+                    expect(await readReceiver()).toBe(true);
                 } finally {
                     await db.automationRun.delete({ where: { id: run.id } });
                 }
             });
         } finally {
-            await db.session.delete({ where: { id } });
+            await db.session.deleteMany({ where: { accountId: owner.id } });
             await db.account.delete({ where: { id: owner.id } });
         }
     });
