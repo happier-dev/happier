@@ -239,7 +239,7 @@ export type VoiceControlsActionResultById = {
         voice: ActionDtoShape_81f8d98b58952536;
         watches: {
             id: string;
-            kind: 'browser' | 'marked_region' | 'run' | 'session';
+            kind: 'browser' | 'marked_region' | 'run' | 'session' | 'whole_picture';
             label?: string | undefined;
         }[];
     } | ActionDtoShape_789e9880cf5b3d53;
