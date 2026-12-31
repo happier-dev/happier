@@ -2705,6 +2705,15 @@ describe('browser extension tab groups', () => {
       expect(evaluated()).toHaveLength(before);
     } finally { ext.dispose(); }
   });
+
+  it('keeps showing the agent pointer when turning it off could not be saved', async () => {
+    const ext = await connectExtension();
+    try {
+      vi.spyOn(ext.mock.chrome.storage.local, 'set').mockRejectedValueOnce(new Error('disk full'));
+      await expect(ext.mock.sendPopupMessage({ kind: 'popup_set_agent_pointer', visible: false })).resolves.toMatchObject({ ok: false });
+      expect((await ext.popup()).agentPointerVisible).toBe(true);
+    } finally { ext.dispose(); }
+  });
 });
 
 describe('agent pointer in the page', () => {

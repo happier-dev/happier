@@ -875,8 +875,8 @@ export function createExtensionController(chromeApi) {
   }
 
   async function setAgentPointerVisible(visible) {
-    agentPointerVisible = visible;
     await chromeApi.storage.local.set({ [AGENT_POINTER_STORAGE_KEY]: visible });
+    agentPointerVisible = visible;
     if (!visible) await Promise.all([...attachedTabs.keys()].map(clearPointerOverlay));
     publishPopupStatus();
   }
