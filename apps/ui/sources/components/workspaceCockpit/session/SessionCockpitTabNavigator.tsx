@@ -531,8 +531,15 @@ const SessionCockpitSceneActivityBoundary = React.memo((props: Readonly<{
     );
 });
 
+const readMessageAddress = (params: Readonly<Record<string, string | string[] | undefined>>) => {
+    const message = params.jumpSeq ?? params.jumpChildId;
+    return (Array.isArray(message) ? message[0] : message) || null;
+};
+
+/** The page an address asks for. A message stands in the chat, whatever side panes the address still carries. */
 const readExplicitSurfaceHint = (params: Readonly<Record<string, string | string[] | undefined>>) =>
-    normalizeSessionMobileSurface(typeof params.mobileSurface === 'string' ? params.mobileSurface : null);
+    normalizeSessionMobileSurface(typeof params.mobileSurface === 'string' ? params.mobileSurface : null)
+        ?? (readMessageAddress(params) === null ? null : 'chat' as const);
 
 const readRouteServerId = (params: Readonly<Record<string, string | string[] | undefined>>) =>
     (Array.isArray(params.serverId) ? params.serverId[0] : params.serverId)?.trim() || null;
@@ -593,6 +600,7 @@ const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTab
     const routeSurface = resolveSessionCockpitRouteFromPathname(useDestinationPathname())?.surface;
     const presentsDetails = routeSurface === 'tabs';
     const explicitSurfaceHint = useDestinationParamsSelector(readExplicitSurfaceHint);
+    const messageAddress = useDestinationParamsSelector(readMessageAddress);
     useSessionCockpitRouteProjection(props.cockpit, props.sessionId, activeSurface, props.terminalTabAvailable);
 
     // The navigator is also Chat's stable parent on wide screens. Save its
@@ -635,7 +643,7 @@ const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTab
         || (explicitSurfaceHint === null && paneUrlState?.rightTabId === 'terminal'));
     const requestedPaneIntent = terminalRouteIntent ? null
         : presentsDetails ? paneUrlState?.details ?? null : paneUrlState ?? null;
-    const requestedRouteIntent = JSON.stringify([explicitSurfaceHint, terminalRouteIntent,
+    const requestedRouteIntent = JSON.stringify([explicitSurfaceHint, messageAddress, terminalRouteIntent,
         explicitSurfaceHint === null ? props.requestedInitialSurface : null, requestedPaneIntent, presentsDetails]);
     const consumedRouteIntentRef = React.useRef<string | null>(null);
     React.useEffect(() => {
