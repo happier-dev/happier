@@ -1,4 +1,4 @@
-import { DESIGN_BUILD_SAVE_ACTION_REF_V1, DESIGN_REPO_LIST_LOCAL_IDS_V1 } from '@happier-dev/plugin-sdk/actions/design-build-identity';
+import { DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1, DESIGN_BUILD_SAVE_ACTION_REF_V1, DESIGN_REPO_LIST_LOCAL_IDS_V1 } from '@happier-dev/plugin-sdk/actions/design-build-identity';
 
 export const DESIGN_PLUGIN_ID = DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId;
 export const DESIGN_PLUGIN_VERSION = '0.0.0';
@@ -26,6 +26,7 @@ export const DESIGN_ACTION_IDS = {
     commentsList: 'comments/list', commentsReply: 'comments/reply', commentsAskAgent: 'comments/ask-agent',
     proposalsCreate: 'proposals/create', proposalsDecide: 'proposals/decide',
     builtPrepareRepo: 'built/prepare-repo',
+    builtAddPicture: DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1.localId,
     builtSave: DESIGN_BUILD_SAVE_ACTION_REF_V1.localId, builtList: 'built/list', builtRead: 'built/read', builtAccept: 'built/accept', builtDelete: 'built/delete',
     previewPublish: 'preview/publish', previewList: 'preview/list', previewFreeze: 'preview/freeze',
     assetsImport: 'assets/import', assetsAdd: 'assets/add', assetsRemoveBackground: 'assets/remove-background', fontsAdd: 'fonts/add',

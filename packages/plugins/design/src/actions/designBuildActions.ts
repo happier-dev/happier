@@ -122,7 +122,6 @@ async function savePickedBuild(input: PickedSave, context: PluginAccountActionCo
 }
 
 async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schema>, context: PluginAccountActionContext): Promise<z.output<typeof DesignBuildSaveResultV1Schema>> {
-    if ('pickedPicture' in input) return savePickedBuild(input, context);
     const { requestId, designArtifactRef, sessionId, views, failedLook, ...facts } = input;
     const viewIds = new Set(views.map(view => view.id));
     const observations = facts.observations ?? [];
@@ -311,6 +310,11 @@ export const designBuildActions = {
         { changesAccount: true, editsRefArtifact: 'designArtifactRef', scopes: ['global', 'session'],
             surfaces: ['cli', 'mcp', 'agent', 'plugin'],
             sessionTarget: { field: 'sessionId', cardinality: 'one' }, hostAccess: [designSessionImageAccess.id] }),
+    [ids.builtAddPicture]: {
+        ...defineDesignAccountAction(ids.builtAddPicture, 'Add a picture', DesignBuildPickedSaveInputV1Schema, true, savePickedBuild,
+            { changesAccount: true, editsRefArtifact: 'designArtifactRef', personOnly: true, surfaces: ['ui', 'plugin'] }),
+        confirmationWhen: { presentUserUi: false },
+    },
     [ids.builtList]: defineDesignAccountAction(ids.builtList, 'List Builds', DesignBuildAddressV1Schema, false, listDesignBuilds,
         { returnsContent: 'files' }),
     [ids.builtRead]: defineDesignAccountAction(ids.builtRead, 'Open Build', readInput, false,

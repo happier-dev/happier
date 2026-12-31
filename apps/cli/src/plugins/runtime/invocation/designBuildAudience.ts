@@ -19,7 +19,6 @@ export async function admitDesignBuildMedia(
 ) {
     const parsed = DesignBuildSaveInputV1Schema.safeParse(input);
     if (!parsed.success) throw new PluginError({ code: 'artifact_design_build_input_invalid', effectAttempted: false });
-    if ('pickedPicture' in parsed.data) return undefined;
     const { requestId, sessionId, views, designArtifactRef: { serverId, artifactId } } = parsed.data;
     if (!hasDesignBuildPicturePair(views)) return undefined;
     const unavailable = () => new PluginError({ code: 'plugin_session_media_unavailable', effectAttempted: false });

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import { HappierPictureComparison, resolveHappierTypeScale, type HappierPictureComparisonSide, type HappierPictureComparisonView } from '@happier-dev/plugin-ui/components';
 
-import { errorMessage } from '../designMessages.js';
+import { designBuildPictureFailureText, errorMessage } from '../designMessages.js';
 import { formatDesignDay } from '../designIntlCache.js';
 import { say } from '../designText.js';
 import { DESIGN_COMPARISON_COLORS } from '../editor/designCollaboration.js';
@@ -98,7 +98,8 @@ function useOperation() {
             await operation();
             return true;
         } catch (error) {
-            if (mounted.current) setFailure(errorMessage(error, FAILED()));
+            const words = id === 'add' ? await designBuildPictureFailureText(error) : errorMessage(error, FAILED());
+            if (mounted.current) setFailure(words);
             return false;
         } finally {
             if (mounted.current) setBusy(null);

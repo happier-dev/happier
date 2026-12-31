@@ -7,6 +7,7 @@ import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { DesignBuildPickedSaveInputV1Schema, DesignBuildSaveInputV1Schema } from '../artifacts/designBuildManifestV1.js';
 import { manifest } from '../manifest.js';
 
 const action = manifest.contributes.actions.find(action => action.id === DESIGN_ACTION_IDS.builtDelete)!;
@@ -42,4 +43,35 @@ it('advertises Save Build for CLI and Session agents, and keeps reading and dele
     for (const id of [DESIGN_ACTION_IDS.builtList, DESIGN_ACTION_IDS.builtRead, DESIGN_ACTION_IDS.builtDelete]) {
         expect(advertised(id)).toContain('ui');
     }
+});
+
+it.each(['cli', 'agent', 'mcp'] as const)('requires the ordinary Save Build confirmation from %s', surface => {
+    const save = PluginActionContributionV2Schema.parse(manifest.contributes.actions?.find(action => action.id === DESIGN_ACTION_IDS.builtSave));
+    const input = { designArtifactRef, sessionId: 'capture-session' };
+    expect(readPluginActionCallerRefusal(save, { surface, invocationAuthority: 'account_automation' })).toBeNull();
+    expect(pluginActionRequiresPresentUserIntent(save, surface, input, 'account_automation')).toBe(true);
+    const presentation = resolveTargetActionConfirmationPresentation(save.confirmation, projectTargetActionApprovalInput(input, [])!)!;
+    expect(resolvePluginLocalizedStringV2Text(presentation.title)).toBe('Save Build?');
+});
+
+it('offers Add a picture to a person in the App, without Session access', () => {
+    const picture = PluginActionContributionV2Schema.parse(manifest.contributes.actions?.find(action => action.id === DESIGN_ACTION_IDS.builtAddPicture));
+    expect(resolvePluginLocalizedStringV2Text(picture.title)).toBe('Add a picture');
+    expect(picture.surfaces).toEqual(['ui', 'plugin']);
+    expect(picture.personOnly).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(picture, 'ui', undefined, 'present_user')).toBe(false);
+    expect(picture.scopes).toEqual(['global']);
+    expect(picture.changesAccount).toBe(true);
+    expect(picture.approvalScope).toEqual({ kind: 'artifact', field: 'designArtifactRef' });
+    expect(picture.sessionTarget).toBeUndefined();
+    expect(picture.hostAccess ?? []).toEqual([]);
+});
+
+it('rejects a picked picture as input to the agent and CLI Save Build Action', () => {
+    const input = DesignBuildPickedSaveInputV1Schema.parse({
+        designArtifactRef, requestId: '11111111-1111-4111-8111-111111111111',
+        pickedPicture: { width: 1, height: 1, mime: 'image/png', data: 'iVBORw0KGgo=' },
+        reference: { kind: 'saved', number: 1, viewId: 'phone' },
+    });
+    expect(DesignBuildSaveInputV1Schema.safeParse(input).success).toBe(false);
 });

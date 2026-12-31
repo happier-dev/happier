@@ -75,7 +75,7 @@ export const DesignBuildSaveResultV1Schema = z.union([
     z.strictObject({ number: z.int().positive().optional(), failedLook: failedLookFacts }),
 ]);
 
-const capturedSave = z.strictObject({
+export const DesignBuildSaveInputV1Schema = z.strictObject({
     designArtifactRef: artifact, requestId: z.uuid(), sessionId: designId, ...buildFacts,
     failedLook: failedLookFacts.optional(),
     views: z.array(z.strictObject({ ...viewFacts, reference: image.optional(), built: image.optional(), ...builtPictureFacts })),
@@ -98,19 +98,7 @@ export const DesignBuildPickedSaveInputV1Schema = z.strictObject({
         }),
     ]),
 });
-// The public Action advertises one object to agents. At execution one complete save path is required.
-const saveFields = z.strictObject({
-    ...capturedSave.partial().shape,
-    ...DesignBuildPickedSaveInputV1Schema.partial().shape,
-    designArtifactRef: artifact,
-    requestId: z.uuid(),
-});
-export const DesignBuildSaveInputV1Schema = saveFields.pipe(z.preprocess(
-    (input: z.output<typeof saveFields>) => input,
-    z.union([capturedSave, DesignBuildPickedSaveInputV1Schema]),
-));
-
-export function hasDesignBuildPicturePair(views: z.output<typeof capturedSave>['views']): boolean {
+export function hasDesignBuildPicturePair(views: z.output<typeof DesignBuildSaveInputV1Schema>['views']): boolean {
     return views.some(view => view.reference && view.built);
 }
 

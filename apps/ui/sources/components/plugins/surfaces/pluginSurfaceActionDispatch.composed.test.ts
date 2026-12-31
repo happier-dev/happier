@@ -19377,3 +19377,222 @@ describe('a Workflow that a plugin Action starts from the App', () => {
         } finally { await run.composition.unload(); }
     });
 });
+
+describe('mounted Design picture saving', () => {
+    it.each([
+        { name: 'one owned computer online', mode: 'plain', supply: 'online' },
+        { name: 'both owned computers offline', mode: 'plain', supply: 'offline' },
+        { name: 'both owned computers offline on an encrypted Home', mode: 'e2ee', supply: 'offline' },
+        { name: 'no computer', mode: 'plain', supply: 'account' },
+        { name: 'a viewer whose permission changed while the page was open', mode: 'plain', supply: 'account', viewer: true },
+        { name: 'another person supplies the code', mode: 'plain', supply: 'foreign' },
+        { name: 'the App supplies its own code on another person’s computer', mode: 'plain', supply: 'app-code' },
+        { name: 'another person supplies the code at dispatch', mode: 'plain', supply: 'foreign', dispatch: 'foreign' },
+        { name: 'a different plugin calls from its own page', mode: 'plain', supply: 'account', dispatch: 'other-plugin' },
+        { name: 'Design calls without a press', mode: 'plain', supply: 'account', dispatch: 'without-press' },
+    ] satisfies readonly { name: string; mode: 'plain' | 'e2ee'; supply: 'online' | 'offline' | 'account' | 'foreign' | 'app-code';
+        viewer?: true; dispatch?: 'foreign' | 'other-plugin' | 'without-press' }[])(
+        'handles Add a picture for $name', async ({ mode, supply, viewer, dispatch }) => {
+        const { manifest, activateAccount } = await import('../../../../../../packages/plugins/design/src/manifest');
+        const { DESIGN_ACTION_IDS } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
+        const { DESIGN_STUDIO_ID } = await import('../../../../../../packages/plugins/design/src/ui/designPage');
+        const { designWorkDocument } = await import('../../../../../../packages/plugins/design/src/artifacts/designWorkCreation');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { readOwnMachines } = await import('@/sync/store/domains/machines/ownMachines');
+        const { readPluginUiAccountExecutableOrigin, readPluginUiContributionSupplies } = await import('@/sync/domains/plugins/ui/projectionOrigins');
+        const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+        const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        const { normalizePluginInstalledUiDeclarations } = await import('@/sync/domains/plugins/ui/projection');
+        const { mergeInstalledPluginUiProjections, unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+        const { ARTIFACT_VIEW_ONLY_V1 } = await import('@happier-dev/protocol/artifacts/artifactAccessV1');
+        const { designActionFailureWords, designBuildPictureFailureText, sayRefusedDesignActions } = await import('../../../../../../packages/plugins/design/src/ui/designMessages');
+        const { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, decodeBinaryUploadMetadataV1 } = await import('@happier-dev/transfers');
+        const { ArtifactDesignBuildUploadV1Schema } = await import('@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1');
+        const { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } = await import('@happier-dev/protocol/automations/automationActionTriggerV1');
+
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        onTestFinished(() => homes.reset());
+        const accountId = 'test-account';
+        const homeId = 'srv_design_picture';
+        const secret = new Uint8Array(32).fill(24);
+        const serverId = await homes.addHome({ name: 'Picture Home', serverUrl: 'https://design-picture.test',
+            accountId, currentAccount: true, accountEncryptionMode: mode,
+            ...(mode === 'e2ee' ? { serverIdentityId: homeId, credentials: {
+                token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: Buffer.from(secret).toString('base64url'),
+            } } : {}) });
+        if (mode === 'e2ee') {
+            homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
+                body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId, secret }),
+            });
+            serveItemShareRecord(homes, serverId, 'artifact');
+        }
+        const account = await captureLazyActionAccountContext(serverId);
+        onTestFinished(() => account.dispose());
+        const lifetime = account.accountLifetime;
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest, activate: activateAccount, accountLifetime: lifetime });
+        onTestFinished(async () => { await installed.dispose(); clearPluginAccountAvailabilityProjection(); });
+        const { header, snapshot } = designWorkDocument({ title: 'Blank Design' });
+        const created = await account.createArtifactDocument({ header, body: snapshot });
+        const uploadPath = `/v1/artifacts/${created.artifactId}/design-builds`;
+        const uploads: { contentType: string | null; frame?: Uint8Array }[] = [];
+        homes.answer(serverId, `POST ${uploadPath}`, { async select(_input, { init }) {
+            // The Home decides edit access when the upload arrives, even if the page was already open.
+            if (viewer) return { status: 403, body: { error: ARTIFACT_VIEW_ONLY_V1 } };
+            const body = init?.body;
+            const frame = mode !== 'e2ee' ? undefined
+                : body && typeof body === 'object' && 'uri' in body && typeof body.uri === 'string'
+                    ? await new (await import('expo-file-system')).File(body.uri).bytes()
+                    : new Uint8Array(await new Response(body).arrayBuffer());
+            uploads.push({ contentType: new Headers(init?.headers).get('content-type'), frame });
+            return { body: { number: 1 } };
+        } });
+
+        const accountProjection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        if (!accountProjection) throw new Error('Expected the installed Design Account projection');
+        const studioId = `surfacePlacement:${manifest.id}:${DESIGN_STUDIO_ID}`;
+        const ownsMachine = supply === 'online' || supply === 'offline';
+        const inOwnPage = ownsMachine || supply === 'account';
+        if (ownsMachine) {
+            const active = supply === 'online';
+            const machine = { active, activeAt: active ? Date.now() : 0 };
+            await publishManageMachine(lifetime.scope, 'picture-owner-1', machine, active ? [] : [
+                createHydratedPlainMachineFixture({ id: 'picture-owner-2', accountId, machine }),
+            ]);
+        }
+        const ownMachineIds = readOwnMachines(lifetime.scope).map(machine => machine.id).sort();
+        expect(ownMachineIds).toEqual(supply === 'online' ? ['picture-owner-1']
+            : supply === 'offline' ? ['picture-owner-1', 'picture-owner-2'] : []);
+        const machineId = supply === 'online' ? 'picture-owner-1' : inOwnPage ? null : 'picture-other';
+        const entries = projectPluginPortableUiDeclarationsV1(PluginPortableReleaseManifestV1Schema.parse(manifest));
+        const declaredStudio = normalizePluginInstalledUiDeclarations(entries, 'web').surfacePlacementsById[studioId];
+        if (!declaredStudio) throw new Error('Expected the authored Studio placement');
+        const retained = supply === 'offline' ? unionPluginUiProjections(ownMachineIds.map(id => ({
+            machineId: id, serverId: lifetime.scope.serverId, phase: 'retainedOffline', interactionEnabled: false,
+            projection: { ...installed.projection, surfacePlacementsById: { [studioId]: declaredStudio } },
+        }))).pluginUiProjection : null;
+        // Use the shell's merged descriptor for both Account custody and optional Machine supplies.
+        const projection = mergeInstalledPluginUiProjections([accountProjection], retained);
+        const resolveContributedAction = createPluginUiProjectedActionResolver(projection?.actionsById);
+        const action = { pluginId: manifest.id, localId: DESIGN_ACTION_IDS.builtAddPicture };
+        const declaration = resolveContributedAction(action);
+        if (!declaration?.available) throw new Error('Expected the installed Design Account Action');
+        const studio = projection?.surfacePlacementsById[studioId];
+        const accountMounted = supply === 'account' || supply === 'offline';
+        const accountExecutionOrigin = accountMounted
+            ? readPluginUiAccountExecutableOrigin(studio) ?? undefined : undefined;
+        const supplyMachineIds = machineId === null ? readPluginUiContributionSupplies(studio).map(item => item.machineId) : undefined;
+        if (accountMounted) expect(accountExecutionOrigin).toBeDefined();
+        if (supply === 'offline') expect([...(supplyMachineIds ?? [])].sort()).toEqual(ownMachineIds);
+        const scope = lifetime.scope;
+
+        const controller = createBoundPluginSurfaceController({ facts: {
+            ...surfaceContext(manifest.id), contributionId: DESIGN_STUDIO_ID, surfaceId: studioId, serverId, accountLifetime: lifetime,
+            machineId, supplyMachineIds, accountExecutionOrigin,
+            rendererKind: supply === 'app-code' ? 'reactNative' : 'hostedWeb',
+            occurrenceId: accountMounted ? studio?.occurrenceId : declaration.occurrenceId, interactionEnabled: true,
+            daemonInteractionEnabled: supply === 'online', pluginUiProjection: projection, resolveContributedAction,
+        } });
+        onTestFinished(() => controller.dispose());
+        const png = {
+            width: 1, height: 1, mime: 'image/png',
+            data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=',
+        };
+        const confirm = vi.fn((accept: () => void, cancel: () => void) => {
+            if (dispatch === 'foreign') accept();
+            else cancel();
+        });
+        nestedActionConfirmation.onShow = confirm;
+        onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+        const pictureInput = {
+            designArtifactRef: { kind: 'artifact', serverId: lifetime.scope.serverId, artifactId: created.artifactId },
+            requestId: '11111111-1111-4111-8111-111111111111', pickedPicture: png,
+            reference: { kind: 'rendered', selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
+                viewId: 'phone', views: [{ id: 'phone', frameId: 'frame', viewportId: 'phone', modeId: 'light', reference: png }] },
+        } satisfies PluginUiJsonValueV1;
+        const requestStart = homes.requests.length;
+        const buildRoute = `/v1/artifacts/${created.artifactId}/design-builds`;
+        if (dispatch) {
+            const pluginId = dispatch === 'other-plugin' ? 'example.other-picture-plugin' : manifest.id;
+            const authority = dispatch === 'without-press' ? 'account_automation' : 'present_user';
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({}));
+            const result = await dispatchPluginSurfaceAction({
+                action, input: pictureInput, clientAction: {}, actionAccountLifetime: lifetime,
+                callerPluginId: pluginId, callerContributionLocalId: DESIGN_STUDIO_ID,
+                callerPageOrigin: dispatch === 'foreign'
+                    ? { kind: 'machine', machineId: 'picture-other', hasOwnCode: () => false } : { kind: 'account' },
+                callerBinding: { pluginId, contributionLocalId: DESIGN_STUDIO_ID, occurrenceId: declaration.occurrenceId },
+                ...(dispatch === 'without-press'
+                    ? { invocationSurface: 'plugin', originSurface: 'agent' } : { activeMountedUi: true }),
+                pluginUiProjection: projection, resolveContributedAction,
+                hostAction: { execute: executor.execute, context: { serverId, authority } },
+            });
+            expect(result).toMatchObject({ ok: false });
+            if (dispatch === 'foreign') {
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: false, code: 'artifact_content_unavailable' });
+                expect(result).not.toHaveProperty('actionHandlerInvocation', 'notStarted');
+                expect(confirm).toHaveBeenCalledTimes(1);
+            } else {
+                expect(confirm).not.toHaveBeenCalled();
+            }
+            expect(homes.requestsFor(buildRoute)).toEqual([]);
+            expect(uploads).toEqual([]);
+            return;
+        }
+        const mountedResult = async () => {
+            if (supply === 'offline') return await controller.dispatchAction(action, pictureInput);
+            const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: mode,
+                accountScope: scope, target: { kind: 'app' },
+                mount: { kind: 'destination', destination: { pluginId: manifest.id, localId: DESIGN_STUDIO_ID }, container: 'appPage' },
+            });
+            const carrier = await physicalHostApiCarrier(supply === 'app-code' ? 'react-native' : 'hosted-web',
+                controller.hostApi, controller.isCurrent, mode, controller.surfaceContext, true, surface);
+            onTestFinished(() => carrier.dispose());
+            const execute = sayRefusedDesignActions(carrier.api.executeAction.bind(carrier.api),
+                (error, signal) => designActionFailureWords(carrier.api, error, signal), new AbortController().signal);
+            return await execute(action, pictureInput);
+        };
+        let presented: string | undefined;
+        const outcome = await settleComposed(mountedResult().catch(async error => {
+            if (viewer) presented = await designBuildPictureFailureText(error);
+            throw error;
+        }));
+        expect.soft(confirm).not.toHaveBeenCalled();
+        if (viewer) {
+            expect(outcome).toMatchObject({ settled: 'rejected', code: ARTIFACT_VIEW_ONLY_V1 });
+            expect(presented).toBe('View only');
+            expect(uploads).toEqual([]);
+        } else if (inOwnPage) {
+            expect(outcome, JSON.stringify(outcome)).toEqual({ settled: 'fulfilled', result: { number: 1 } });
+            expect(uploads).toHaveLength(1);
+            expect(uploads[0]?.contentType).toBe(ARTIFACT_UPLOAD_CONTENT_TYPE_V1);
+            if (mode === 'e2ee') {
+                const uploaded = uploads[0]?.frame;
+                if (!uploaded) throw new Error('Expected an encrypted binary upload');
+                const frame = Buffer.from(uploaded);
+                const headerEnd = frame.indexOf(10);
+                expect(headerEnd).toBeGreaterThan(0);
+                const metadata = ArtifactDesignBuildUploadV1Schema.parse(decodeBinaryUploadMetadataV1(frame.subarray(0, headerEnd)));
+                expect(metadata.manifest).toEqual({ t: 'encrypted', c: expect.any(String) });
+                const storedParts = metadata.blobs.flatMap(blob => blob.upload ? [blob.upload] : []);
+                expect(storedParts.length).toBeGreaterThan(0);
+                expect(storedParts.every(part => part.t === 'encrypted')).toBe(true);
+                expect(frame.byteLength - headerEnd - 1).toBe(storedParts.reduce((total, part) => total + part.storedSizeBytes, 0));
+                expect(frame.includes(Buffer.from(png.data, 'base64'))).toBe(false);
+                expect(frame.includes(Buffer.from(png.data))).toBe(false);
+                expect(frame.includes(Buffer.from('"pictureBy"'))).toBe(false);
+            }
+            expect(homes.requestsFor(buildRoute)).toHaveLength(1);
+            expect(homes.requests.slice(requestStart).filter(({ path }) => path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1))
+                .toHaveLength(1);
+        } else {
+            expect(outcome).toMatchObject({ settled: 'rejected' });
+            expect(homes.requestsFor(buildRoute)).toEqual([]);
+            expect(uploads).toEqual([]);
+        }
+    });
+});

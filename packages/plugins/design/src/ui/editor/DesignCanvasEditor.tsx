@@ -93,7 +93,7 @@ import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
 import { DesignFramePreview, designPreviewViewport } from '../designPanelCard.js';
-import { errorMessage } from '../designMessages.js';
+import { designBuildPictureFailureText, errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportItem, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
 import { createDesignMarkupDrafts, EMPTY_DESIGN_MARKUP_DRAFT, designFeedbackDraftTarget, designPanelMarkupScene, type DesignDraftDevice } from './designMarkupDrafts.js';
@@ -707,7 +707,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     versions={built.versions} number={openBuilt} onNumber={showBuilt} touch={chrome === 'touch'} listOpen={builtList} onListOpen={setBuiltList}
     {...(saveBuiltPicture && canAddPictureFromList ? { onAddPicture: (file: File) => {
       void saveBuiltPicture(file, addsToOpenBuilt ? builtPictureTarget : undefined)
-        .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.built.pictureNotAdded', 'The picture couldn’t be added.'))));
+        .catch(async error => props.onEditError?.(await designBuildPictureFailureText(error)));
     } } : {})}
     {...(built.onDelete && built.versions.some(({ number }) => number === openBuilt) ? { onDelete: () => setDeletingBuilt(true) } : {})} />
     : fillable ? <Segmented name={say('plugins.design.ui.fillOrDesign', 'Fill or Design')} value={surface === 'fill' ? 'fill' : 'design'} options={SURFACES} onPick={pickSurface} /> : null;

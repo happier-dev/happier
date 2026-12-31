@@ -3031,7 +3031,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     const pickedPicture = await pickBuildPng(file);
     input.signal.throwIfAborted();
-    const result = await input.executeAction(DESIGN_ACTION_IDS.builtSave,
+    const result = await input.executeAction(DESIGN_ACTION_IDS.builtAddPicture,
       projectNativeJsonValueForTransport({ designArtifactRef: artifact.ref, requestId: globalThis.crypto.randomUUID(), pickedPicture, reference }), options);
     const parsed = DesignBuildSaveResultV1Schema.safeParse(result);
     if (!parsed.success || parsed.data.number === undefined) throw new PluginError({ code: 'artifact_content_unavailable' });

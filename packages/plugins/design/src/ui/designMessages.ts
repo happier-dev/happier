@@ -109,6 +109,10 @@ export async function refusalText(error: unknown, fallback: string) {
     return words ?? errorMessage(error, fallback);
 }
 
+export function designBuildPictureFailureText(error: unknown) {
+    return refusalText(error, say('plugins.design.built.pictureNotAdded', 'The picture couldn’t be added.'));
+}
+
 export function isDesignCommentOutcomeUnknown(error: unknown) {
     return isPluginError(error) && isActionOutcomeUnknownErrorCodeV1(error.code);
 }

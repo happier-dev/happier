@@ -5049,7 +5049,7 @@ describe('Studio tools on a brand-new Work', () => {
         const executeAction = vi.fn(async (id: string, input: JsonValue) => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.builtList) return { builds: [...records.keys()].reverse().map(number => ({ number, createdAt: number, bytes: 42 })) };
-            if (id === DESIGN_ACTION_IDS.builtSave || id === DESIGN_ACTION_IDS.builtRead) {
+            if (id === DESIGN_ACTION_IDS.builtAddPicture || id === DESIGN_ACTION_IDS.builtRead) {
                 const action = designBuildActions[id];
                 return action.run(input, { services: { designBuilds }, signal: lifetime.signal } as unknown as PluginAccountActionContext);
             }

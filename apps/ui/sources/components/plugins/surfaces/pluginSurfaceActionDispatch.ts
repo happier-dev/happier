@@ -17,7 +17,7 @@ import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/worksp
 import { fingerprintPluginAccountActionConfirmation, pluginActionConfirmationDependsOnInput, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActionIdSchema, resolveActionExecutionPlacementForInput, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, createPluginActionInvocation, createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, type PluginActionCurrentIntentRequest, type PluginActionCurrentIntentResult } from '@happier-dev/protocol/plugins/actions/invocation';
-import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
+import { DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -2203,9 +2203,8 @@ async function executeClientContributedAction(
             const signal = observationLifetime?.signal ?? accountExecutionLifetime?.signal ?? handlerSignal;
             const observationRetirement = observationController
                 ? current.registration.accountLifetime?.onRetire(() => observationController.abort()) : undefined;
-            const presentDesignPicturePress = identity.pluginId === DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId
-                && identity.localId === DESIGN_BUILD_SAVE_ACTION_REF_V1.localId
-                && isPluginActionInputRecord(actionInput) && 'pickedPicture' in actionInput
+            const presentDesignPicturePress = identity.pluginId === DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1.pluginId
+                && identity.localId === DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1.localId
                 && activeOwnMountedUi && pressedOnOwnPage && declarationAuthority === 'present_user'
                 && !input.hostAction?.context?.approvedActionReplay
                 && areServerAccountScopesEqual(input.actionAccountLifetime?.scope, current.registration.accountLifetime?.scope);
