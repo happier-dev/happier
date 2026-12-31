@@ -2,6 +2,7 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ProjectScriptRunInputV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readComposerReferenceChipLabelV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import type { WorkflowReadingBasisV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -25,7 +26,9 @@ export function buildScriptCheckMessage(write: (value: string) => string, valueL
 /** The same words around the same number, which the window keeps for a series and the script's notice for its reading. */
 function rewriteMessage(message: ViewCheckValue['message'], build: (write: (value: string) => string, valueLabel: string) => ViewCheckValue['message']) {
     const [number] = message.document.references;
-    return number ? build(value => message.document.text.replaceAll(number.token, value), number.label) : message;
+    if (!number) return message;
+    const label = readComposerReferenceChipLabelV1(number);
+    return label === undefined ? message : build(value => message.document.text.replaceAll(number.token, value), label);
 }
 
 /** A script's number for the window that writes checks. */

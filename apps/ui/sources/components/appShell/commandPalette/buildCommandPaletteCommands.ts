@@ -169,7 +169,7 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
   sessionModelPicker?: Readonly<{ open: () => void }>;
   /** The active Session composer's favourite models (lab: "Use favorite model …" by name). */
   sessionModelFavorites?: readonly SessionComposerModelFavorite[];
-  askHappierRelease?: AskHappierContext['release'];
+  askHappierRelease?: Extract<AskHappierContext, { kind: 'release' }>['release'];
   nav: Readonly<{
     push: (path: string) => void;
     openNewSession: () => void;

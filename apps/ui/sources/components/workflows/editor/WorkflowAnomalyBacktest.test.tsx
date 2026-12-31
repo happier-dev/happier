@@ -146,8 +146,10 @@ it.each([
 
     if (selected) {
         const source = { kind: 'qualified', binding: { ...binding, granularity: 'day' }, machineId } as const;
-        const preview = await renderHook((scope: ServerAccountScopeLifetime | null) => useCheckPreview(source, scope),
-            { initialProps: lifetime });
+        const preview = await renderHook<ReturnType<typeof useCheckPreview>, ServerAccountScopeLifetime | null>(
+            scope => useCheckPreview(source, scope),
+            { initialProps: lifetime },
+        );
         await vi.waitFor(() => expect(preview.getCurrent().read.kind).toBe('ready'));
         const cleared = { kind: 'loading', source: null, machineId: null };
         expect((await preview.rerender(null)).read).toMatchObject(cleared);

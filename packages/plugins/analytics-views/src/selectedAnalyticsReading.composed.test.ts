@@ -37,8 +37,9 @@ describe('the selected Analytics series in a check preview', () => {
             const result = await executeWorkflowAnomalyBacktestV1({
                 source: binding, previewTo,
                 kind: 'threshold', direction: 'above', threshold: 5, consecutiveReadings: 1, seasonality: 'none',
-            }, async invocation => {
-                return { ok: true, result: await kit.invokeAction(invocation.action.localId, invocation.input, {
+            }, async ({ action, input }) => {
+                if (input === undefined) throw new Error('Expected the Analytics reading invocation to bind its input');
+                return { ok: true, result: await kit.invokeAction(action.localId, input, {
                     requesterAccount: { accountId: 'checkout-operator' },
                     services: { actions: {
                         execute: execute as ActionsService['execute'],

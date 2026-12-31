@@ -572,7 +572,7 @@ export function registerPrivateBrokerJobRoutes(
         return settlement => {
             function projectReading(value: unknown): JsonObject {
                 const parsed = WorkflowCheckReadingV1Schema.safeParse(value);
-                return parsed.success ? { reading: projectBrokerDataViewReadingV1(parsed.data, mode) } : {};
+                return parsed.success ? { reading: projectBrokerDataViewReadingV1(parsed.data, 'e2ee') } : {};
             }
             if (settlement.ok) {
                 const result = settlement.result;

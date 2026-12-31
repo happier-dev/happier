@@ -10,6 +10,7 @@ import {
     deriveAutomationOccurrenceKeyV1,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
     serializeAutomationStoredWorkflowDefinitionRecipeV2,
+    type AutomationStoredWorkflowDefinitionRecipeV2,
 } from "@happier-dev/protocol";
 import {
     materializeWorkflowAcceptedSnapshotV1,
@@ -109,7 +110,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
 
     it("keeps a valid hosted reading seal and clears legacy private reading fields on conversion", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const makeTemplate = (templateVersion: number, workflow: Parameters<typeof serializeAutomationStoredWorkflowDefinitionRecipeV2>[0]["workflow"]) => {
+        const makeTemplate = (templateVersion: number, workflow: AutomationStoredWorkflowDefinitionRecipeV2["workflow"]) => {
             const result = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion, triggerEvidence: null, workflow });
             if (result.kind !== "available") throw new Error("Expected a Workflow recipe");
             return result.serialized;
