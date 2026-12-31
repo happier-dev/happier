@@ -59,6 +59,7 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { buildActionRowAccessibilityLabel } from './actionRowAccessibility';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { DisclosureCaret } from './DisclosureCaret';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { IconLabelScaleProvider } from '@/components/ui/icons/iconLabelScale';
@@ -74,6 +75,7 @@ import {
     HAPPIER_COLLECTION_LIST_METRICS,
     type HappierCollectionRowRole,
     HappierPageRowFieldLayoutContext,
+    type HappierPageRowFieldLayout,
     HAPPIER_META_COLUMN_STYLE,
     resolveHappierItemBehavior,
     resolveHappierPageRowFieldMaxWidth,
@@ -986,6 +988,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
 }));
 
+/** Gives the row's accessory its placement; only a row with an accessory follows the device type. */
+function RowFieldLayoutScope({ layout, children }: Readonly<{ layout: HappierPageRowFieldLayout; children: React.ReactNode }>) {
+    const fillsRow = useDeviceType(layout.stacked) === 'phone' && layout.stacked;
+    const value = React.useMemo(() => fillsRow ? { ...layout, fillsRow } : layout, [fillsRow, layout]);
+    return <HappierPageRowFieldLayoutContext.Provider value={value}>{children}</HappierPageRowFieldLayoutContext.Provider>;
+}
+
 function ItemRow(props: ItemProps & Readonly<{
     /** How far this row reaches past its bare section's content (the `Item` wrapper's bleed); its hairline stops there. */
     rowBleedPx?: number;
@@ -1895,12 +1904,12 @@ function ItemRow(props: ItemProps & Readonly<{
         // A stacked control is never measured, but its field still needs to know it spans the row.
         if (!measuresRowWidth) return (
             <View style={stackAccessory ? styles.accessoryMeasureStacked : styles.accessoryInline}>
-                <HappierPageRowFieldLayoutContext.Provider value={fieldLayout}>{named}</HappierPageRowFieldLayoutContext.Provider>
+                <RowFieldLayoutScope layout={fieldLayout}>{named}</RowFieldLayoutScope>
             </View>
         );
         return (
             <View onLayout={handleAccessoryLayout} style={stackAccessory ? styles.accessoryMeasureStacked : styles.accessoryMeasure}>
-                <HappierPageRowFieldLayoutContext.Provider value={fieldLayout}>{named}</HappierPageRowFieldLayoutContext.Provider>
+                <RowFieldLayoutScope layout={fieldLayout}>{named}</RowFieldLayoutScope>
             </View>
         );
     }, [accessoryAccessibleName, factsYielded, handleAccessoryLayout, handleFactsLayout, isAccessoryHovered, isHovered, isPageRow, measuresRowWidth, rightElement, rightElementYields, fieldLayout, stackAccessory]);
