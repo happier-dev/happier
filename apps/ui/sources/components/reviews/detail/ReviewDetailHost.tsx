@@ -1520,7 +1520,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A reviewer that waits for the person leads to its Run, where they answer; Stop then waits under "…".
   const openWaitingRun = waitingReviewer ? openReviewRun(round?.runs.find(item => item.runId === waitingReviewer.runId),
     waitingReviewer.runId ? null : runningWorkflowRunId) : null;
-  const answerAction = openWaitingRun ? { title: t('inbox.work.detail.openApproval'), testID: 'review-detail:waiting-run',
+  const answerAction = openWaitingRun ? { title: t(waitingReviewer?.waitsFor === 'user_action' ? 'reviewFindings.actions.answerQuestion' : 'inbox.work.detail.openApproval'), testID: 'review-detail:waiting-run',
     onPress: openWaitingRun } : null;
   const primaryAction = submitLeads ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: openSubmit }
     : answerAction ? answerAction
@@ -2182,7 +2182,7 @@ export function ReviewRoundRuns(props: Readonly<{
             title={reviewer.name}
             icon={<ReviewerMark reviewer={reviewer} size={20} />}
             // One that already ended says how; Retry waits until the round settles.
-            subtitle={reviewer.outcome !== 'running' || reviewer.waitsForApproval ? reviewRoundReviewerStateLabel(reviewer) ?? undefined
+            subtitle={reviewer.outcome !== 'running' || reviewer.waitsFor ? reviewRoundReviewerStateLabel(reviewer) ?? undefined
               : joinHappierFacts(t('reviewWalkthrough.detail.runningSince', {
                 time: formatMoment(reviewer.startedAt ?? props.round.startedAt, Date.now()) }),
               ...reviewerProgressFacts([{ name: null, progress: reviewer.progress }]))}
