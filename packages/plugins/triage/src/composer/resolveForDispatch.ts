@@ -1,6 +1,6 @@
-import { renderTaskVerificationInstructionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isRetryableTriageSourceFailureV1 } from '../sourceResourceFailure.js';
 import { isPluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { renderTaskVerificationInstructionV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
