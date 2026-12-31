@@ -1,6 +1,6 @@
 const TASK_ORIGIN_UTF8_DECODER = new TextDecoder();
 import * as React from 'react';
-import { Button, Row, Stack, Status, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Button, Row, Stack, Status, Text, usePluginHostApi, usePluginTranslation, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1, TriageTaskOriginResourceResultV1Schema,
   type TriageTaskOriginErrorV1Schema } from '../../actions/taskOriginProtocol.js';
@@ -50,6 +50,7 @@ export function TriageTaskReviewOriginLink({ origin }: Readonly<{ origin: Triage
 export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; refreshGeneration?: number }>) {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
+  const data = usePluginUiDataClientOrNull();
   const [origin, setOrigin] = React.useState<OriginError | null>(null);
   const [originReview, setOriginReview] = React.useState<TriageTaskOriginReviewV1 | null>(null);
   const [failed, setFailed] = React.useState(false);
@@ -74,6 +75,15 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
       });
     return () => controller.abort();
   }, [host, key, props.refreshGeneration, retry]);
+  // A read lost with the connection is asked again when the Home answers: the Account's Tasks then change without naming one.
+  React.useEffect(() => {
+    if (!failed || data === null) return;
+    const controller = new AbortController();
+    void data.watchAccountData({ kind: 'internalTasks' }, change => {
+      if (change === undefined && !controller.signal.aborted) setRetry(value => value + 1);
+    }, { signal: controller.signal }).then(watch => { if (controller.signal.aborted) watch.dispose(); }, () => undefined);
+    return () => controller.abort();
+  }, [data, failed]);
   if (failed) return <Row><Button variant="plain" size="small" title={text('plugins.triage.tasks.origin.retry', 'Retry origin link')}
     onPress={() => setRetry(value => value + 1)} /></Row>;
   if (origin === null && originReview === null) return null;

@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiSemanticSurfaceMount, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { Button, defineUiSurface, PropertyList } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, PropertyList, type PluginUiDataClient } from '@happier-dev/plugin-ui';
 import type { TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
 import { projectTriageTaskPropertiesV1 } from './taskProperties.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -174,6 +174,31 @@ it('presents a failed origin relationship read once and keeps its existing retry
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Retry origin link' })); });
   expect(reads).toBe(2);
   expect(received).toHaveLength(1);
+});
+
+it('reads the origin again by itself once the lost connection is back', async () => {
+  const originError = { entryRef: testkitEntryRef({ kindId: 'error', entryId: 'origin-error' }),
+    display: { title: 'Original error', scopeLabel: 'Production' } };
+  let online = false;
+  let pushed: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
+  const dataClient = { async watchAccountData(_selection, listener) { pushed = listener; return { dispose() { pushed = undefined; } }; } } as Partial<PluginUiDataClient> as PluginUiDataClient;
+  const surface = defineUiSurface(() => <TriageTaskOrigin entryRef={testkitEntryRef()} />);
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'origin-relationship-reconnect', mountNonce: 'one' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: context => React.cloneElement(surface(context) as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient }),
+    surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { readResource: async () => {
+        if (!online) throw new PluginError({ code: 'origin_read_unavailable', details: {} }); return originContent(originError); },
+      presentActionFailure: async () => ({ reason: 'Cannot read', nextStep: 'Try again', technicalDetails: [] }) },
+  });
+  mounted.push(fixture);
+  await fixture.findByRole('button', { name: 'Retry origin link' });
+  await vi.waitFor(() => expect(pushed).toBeDefined());
+  online = true;
+  await act(async () => { pushed!(); });
+  await fixture.findByRole('button', { name: 'From error: Original error' });
+  expect(await fixture.queryByRole('button', { name: 'Retry origin link' })).toBeUndefined();
 });
 
 it('keeps a superseded origin relationship read quiet', async () => {
