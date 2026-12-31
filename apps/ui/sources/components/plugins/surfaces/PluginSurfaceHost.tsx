@@ -1,4 +1,10 @@
 import { PluginSurfaceFailureSummaryContext } from '@/components/plugins/shared/pluginSurfaceStateTitle';
+import {
+    ANALYTICS_VIEW_DETAIL_RESOURCE_ID_V1,
+    ANALYTICS_VIEW_HOSTED_DETAIL_RESOURCE_ID_V1,
+    ANALYTICS_VIEW_HOSTED_DOCUMENT_RESOURCE_ID_V1,
+} from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEW_DOCUMENT_ID } from '@happier-dev/plugin-sdk/resources';
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
@@ -670,6 +676,11 @@ type DeclarativePluginSurfaceWithDocumentSourceProps = Readonly<{
     policyContext?: PluginUiPolicyEvaluationContext;
 }>;
 
+const hostedSavedViewResourceIds: ReadonlyMap<string, string> = new Map([
+    [ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_HOSTED_DOCUMENT_RESOURCE_ID_V1],
+    [ANALYTICS_VIEW_DETAIL_RESOURCE_ID_V1, ANALYTICS_VIEW_HOSTED_DETAIL_RESOURCE_ID_V1],
+]);
+
 function isEmptyDeclarativeDocumentPlaceholder(model: Readonly<Record<string, unknown>>): boolean {
     const root = readRecord(model.root);
     return root?.kind === 'stack' && Array.isArray(root.children) && root.children.length === 0;
@@ -924,9 +935,12 @@ function DeclarativePluginSurfaceWithDocumentSource(
             />
         );
     }
+    const documentResourceId = readOptionalString(props.documentSource.resourceId);
+    const accountDocument = documentResourceId !== undefined
+        && props.controller.resourceStore?.requiresMachine?.(documentResourceId) === false;
     const readsActive = props.controller.isCurrent()
         && props.interactionEnabled
-        && props.daemonInteractionEnabled
+        && (accountDocument || props.daemonInteractionEnabled)
         && presented;
     return (
         <PluginHostApiProviderWithPrivateResourceBinding
@@ -1102,7 +1116,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         targetedContributions: SurfaceContext['targetedContributions'];
         pendingApproval: SurfaceContext['pendingApproval'];
         machineConnectionPending: boolean;
-        machineExecutionReady: boolean;
+        machineExecutionReady?: boolean;
         requesterExecutionReady: boolean;
         /** Manifest/projection-owned brand; never supplied by the artifact. */
         brand?: PluginUiPresentationBrand;
@@ -2082,6 +2096,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     resourceBrowserTarget?: unknown;
     contextualExecutionTarget?: PluginExecutionOriginContextualTarget | null;
     automaticPlacement?: PluginExecutionOriginContextualTarget | null;
+    hostedSavedView?: boolean;
     machineId?: string | null;
     serverId?: string | null;
     /** Explicit Settings-route daemon target; `null` intentionally disables origin fallback. */
@@ -2331,10 +2346,10 @@ function PluginSurfaceHostMount(props: Readonly<(
             // A loaded absence settles a genuine Machine requester, not a
             // retained Account declaration whose custody was withdrawn.
             : accountExecutionOrigin === null));
-    const machineDemand = React.useMemo(() => accountUnionMount && descriptor != null ? readPluginSurfaceMachineDemand({
+    const machineDemand = React.useMemo(() => !props.hostedSavedView && accountUnionMount && descriptor != null ? readPluginSurfaceMachineDemand({
         pluginId: mountedPluginId, surface: descriptor, projection: props.pluginUiProjection,
         contextualTarget: props.contextualExecutionTarget,
-    }) : 'none', [accountUnionMount, descriptor, mountedPluginId, props.contextualExecutionTarget, props.pluginUiProjection]);
+    }) : 'none', [accountUnionMount, descriptor, mountedPluginId, props.contextualExecutionTarget, props.hostedSavedView, props.pluginUiProjection]);
     const needsMachineExecution = machineDemand !== 'none';
     const insideWidgetFrame = useIsWidgetFrameBody();
     const widgetPresentation = useWidgetPresentation();
@@ -3287,6 +3302,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             machineId: pendingMountedActionTarget.machineId, serverId: pendingMountedActionTarget.serverIdentityId,
         } } : {}),
         resolveMountedActionTarget: needsMachineExecution ? pluginExecution.resolveMountedActionTarget : undefined,
+        resourceIdOverrides: props.hostedSavedView ? hostedSavedViewResourceIds : undefined,
         isHostCurrent: pluginRetired ? isDisabledPluginSurfaceCurrent : baseControllerFacts.isHostCurrent,
         daemonReachable: daemonInteraction.daemonReachable,
         surfaceTarget: resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined,
@@ -4851,8 +4867,8 @@ function PluginSurfaceHostMount(props: Readonly<(
             translations: surfaceTranslations,
             targetedContributions: targetedContributions ?? undefined,
             pendingApproval,
-            machineConnectionPending,
-            machineExecutionReady,
+            machineConnectionPending: !props.hostedSavedView && machineConnectionPending,
+            machineExecutionReady: props.hostedSavedView ? undefined : machineExecutionReady,
             requesterExecutionReady,
             executionOrigin,
             ...(projectedBrand ? { brand: projectedBrand } : {}),
@@ -5040,6 +5056,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
     resourceBrowserTarget?: unknown;
     contextualExecutionTarget?: PluginExecutionOriginContextualTarget | null;
     automaticPlacement?: PluginExecutionOriginContextualTarget | null;
+    hostedSavedView?: boolean;
     machineId?: string | null;
     serverId?: string | null;
     sessionId?: string | null;
@@ -5086,6 +5103,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
             resourceBrowserTarget={props.resourceBrowserTarget}
             contextualExecutionTarget={props.contextualExecutionTarget}
             automaticPlacement={props.automaticPlacement}
+            hostedSavedView={props.hostedSavedView}
             machineId={props.machineId}
             serverId={props.serverId}
             sessionId={props.sessionId}

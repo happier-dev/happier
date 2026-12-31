@@ -1,4 +1,7 @@
-import { AnalyticsViewRevisionV1Schema } from '@happier-dev/database-protocol/v1';
+import {
+    ANALYTICS_VIEW_HOSTED_DETAIL_RESOURCE_ID_V1, ANALYTICS_VIEW_HOSTED_DOCUMENT_RESOURCE_ID_V1, AnalyticsViewRevisionV1Schema,
+} from '@happier-dev/database-protocol/v1';
+import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson, type DatabaseCellV1, type DatabaseFailureV1, type DatabaseOperationResultV1, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -13,6 +16,7 @@ import {
 } from '@happier-dev/plugin-sdk/ui';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { AnalyticsViewWidgetCaptureInputV1Schema, AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
+import { analyticsViewAccountExecution } from './viewAccountActions.js';
 import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
 import { databaseViewQueryFailure, type AnalyticsViewDetail } from './viewDetail.js';
 import { collectorViewUnavailable, type readProductAnalyticsChart } from './viewProductAnalytics.js';
@@ -25,7 +29,8 @@ import {
 } from './viewTable.js';
 
 const columnKey = (index: number) => `c${index}`;
-const readAction = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
+const readView = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
+const readHostedView = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.readHosted };
 
 /** Exact UTF-8 byte length of JSON.stringify(value) with a zero-allocation fast path for plain ASCII strings. */
 function jsonStringUtf8Bytes(value: string): number {
@@ -133,7 +138,7 @@ const productMeasureLabels = {
     conversionFromStart: 'Conversion rate',
 } satisfies Record<ProductChart['measure'], string>;
 
-function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResourceRuntime {
+function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginContributionRef): PluginDynamicResourceRuntime {
     const readResource: PluginDynamicResourceRuntime['read'] = async ({ context, readAction: read, signal }) => {
         const input = AnalyticsViewWidgetCaptureInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
         const { pricing, page: tablePage, ...viewBinding } = input;
@@ -317,10 +322,21 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
 export const analyticsViewDocumentResource = {
     source: 'dynamic', kind: 'config', contentType: PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
     maxBytes: MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1, scope: 'surface', execution: { target: 'daemon' },
-    runtime: renderAnalyticsViewResource(false),
+    runtime: renderAnalyticsViewResource(false, readView),
 } as const;
 
 export const analyticsViewDetailResource = {
     source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
-    runtime: renderAnalyticsViewResource(true),
+    runtime: renderAnalyticsViewResource(true, readView),
+} as const;
+
+export const analyticsViewHostedResources = {
+    [ANALYTICS_VIEW_HOSTED_DOCUMENT_RESOURCE_ID_V1]: {
+        ...analyticsViewDocumentResource, execution: analyticsViewAccountExecution,
+        runtime: renderAnalyticsViewResource(false, readHostedView),
+    },
+    [ANALYTICS_VIEW_HOSTED_DETAIL_RESOURCE_ID_V1]: {
+        ...analyticsViewDetailResource, execution: analyticsViewAccountExecution,
+        runtime: renderAnalyticsViewResource(true, readHostedView),
+    },
 } as const;

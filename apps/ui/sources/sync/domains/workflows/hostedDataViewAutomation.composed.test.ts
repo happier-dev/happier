@@ -9,7 +9,7 @@ import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plu
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { WorkflowAnomalyBacktestResultV1Schema } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { WorkflowSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { runViewStatement } from '../../../../../../packages/plugins/analytics-views/src/viewAccountActions';
+import { runViewStatement } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
 import { manifest as authoredManifest } from '../../../../../../packages/plugins/analytics-views/src/manifest';
 import { activateAccount } from '../../../../../../packages/plugins/analytics-views/src/viewAuthoringRuntime';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';

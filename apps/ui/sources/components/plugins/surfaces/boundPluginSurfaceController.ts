@@ -300,6 +300,7 @@ export type BoundPluginSurfaceFacts = Readonly<{
      * a Composer Session uses its exact Session arm. Singleton mounts omit it.
      */
     resourceContext?: PluginResourceContextV1;
+    resourceIdOverrides?: ReadonlyMap<string, string>;
     /** Exact normalized daemon projection for the selected target/generation. */
     pluginProjectionById?: Readonly<Record<string, PluginProjectionEntry>> | null;
     /**
@@ -1461,6 +1462,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                     serverId: daemon.serverId ?? accountLifetime.scope.serverId } } : {}),
             expectedCallerOccurrenceId: daemon?.expectedOccurrenceId ?? input.facts.occurrenceId ?? '',
             createFallbackStore: createOrdinaryResourceStore,
+            resourceIdOverrides: input.facts.resourceIdOverrides,
             get resourceDeclarationsComplete() { return readCompleteResourceDeclarations() !== undefined; },
             get resourcesById() {
                 return readResourceDeclarations() ?? EMPTY_PLUGIN_UI_PROJECTION.resourcesById;
@@ -1984,6 +1986,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 resolveContext: resolveOrdinaryResourceContext,
                 ...(binding?.readResource ? { read: binding.readResource } : {}),
                 get store() { return declaredStore?.hasDeclaredNamespace() ? declaredStore : undefined; },
+                get accountStore() { return declaredStore ?? undefined; },
                 get contextualFallbackStore() {
                     // Contextual reads belong to the existing Resource store
                     // even before scoped declarations arrive, so replacing
@@ -2447,6 +2450,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
             facts.accountExecutionOrigin ? null : facts.resourceCapability?.readable,
             facts.accountExecutionOrigin ? null : facts.resourceCapability?.dynamic,
             facts.accountLifetime,
+            facts.resourceIdOverrides,
             facts.parentLifetime,
             facts.isHostCurrent,
             facts.mountInstanceKey,

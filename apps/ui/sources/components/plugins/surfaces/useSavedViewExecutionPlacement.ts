@@ -1,7 +1,7 @@
 import * as React from 'react';
 import {
     ANALYTICS_VIEW_DETAIL_SURFACE_V1, ANALYTICS_VIEW_SOURCE_PLACEMENT_ACTION_V1,
-    AnalyticsViewArtifactIdV1Schema, DatabaseSourcePlacementResultV1Schema, readAnalyticsViewDetailLocationV1,
+    AnalyticsViewArtifactIdV1Schema, AnalyticsViewSourcePlacementResultV1Schema, readAnalyticsViewDetailLocationV1,
 } from '@happier-dev/database-protocol/v1';
 import { isAnalyticsViewWidgetV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -12,14 +12,13 @@ import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server
 
 type Placement = Readonly<{
     target?: PluginExecutionOriginContextualTarget;
+    hosted?: true;
     errorCode?: string;
 }>;
 
 async function readPlacement(
     artifactId: string, account: ServerAccountScopeLifetime, signal: AbortSignal,
 ): Promise<Placement> {
-    const serverIdentityId = resolvePortableServerIdentityForRoutingId(account.scope.serverId);
-    if (!serverIdentityId) return { errorCode: 'plugin_surface_target_unavailable' };
     const [{ executeCapturedScopeContributedAction }, { createFrontDoorActionExecute }] = await Promise.all([
         import('@/components/appShell/currentUiContext/contributedActionInvocation'),
         import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
@@ -31,9 +30,13 @@ async function readPlacement(
         requiredDangerLevel: 'safe',
     }, { execute: createFrontDoorActionExecute() }, account);
     if (!result.ok) return { errorCode: result.errorCode };
-    const placement = DatabaseSourcePlacementResultV1Schema.safeParse(result.result);
+    const placement = AnalyticsViewSourcePlacementResultV1Schema.safeParse(result.result);
     if (!placement.success) return { errorCode: 'plugin_action_result_invalid' };
-    return placement.data ? { target: { serverIdentityId, ...placement.data } } : {};
+    if (placement.data === null) return {};
+    if ('kind' in placement.data) return { hosted: true };
+    const serverIdentityId = resolvePortableServerIdentityForRoutingId(account.scope.serverId);
+    return serverIdentityId ? { target: { serverIdentityId, ...placement.data } }
+        : { errorCode: 'plugin_surface_target_unavailable' };
 }
 
 /** The saved View owns the data address. Administration still admits the installation that can execute it. */
@@ -80,6 +83,7 @@ export function useSavedViewExecutionPlacement(params: Readonly<{
     }, [account, active, artifactId, placement, wake]);
     return {
         target: artifactId && !placement ? null : placement?.target,
+        hosted: placement?.hosted === true,
         errorCode: placement?.errorCode,
         retry: retryPlacement,
     };

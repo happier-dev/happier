@@ -9924,6 +9924,11 @@ view reads the exact saved-query revision's trust status from Database Workbench
 or agent Session. The view and the Board keep the query reference, and the definition owner
 keeps the query and its trust status.
 
+When a Board widget or saved View page opens a View backed by hosted Product
+Analytics, the App opens the definition under the current Account. The mounted
+Resource reads and observes the existing hosted analytics Action through the
+Account runtime, so the View can open and update without a Machine.
+
 A mounted Product Analytics Trend or Breakdown View on its Collector Machine
 observes commits to the source partition through the existing daemon Action
 watch. On a different Machine the View shows that the Collector is elsewhere.

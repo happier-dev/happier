@@ -95,6 +95,7 @@ function PluginPageRouteActions(props: Readonly<{
     contextualExecutionTarget?: React.ComponentProps<typeof PluginSurfacePlacementHost>['contextualExecutionTarget'];
     accountLifetime: PluginUiProjectionCurrentness['accountLifetime'];
     automaticPlacement?: Parameters<typeof usePluginSurfaceExecutionOrigin>[0]['automaticPlacement'];
+    hostedSavedView: boolean;
     pagePicker: PluginOriginPagePicker;
     renderAccountReleaseChoice?: (onSelected: () => void) => React.ReactNode;
     compact: boolean;
@@ -102,7 +103,7 @@ function PluginPageRouteActions(props: Readonly<{
     itemOpen: boolean;
     headerActions: Omit<React.ComponentProps<typeof PluginPageHeaderActions>, 'isDaemonExecutionCurrent'> | null;
 }>): React.ReactElement {
-    const needsMachineExecution = !!props.page && isPluginSurfaceMachineBound({
+    const needsMachineExecution = !props.hostedSavedView && !!props.page && isPluginSurfaceMachineBound({
         pluginId: props.pluginId,
         surface: props.page.placement,
         projection: props.projection,
@@ -530,6 +531,7 @@ export function PluginPageContent(props: Readonly<{
         contextualExecutionTarget={props.contextualExecutionTarget}
         accountLifetime={accountLifetime}
         automaticPlacement={viewPlacement.target}
+        hostedSavedView={viewPlacement.hosted}
         headerActions={activePageForHeader && openSurface && pageHeaderActions.length > 0 && page?.headerStyle !== 'canvas' ? {
             actions: pageHeaderActions,
             page: activePageForHeader,
@@ -554,6 +556,7 @@ export function PluginPageContent(props: Readonly<{
         renderAccountReleaseChoice,
         props.contextualExecutionTarget,
         viewPlacement.target,
+        viewPlacement.hosted,
         props.pluginId,
         props.projectContext?.target,
         phoneTitleChrome,
@@ -632,7 +635,7 @@ export function PluginPageContent(props: Readonly<{
     const renderPage = (body: React.ReactNode) => <PluginPagePresentation pluginId={props.pluginId} localId={props.localId} picker={pagePicker}
         accountScope={accountLifetime?.scope ?? null} visible={isVisible}
         contextualTarget={props.contextualExecutionTarget ?? undefined}
-        demandProjection={props.subPath !== null && (!page || (!page.disabledReason && isPluginSurfaceMachineBound({
+        demandProjection={!viewPlacement.hosted && props.subPath !== null && (!page || (!page.disabledReason && isPluginSurfaceMachineBound({
             pluginId: props.pluginId, surface: page.placement, projection: projection.pluginUiProjection,
             contextualTarget: props.contextualExecutionTarget,
         })))}
@@ -737,6 +740,7 @@ export function PluginPageContent(props: Readonly<{
                         placement={page.placement}
                         contextualExecutionTarget={props.contextualExecutionTarget}
                         automaticPlacement={viewPlacement.target}
+                        hostedSavedView={viewPlacement.hosted}
                         projectContext={props.projectContext}
                         deploymentEnvironment={props.deploymentEnvironment}
                         isHostCurrent={props.isHostCurrent}

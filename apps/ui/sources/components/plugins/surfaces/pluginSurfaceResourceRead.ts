@@ -73,6 +73,8 @@ export type PluginSurfaceResourceBinding = Readonly<{
     read?: PluginSurfaceResourceReadTransport;
     /** Host-private shared owner; never accepted from a plugin request. */
     store?: PluginDeclaredResourceStore;
+    /** Exact declarations can establish an Account Resource before the daemon namespace is known. */
+    accountStore?: PluginDeclaredResourceStore;
     /** The same contextual fallback owner, borrowed for read cancellation but not legacy watch admission. */
     contextualFallbackStore?: PluginUiResourceStore;
     /** Preserve fresh legacy protocol reads when their contextual store owns cancellation. */
@@ -80,6 +82,12 @@ export type PluginSurfaceResourceBinding = Readonly<{
     /** Private declaration-owner notification; no Resource bytes or plugin-authored policy. */
     onDeclaredNamespaceAdmission?: (listener: () => void) => () => void;
 }>;
+
+export function readExactAccountResourceStore(binding: PluginSurfaceResourceBinding | undefined,
+    reference: Parameters<PluginDeclaredResourceStore['getEntry']>[0]): PluginDeclaredResourceStore | undefined {
+    const store = binding?.accountStore ?? binding?.store;
+    return store?.requiresMachine?.(reference) === false ? store : undefined;
+}
 
 /** Select only the authored operand; scope, mount and target remain host-owned. */
 export function bindPluginSurfaceResourceInput(context: PluginResourceContextV1 | undefined,
@@ -358,8 +366,8 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
         if (reference.pluginId !== input.pluginId) {
             return errorPayload('unavailable', 'plugin_resource_not_found');
         }
-        if (!input.resource || (input.isDaemonAvailable?.() === false && !input.resource.usesHomeAdmission
-            && input.resource.store?.requiresMachine?.(reference) !== false)) {
+        const accountStore = readExactAccountResourceStore(input.resource, reference);
+        if (!input.resource || (input.isDaemonAvailable?.() === false && !input.resource.usesHomeAdmission && !accountStore)) {
             return errorPayload('unavailable', 'plugin_resource_transport_unavailable');
         }
         if (input.isCurrent?.() === false) {
@@ -370,14 +378,16 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
         try {
         if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
 
-        const store = input.resource.store ?? input.resource.contextualFallbackStore;
-        if (store && (payload?.input === undefined || input.resource.store?.requiresMachine?.(reference) === false)) {
+        const declared = accountStore ?? input.resource.store;
+        const store = declared ?? input.resource.contextualFallbackStore;
+        const parameterizedAccount = payload?.input !== undefined && !!accountStore;
+        if (store && (payload?.input === undefined || parameterizedAccount)) {
             try {
-                const entry = input.resource.store
-                    ? input.resource.store.getEntry(reference, payload?.input)
-                    : store.getEntry(reference);
+                const entry = declared ? declared.getEntry(reference, payload?.input) : store.getEntry(reference);
+                // The selected input already keys an Account entry. A watch digest can reuse
+                // its current bytes, while a person's explicit Refresh still reacquires them.
                 await readPluginResourceStoreSnapshot(entry, signal,
-                    payload?.fresh ? 'fresh' : input.resource.refreshOnRead === true || payload?.input !== undefined);
+                    payload?.fresh ? 'fresh' : !accountStore && input.resource.refreshOnRead === true, parameterizedAccount);
                 if (signal?.aborted) return resourceAbortPayload(input.isCurrent);
                 const snapshot = entry.getSnapshot();
                 if (snapshot.error || !snapshot.value) return createPluginSurfaceResourceSnapshotError(snapshot.error);

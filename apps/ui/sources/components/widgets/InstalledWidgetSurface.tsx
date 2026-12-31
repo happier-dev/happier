@@ -346,6 +346,7 @@ function MountedAppWidget(props: MountedWidgetProps & Readonly<{ projectContext?
             {...hostProps}
             placement={placement}
             automaticPlacement={viewPlacement.target}
+            hostedSavedView={viewPlacement.hosted}
             inlineMount={inlineMount}
             binding={binding}
             projectContext={props.projectContext}

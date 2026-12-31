@@ -75,7 +75,7 @@ describe('workflow contributed Action leaves', () => {
     const { ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
     const { encodePlainArtifactStoredContent } = await import('@happier-dev/protocol');
     const { encodeAnalyticsViewArtifact, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
-    const { runViewStatement } = await import('../../../../../packages/plugins/analytics-views/src/viewAccountActions');
+    const { runViewStatement } = await import('../../../../../packages/plugins/analytics-views/src/actionIds');
     const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
     type ActionsService = import('@happier-dev/plugin-sdk/actions').ActionsService;
 

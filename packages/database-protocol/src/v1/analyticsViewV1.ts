@@ -11,6 +11,8 @@ import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ARTIFACT_KIND_V1, type Artifa
 import { DATABASE_PLUGIN_ID_V1 } from '../actionIdsDatabaseV1.js';
 import { SavedDatabaseQueryRefV1Schema, type SavedDatabaseQueryTrustStatusV1 } from '../savedDatabaseQueryV1.js';
 
+import { DatabaseSourcePlacementResultV1Schema } from './databaseSourcePlacementV1.js';
+
 const closed = { policy: 'closed' } as const;
 const id = defineProtocolString({ minLength: 1 });
 const artifactVersion = defineProtocolNumber({ integer: true, minimum: 1 });
@@ -292,11 +294,18 @@ export const AnalyticsViewArtifactIdV1Schema = id;
 
 export const DATABASE_WORKBENCH_CHART_EDITOR_V1 = { pluginId: DATABASE_PLUGIN_ID_V1, localId: 'saved-query-chart-editor' } as const;
 export const ANALYTICS_VIEW_DETAIL_SURFACE_V1 = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view-detail' } as const;
+export const ANALYTICS_VIEW_DETAIL_RESOURCE_ID_V1 = 'view-detail';
+export const ANALYTICS_VIEW_HOSTED_DOCUMENT_RESOURCE_ID_V1 = 'view-hosted-document';
+export const ANALYTICS_VIEW_HOSTED_DETAIL_RESOURCE_ID_V1 = 'view-hosted-detail';
 export const ANALYTICS_VIEW_SOURCE_PLACEMENT_ACTION_V1 = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'source-placement' } as const;
 export const AnalyticsViewSourcePlacementInputV1Schema = defineProtocolObject({
     artifactId: AnalyticsViewArtifactIdV1Schema,
     revision: artifactRevision.optional(),
 }, closed);
+export const AnalyticsViewSourcePlacementResultV1Schema = defineProtocolUnion([
+    DatabaseSourcePlacementResultV1Schema,
+    defineProtocolObject({ kind: defineProtocolLiteral('hosted') }, closed),
+]);
 export const DatabaseWorkbenchChartEditLaunchV1Schema = defineProtocolObject({
     editChartArtifactId: AnalyticsViewArtifactIdV1Schema,
 }, closed);

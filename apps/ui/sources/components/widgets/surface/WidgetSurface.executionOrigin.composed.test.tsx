@@ -1,7 +1,12 @@
 import * as React from 'react';
 import { createHash } from 'node:crypto';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1,
+    analyticsViewDetailLocationV1, encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { HOSTED_ANALYTICS_CHANGED_EVENT_V1, HOSTED_ANALYTICS_QUERY_PATH_V1, HOSTED_ANALYTICS_WATCH_EVENT_V1,
+    HostedAnalyticsChangedV1Schema, HostedAnalyticsQueryInputV1Schema, HostedAnalyticsWatchV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema,
     DaemonPluginUiTargetedContributionsReadResponseSchema, DaemonProjectionDeferredSectionsResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -9,25 +14,41 @@ import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contribution
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { PluginMachineMaterializationV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema,
+    PluginAvailabilityMaterializationsReadActionOutputV1Schema, PluginMachineMaterializationV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDocumentContentTypeV1';
+import { PLUGIN_MANIFEST as WORKBENCH_MANIFEST } from '@happier-dev/plugins-database-workbench/manifest';
+import { encodePluginCollectionLogicalValueV1, type PluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { PluginCollectionContractReadRequestV1Schema, PluginCollectionGetRequestV1Schema,
+    PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+    normalizePluginAccountCollectionContractV1, normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PluginAccountCollectionContributionV1Schema } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
+import { t } from '@/text';
+import { createWidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { act, renderScreen, flushHookEffects, standardCleanup, createDeferred } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPluginUiExecutionOriginCandidatePublication, unionPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import { installBundledPluginUiDeclarationsForTest } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+import { installBundledPluginUiArtifactsForTests, installBundledPluginUiDeclarationsForTest } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { storage } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { AppShellPluginUiProjectionProvider, useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { SideChatHost } from '@/components/sessions/sideChat/SideChatHost';
+import { CurrentUiContextProvider } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
+import { PluginAppPageScreen } from '@/components/appShell/plugins/PluginAppPageScreen';
 import { BoardWidgetCard } from '@/components/boards/cards/BoardWidgetCard';
 import { PluginHostedWebPane } from '@/components/plugins/hostedWeb/PluginHostedWebPane';
 import { PluginSurfaceHost } from '@/components/plugins/surfaces/PluginSurfaceHost';
@@ -45,7 +66,7 @@ import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalo
 import { PLUGIN_MANIFEST as ANALYTICS_VIEWS_MANIFEST } from '../../../../../../packages/plugins/analytics-views/src/manifest';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
-import { projectBundledPluginUiFirstPaintDeclaration } from '../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
+import { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } from '../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
@@ -57,6 +78,337 @@ afterEach(() => {
     setSocketInitialCurrentnessBoundary(() => undefined);
     standardCleanup();
     clearDaemonMergedProjectionCacheForTests();
+});
+
+let nextBundleAsset = 123690;
+
+const disposeViewAppPackage: Array<() => void | Promise<void>> = [];
+let viewAppPackage: ReturnType<typeof buildViewAppPackage> | undefined;
+
+afterAll(async () => {
+    for (const dispose of disposeViewAppPackage.reverse()) await dispose();
+});
+
+// A device retains the packaged files across account/surface changes.
+function prepareViewAppPackage() {
+    return viewAppPackage ??= buildViewAppPackage();
+}
+
+async function buildViewAppPackage() {
+    const [{ mkdtemp, readFile, rm, writeFile }, { join, resolve }, { tmpdir }, { File }, { Asset },
+        { buildUniversalPluginUiArtifacts }, { sourcePluginUiBuildOptions }, { loadVitestPackageForNodeRequire }] =
+        await Promise.all([
+            import('node:fs/promises'), import('node:path'), import('node:os'), import('expo-file-system'), import('expo-asset'),
+            import('../../../../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts'),
+            import('../../../../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs'), import('@/dev/vitestRnShim'),
+        ]);
+    const repoRoot = resolve(import.meta.dirname, '../../../../../..');
+    const scratch = await mkdtemp(join(tmpdir(), 'happier-hosted-view-test-'));
+    disposeViewAppPackage.push(() => rm(scratch, { recursive: true, force: true }));
+    const packages = [
+        { directory: 'analytics-views', manifest: ANALYTICS_VIEWS_MANIFEST },
+        { directory: 'database-workbench', manifest: WORKBENCH_MANIFEST },
+    ];
+    const prepared = await Promise.all(packages.map(async ({ directory, manifest }) => {
+        const manifestPath = join(scratch, `${directory}.json`);
+        await writeFile(manifestPath, JSON.stringify(manifest));
+        const built = await buildUniversalPluginUiArtifacts(join(repoRoot, 'packages/plugins', directory), manifestPath, {
+            ...(await sourcePluginUiBuildOptions({ repoRoot })), outputDir: join(scratch, directory),
+        });
+        const graphs = built.manifest.entries.filter(graph => graph.tier === 'reactNative');
+        const declaration = await projectBundledPluginUiDeclaration({ packageName: `@happier-dev/plugins-${directory}`,
+            packageVersion: manifest.version, manifest, artifactGraphs: graphs });
+        return { artifactsRoot: built.artifactsRoot, manifest, graphs, declaration };
+    }));
+    const hostModules = new Set(prepared.flatMap(({ graphs }) => graphs.flatMap(graph => graph.executable.hostModules ?? [])));
+    for (const specifier of hostModules) {
+        if (specifier.startsWith('@happier-dev/')) disposeViewAppPackage.push(await loadVitestPackageForNodeRequire(specifier));
+    }
+    const artifacts = (await Promise.all(prepared.map(({ artifactsRoot, manifest, graphs }) => Promise.all(graphs.map(async graph => ({
+        pluginId: manifest.id, artifactId: graph.artifactId, tier: graph.tier, digest: graph.digest,
+        releaseVersion: manifest.version, artifactGraph: graph,
+        files: await Promise.all(graph.files.map(async entry => {
+            const id = nextBundleAsset++;
+            const uri = `file:///view-app-test-${id}.bundle`;
+            const file = new File(uri);
+            file.writeSync(await readFile(join(artifactsRoot, entry.relativePath)));
+            disposeViewAppPackage.push(() => file.delete());
+            return { relativePath: entry.relativePath, asset: id, uri };
+        })),
+    })))))).flat();
+    disposeViewAppPackage.push(installBundledPluginUiArtifactsForTests(artifacts));
+    const files = new Map(artifacts.flatMap(artifact => artifact.files.map(file => [file.asset, file.uri] as const)));
+    const fromModule = Asset.fromModule;
+    const packageBoundary = vi.spyOn(Asset, 'fromModule').mockImplementation(assetId => {
+        const uri = typeof assetId === 'number' ? files.get(assetId) : undefined;
+        if (!uri) return fromModule(assetId);
+        const asset = Asset.fromURI(uri);
+        asset.localUri = uri;
+        asset.downloaded = true;
+        return asset;
+    });
+    disposeViewAppPackage.push(() => { packageBoundary.mockRestore(); });
+    return prepared;
+}
+
+async function installViewAppPackage(viewEntries?: ReturnType<typeof projectPluginPortableUiDeclarationsV1>): Promise<void> {
+    const prepared = await prepareViewAppPackage();
+    installBundledPluginUiDeclarationsForTest(prepared.map(({ manifest, declaration }) =>
+        viewEntries && manifest.id === ANALYTICS_VIEWS_PLUGIN_ID ? { ...declaration, entriesById: viewEntries } : declaration));
+}
+
+function BoardCard(props: Omit<React.ComponentProps<typeof BoardWidgetCard>, 'descriptor'>) {
+    const { pluginUiProjection } = useAppShellPluginUiProjectionCurrentness();
+    return <BoardWidgetCard {...props} descriptor={readWidgetDescriptor(pluginUiProjection, props.placement.instance.definition)} />;
+}
+
+/** Persisted rows at the Workbench collection transport boundary. The App runs both placement Actions. */
+function sqliteConnectionRows(accountId: string, serverIdentityId: string, machine?: Readonly<{
+    id: string;
+    installationId: string;
+    snapshots: readonly { serverIdentityId: string; machineId: string; materializations: readonly unknown[] }[];
+}>) {
+    const savedQuery = { ownerAccountId: accountId, rowId: 'query.revision-1', revision: 1 };
+    const connectionRef = { ownerAccountId: accountId, connectionId: 'orders-db' };
+    const values: readonly { collectionId: string; value: PluginCollectionLogicalValueV1 }[] = [
+        { collectionId: SAVED_DATABASE_QUERY_COLLECTION_ID_V1, value: {
+            rowId: savedQuery.rowId, connectionOwnerAccountId: accountId, connectionId: connectionRef.connectionId,
+            body: { ...savedQuery, connectionRef, queryId: 'orders', label: 'Recent orders', visibility: 'private',
+                sql: 'SELECT id FROM orders ORDER BY id', parameters: [] }, events: [],
+        } },
+        { collectionId: DATABASE_CONNECTION_COLLECTION_ID_V1, value: {
+            ...connectionRef, engine: 'sqlite', label: 'Orders', savedSecretRef: 'opaque-orders-secret',
+            placement: 'machine', agentAccess: 'read', projectKey: 'orders',
+            originScope: { kind: 'worktree', accountId, projectKey: 'orders', installationId: machine?.installationId ?? 'widget-install-widget-a',
+                workspace: { serverId: serverIdentityId, machineId: machine?.id ?? 'widget-a', workspaceId: 'orders', rootPath: '/warehouse' } },
+        } },
+    ];
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(WORKBENCH_MANIFEST);
+    const rows = new Map(values.map(({ collectionId, value }) => {
+        const contribution = manifest.contributes.accountCollections?.find(collection => collection.id === collectionId);
+        if (!contribution) throw new Error(`Missing Workbench collection ${collectionId}`);
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId: manifest.id,
+            contribution: PluginAccountCollectionContributionV1Schema.parse(contribution) });
+        const result = encodePluginCollectionLogicalValueV1({ contract, value, isValidLogicalValue: () => true,
+            encryptionMode: 'plain', material: null, writePolicy: null, randomBytes: length => new Uint8Array(length) });
+        if (result.status !== 'encoded') throw new Error(`Could not encode Workbench row ${collectionId}: ${result.reason}`);
+        const { rowId, content, projection } = result;
+        return [collectionId, { contract, row: { rowId, content, projection, revision: 1 } }] as const;
+    }));
+    const writableCollections = normalizePluginAccountCollectionContractsV1({ pluginId: manifest.id,
+        contributions: manifest.contributes.accountCollections }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) =>
+        ({ pluginId, collectionId, schemaVersion, contractDigest }));
+    const intent = { pluginId: manifest.id, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled',
+        writableCollections, revision: 'sqlite-fixture-intent' };
+    const readCollections = new Set<string>();
+    return { savedQuery, readCollections, answer(path: string, init?: RequestInit): Response | null {
+        if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+            return Response.json(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({
+                availabilityCursor: 1, snapshots: machine?.snapshots ?? [], inventoryComplete: true, releases: [],
+            }));
+        }
+        if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+            const request = PluginAvailabilityIntentsListActionInputV1Schema.parse(JSON.parse(String(init?.body)));
+            const pluginIds = (request.pluginIds?.includes(manifest.id) ?? true) ? [manifest.id] : [];
+            const ids = request.pluginIds ?? [...new Set([...pluginIds, ...(request.knownPluginIds ?? [])])];
+            return Response.json(PluginAvailabilityIntentsListActionOutputV1Schema.parse({ availabilityCursor: 1,
+                pluginIds, failedPluginIds: [], intentReads: ids.map(pluginId => ({ pluginId, response: {
+                    availabilityCursor: 1, hostingCapability: { enabled: false }, intent: pluginId === manifest.id ? intent : null,
+                    release: null, uiArtifacts: [], packageAssets: [],
+                } })),
+            }));
+        }
+        if (path === PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1) {
+            const request = PluginCollectionContractReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            const entry = rows.get(request.ref.collectionId);
+            if (entry) return Response.json({ access: 'readOnly', ...(!request.omitContract ? { contract: entry.contract } : {}) });
+        }
+        if (path === PLUGIN_COLLECTION_GET_HTTP_PATH_V1) {
+            const request = PluginCollectionGetRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            const row = rows.get(request.collectionId)?.row;
+            if (row?.rowId === request.rowId) {
+                readCollections.add(request.collectionId);
+                return Response.json({ row, absenceEpoch: 0 });
+            }
+            if (row) return Response.json({ row: null, absenceEpoch: 0 });
+        }
+        return null;
+    } };
+}
+
+it.each([
+    { mode: 'plain', surface: 'Board', source: 'hosted analytics' },
+    { mode: 'e2ee', surface: 'Board', source: 'hosted analytics' },
+    { mode: 'plain', surface: 'View page', source: 'hosted analytics' },
+    { mode: 'e2ee', surface: 'View page', source: 'hosted analytics' },
+    { mode: 'plain', surface: 'Board', source: 'SQLite' },
+    { mode: 'plain', surface: 'View page', source: 'SQLite' },
+] as const)('shows a $source $surface with zero Machines on a $mode Account', async ({ mode, surface, source }) => {
+    await installViewAppPackage();
+    rpc.mockReset();
+    const scenarioId = [source === 'SQLite' ? 'sqlite' : 'hosted', surface === 'Board' ? 'board' : 'page', mode].join('-');
+    const accountId = `widget-viewer-${scenarioId}`;
+    const serverIdentityId = `srv_widget_${scenarioId}`;
+    const artifactId = 'fa23cbbb-40a9-4c55-8189-3acdb9a03f4e';
+    const sqlite = source === 'SQLite' ? sqliteConnectionRows(accountId, serverIdentityId) : null;
+    const secret = mode === 'e2ee' ? Buffer.alloc(32, 7) : undefined;
+    const credentials = secret ? {
+        token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        secret: secret.toString('base64url'),
+    } : undefined;
+    const currentness = secret ? await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        secret, homeId: serverIdentityId, accountId,
+    }) : undefined;
+    if (currentness) setSocketInitialCurrentnessBoundary(() => currentness);
+    const artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: mode });
+    const http = createHomeHubArtifactHttpBoundary(accountId, undefined, { machines: [] });
+    const features = createRootLayoutFeaturesResponse({ features: { plugins: {
+        enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true }, hostedWeb: { enabled: true } },
+    } }, capabilities: { serverIdentity: { serverIdentityId } } });
+    let hostedValue = 23;
+    let hostedReads = 0;
+    let notifyHostedAnalytics: (() => void) | undefined;
+    const connection = await restoreServerAccountForTest({ serverUrl: `https://${scenarioId}.widget-auto.test`, serverIdentityId, accountId,
+        credentials,
+        configureSocket: socket => {
+            configureConnectedServerSocketBoundary(socket);
+            socket.id = 'hosted-view-watch';
+            const emitWithAck = socket.emitWithAck.bind(socket);
+            vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+            vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, ...args) => {
+                if (event !== HOSTED_ANALYTICS_WATCH_EVENT_V1) return emitWithAck(event, ...args);
+                const demand = HostedAnalyticsWatchV1Schema.parse(args[0]);
+                notifyHostedAnalytics = () => {
+                    const notice = HostedAnalyticsChangedV1Schema.parse({ v: 1, subscriptionId: demand.subscriptionId });
+                    for (const listener of socket.listeners(HOSTED_ANALYTICS_CHANGED_EVENT_V1)) listener(notice);
+                };
+                return { ok: true };
+            });
+        },
+        request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (currentness && path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (currentness && path === '/v1/account/encryption/currentness') return Response.json(currentness);
+            if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, () => null);
+            if (path === HOSTED_ANALYTICS_QUERY_PATH_V1) {
+                const query = HostedAnalyticsQueryInputV1Schema.parse(JSON.parse(String(init?.body)));
+                expect(query.operation).toBe('breakdown');
+                const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result.parse({
+                    rows: [{ key: `Hosted analytics page ${hostedValue}`, events: hostedValue, uniqueActors: hostedValue - 1 }],
+                    hasMore: false,
+                });
+                const response = Response.json({ ok: true, result });
+                hostedReads++;
+                return response;
+            }
+            const collections = sqlite?.answer(path, init);
+            if (collections) return collections;
+            const artifactResponse = artifactStore.handle(path, init);
+            if (artifactResponse) return artifactResponse;
+            return http.request(url, init);
+        },
+    });
+    onTestFinished(() => connection.dispose());
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    primeServerFeaturesSnapshot({ serverId: lifetime.scope.serverId, snapshot: { status: 'ready', features } });
+    await publishMachineInventoryForTest(lifetime.scope, []);
+    const artifacts = await captureLazyActionAccountContext(lifetime.scope.serverId);
+    try {
+        await artifacts.createArtifactDocument({ artifactId, ...encodeAnalyticsViewArtifact(sqlite ? {
+            title: 'SQLite orders', source: { kind: 'database-query', savedQuery: sqlite.savedQuery },
+            presentation: { kind: 'table' },
+        } : {
+            title: 'Hosted pageviews', source: { kind: 'product-analytics', query: { operation: 'breakdown', input: {
+                serverId: lifetime.scope.serverId, environmentId: 'hosted-analytics-environment', since: 0, until: 3_600_000,
+                dimension: { kind: 'path' }, limit: 10,
+            } } }, presentation: { kind: 'chart', measure: 'events' },
+        }) });
+        expect(artifactStore.read(artifactId)?.encryptionMode).toBe(mode);
+    } finally {
+        artifacts.dispose();
+    }
+    const snapshotSlot = createWidgetSnapshotCaptureSlot();
+    const owner = { kind: 'workBoard' as const, boardId: 'orders-board' };
+    const scope = { ...lifetime.scope, owner };
+    const instance = { v: 1 as const, id: 'latest-copy',
+        definition: { kind: 'installed' as const, surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
+        bindings: { artifactId: { kind: 'value' as const, value: artifactId } },
+    };
+    const renderSurface = () => renderScreen(<InjectedAuthProvider credentials={connection.credentials}>
+        <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider><SideChatHost enabled>
+        <AppShellPluginUiProjectionProvider>
+            {surface === 'Board' ? <BoardCard boardId={owner.boardId}
+                placement={{ kind: 'widget', ref: { surface: scope, instanceId: instance.id }, instance, size: 'full' }}
+                scope={scope} admittedViewer={lifetime.scope} size="full" index={0} count={1} snapshotSlot={snapshotSlot}
+                dispatch={async () => { throw new Error('Viewing the card must not write the Board'); }} active testID="widget-auto" />
+                : <PluginAppPageScreen {...ANALYTICS_VIEW_DETAIL_SURFACE_V1}
+                    subPath={analyticsViewDetailLocationV1({ artifactId }).subPath ?? ''} />}
+        </AppShellPluginUiProjectionProvider>
+        </SideChatHost></CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+    </InjectedAuthProvider>);
+    let screen = await renderSurface();
+    const showsAnalytics = () => vi.waitFor(() => {
+        const label = `Hosted analytics page ${hostedValue}`;
+        const bucket = screen.findHostByTestId(`plugin-declarative-chart-bucket-${JSON.stringify(label)}`);
+        expect(bucket?.props.accessibilityLabel ?? screen.getTextContent()).toContain(label);
+    });
+    try {
+        if (sqlite) {
+            await vi.waitFor(() => {
+                const diagnostics = screen.tree.root.findAll(node => typeof node.type === 'string'
+                    && typeof node.props.testID === 'string' && node.props.testID.includes('-diagnostic-'))
+                    .map(node => String(node.props.testID));
+                expect(sqlite.readCollections, [screen.getTextContent(), ...diagnostics].join('\n')).toEqual(new Set([
+                    SAVED_DATABASE_QUERY_COLLECTION_ID_V1, DATABASE_CONNECTION_COLLECTION_ID_V1,
+                ]));
+            });
+            // The saved connection names a specific Machine, even when inventory is empty.
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.machineNoLongerAvailable')));
+            expect(rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(0);
+            return;
+        }
+        await vi.waitFor(() => {
+            const diagnostics = screen.tree.root.findAll(node => typeof node.type === 'string'
+                && typeof node.props.testID === 'string' && node.props.testID.includes('-diagnostic-'))
+                .map(node => String(node.props.testID));
+            expect(hostedReads, [screen.getTextContent(), ...diagnostics].join('\n')).toBeGreaterThan(0);
+        });
+        await vi.waitFor(() => expect(screen.findHostByTestId('plugin-declarative-chart'), screen.getTextContent()).not.toBeNull());
+        const chart = screen.findHostByTestId('plugin-declarative-chart')!;
+        await act(async () => chart.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 180 } } }));
+        await showsAnalytics();
+        hostedValue = 47;
+        if (surface === 'Board') {
+            await vi.waitFor(() => expect(snapshotSlot.capture()?.current).toBe(true));
+            await act(async () => { await snapshotSlot.capture()!.refresh(); });
+        } else {
+            const refresh = screen.tree.root.findAll(node => node.props.title === 'Refresh'
+                && typeof node.props.onPress === 'function').at(0);
+            expect(refresh).toBeDefined();
+            await act(async () => { await refresh!.props.onPress(); });
+        }
+        await showsAnalytics();
+        await vi.waitFor(() => expect(notifyHostedAnalytics).toBeDefined());
+        await flushHookEffects();
+        const readsBeforeChange = hostedReads;
+        await act(async () => {
+            hostedValue = 59;
+            notifyHostedAnalytics!();
+        });
+        await showsAnalytics();
+        await flushHookEffects();
+        expect(hostedReads).toBe(readsBeforeChange + 1);
+        if (surface === 'View page') {
+            await screen.unmount();
+            hostedValue = 71;
+            screen = await renderSurface();
+            await showsAnalytics();
+        }
+        expect(rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(0);
+    } finally {
+        await screen.unmount();
+    }
 });
 
 it.each([
@@ -96,17 +448,22 @@ it.each([
         const { model: _model, ...renderer } = entry.renderer as Record<string, unknown>;
         viewEntries = { ...projectedViewEntries, [id]: { ...entry, renderer } };
     }
-    if (viewManifest && viewEntries && !sourceRun) {
+    if (viewManifest && viewEntries) {
         const declaration = {
             pluginId, pluginVersion: viewManifest.version, displayName: 'Analytics Views',
             packageName: '@happier-dev/plugins-analytics-views', normalizedManifest: viewManifest,
             entriesById: viewEntries,
             declaredExecution: { daemonActions: true, contributionPoints: false },
         };
-        installBundledPluginUiDeclarationsForTest([{
-            ...await projectBundledPluginUiFirstPaintDeclaration(declaration),
-            loadDeclaration: async () => declaration,
-        }]);
+        if (sourceRun) {
+            await installViewAppPackage(viewEntries);
+        } else {
+            await prepareViewAppPackage();
+            installBundledPluginUiDeclarationsForTest([{
+                ...await projectBundledPluginUiFirstPaintDeclaration(declaration),
+                loadDeclaration: async () => declaration,
+            }]);
+        }
     }
     const accountId = 'widget-viewer';
     const serverIdentityId = 'srv_widget_auto';
@@ -122,6 +479,14 @@ it.each([
             portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
         })] })),
     };
+    const sqlite = sourceRun ? (() => {
+        const selectedMachine = machines[0];
+        if (!selectedMachine?.installationId) throw new Error('Expected the SQLite connection’s original Machine installation');
+        return sqliteConnectionRows(accountId, serverIdentityId, {
+            id: selectedMachine.id, installationId: selectedMachine.installationId, snapshots: httpMaterializations.snapshots,
+        });
+    })() : null;
+    const artifactStore = sqlite ? createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' }) : null;
     const http = createHomeHubArtifactHttpBoundary(accountId, undefined, { machines: rows, pluginMaterializations: httpMaterializations });
     const optionActionRequests: string[] = [];
     const credentials = 'encrypted' in scenario && scenario.encrypted ? {
@@ -142,12 +507,26 @@ it.each([
             if (currentness && path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
             if (currentness && path === '/v1/account/encryption/currentness') return Response.json(currentness);
             if (path.includes('action.options.resolve')) optionActionRequests.push(path);
+            const fixtureResponse = sqlite?.answer(path, init) ?? artifactStore?.handle(path, init);
+            if (fixtureResponse) return fixtureResponse;
             return path === '/v1/machines/read-batch'
                 ? createMachineReadBatchResponseFixture(init?.body, id => rows.find(row => row.id === id) ?? null)
                 : http.request(url, init);
         } });
     const lifetime = captureActiveServerAccountScopeLifetime()!;
     if (analytics) primeServerFeaturesSnapshot({ serverId: lifetime.scope.serverId, snapshot: { status: 'ready', features } });
+    if (sqlite) {
+        const artifacts = await captureLazyActionAccountContext(lifetime.scope.serverId);
+        try {
+            const content = encodeAnalyticsViewArtifact({ title: 'Recent orders',
+                source: { kind: 'database-query', savedQuery: sqlite.savedQuery }, presentation: { kind: 'table' } });
+            await artifacts.createArtifactDocument({ artifactId, ...content });
+            // Placement can read the definition before the Machine refuses its document to the other Board owner.
+            await artifacts.createArtifactDocument({ artifactId: excludedArtifactId, ...content });
+        } finally {
+            artifacts.dispose();
+        }
+    }
     const surface = { pluginId, localId: analytics ? ANALYTICS_VIEW_WIDGET_ID : 'latest' };
     const contributionProtocol = { id: 'widget-details', version: 1 } as const;
     const pointDeclarations = targeted ? definePlugin({ id: pluginId, version: '1.0.0', contributionPoints: {
@@ -372,10 +751,6 @@ it.each([
         projectRef: checkout, activeCheckout: checkout, authority: lifetime }) : undefined;
     const owner = analytics ? { kind: 'workBoard' as const, boardId: 'orders-board' }
         : projectContext ? { kind: 'project' as const, projectId: projectContext.target!.projectKey } : { kind: 'home' as const };
-    function BoardCard(props: Omit<React.ComponentProps<typeof BoardWidgetCard>, 'descriptor'>) {
-        const { pluginUiProjection } = useAppShellPluginUiProjectionCurrentness();
-        return <BoardWidgetCard {...props} descriptor={readWidgetDescriptor(pluginUiProjection, props.placement.instance.definition)} />;
-    }
     const renderWidget = (savedArtifactId = artifactId) => {
         const instance = { v: 1 as const, id: 'latest-copy', definition,
             bindings: analytics ? { artifactId: { kind: 'value' as const, value: savedArtifactId } } : {} };
@@ -425,6 +800,9 @@ it.each([
                         context: expect.objectContaining({ kind: 'surface', launchInput: { artifactId } }) }),
                 }));
                 expect(screen.getTextContent()).toContain('Recent orders row');
+                if (sqlite) expect(sqlite.readCollections).toEqual(new Set([
+                    SAVED_DATABASE_QUERY_COLLECTION_ID_V1, DATABASE_CONNECTION_COLLECTION_ID_V1,
+                ]));
             });
             // A shown widget reads its own document only: neither the choices of its editor nor the detail page.
             const optionReads = () => rpc.mock.calls.map(([request]) => request).filter(request =>

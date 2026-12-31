@@ -1,14 +1,16 @@
-import { definePlugin, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { definePlugin, type DefinedPlugin, type PluginContributionRef } from '@happier-dev/plugin-sdk';
+import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import {
     ANALYTICS_VIEW_DETAIL_ID, ANALYTICS_VIEW_DETAIL_RENDERER_ID, ANALYTICS_VIEW_DETAIL_RESOURCE_ID,
     ANALYTICS_VIEW_DETAIL_UI_ARTIFACT_ID,
     ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_OPEN_ACTION_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID,
 } from './actionIds.js';
+import { createAnalyticsViewAccountActions } from './viewAccountActions.js';
 import { createAnalyticsViewActions } from './viewActions.js';
 import { openAnalyticsViewAction } from './viewDetail.js';
 import { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
-import { analyticsViewDetailResource, analyticsViewDocumentResource } from './viewWidget.js';
+import { analyticsViewDetailResource, analyticsViewDocumentResource, analyticsViewHostedResources } from './viewWidget.js';
 
 const renderer = 'saved-view-document';
 const widgetInputSchema = AnalyticsViewWidgetInputV1Schema.jsonSchema;
@@ -17,15 +19,19 @@ const artifactInput = {
     optionsSourceId: ANALYTICS_VIEW_ARTIFACT_KIND_V1,
 } as const;
 
-export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRef, connectionReadAction: PluginContributionRef) {
+export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRef, connectionReadAction: PluginContributionRef):
+    DefinedPlugin<string, Readonly<Record<string, ActionContract>>, Readonly<Record<string, readonly unknown[]>>> {
     return definePlugin({
         id: ANALYTICS_VIEWS_PLUGIN_ID,
         version: '0.0.0',
         displayName: { key: 'plugin.analyticsViews.name', fallback: 'Data Views' },
         description: { key: 'plugin.analyticsViews.description', fallback: 'Read saved queries and place results on existing work boards.' },
         entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
-        actions: { ...createAnalyticsViewActions(queryReadAction, connectionReadAction),
-            [ANALYTICS_VIEW_OPEN_ACTION_ID]: openAnalyticsViewAction },
+        actions: {
+            ...createAnalyticsViewActions(queryReadAction, connectionReadAction),
+            ...createAnalyticsViewAccountActions(queryReadAction),
+            [ANALYTICS_VIEW_OPEN_ACTION_ID]: openAnalyticsViewAction,
+        },
         ui: { translations: [
           { locale: 'en', resourceId: 'i18n-en' },
           { locale: 'de', resourceId: 'i18n-de' },
@@ -49,7 +55,6 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 requiredHostMethods: [
                     'readResource', 'watchResource', 'openSideChat', 'publishCurrentUiContext',
                     'openSurface',
-                    // The View is read on a computer. This is how a cold page load knows to choose one.
                     'executeAction',
                 ],
             }],
@@ -85,6 +90,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
 
             [ANALYTICS_VIEW_DOCUMENT_ID]: analyticsViewDocumentResource,
             [ANALYTICS_VIEW_DETAIL_RESOURCE_ID]: analyticsViewDetailResource,
+            ...analyticsViewHostedResources,
         },
     });
 }

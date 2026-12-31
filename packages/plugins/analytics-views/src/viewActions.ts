@@ -1,5 +1,5 @@
 import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, AnalyticsViewRevisionV1Schema, AnalyticsViewSourceEstimateV1Schema,
-    canEditAnalyticsViewChartV1, DataViewRefV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
+    canEditAnalyticsViewChartV1, DataViewRefV1Schema, resolveAnalyticsViewHostedSourceV1, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionDefinition, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
@@ -18,7 +18,7 @@ import {
     type ProtocolJsonValue,
     type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, runViewStatement } from './actionIds.js';
 import {
     AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema,
     AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
@@ -28,7 +28,6 @@ import {
 } from './viewContract.js';
 import { projectFailedViewSourceResult, retainViewSourceBillingOperand } from './viewSourceBilling.js';
 import { projectDatabaseViewChart } from './viewChart.js';
-import { createAnalyticsViewAccountActions, runViewStatement } from './viewAccountActions.js';
 import { AnalyticsViewArtifactIdV1Schema } from './viewInput.js';
 import { collectorViewUnavailable, readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { databaseViewQueryFailure } from './viewDetail.js';
@@ -105,25 +104,29 @@ function projectReadResult(result: unknown): ReadResult {
 const common = {
     execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
 } as const;
-const readOnly = { ...common, dangerLevel: 'safe', readOnly: true, returnsContent: 'none' } as const;
+const readSafety = { dangerLevel: 'safe', readOnly: true, returnsContent: 'none' } as const;
+const readOnly = { ...common, ...readSafety } as const;
 const write = { ...common, dangerLevel: 'writesRemote' } as const;
 
 type ReadInput = ProtocolSchemaOutput<typeof AnalyticsViewReadInputV1Schema>;
-type OrdinaryReadAction = typeof readOnly & {
+export type AnalyticsViewReadAction = typeof readSafety & {
     title: PluginActionDefinition['title'];
     inputSchema: typeof AnalyticsViewReadInputV1Schema;
     resultSchema: ReadResultSchema;
-    observeRead: PluginActionReadObserver<ReadInput>;
+    observeRead: PluginActionReadObserver<ReadInput, Parameters<typeof observeAnalyticsView>[3]>;
     run(input: ReadInput, context: ActionContext): Promise<ReadResult>;
 };
 
-function createOrdinaryReadAction(queryReadAction: PluginContributionRef): OrdinaryReadAction {
+/** Named, so that the plugin's own declaration doesn't spell the whole result out again. */
+type DaemonReadAction = typeof common & AnalyticsViewReadAction;
+
+export function createAnalyticsViewReadAction(queryReadAction: PluginContributionRef, hostedOnly = false): AnalyticsViewReadAction {
     return {
-        ...readOnly, title: { key: 'plugins.analytics-views.actions.read', fallback: 'Read Data View' },
+        ...readSafety, title: { key: 'plugins.analytics-views.actions.read', fallback: 'Read Data View' },
         inputSchema: AnalyticsViewReadInputV1Schema,
         resultSchema: readResult,
         observeRead(input, invalidate, context) {
-            if ('artifactId' in input) return observeAnalyticsView(input.artifactId, queryReadAction, invalidate, context);
+            if ('artifactId' in input) return observeAnalyticsView(input.artifactId, queryReadAction, invalidate, context, hostedOnly);
             return { dispose() {} };
         },
         async run(input, context) {
@@ -133,6 +136,9 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
             const view = preview ? resolveAnalyticsViewDefinitionV1(input.definition)
                 : page ? await readPinnedAnalyticsView(context, { artifactId: input.artifactId, revision: page.revision })
                 : await readAnalyticsView(context, input.artifactId);
+            if (hostedOnly && (preview || resolveAnalyticsViewHostedSourceV1(view.source).kind !== 'analytics_view')) {
+                throw new PluginError({ code: 'analytics_view_invalid' });
+            }
             const parameters = 'parameters' in input ? input.parameters : undefined;
             const pricing = input.pricing;
             const { caller } = context;
@@ -229,9 +235,8 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
     const placeInput = defineProtocolObject({
         ...artifactRef, serverId: text, accountId: text, boardId: text, instanceId: text,
     }, closed);
-    const accountActions = createAnalyticsViewAccountActions(queryReadAction);
+    const read: DaemonReadAction = { ...common, ...createAnalyticsViewReadAction(queryReadAction) };
     return {
-        [ANALYTICS_VIEW_ACTION_IDS.create]: accountActions[ANALYTICS_VIEW_ACTION_IDS.create],
         [ANALYTICS_VIEW_ACTION_IDS.list]: {
             ...readOnly, title: { key: 'plugins.analytics-views.actions.list', fallback: 'List Data Views' }, inputSchema: listInput,
             resultSchema: listResult,
@@ -239,10 +244,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 return projectNativeJsonValueForTransport(await listAnalyticsViews(context, input)) as ProtocolSchemaOutput<typeof listResult>;
             },
         },
-        [ANALYTICS_VIEW_ACTION_IDS.read]: createOrdinaryReadAction(queryReadAction),
-        [ANALYTICS_VIEW_ACTION_IDS.readSeries]: accountActions[ANALYTICS_VIEW_ACTION_IDS.readSeries],
-        [ANALYTICS_VIEW_ACTION_IDS.readAnalyticsSelection]: accountActions[ANALYTICS_VIEW_ACTION_IDS.readAnalyticsSelection],
-        [ANALYTICS_VIEW_ACTION_IDS.sourcePlacement]: accountActions[ANALYTICS_VIEW_ACTION_IDS.sourcePlacement],
+        [ANALYTICS_VIEW_ACTION_IDS.read]: read,
         [ANALYTICS_VIEW_ACTION_IDS.update]: {
             ...write, title: { key: 'plugins.analytics-views.actions.update', fallback: 'Update Data View' },
             confirmation: { title: { key: 'plugins.analyticsViews.text.updateThisDataViewQuestion', fallback: 'Update this Data View?' } }, confirmationWhen: { presentUserUi: false },

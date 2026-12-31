@@ -37,13 +37,31 @@ export async function observePinnedAnalyticsViewSource(view: AnalyticsViewDefini
     }
 }
 
+type AnalyticsViewObservationContext = Pick<PluginInvocationContext, 'signal' | 'chosenMachine' | 'caller' | 'requesterAccount'> & {
+    services: {
+        actions: Pick<ActionsService, 'execute' | 'observe'>;
+        logger?: PluginInvocationContext['services']['logger'];
+    };
+};
+
 export async function observeAnalyticsView(
     artifactId: string,
     queryReadAction: PluginContributionRef,
     invalidate: PluginActionReadInvalidation,
-    context: PluginInvocationContext,
+    context: AnalyticsViewObservationContext,
+    hostedOnly = false,
 ): Promise<Disposable> {
     const { signal, services: { actions, logger } } = context;
+    if (hostedOnly) {
+        // Both App mounts already re-evaluate placement when this Artifact changes.
+        // The Account Resource observes the hosted data source for this placement.
+        const view = await readAnalyticsView(context, artifactId);
+        if (!isDatabaseQueryAnalyticsViewV1(view)) {
+            const source = productAnalyticsSource(view);
+            if (source.kind === 'hosted') return observeViewSource(source, queryReadAction, actions, invalidate, signal);
+        }
+        return { dispose() {} };
+    }
     let active = true;
     const isActive = () => active && !signal.aborted;
     let source: { value: ViewSource; watch: Disposable } | undefined;
@@ -55,7 +73,6 @@ export async function observeAnalyticsView(
         const placement = isDatabaseQueryAnalyticsViewV1(view)
             ? { kind: 'database' as const, ref: view.source.savedQuery }
             : productAnalyticsSource(view);
-        // Keep the Artifact watch so a later revision can select a local source.
         const value = placement.kind !== 'database' && collectorViewIsRemote(placement, context.chosenMachine?.machineId)
             ? undefined
             : placement;
@@ -94,7 +111,7 @@ export async function observeAnalyticsView(
         try {
             await dispose();
         } catch {
-            logger.warn('Failed to release Analytics View observation after admission failed.');
+            logger?.warn('Failed to release Analytics View observation after admission failed.');
         }
         throw error;
     }
