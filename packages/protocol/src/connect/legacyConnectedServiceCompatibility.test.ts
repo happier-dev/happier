@@ -530,7 +530,7 @@ describe('built-in legacy Connected Services compatibility', () => {
         });
     });
 
-    it('rejects embedded legacy service, profile, mode, and visible-secret mismatches', () => {
+    it('rejects embedded legacy service, profile, and mode mismatches', () => {
         const ref = {
             service: {
                 pluginId: 'happier.agent.claude',
@@ -561,13 +561,6 @@ describe('built-in legacy Connected Services compatibility', () => {
                 ...record,
                 profileId: 'other',
             },
-            {
-                ...record,
-                token: {
-                    ...record.token,
-                    token: 'different-visible-token',
-                },
-            },
         ]) {
             expect(() => parseQualifiedConnectedAccountCredentialPlaintextV1({
                 ref,
@@ -581,60 +574,6 @@ describe('built-in legacy Connected Services compatibility', () => {
             authenticationModeId: 'oauth',
             plaintext,
             metadata: { scopes: [] },
-        })).toThrow('connected_account_credential_legacy_assertion_mismatch');
-    });
-
-    it('rejects legacy OAuth visible fields that diverge from qualified assertions', () => {
-        const ref = {
-            service: {
-                pluginId: 'happier.agent.codex',
-                localId: 'openai-codex',
-            },
-            accountId: 'work',
-        } as const;
-        const metadata = { scopes: ['read', 'write'] } as const;
-        const record = ConnectedServiceCredentialRecordV1Schema.parse(
-            projectQualifiedConnectedAccountCredentialPlaintextV1({
-                ref,
-                authenticationModeId: 'oauth',
-                payload: {
-                    v: 1,
-                    values: {
-                        accessToken: 'access',
-                        refreshToken: 'refresh',
-                    },
-                },
-                metadata,
-                now: 1_700_000_000_000,
-            }),
-        );
-        if (record.kind !== 'oauth') {
-            throw new Error('Expected OAuth compatibility record');
-        }
-
-        expect(() => parseQualifiedConnectedAccountCredentialPlaintextV1({
-            ref,
-            authenticationModeId: 'oauth',
-            plaintext: {
-                ...record,
-                oauth: {
-                    ...record.oauth,
-                    scope: 'admin',
-                },
-            },
-            metadata,
-        })).toThrow('connected_account_credential_legacy_assertion_mismatch');
-        expect(() => parseQualifiedConnectedAccountCredentialPlaintextV1({
-            ref,
-            authenticationModeId: 'oauth',
-            plaintext: {
-                ...record,
-                oauth: {
-                    ...record.oauth,
-                    tokenType: 'Bearer',
-                },
-            },
-            metadata,
         })).toThrow('connected_account_credential_legacy_assertion_mismatch');
     });
 

@@ -7,7 +7,7 @@ import {
   parseBuiltInLegacyProviderAccountUsageSnapshotV1,
 } from './legacyConnectedServiceCompatibility.js';
 import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from './qualifiedConnectedAccountContentEnvelope.js';
-import { ConnectedServiceQuotaSnapshotV1Schema } from './connectedServiceSchemas.js';
+import { ConnectedServiceCredentialRecordV1Schema, ConnectedServiceQuotaSnapshotV1Schema } from './connectedServiceSchemas.js';
 
 // Existing current-0.2 quota vector from the compatibility owner test. The
 // predecessor credit kind and providerCreditId are translation, not extras.
@@ -67,4 +67,68 @@ it.each([
     expect(parseQualifiedConnectedAccountCredentialPlaintextV1({ ref,
       authenticationModeId: 'api-key', plaintext: projected })).toEqual(payload);
   }
+});
+
+it.each([
+  { pluginId: 'happier.agent.codex', localId: 'openai-codex', accountMode: 'plain' },
+  { pluginId: 'happier.agent.codex', localId: 'openai-codex', accountMode: 'e2ee' },
+  { pluginId: 'happier.agent.claude', localId: 'claude-subscription', accountMode: 'e2ee' },
+] as const)('opens a renewed $localId OAuth credential in a $accountMode Account', ({ pluginId, localId, accountMode }) => {
+  const ref = { service: { pluginId, localId }, accountId: 'work' };
+  const authenticationModeId = 'oauth';
+  const stored = ConnectedServiceCredentialRecordV1Schema.parse(projectQualifiedConnectedAccountCredentialPlaintextV1({
+    ref, authenticationModeId,
+    payload: { v: 1, values: { accessToken: 'old-access', refreshToken: 'old-refresh', idToken: 'old-id', expiresAtMs: '1000' } },
+    now: 1,
+  }));
+  if (stored.kind !== 'oauth') throw new Error('Expected OAuth compatibility record');
+
+  // cli-v0.2.29 buildUpdatedOauthRecord keeps the previous raw bag when renewal supplies none.
+  // Claude's released refresher supplies fresh plan metadata in its place.
+  const renewed = ConnectedServiceCredentialRecordV1Schema.parse({
+    ...stored,
+    updatedAt: 2,
+    expiresAt: 2000,
+    oauth: {
+      ...stored.oauth,
+      accessToken: 'new-access',
+      refreshToken: 'new-refresh',
+      idToken: null,
+      raw: localId === 'openai-codex' ? stored.oauth.raw : { claudeAiOauth: { subscriptionType: 'max' } },
+    },
+  });
+  const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(7) };
+  const envelope = sealQualifiedConnectedAccountContentEnvelope({
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+    kind: 'credential', accountMode, material, payload: renewed,
+    randomBytes: length => new Uint8Array(length).fill(2),
+  });
+  const plaintext = openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode, material, envelope });
+  const { values } = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId, plaintext });
+  expect(values.accessToken === 'new-access' && values.refreshToken === 'new-refresh').toBe(true);
+  expect(values.expiresAtMs).toBe('2000');
+  expect(values.idToken).toBeUndefined();
+  if (localId === 'claude-subscription') expect(values.subscriptionType).toBe('max');
+
+  expect(() => parseQualifiedConnectedAccountCredentialPlaintextV1({
+    ref: { ...ref, accountId: 'other' }, authenticationModeId, plaintext,
+  })).toThrow('connected_account_credential_legacy_assertion_mismatch');
+});
+
+it('refuses another provider account’s embedded credential in the same legacy profile', () => {
+  const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' };
+  const authenticationModeId = 'oauth';
+  const project = (providerAccountId: string) => ConnectedServiceCredentialRecordV1Schema.parse(
+    projectQualifiedConnectedAccountCredentialPlaintextV1({
+      ref, authenticationModeId, now: 1,
+      payload: { v: 1, values: { providerAccountId, accessToken: 'access', refreshToken: 'refresh' } },
+    }),
+  );
+  const stored = project('owner');
+  const other = project('other');
+  if (stored.kind !== 'oauth' || other.kind !== 'oauth') throw new Error('Expected OAuth compatibility records');
+  const plaintext = { ...stored, oauth: { ...stored.oauth, raw: other.oauth.raw } };
+  expect(() => parseQualifiedConnectedAccountCredentialPlaintextV1({
+    ref, authenticationModeId, plaintext,
+  })).toThrow('connected_account_credential_legacy_assertion_mismatch');
 });
