@@ -36,7 +36,12 @@ export function createTmuxSingleWindowAttachPlan(params: Readonly<{
       PLACEHOLDER_WINDOW_NAME,
       PLACEHOLDER_COMMAND,
     ],
-    linkWindowArgs: ['link-window', '-s', params.target, '-t', `${tempSessionName}:`],
+    // A status bar on the disposable viewer takes a row from the linked pane
+    // and can hide the agent's mode indicator in a short terminal.
+    linkWindowArgs: [
+      'set-option', '-t', tempSessionName, 'status', 'off',
+      ';', 'link-window', '-s', params.target, '-t', `${tempSessionName}:`,
+    ],
     killPlaceholderWindowArgs: ['kill-window', '-t', `${tempSessionName}:${PLACEHOLDER_WINDOW_NAME}`],
     attachSessionArgs: ['attach-session', '-t', tempSessionName],
     cleanupSessionArgs: ['kill-session', '-t', tempSessionName],

@@ -18,6 +18,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { TmuxUtilities } from './TmuxUtilities.js';
 import { createTerminalAttachPlan } from '@/terminal/attachment/terminalAttachPlan';
+import { createTmuxSingleWindowAttachPlan } from '@/terminal/attachment/tmuxSingleWindowAttachPlan';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -238,6 +239,31 @@ function shellSingleQuote(value: string): string {
 }
 
 describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt-in)', { timeout: 20_000 }, () => {
+    it('reserves all terminal rows for the linked pane without changing the source status bar', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'tmux-attach-'));
+        const socketPath = join(dir, 'sock');
+        const tmux = (...args: string[]) => {
+            const result = runTmux(['-S', socketPath, '-f', '/dev/null', ...args]);
+            expect(result.status, result.stderr).toBe(0);
+            return result.stdout.trim();
+        };
+        try {
+            tmux('new-session', '-d', '-s', 'source', '-n', 'agent');
+            tmux('set-option', '-t', 'source', 'status', 'on');
+            const plan = createTmuxSingleWindowAttachPlan({ sessionId: 'viewer', target: '=source:agent' });
+            tmux(...plan.createSessionArgs);
+            tmux(...plan.linkWindowArgs);
+            tmux(...plan.killPlaceholderWindowArgs);
+
+            const status = (name: string) => tmux('show-options', '-Av', '-t', name, 'status');
+            expect(status(plan.tempSessionName)).toBe('off');
+            expect(status('source')).toBe('on');
+        } finally {
+            killIsolatedTmuxServer(socketPath);
+            await removeTmuxTempDir(dir);
+        }
+    });
+
     it('delivers once when provider staging and consumption outlast the terminal write budget', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'hp-tmux-'));
         const socketPath = join(dir, 'tmux.sock');
