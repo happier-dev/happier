@@ -579,7 +579,8 @@ describe('Follow HTTP family adapter', () => {
       expect(request.params).toEqual({ destinationSessionId: 'dest/one', sourceSessionId: 'src/two' });
       expect(request.body).toEqual({ policy: { preset: 'important' } });
       expect(request.headers.authorization).toBe('Bearer token');
-      return { changed: true, source: { sourceSessionId: 'src/two', destinationSessionId: 'dest/one', policy: { preset: 'important' }, deliveryState: 'eligible', hasPendingUpdates: false } };
+      return { changed: true, futureField: true, source: { sourceSessionId: 'src/two', destinationSessionId: 'dest/one',
+        policy: { preset: 'important', futureField: true }, deliveryState: 'eligible', hasPendingUpdates: false, futureField: true } };
     });
     const deps = createSessionFollowActionDeps({
       token: 'token',
@@ -587,7 +588,10 @@ describe('Follow HTTP family adapter', () => {
       serverHttpBaseUrl: 'http://follow.test',
       prepareSourceKeyAfterSet,
     });
-    await expect(deps.sessionFollowAction!({ context: {}, actionId: 'follow.set', serverId: 'home', input: { receiver: { kind: 'session', sessionId: 'dest/one' }, source: { kind: 'session', sessionId: 'src/two' }, policy: { preset: 'important' } } })).resolves.toMatchObject({ changed: true });
+    await expect(deps.sessionFollowAction!({ context: {}, actionId: 'follow.set', serverId: 'home', input: { receiver: { kind: 'session', sessionId: 'dest/one' }, source: { kind: 'session', sessionId: 'src/two' }, policy: { preset: 'important' } } })).resolves.toEqual({
+      changed: true, source: { sourceSessionId: 'src/two', destinationSessionId: 'dest/one',
+        policy: { preset: 'important' }, deliveryState: 'eligible', hasPendingUpdates: false },
+    });
     expect(prepareSourceKeyAfterSet).toHaveBeenCalledWith({
       sourceSessionId: 'src/two',
       destinationSessionId: 'dest/one',

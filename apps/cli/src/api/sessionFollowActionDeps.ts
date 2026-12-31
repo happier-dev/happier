@@ -5,7 +5,7 @@ import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiToken
 import { ActionIdSchema, isSessionPreparationRootActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { resolveSessionFollowActionRequest, parseSessionFollowActionResponse } from '@happier-dev/protocol/sessions/follow/actionTransport';
-import { listSessionFollowSourcesAnswer, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { listSessionFollowSourcesAnswer, SessionFollowSourcesErrorResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { DeliveryMuteErrorResponseV1Schema, FollowReceiverRefV1Schema } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { listAccountSessionFollowsAnswer, replaceSessionVoiceInclusionsAnswer, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { projectSessionFollowSourceKeyPreparationAfterSetV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
@@ -277,8 +277,8 @@ export function createSessionFollowActionDeps(input: Readonly<{
         }
       }
       const setInput = actionId === 'follow.set' ? SessionFollowActionInputSchemasV1['follow.set'].parse(actionInput) : null;
-      if (setInput?.source.kind === 'session' && setInput.receiver.kind === 'session') {
-        const parsed = SetSessionFollowSourceResponseSchema.parse(parseSessionFollowActionResponse(actionId, actionInput, response.data));
+      const parsed = parseSessionFollowActionResponse(actionId, actionInput, response.data);
+      if (setInput?.source.kind === 'session' && setInput.receiver.kind === 'session' && 'source' in parsed && parsed.source) {
         const prepare = input.prepareSourceKeyAfterSet;
         if (prepare) {
           let preparation: SessionFollowSourceKeyPreparationResultV1;
@@ -299,7 +299,7 @@ export function createSessionFollowActionDeps(input: Readonly<{
           reason: 'source_key_unavailable',
         });
       }
-      return parseSessionFollowActionResponse(actionId, actionInput, response.data);
+      return parsed;
     },
   };
 }

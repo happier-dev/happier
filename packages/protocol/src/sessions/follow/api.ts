@@ -1,4 +1,4 @@
-import { answerReader } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, answerReader } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -52,13 +52,13 @@ export type SessionFollowErrorResponse = z.infer<typeof SessionFollowErrorRespon
  * neither the persisted frontier nor acknowledgement authority; it only lets a
  * refreshed editor stop claiming that the initial current snapshot is pending.
  */
-export const GetSessionFollowResponseSchema = lazyZodSchema(() => z.strictObject({
+export const GetSessionFollowResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     follow: z.nullable(AccountSessionFollowV1Schema),
     isSessionOwner: z.boolean(),
     defaultRulePolicy: z.optional(FollowPolicyV1Schema),
     capabilities: AccountSessionFollowCapabilitiesV1Schema,
     voiceInitialSnapshotPending: z.boolean(),
-  }));
+  })));
 export type GetSessionFollowResponse = z.infer<typeof GetSessionFollowResponseSchema>;
 export const ListAccountSessionFollowsResponseV1Schema = lazyZodSchema(() => z.strictObject({ follows: z.array(AccountFollowRelationV1Schema), ...FollowListPageResultFieldsV1 }));
 export const GetOtherAccountFollowResponseV1Schema = lazyZodSchema(() => z.strictObject({ follow: z.nullable(OtherAccountFollowV1Schema) }));
@@ -114,18 +114,18 @@ export const SetSessionFollowRequestSchema = lazyZodSchema(() => z.strictObject(
     { message: 'A persistent policy or one-shot mutation is required' })));
 export type SetSessionFollowRequest = z.infer<typeof SetSessionFollowRequestSchema>;
 
-export const SetSessionFollowResponseSchema = lazyZodSchema(() => z.strictObject({
+export const SetSessionFollowResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     changed: z.boolean(),
     follow: AccountSessionFollowV1Schema,
     voiceInitialSnapshotPending: z.boolean(),
-  }));
+  })));
 export type SetSessionFollowResponse = z.infer<typeof SetSessionFollowResponseSchema>;
 
 /**
  * `DELETE /v2/sessions/:sessionId/follow` records an explicit Unfollow rather
  * than erasing the only evidence that suppresses future automatic following.
  */
-export const RemoveSessionFollowResponseSchema = lazyZodSchema(() => z.strictObject({ changed: z.boolean() }));
+export const RemoveSessionFollowResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ changed: z.boolean() })));
 export type RemoveSessionFollowResponse = z.infer<typeof RemoveSessionFollowResponseSchema>;
 
 /** Exact-Home replacement of the authenticated Account's Include in Voice set. */

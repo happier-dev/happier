@@ -55,7 +55,7 @@ export const FollowPolicyV1Schema: z.ZodMiniType<FollowPolicyV1, FollowPolicyV1>
   }),
   z.strictObject({ preset: z.literal('custom'), events: FollowEventMapV1Schema }),
 ]));
-defineStoredReadProjection(FollowPolicyV1Schema, () => FollowPolicyV1Schema);
+defineStoredReadProjection(FollowPolicyV1Schema, () => FollowPolicyV1Schema, { storedOnly: true });
 
 /** Schema-order serialization makes policy currentness independent of input key order. */
 export function serializeFollowPolicyV1(policy: FollowPolicyV1): string {

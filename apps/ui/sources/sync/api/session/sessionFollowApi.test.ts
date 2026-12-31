@@ -916,10 +916,11 @@ describe('Follow exact Home Action transport', () => {
             ));
             const value = url.endsWith('session-follow-preferences') ? preferences
                 : init?.method === 'DELETE' ? { changed: false }
-                    : url.includes('/follows/sessions/') ? { changed: true, source }
-                        : init?.method === 'PUT' ? { changed: true, follow, voiceInitialSnapshotPending: true }
-                            : { follow: null, isSessionOwner: false, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false };
-            return new Response(JSON.stringify(value), { status: 200 });
+                    : url.includes('/follows/sessions/') ? { changed: true,
+                        source: { ...source, policy: { ...source.policy, futureField: true }, futureField: true } }
+                        : init?.method === 'PUT' ? { changed: true, follow: { ...follow, futureField: true }, voiceInitialSnapshotPending: true }
+                            : { follow: null, isSessionOwner: false, capabilities: { manageFollow: true, futureField: true }, voiceInitialSnapshotPending: false };
+            return new Response(JSON.stringify({ ...value, futureField: true }), { status: 200 });
         }));
         await expect(api.sessionFollowGet(address)).resolves.toEqual({ kind: 'ok', value: { follow: null, isSessionOwner: false, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false } });
         await expect(api.sessionFollowSet(address, { policy: { preset: 'quiet', voice: true } })).resolves.toEqual({ kind: 'ok', value: { changed: true, follow, voiceInitialSnapshotPending: true } });
@@ -961,7 +962,7 @@ describe('Follow exact Home Action transport', () => {
         const address = { serverId: env.target.id, sessionId: 'same' };
         env.request.mockImplementation(async () => new Response(JSON.stringify({ error: 'session_archived' }), { status: 409 }));
         await expect(api.sessionFollowSet(address, { policy: { preset: 'important', voice: false } })).resolves.toEqual({ kind: 'failed', error: 'session_archived' });
-        env.request.mockImplementation(async () => new Response(JSON.stringify({ changed: true, frontier: 'private' }), { status: 200 }));
+        env.request.mockImplementation(async () => new Response(JSON.stringify({ changed: 'yes' }), { status: 200 }));
         await expect(api.sessionFollowRemove(address)).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
         env.request.mockImplementation(async () => new Response(JSON.stringify({ error: 'session_follow_source_forbidden' }), { status: 403 }));
         await expect(api.sessionFollowGet(address)).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });

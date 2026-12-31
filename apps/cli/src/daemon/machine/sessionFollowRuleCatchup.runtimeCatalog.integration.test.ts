@@ -336,10 +336,13 @@ it.each([
   { dispatcherState: 'available', eventType: 'goal-changed', policy: { preset: 'custom', events: {
     goal_changed: { delivery: 'interrupt' },
   } }, delivery: 'wake' },
+  { dispatcherState: 'available', eventType: 'ready', policy: { preset: 'custom', events: {
+    finished: { delivery: 'interrupt' },
+  } }, delivery: 'wake', newerHome: true },
   { dispatcherState: 'available', eventType: 'goal-changed', policy: { preset: 'custom', events: {} }, delivery: null },
   { dispatcherState: 'available', eventType: 'cont28', policy: { preset: 'important' }, delivery: 'next_turn' },
 ] satisfies ReadonlyArray<{ dispatcherState: 'available' | 'unavailable'; eventType: 'ready' | 'goal-changed' | 'goal-and-finish' | 'cont28';
-  policy: FollowPolicyV1; delivery: 'wake' | 'next_turn' | null }>)('defers an original-backed update to original admission ($dispatcherState dispatcher, $eventType, $policy.preset)', async ({ dispatcherState, eventType, policy, delivery }) => {
+  policy: FollowPolicyV1; delivery: 'wake' | 'next_turn' | null; newerHome?: true }>)('defers an original-backed update to original admission ($dispatcherState dispatcher, $eventType, $policy.preset, newer Home: $newerHome)', async ({ dispatcherState, eventType, policy, delivery, newerHome }) => {
   await withConfiguredDaemonTestHome({ prefix: 'follow-original-wake-' }, async ({ homeDir }) => {
     const accountId = 'receiver-account';
     const channel = await createRequesterCurrentnessSocketHarness();
@@ -365,6 +368,15 @@ it.each([
       policy, delivered: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: eventType === 'cont28' ? 9 : 0 },
       observed: { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: source.seq,
         turn: eventType === 'goal-changed' ? null : { id: 'source-turn', status: 'completed' } } };
+    const addFields = (value: Record<string, unknown>): Record<string, unknown> => {
+      const expand = (child: unknown): unknown => {
+        if (Array.isArray(child)) return child.map(expand);
+        if (!child || typeof child !== 'object') return child;
+        return Object.fromEntries([...Object.entries(child).map(([key, nested]) => [key, expand(nested)]),
+          ['futureField', true]]);
+      };
+      return { ...Object.fromEntries(Object.entries(value).map(([key, child]) => [key, expand(child)])), futureField: true };
+    };
     let rulesAvailable = dispatcherState === 'available';
     let routesAvailable = true;
     let losePendingResponse = eventType === 'cont28';
@@ -378,7 +390,7 @@ it.each([
       ? { rules: [] } : reply.code(503).send({ error: 'unavailable' }));
     app.get('/v2/account/session-follow-preferences', async () => ({ assigned: false, direct: false, team: false, group: false }));
     app.get('/v2/account/session-follows', async () => ({ follows: [] }));
-    app.get(`/v2/sessions/${destinationSessionId}/follows/sessions`, async () => ({ sources: [] }));
+    app.get(`/v2/sessions/${destinationSessionId}/follows/sessions`, async () => newerHome ? addFields({ sources: [] }) : { sources: [] });
     app.get(`/v2/sessions/${sourceSessionId}`, async () => ({ session: source }));
     app.get(`/v2/sessions/${destinationSessionId}`, async () => ({ session: destination }));
     app.get(`/v2/sessions/${destinationSessionId}/delivery-mutes`, async () => ({ scopes: [] }));
@@ -388,21 +400,27 @@ it.each([
         createdAt: 200 + seq, updatedAt: 200 + seq, sidechainId: null, messageRole: 'agent', content: { t: 'plain', v: { role: 'agent',
           content: { type: 'event', id: `original-${seq}`, data: { type,
             ...(type === 'ready' ? { completedTurnId: eventType === 'cont28' && seq === 10 ? 'old-source-turn' : 'source-turn' } : {}) } } } } })), hasMore: false }));
-    app.post('/v2/follows/pending-receivers', async () => ({ ok: true, v: 1, sessionIds: [destinationSessionId] }));
+    app.post('/v2/follows/pending-receivers', async () => {
+      const result = { ok: true, v: 1, sessionIds: [destinationSessionId] };
+      return newerHome ? addFields(result) : result;
+    });
     app.post('/v2/sessions/:sessionId/follows/inactive-observations', async request => {
       const sessionId = (request.params as { sessionId: string }).sessionId;
-      return { ok: true, v: 1, sessionId, target: { homeId: serverId, accountId, sessionId, machineId,
-        installationId: readInstallationIdentityIfExistsSync()!.installationId },
-        currentSourceSessionIds: [sourceSessionId], observations: [observation] };
+      const target = { homeId: serverId, accountId, sessionId, machineId,
+        installationId: readInstallationIdentityIfExistsSync()!.installationId };
+      const result = { ok: true, v: 1, sessionId, currentSourceSessionIds: [sourceSessionId], observations: [observation] };
+      return { ...(newerHome ? addFields(result) : result), target };
     });
-    app.post(`/v2/sessions/${sourceSessionId}/follows/occurrence-routes`, async (_request, reply) => routesAvailable
-      ? { ok: true, v: 1, sourceSessionId, originalCreatedAt: 200, routes: [observation] }
-      : reply.code(503).send({ error: 'unavailable' }));
+    app.post(`/v2/sessions/${sourceSessionId}/follows/occurrence-routes`, async (_request, reply) => {
+      if (!routesAvailable) return reply.code(503).send({ error: 'unavailable' });
+      const result = { ok: true, v: 1, sourceSessionId, originalCreatedAt: 200, routes: [observation] };
+      return newerHome ? addFields(result) : result;
+    });
     app.post(`/v2/sessions/${destinationSessionId}/pending`, async (request, reply) => {
       pending.push(request.body);
       // HTTP boundary only: custody may have committed before its response is lost.
       if (losePendingResponse) { losePendingResponse = false; return reply.code(503).send({ error: 'unavailable' }); }
-      return { didWrite: true };
+      return newerHome ? { didWrite: true, futureField: true } : { didWrite: true };
     });
     const restoreHttp = installAxiosFastifyAdapter({ app, origin });
     const followListeners = new Set<Parameters<ApiMachineClient['onSessionFollowRulesChanged']>[0]>();

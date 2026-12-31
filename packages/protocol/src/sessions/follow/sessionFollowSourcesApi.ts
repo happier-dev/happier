@@ -66,6 +66,7 @@ export const SessionFollowSourceV1Schema = lazyZodSchema(() => z.strictObject({
     /** Reverse inspection distinguishes configured intents on the same pair. */
     relation: z.optional(z.enum(['follower', 'manager'])),
   }));
+export const sessionFollowSourceAnswer = answerReader(SessionFollowSourceV1Schema);
 export type SessionFollowSourceV1 = z.infer<typeof SessionFollowSourceV1Schema>;
 
 /** Non-Session sources retain their own exact identity on the same Follow edge. */
