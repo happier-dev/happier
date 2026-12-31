@@ -20,9 +20,8 @@ describe('which pile a flag is in', () => {
         expect(flagTidy(flag(30, { oneVersionId: 'a', changedAtMs: NOW }), NOW, true)).toBe('removable');
         expect(flagTidy(flag(30, { oneVersionId: 'a', publishedAtMs: null, changedAtMs: NOW - 99 * DAY }), NOW, true)).toBeNull();
     });
-    it('offers removal when no app has asked for 30 days', () => {
-        expect(flagTidy(flag(40, { lastAskedOnDay: '2026-04-01' }), NOW, true)).toBe('removable');
-        expect(flagTidy(flag(40, { lastAskedOnDay: '2026-04-01' }, { lastAskedOnDay: '2026-05-13' }), NOW, true)).toBeNull();
+    it.each([[40, null], [90, 'unchanged']] as const)('leaves different versions in place at %s days even without recent requests', (days, pile) => {
+        expect(flagTidy(flag(days, { oneVersionId: null, lastAskedOnDay: '2026-04-01' }), NOW, true)).toBe(pile);
     });
     it('asks about a flag nobody changed for 90 days', () => {
         expect(flagTidy(flag(89, {}), NOW, true)).toBeNull();

@@ -172,7 +172,7 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
         return <TestMaking key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={version} onStart={start}>
             {(making) => <DeploymentFlagPage lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} counted={counted} onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} pageAddress={live?.url ?? null} change={change} making={making} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
                 onSelectEnvironment={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', changeKey))}
-                onTryWithVisitors={start}
+                onTryWithVisitors={making.nextStep.start}
                 onRemoveFromCode={() => removeFlags([changeKey])}
                 onOpenTest={() => open(deploymentInsightsPath(address, 'tests', changeKey))} />}
         </TestMaking>;

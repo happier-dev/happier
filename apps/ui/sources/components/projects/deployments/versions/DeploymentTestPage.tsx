@@ -14,7 +14,7 @@ import { DeploymentTestView } from './DeploymentTestView';
 import type { DeploymentVersionActions } from './deploymentVersionViews';
 import { openTestTell } from './openTestTell';
 import { useDeploymentVersionNoticePreferences } from './useDeploymentVersionPrivateReads';
-import { changeTitle } from './versionWords';
+import { changeTitle, versionTestRuns } from './versionWords';
 import { askAgentForEvent } from './useAddEvent';
 import { openChangeShares } from './openChangeShares';
 import { countedMeasures, measureOf, measureTitleOf } from './testReading';
@@ -24,6 +24,7 @@ import { useDeploymentTestLinks } from './useDeploymentTestLinks';
 import { useDeploymentTestNumbers } from './useDeploymentTestNumbers';
 import { presentPageEditorOpening } from './presentPageEditorOpening';
 import { useShownPageChange } from './useShownPageChange';
+import { useTestNextStep } from './useTestNextStep';
 
 /** One test, with where it was made and the link that shows it to somebody else. What comes next before it starts stands on the draft's and the flag's page. */
 export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, ...view }: Readonly<{
@@ -45,8 +46,11 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
         const copied = link !== null && await copy(link);
         publishPresentationNotice({ key: 'visitorVersions.share', severity: copied ? 'info' : 'error', message: t(copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLinkFailed') });
     }, [copy, environmentId, key, projectSourceId, round, scope]);
-    const links = useDeploymentTestLinks(lifetime, { projectSourceId, environmentId }, view.version, demand);
+    const address = { projectSourceId, environmentId };
+    const links = useDeploymentTestLinks(lifetime, address, view.version, demand);
     const { reading = null, readOnly = false } = view;
+    const canStart = Boolean(view.onStart) && !readOnly && !versionTestRuns(view.version);
+    const nextStep = useTestNextStep(lifetime, address, canStart ? view.version : null, demand, view.onStart);
     const behind = useDeploymentTestNumbers(lifetime, projectSourceId, view.version, reading, demand);
     const saved = view.version.test?.reading;
     const goal = reading?.comparison.goals.find((candidate) => candidate.purpose === 'main');
@@ -73,7 +77,7 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
         const name = plan && [plan.goal, ...plan.furtherGoals, ...plan.limits.map(({ measure }) => measure)].find(({ id }) => id === measureId)?.step?.event;
         void askAgentForEvent(lifetime, projectSourceId, t('visitorVersions.unversionedPrompt', { event: name && name !== title ? `${title} (${name})` : title, test: changeTitle(view.change) }));
     };
-    const roundFrom = useDeploymentAnotherRound({ lifetime, address: { projectSourceId, environmentId }, version: view.version });
+    const roundFrom = useDeploymentAnotherRound({ lifetime, address, version: view.version });
     const anotherRound = (versionId: string) => {
         const from = roundFrom(versionId);
         if (from.kind === null) return null;
@@ -90,6 +94,6 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     // A test the Home doesn't count, or an older Home, has nothing to tell.
     const tells = notices.status === 'ready' || notices.status === 'denied' || notices.code === 'counted_filter_requires_plaintext';
     const shown = useShownPageChange(lifetime, { projectSourceId, change: view.change, version: view.version, onOpenApproval: view.onOpenApproval });
-    return <DeploymentTestView {...view} {...(shown ? { onPage: shown } : {})} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} {...(readOnly || round !== undefined ? {} : { anotherRound })} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()} onAskAboutEvent={askAboutEvent}
+    return <DeploymentTestView {...view} onStart={nextStep.start} {...(shown ? { onPage: shown } : {})} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} {...(readOnly || round !== undefined ? {} : { anotherRound })} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()} onAskAboutEvent={askAboutEvent}
         onChangeShares={() => openChangeShares({ change: view.change, version: view.version, reading, actions: view.actions, onOpenApproval: view.onOpenApproval })} />;
 }

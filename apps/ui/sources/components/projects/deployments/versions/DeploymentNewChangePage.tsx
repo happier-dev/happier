@@ -33,6 +33,7 @@ import { DeploymentVersionPictures } from './DeploymentVersionPictures';
 import { useVersionPictureChoices } from './useDeploymentVersionPicture';
 import { useDeploymentPages } from './useDeploymentPages';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
+import { requiresTestDeploymentEvidence } from './useTestNextStep';
 
 const NO_PAGES: readonly string[] = [];
 
@@ -99,6 +100,10 @@ function NewChangePage({ lifetime, projectSourceId, environmentId, kind, goalEve
     const values = React.useMemo(() => askedValues(items, environmentId), [environmentId, items]);
     const event = useAddEvent(lifetime, { projectSourceId, environmentId });
     const start = React.useCallback(async ({ change, version }: ReadyChange) => {
+        if (requiresTestDeploymentEvidence(version)) {
+            open(deploymentInsightsPath(address, 'tests', change.key));
+            return;
+        }
         const result = await openTestStart({ change, version, counted, actions, goalEvent, pageAddress: version.pageAddress ?? siteAddress ?? undefined,
             numberSource: { lifetime, projectSourceId, demand }, onTurnOnInsights: () => open(deploymentInsightsPath(address, 'enable')),
             ...(siteAddress === null ? {} : { onAddEvent: () => event.add(siteAddress) }),

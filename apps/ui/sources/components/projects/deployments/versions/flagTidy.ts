@@ -2,7 +2,7 @@ import type { DeploymentChangeView, DeploymentVersionView } from './deploymentVe
 import { versionTestHolds } from './versionWords';
 
 const DAY_MS = 86_400_000;
-/** One version for everybody, or nobody asking, for this long: the code around it can go. */
+/** One version for everybody for this long: the code around it can go. */
 export const SETTLED_DAYS = 30;
 /** Nobody changed what visitors get for this long: is the flag still needed? */
 export const UNTOUCHED_DAYS = 90;
@@ -31,7 +31,6 @@ export function flagTidy({ environments }: Pick<DeploymentChangeView, 'environme
     const quietDays = flagQuietDays({ environments }, nowMs);
     if (quietDays < SETTLED_DAYS) return null;
     const one = environments[0]!.oneVersionId;
-    const settled = (one !== null && environments.every((version) => version.oneVersionId === one))
-        || environments.every((version) => nowMs - Date.parse(version.lastAskedOnDay!) >= SETTLED_DAYS * DAY_MS);
+    const settled = one !== null && environments.every((version) => version.oneVersionId === one);
     return settled ? 'removable' : quietDays >= UNTOUCHED_DAYS ? 'unchanged' : null;
 }

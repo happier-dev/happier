@@ -91,7 +91,7 @@ function preparePrivateDraft(
 function pagePublication(audience: Audience, serving: DeploymentVersionServingV1 | null, revision: number | undefined): PageEditorRecordSnapshot['publication'] {
     if (!audience || revision === undefined) return null;
     const test = serving?.test;
-    if (test?.state === 'running') {
+    if (serving && test?.state === 'running') {
         // The running test alone decides who sees the change, whatever the rules around it say.
         const changed = test.shares.reduce((sum, { versionId, percent }) => versionId === serving.originalVersionId ? sum : sum + percent, 0);
         const share = Math.round(changed * (test.participation ?? 100) / 100);

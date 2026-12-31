@@ -114,6 +114,7 @@ export const TestNextStepLine = React.memo(function TestNextStepLine({ making, s
     switch (step.kind) {
         case 'none':
         case 'reading': return null;
+        case 'unknown': return startable ? <Line id={step.kind} icon="info" line={t('visitorVersions.startOnlyWhereOnline')} /> : null;
         case 'running': return stated ? null : <TestGoingOnline step={step} />;
         case 'refused':
         case 'deploymentRefused': {

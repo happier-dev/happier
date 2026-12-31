@@ -78,7 +78,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     /** Opened from an event, where Back leads again. */
     fromEvent?: boolean;
     onBack: () => void;
-    onStart: () => void;
+    onStart?: () => void;
     /** Goes on from this version with a new one. */
     anotherRound?: (versionId: string) => (() => Promise<void>) | null;
     /** New shares for new visitors; the comparison starts anew. */
@@ -298,13 +298,13 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                         ? phone ? { actions: <PageHeaderMenu testID="visitor-test.menu" actions={menu} triggerLabel={t('visitorVersions.changeIt')} /> }
                             : paused ? { primaryAction: { title: t('visitorVersions.goOn'), testID: 'visitor-test.goOnNow', loading: busy === 'pause', onPress: () => setPaused(false) } }
                             : onTellMe && counted && !test?.countedCloseUnavailable ? { actions: <RoundButton testID="visitor-test.tell" display="secondary" leading={<Icon name="bell" size={14} />} title={t('visitorVersions.tellMe')} onPress={onTellMe} /> } : {}
-                        : over ? {}
+                        : over || !onStart ? {}
                         : { primaryAction: { title: t('visitorVersions.start'), testID: 'visitor-test.start', onPress: onStart } })}
                     {...(menu.length > 0 && !versionInBar && !(running && phone) ? { menu: <PageHeaderMenu testID="visitor-test.menu" actions={menu} /> } : {})} />
                 <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.body}>
                     <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
                     <TestSteps steps={steps} at={over ? 'decided' : running ? 'running' : making} chosen={kept !== null || stopped || choiceByResults(test) === 'nothingKept'} />
-                    {!readOnly && (stopped || kept?.original) ? <View style={styles.choices}><RoundButton testID="visitor-test.again" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.tryAgain')} onPress={onStart} /></View> : null}
+                    {!readOnly && onStart && (stopped || kept?.original) ? <View style={styles.choices}><RoundButton testID="visitor-test.again" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.tryAgain')} onPress={onStart} /></View> : null}
                     {kept && !kept.original ? <>
                         {readOnly ? null : <View style={styles.choices}>
                             <RoundButton testID="visitor-test.back-to-original" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.goBack')} loading={busy === 'back'} onPress={goBack} />
@@ -322,7 +322,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                                 loading={busy === keepRecommendation} onPress={() => void keep(keepRecommendation)} /> : null}
                             {answer.keep === 'keep' ? null : <RoundButton testID="visitor-test.stay" style={phone ? styles.choiceFirst : undefined} title={t('visitorVersions.stay')} loading={staying} onPress={() => void stay()} />}
                             {answer.next === 'round' && answer.versionId ? roundButton(answer.versionId) : null}
-                            {answer.next === 'again' ? <RoundButton testID="visitor-test.again" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.tryAgain')} onPress={onStart} /> : null}
+                            {answer.next === 'again' && onStart ? <RoundButton testID="visitor-test.again" style={phone ? styles.choicePhone : undefined} display="secondary" title={t('visitorVersions.tryAgain')} onPress={onStart} /> : null}
                             {answer.keep === 'keep' ? <RoundButton testID="visitor-test.stay" style={phone ? styles.choicePhone : undefined} display="ghost" title={t('visitorVersions.stay')} loading={staying} onPress={() => void stay()} /> : null}
                             {answer.keep === 'anyway' && keepRecommendation && keepRecommendation !== originalId ? <RoundButton testID="visitor-test.keep" style={phone ? styles.choicePhone : undefined} display="ghost"
                                 title={t('visitorVersions.keepAnyway', { version: letterOf(keepRecommendation) })} loading={busy === keepRecommendation} onPress={() => void keep(keepRecommendation)} /> : null}

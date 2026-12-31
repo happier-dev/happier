@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { isDeploymentReadDemandActiveV1, type DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import { readPullRequestDeploymentEvidenceV1, type PullRequestDeploymentEvidenceV1 } from '@happier-dev/protocol/actions';
-import type { DeploymentVersionDraftLinksV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionDraftLinksV1, DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
@@ -18,21 +18,32 @@ import { buildDeploymentEnvironmentHref } from '../deploymentNavigation';
 import type { DeploymentTestAddress } from './useDeploymentTestLinks';
 
 type PullRequestRead = Awaited<ReturnType<typeof sessionScmPullRequestGet>>;
-type Draft = Readonly<{ environmentId: string; key: string; links?: DeploymentVersionDraftLinksV1 }>;
+type Draft = Readonly<{ environmentId: string; key: string; links?: DeploymentVersionDraftLinksV1; serving?: DeploymentVersionServingV1 }>;
+
+/** A saved code alternative that nobody got yet: whether its code is online has to be read before a test starts. */
+export function requiresTestDeploymentEvidence({ serving }: { serving: DeploymentVersionServingV1 }): boolean {
+    const { originalVersionId, rules, test, versions } = serving;
+    return versions.some(({ id, value }) => value.kind === 'branch' && id !== originalVersionId
+        && !rules.some(rule => rule.versionId === id)
+        && !test?.shares.some(share => share.versionId === id));
+}
 type DeploymentAnswer = Extract<PullRequestDeploymentEvidenceV1, { kind: string }>;
 type Read =
     | { kind: 'pullRequest'; result: PullRequestRead }
-    | { kind: 'deployment'; result: PullRequestDeploymentEvidenceV1 };
+    | { kind: 'deployment'; result: PullRequestDeploymentEvidenceV1 }
+    | { kind: 'unknown' };
 
-export type TestNextStep =
+/** `start` is missing while the code is known not to be online; where that can't be known, the page says so beside it. */
+export type TestNextStep = (
     | Readonly<{ kind: 'pullRequestOpen' | 'merged' | 'closed'; open(): void }>
     | Readonly<{ kind: 'refused'; result: Extract<PullRequestRead, { success: false }>; retry(): void }>
-    | Readonly<{ kind: 'none' | 'reading' }>
+    | Readonly<{ kind: 'none' | 'reading' | 'unknown' }>
     | (Extract<DeploymentAnswer, { kind: 'not_deployed' }> & Readonly<{ openDeployment(): void }>)
     | (Extract<DeploymentAnswer, { kind: 'running' | 'failed' | 'cannot_compare' }> & Readonly<{ openReceipt(): void }>)
-    | (Extract<DeploymentAnswer, { kind: 'deployed' }> & Readonly<{ openReceipt(): void; start?: () => void }>)
+    | (Extract<DeploymentAnswer, { kind: 'deployed' }> & Readonly<{ openReceipt(): void }>)
     | (Extract<DeploymentAnswer, { kind: 'approval_request_created' }> & Readonly<{ openApproval(): void }>)
-    | Readonly<{ kind: 'deploymentRefused'; result: Exclude<PullRequestDeploymentEvidenceV1, DeploymentAnswer>; retry(): void }>;
+    | Readonly<{ kind: 'deploymentRefused'; result: Exclude<PullRequestDeploymentEvidenceV1, DeploymentAnswer>; retry(): void }>
+) & Readonly<{ start?: () => void }>;
 
 const execute = createFrontDoorActionExecute();
 
@@ -47,19 +58,22 @@ export function useTestNextStep(
     const { push, pushRetainingCurrent } = useRouter();
     const key = draft?.key;
     const draftEnvironmentId = draft?.environmentId;
+    const needsRelease = draft?.serving ? requiresTestDeploymentEvidence({ serving: draft.serving }) : null;
+    const previousStart = needsRelease ? draft?.serving?.test?.startedAtMs : undefined;
     const sessionId = draft?.links?.session?.id;
     const url = draft?.links?.pullRequest?.url;
+    const matchesAddress = Boolean(projectSourceId && draftEnvironmentId === environmentId && key);
     const target = React.useMemo(() => {
-        if (!lifetime || !projectSourceId || draftEnvironmentId !== environmentId || !key || !sessionId || !url) return null;
-        return { lifetime, projectSourceId, environmentId, sessionId, url };
-    }, [lifetime, projectSourceId, environmentId, draftEnvironmentId, key, sessionId, url]);
+        if (!lifetime || !matchesAddress || !projectSourceId || !environmentId || !key || !sessionId || !url || needsRelease === false) return null;
+        return { lifetime, projectSourceId, environmentId, sessionId, url, previousStart };
+    }, [lifetime, matchesAddress, projectSourceId, environmentId, key, sessionId, url, needsRelease, previousStart]);
     const presented = isDeploymentReadDemandActiveV1(demand);
     const [asked, setAsked] = React.useState(0);
     const [settled, setSettled] = React.useState<{ target: NonNullable<typeof target>; read: Read }>();
 
     React.useEffect(() => {
         if (!presented || !target?.lifetime.isCurrent()) return;
-        const { lifetime, sessionId, url, projectSourceId, environmentId } = target;
+        const { lifetime, sessionId, url, projectSourceId, environmentId, previousStart } = target;
         const { serverId, accountId } = lifetime.scope;
         let active = true;
         let deploymentRead: AbortController | undefined;
@@ -90,6 +104,11 @@ export function useTestNextStep(
                 setSettled(answer);
                 return;
             }
+            // A new round saves its alternatives before replacing the earlier round's PR link.
+            if (previousStart !== undefined && result.pullRequest.mergedAtMs !== undefined && result.pullRequest.mergedAtMs <= previousStart) {
+                setSettled({ target, read: { kind: 'unknown' } });
+                return;
+            }
             setSettled(previous => previous?.target === target ? previous : answer);
             unsubscribeHome = subscribeHomeAccountChange(event => {
                 const wake = readDeploymentHomeWake(event);
@@ -107,7 +126,10 @@ export function useTestNextStep(
         };
     }, [asked, presented, target]);
 
-    if (!target?.lifetime.isCurrent()) return { kind: 'none' };
+    if (!lifetime?.isCurrent() || !matchesAddress) return { kind: 'none' };
+    const start = onStart ? () => { if (lifetime.isCurrent()) onStart(); } : undefined;
+    if (needsRelease === false) return { kind: 'none', start };
+    if (!target) return needsRelease ? { kind: 'unknown', start } : { kind: 'none' };
     if (settled?.target !== target) return { kind: presented ? 'reading' : 'none' };
 
     const { read } = settled;
@@ -115,10 +137,11 @@ export function useTestNextStep(
     const address = { serverId, projectSourceId: target.projectSourceId, environmentId: target.environmentId };
     const retry = () => setAsked(count => count + 1);
     const open = (href: Href) => () => { if (target.lifetime.isCurrent()) push(href); };
+    if (read.kind === 'unknown') return { ...read, start };
     if (read.kind === 'deployment') {
         const { result } = read;
         // SCM refusals may carry additional provider fields, including a kind.
-        if ('ok' in result || 'success' in result) return { kind: 'deploymentRefused', result, retry };
+        if ('ok' in result || 'success' in result) return { kind: 'deploymentRefused', result, retry, start };
         switch (result.kind) {
             case 'not_deployed':
                 return { ...result, openDeployment: open(buildDeploymentEnvironmentHref({ ...address, tab: 'overview' })) };
@@ -131,15 +154,13 @@ export function useTestNextStep(
             case 'cannot_compare':
             case 'deployed': {
                 const openReceipt = open(buildDeploymentEnvironmentHref({ ...address, deploymentId: result.receipt.id }));
-                return result.kind === 'deployed' && onStart
-                    ? { ...result, openReceipt, start: () => { if (target.lifetime.isCurrent()) onStart(); } }
-                    : { ...result, openReceipt };
+                return result.kind === 'deployed' || result.kind === 'cannot_compare' ? { ...result, openReceipt, start } : { ...result, openReceipt };
             }
         }
     }
 
     const { result } = read;
-    if (!result.success) return { kind: 'refused', result, retry };
+    if (!result.success) return { kind: 'refused', result, retry, start };
     if (!result.pullRequest) return { kind: 'none' };
     const session = { serverId, sessionId: target.sessionId };
     switch (result.pullRequest.state) {

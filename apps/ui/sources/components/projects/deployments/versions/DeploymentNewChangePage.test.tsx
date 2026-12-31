@@ -6,6 +6,7 @@ import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automati
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol';
+import { deploymentVersionOriginalRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -248,8 +249,43 @@ it.each([['stopped', 'visitor-test.again'], ['kept', 'visitor-test.back-to-origi
     }
 });
 
-it.each([true, false])('opens the ready change with the right Start options (counted: %s)', async (counted) => {
-    const { screen, queries, close } = await openPage('newTest', true, [readyRow], undefined, counted);
+it('opens the code change page while the original is still the only version served', async () => {
+    // The Design handoff tells the builder to save these alternatives before opening the pull request.
+    // The Home installs the original rule from the empty rules list on that first save.
+    const { screen, close } = await openPage('newTest', true, [{
+        ...readyRow,
+        key: 'checkout-design',
+        serving: {
+            ...readyRow.serving,
+            versions: ['original', 'design-1'].map(id => ({ id, value: { kind: 'branch', name: id } })),
+            rules: [deploymentVersionOriginalRuleV1('original')],
+        },
+    }], undefined, true);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
+        await layOut(screen);
+        await screen.pressByTestIdAsync('new-change.have');
+        await screen.pressByTestIdAsync('new-change.ready.checkout-design');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('visitor-flag.header')).not.toBeNull());
+        // Nobody recorded a pull request: starting stays the person's choice, with what it means beside it.
+        expect(screen.findByTestId('visitor-next.unknown')).not.toBeNull();
+        expect(screen.findByTestId('visitor-start.start')).toBeNull();
+    } finally {
+        await act(async () => { modal.spies.hideAll(); });
+        await close();
+    }
+});
+
+it.each([['values', true], ['values', false], ['an already serving code flag', true]] as const)('opens Start for %s (counted: %s)', async (kind, counted) => {
+    const row = kind === 'values' ? readyRow : {
+        ...readyRow,
+        serving: {
+            ...readyRow.serving,
+            versions: ['original', 'b'].map(id => ({ id, value: { kind: 'branch', name: id } })),
+            rules: [{ id: 'team', versionId: 'b', kind: 'team', off: false }, ...readyRow.serving.rules],
+        },
+    };
+    const { screen, queries, close } = await openPage('newTest', true, [row], undefined, counted);
     try {
         await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
         await act(async () => {
