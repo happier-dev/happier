@@ -59,6 +59,7 @@ projection. App Store, Play Store, and StoryDeck projections are optional until
 the selected release surfaces consume them; when present they are validated.
 Limits are: Expo 1,024; App Store 4,000; Play 500; StoryDeck 280. The section
 must contain meaningful public Markdown after the comment.
+App Store text names only Happier and Apple products. Reword any third-party product name in `appStore.whatsNew`.
 
 Project the release with its source identity and independently versioned
 components:

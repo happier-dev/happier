@@ -59,7 +59,11 @@ test('metadata child requires version-only materialization, a full exact baselin
   mkdirSync(join(root, 'apps/ui/src-tauri'), { recursive: true });
   writeFileSync(join(root, 'apps/ui/src-tauri/tauri.conf.json'), JSON.stringify({ version: '0.2.16', identifier: 'dev.happier.app' }));
   writeFileSync(join(root, 'apps/ui/app.config.js'), 'module.exports = { expo: { version: require("./package.json").version, runtimeVersion: "native-v1" } };\n');
-  const notes = '## Release 2026-10-08.1 - 2026-10-08\n\n<!-- happier-release-note-projections:v1\n' + JSON.stringify({ expo: { message: 'Approved update.' }, appStore: { whatsNew: 'Approved update.' }, playStore: { whatsNew: 'Approved update.' } }) + '\n-->\n\nApproved update.\n';
+
+  const historic = '\n## Release 2026-09-01.1 - 2026-09-01\n\n<!-- happier-release-note-projections:v1\n'
+    + JSON.stringify({ expo: { message: 'Earlier update.' }, appStore: { whatsNew: 'Added Claude support.' } })
+    + '\n-->\n\nEarlier update.\n';
+  const notes = '## Release 2026-10-08.1 - 2026-10-08\n\n<!-- happier-release-note-projections:v1\n' + JSON.stringify({ expo: { message: 'Approved update.' }, appStore: { whatsNew: 'Approved update.' }, playStore: { whatsNew: 'Approved update.' } }) + '\n-->\n\nApproved update.\n' + historic;
   writeFileSync(join(root, 'apps/ui/CHANGELOG.md'), notes);
   git('add', 'apps', 'packages');
   git('commit', '-m', 'baseline');
