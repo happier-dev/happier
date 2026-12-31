@@ -989,6 +989,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         requesterExecutionAuthorization: _callerRequesterExecutionAuthorization,
         requesterReviewPorts: _callerRequesterReviewPorts,
         installedReviewCustody: _callerInstalledReviewCustody,
+        attachedReviewUsesRunSignIns: _callerAttachedReviewUsesRunSignIns,
         nativeRequester: _callerNativeRequester,
         projectLaunchContext: _callerProjectLaunchContext,
         admittedWithoutAccount: _callerAdmittedWithoutAccount,
@@ -1190,6 +1191,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
         ...(actionOptions?.startedCrewRow ? { startedCrewRow: actionOptions.startedCrewRow } : {}),
         ...(installedReviewCustodyRefused ? { installedReviewCustody: 'refused' as const } : {}),
+        ...(sessionId !== null && reviewAuthorization ? { attachedReviewUsesRunSignIns: restrictedAttachedReview } : {}),
         ...(caller?.reviewVerification ? { reviewVerification: caller.reviewVerification } : {}),
         ...(sessionId === null && nativeSandbox !== undefined ? { nativeSandbox } : {}),
         ...(parsed.data.intent === 'voice_agent' ? {

@@ -58,6 +58,7 @@ const RetainedRunStateSchema = z.strictObject({
   admittedAccountId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   admittedWithoutAccount: z.optional(z.literal('session_receipt')),
   installedReviewCustody: z.optional(z.literal('refused')),
+  attachedReviewUsesRunSignIns: z.optional(z.boolean()),
   sessionId: z.nullable(z.string().check(z.minLength(1))), depth: z.number().check(z.int(), z.nonnegative()),
   nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)),
   intent: ExecutionRunIntentSchema, roleId: z.optional(z.string()), launchProfileId: z.optional(z.string()),

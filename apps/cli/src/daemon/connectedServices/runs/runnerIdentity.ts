@@ -143,7 +143,8 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     const reviewSignIns = reviewRun && readPendingRunReviewSignIns({
       sessionId: parentSessionId, runId, requesterAccountId, hostPid: runnerPid,
     });
-    const restrictedReview = reviewRun && tracked.scopedSessionRequester?.start?.binding.restrictedTarget === true;
+    const restrictedReview = reviewRun && (record.state.attachedReviewUsesRunSignIns
+      ?? tracked.scopedSessionRequester?.start?.binding.restrictedTarget === true);
     const runTeamAccount = selectedDirectTeamAccount && record?.state.status === 'running'
       && requesterAccountId && requesterAccountId !== params.externalActionAccountId && runId
       ? takePendingRunTeamAccount({ sessionId: parentSessionId, runId, requesterAccountId })

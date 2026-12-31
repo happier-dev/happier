@@ -298,9 +298,10 @@ type ExecuteBoundedRun = (args: {
 export function omitExecutionRunRoleCompositionContext(
   params: ExecutionRunManagerStartParams,
 ): Omit<ExecutionRunManagerStartParams,
-  'guestWorkKey' | 'signal' | 'resolvedRole' | 'workflowRolePrompt' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext'> {
+  'guestWorkKey' | 'attachedReviewUsesRunSignIns' | 'signal' | 'resolvedRole' | 'workflowRolePrompt' | 'roleSessionMetadata' | 'promptCredentials' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount' | 'nativeRequester' | 'retainedProjectContext'> {
   const {
     guestWorkKey: _guestWorkKey,
+    attachedReviewUsesRunSignIns: _attachedReviewUsesRunSignIns,
     signal: _signal,
     resolvedRole: _resolvedRole,
     workflowRolePrompt: _workflowRolePrompt,
@@ -1148,6 +1149,8 @@ async function startAdmittedExecutionRunInWorkspace(
       ...(args.broughtStartContent ? { broughtStartContent: args.broughtStartContent } : {}),
       ...(args.startContentOmissions ? { startContentOmissions: args.startContentOmissions } : {}),
       ...(args.params.installedReviewCustody ? { installedReviewCustody: args.params.installedReviewCustody } : {}),
+      ...(args.params.attachedReviewUsesRunSignIns !== undefined
+        ? { attachedReviewUsesRunSignIns: args.params.attachedReviewUsesRunSignIns } : {}),
       ...(args.params.requesterReviewPorts ? { requesterReviewPorts: args.params.requesterReviewPorts } : {}),
       callId,
       sidechainId,

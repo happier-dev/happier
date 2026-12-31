@@ -1189,6 +1189,37 @@ async function startReview(request: ReviewRequest = {}) {
           });
         }
       }
+      let expectGuestSessionSignIn: ((runId: string) => Promise<void>) | undefined;
+      if (request.encrypted && !request.restrictedInstallation && !request.sessionChanges && custodianAccountId !== requesterId) {
+        const processIdentity = await readProcessIdentityByPid(process.pid);
+        const tracked = { trackingKey: mintSessionTrackingKey(), happySessionId: sessionId, pid: process.pid,
+          sessionRunnerPid: process.pid, processStartTimeMs: processIdentity?.processStartTimeMs, startedBy: 'daemon' as const,
+          // The encrypted guest's Session started under scoped custody on this Full computer.
+          scopedSessionRequester: { homeServerIdentityId: homeId,
+            start: { ...authorization, binding: { ...authorization.binding, restrictedTarget: true as const } },
+            attribution: { serverId: homeId, accountId: requesterId, machineId, installationId: installation.installationId } },
+          lentConnectedAccounts: new Map([['happier.agent.codex/openai-codex', { account: reviewSignInAccount, content: {
+            kind: 'connectedService' as const, authenticationModeId: 'oauth', credentialRevision: `csr_${'b'.repeat(22)}`,
+            payload: { v: 1 as const, values: { accessToken: 'guest-session-fixture-sign-in' } },
+          } }]]),
+        };
+        const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId, serverId: homeId,
+          externalActionAccountId: custodianAccountId, trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+          isCurrent: () => true, getApiMachineForSessions: () => null });
+        expectGuestSessionSignIn = async runId => {
+          const preparation = await capture({ runId, runnerPid: process.pid, expectedParentSessionId: sessionId });
+          if (!preparation || !('identity' in preparation)) throw new Error('Review runner unavailable');
+          expect(preparation.lentAccountsOwnMachine).toBe(false);
+          expect(await preparation.lentConnectedAccounts?.(reviewSignInSelectionFor('owner-choice')))
+            .toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+          expect.soft(await preparation.lentConnectedAccounts?.(reviewSignInSelection), `guest sign-in for Run ${runId}`).toMatchObject({
+            ok: true, accounts: new Map([['happier.agent.codex/openai-codex', {
+              account: reviewSignInAccount, content: { payload: { values: { accessToken: 'guest-session-fixture-sign-in' } } },
+            }]]),
+          });
+        };
+        await expectGuestSessionSignIn(run.runId);
+      }
       if (!sessionRpc) throw new Error('Expected the guest’s Session RPC');
       if (request.stopAttached) {
         const stopped = await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: run.runId }, {
@@ -1235,6 +1266,7 @@ async function startReview(request: ReviewRequest = {}) {
         expect(nextRun.runId).not.toBe(run.runId);
         expect(executionRuns.get(nextRun.runId)?.sessionId).toBe(sessionId);
         expect(executionRuns.get(nextRun.runId)?.requesterWorkAttributionV1?.accountId).toBe(requesterId);
+        await expectGuestSessionSignIn?.(nextRun.runId);
         nextTurn.resolve();
         await executionRuns.waitForTerminal(nextRun.runId);
         expect(executionRuns.get(nextRun.runId)?.status).toBe('succeeded');

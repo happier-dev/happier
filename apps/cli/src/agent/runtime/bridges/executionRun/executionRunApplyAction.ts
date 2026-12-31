@@ -149,6 +149,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       admittedAccountId: run.admittedAccountId,
       admittedWithoutAccount: run.admittedWithoutAccount,
       installedReviewCustody: run.installedReviewCustody,
+      attachedReviewUsesRunSignIns: run.attachedReviewUsesRunSignIns,
       ...args.reviewRoundCustody,
     };
     const retainedStartContext = { ...reviewCustody, ...(run.roleId ? { roleId: run.roleId } : {}) };

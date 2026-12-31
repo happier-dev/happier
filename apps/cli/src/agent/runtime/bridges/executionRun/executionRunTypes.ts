@@ -81,6 +81,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   /** Start admission refused this Review Run the installed Account's Review ports. */
   installedReviewCustody?: 'refused';
+  /** Whether this attached Review was admitted with Run-only sign-ins. */
+  attachedReviewUsesRunSignIns?: boolean;
   /** Private ports already bound by Review admission, when a new round supplies them. */
   requesterReviewPorts?: import('@/agent/executionRuns/profiles/review/reviewComments').RequesterReviewRunPorts;
   /** Session association is explicit; `null` is a daemon-owned detached run. */
@@ -298,6 +300,8 @@ export type ExecutionRunState = Readonly<{
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   /** Start admission refused this Review Run the installed Account's Review ports. */
   installedReviewCustody?: 'refused';
+  /** Whether this attached Review was admitted with Run-only sign-ins. */
+  attachedReviewUsesRunSignIns?: boolean;
   /** Live requester ports. Never persisted or included in public state. */
   requesterReviewPorts?: ExecutionRunManagerStartParams['requesterReviewPorts'];
   /** Resolved host runtime engine, rather than a requested launch preference. */
