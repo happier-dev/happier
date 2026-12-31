@@ -134,38 +134,39 @@ function CommunityReportPane(
     async (operation: DecisionOperation) => {
       if (inFlightRef.current) return;
       const listing = report.title || report.slug;
-      let reason: string | null | undefined;
-      if (operation === 'restrict') {
-        reason = await requestCommunityRestrictionReason(listing);
-      } else {
-        const prompt =
-          operation === 'restore'
-            ? {
-                title: t('homeGovernance.communityReports.restoreTitle', { listing }),
-                body: t('homeGovernance.communityReports.restoreBody'),
-              }
-            : operation === 'purge'
-              ? {
-                  title: t('homeGovernance.communityReports.purgeTitle', { listing }),
-                  body: t('homeGovernance.communityReports.purgeBody'),
-                }
-              : {
-                  title: t('homeGovernance.communityReports.dismissTitle'),
-                  body: t('homeGovernance.communityReports.dismissBody'),
-                };
-        reason = (await Modal.prompt(prompt.title, prompt.body, {
-          placeholder: t('homeGovernance.person.publicProfileReason'),
-          confirmText: decisionLabel(operation),
-        }))?.trim();
-      }
-      if (!reason) return;
-      // Bind the decision to the credential current when the reason was given.
+      let reason = '';
+      // The decision belongs to the Account that opened the question, not to one signed in while it was open.
       const target = await confirmForCapturedAccount(
         {
           captureDestructiveTarget: () =>
             context.captureDestructiveTarget?.() ?? null,
         },
-        async () => true,
+        async () => {
+          if (operation === 'restrict') {
+            reason = (await requestCommunityRestrictionReason(listing)) ?? '';
+          } else {
+            const prompt =
+              operation === 'restore'
+                ? {
+                    title: t('homeGovernance.communityReports.restoreTitle', { listing }),
+                    body: t('homeGovernance.communityReports.restoreBody'),
+                  }
+                : operation === 'purge'
+                  ? {
+                      title: t('homeGovernance.communityReports.purgeTitle', { listing }),
+                      body: t('homeGovernance.communityReports.purgeBody'),
+                    }
+                  : {
+                      title: t('homeGovernance.communityReports.dismissTitle'),
+                      body: t('homeGovernance.communityReports.dismissBody'),
+                    };
+            reason = (await Modal.prompt(prompt.title, prompt.body, {
+              placeholder: t('homeGovernance.person.publicProfileReason'),
+              confirmText: decisionLabel(operation),
+            }))?.trim() ?? '';
+          }
+          return reason !== '';
+        },
       );
       if (!target) return;
       const decision: CommunityIndexModerationDecision =

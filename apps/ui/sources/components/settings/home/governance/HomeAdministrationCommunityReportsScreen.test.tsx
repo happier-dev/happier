@@ -604,6 +604,25 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     );
   });
 
+  it('sends nothing when another Account signs in while the reason is asked', async () => {
+    const home = await addHome();
+    const path = '/v1/community-index/operator/reports/report-notice/dismiss';
+    harness.answer(home, path, { body: { ok: true } });
+    const screen = await renderReports(home);
+    await openReport(screen, 'report-notice');
+    const reason = createDeferred<string | null>();
+    modalState.promptResults = [reason.promise];
+    let dismissed: Promise<void> | undefined;
+    await act(async () => { dismissed = screen.pressByTestIdAsync('home-community-report-dismiss'); });
+    await waitForHomeGovernance(() => expect(modalState.prompts).toHaveLength(1));
+
+    await act(async () => { await harness.switchAccount(home, 'another-operator', { currentAccount: true }); });
+    await act(async () => { reason.resolve('Not a violation'); await dismissed; });
+    await waitForHomeGovernance(() => expect(modalState.alerts).toHaveLength(1));
+
+    expect(harness.requestsFor(path)).toHaveLength(0);
+  });
+
   it('sends nothing when the reason is cancelled', async () => {
     const home = await addHome();
     const screen = await renderReports(home);
