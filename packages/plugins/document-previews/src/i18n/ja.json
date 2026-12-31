@@ -122,6 +122,7 @@
   "plugins.documentPreviews.typing.notSaved": "変更は保存されませんでした",
   "plugins.documentPreviews.typing.readOnly": "未保存：このコンピューターではここに変更を加えられません",
   "plugins.documentPreviews.typing.savedCopy": "{name} として保存しました",
+  "plugins.documentPreviews.typing.savedCopyTop": "プロジェクトの一番上のフォルダーに {name} として保存しました",
   "plugins.documentPreviews.typing.whyLocked": "このシートは保護されているため、何も変更されていません。保護した人が Excel で解除できます。",
   "plugins.documentPreviews.typing.whyFormula": "これはほかのセルから計算されています。そちらを変更してください。",
   "plugins.documentPreviews.typing.whyMacros": "このブックにはマクロがあるため、ここでは表示のみできます。",

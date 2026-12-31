@@ -184,7 +184,7 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
         </Card>;
     }
     if (phase.kind === 'saved' && phase.copyName) {
-        return <Card kind="copied" line={copy('typing.savedCopy', { name: phase.copyName })}>
+        return <Card kind="copied" line={copy(phase.topFolder ? 'typing.savedCopyTop' : 'typing.savedCopy', { name: phase.copyName })}>
             <Button variant="secondary" title={copy('officePage.ok')} onPress={typing.dismiss} />
         </Card>;
     }

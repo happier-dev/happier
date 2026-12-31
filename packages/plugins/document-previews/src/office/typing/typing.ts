@@ -64,8 +64,8 @@ export type OfficeTypingState = Readonly<{
         | Readonly<{ kind: 'changed'; reviewing: true; by?: string; places: readonly OfficeConflictPlace[] }>
         | Readonly<{ kind: 'unconfirmed'; as: 'replace' | 'copy'; current: UnconfirmedCurrent; canApplyAgain: boolean }>
         | Readonly<{ kind: 'refused'; result: Exclude<OpenableContentSaveResult, { status: 'saved' | 'changed' | 'unconfirmed' }> }>
-        /** `copyName` after Save a copy; `broken` when words were saved where a number is counted. */
-        | Readonly<{ kind: 'saved'; copyName?: string; broken?: OfficeDraft }>;
+        /** `copyName` after Save a copy, `topFolder` when the copy doesn't lie beside the file; `broken` when words were saved where a number is counted. */
+        | Readonly<{ kind: 'saved'; copyName?: string; topFolder?: true; broken?: OfficeDraft }>;
 }>;
 
 export type OfficeTyping = Readonly<{

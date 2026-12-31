@@ -234,6 +234,8 @@ export const OpenableContentSaveResultV1Schema = lazyZodSchema(() => z.discrimin
     status: z.literal('saved'),
     revision: OpenableContentRevisionV1Schema,
     name: z.optional(z.string()),
+    /** The copy lies in the workspace's top folder: the folder of the original can't be written. */
+    topFolder: z.optional(z.literal(true)),
     latest: z.optional(OpenableContentRefV1Schema),
   }),
   z.strictObject({ status: z.literal('changed'), latest: z.optional(OpenableContentRefV1Schema), by: z.optional(z.string()) }),

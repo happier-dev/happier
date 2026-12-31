@@ -218,9 +218,9 @@ it('says why a save was refused, offers what helps first, and still names the wo
     await vi.waitFor(() => expect(page.element('office-typing-refused')?.textContent).toContain('this computer doesn’t allow changes here'));
     expect(answers()).toEqual(['Try again', 'Save a copy']);
 
-    file.saveOpenableContent.mockResolvedValueOnce({ status: 'saved', revision: 'workspace-file:1:' + 'a'.repeat(64), name: 'Prices (copy).xlsx' });
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'saved', revision: 'workspace-file:1:' + 'a'.repeat(64), name: 'Prices (copy).xlsx', topFolder: true });
     await page.press('office-typing-save-copy');
-    await vi.waitFor(() => expect(page.element('office-typing-copied')?.textContent).toContain('Prices (copy).xlsx'));
+    await vi.waitFor(() => expect(page.element('office-typing-copied')?.textContent).toContain('Saved as Prices (copy).xlsx in the Project’s top folder'));
     expect(setHead.mock.lastCall?.[0]?.unsaved).toBeUndefined();
 });
 

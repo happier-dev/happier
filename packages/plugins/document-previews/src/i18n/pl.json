@@ -122,6 +122,7 @@
   "plugins.documentPreviews.typing.notSaved": "Twoja zmiana nie została zapisana",
   "plugins.documentPreviews.typing.readOnly": "Nie zapisano: ten komputer nie pozwala tu na zmiany",
   "plugins.documentPreviews.typing.savedCopy": "Zapisano jako {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "Zapisano jako {name} w głównym folderze projektu",
   "plugins.documentPreviews.typing.whyLocked": "Ten arkusz jest chroniony, więc nic nie zostało zmienione. Osoba, która go zabezpieczyła, może go odblokować w Excelu.",
   "plugins.documentPreviews.typing.whyFormula": "Ta wartość jest obliczana z innych komórek. Zmień tamte komórki.",
   "plugins.documentPreviews.typing.whyMacros": "Ten skoroszyt zawiera makra, więc można go tu tylko przeglądać.",

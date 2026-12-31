@@ -122,6 +122,7 @@
   "plugins.documentPreviews.typing.notSaved": "Sua mudança não foi salva",
   "plugins.documentPreviews.typing.readOnly": "Não salvo: este computador não permite alterações aqui",
   "plugins.documentPreviews.typing.savedCopy": "Salvo como {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "Salvo como {name} na pasta principal do projeto",
   "plugins.documentPreviews.typing.whyLocked": "Esta planilha está protegida, por isso nada foi alterado. Quem a protegeu pode desbloqueá-la no Excel.",
   "plugins.documentPreviews.typing.whyFormula": "Este valor é calculado a partir de outras células. Mude essas células.",
   "plugins.documentPreviews.typing.whyMacros": "Esta pasta de trabalho tem macros, por isso só pode ser vista aqui.",

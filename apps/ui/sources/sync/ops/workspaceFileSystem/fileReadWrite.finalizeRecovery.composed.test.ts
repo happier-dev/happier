@@ -442,7 +442,7 @@ it('says that a read-only file may not be changed, and puts its copy into the to
     harness = await createWorkspaceFileDownloadHarness({ files, readOnlyFolder: '/repo/locked/' });
     const save = await openTestWorkspaceFile(harness.scope, 'locked/selected.docx');
     await expect(save('aGVsbG8=')).resolves.toEqual({ status: 'refused', errorCode: 'permission_denied' });
-    await expect(save('aGVsbG8=', 'copy')).resolves.toMatchObject({ status: 'saved', name: 'selected (copy 2).docx' });
+    await expect(save('aGVsbG8=', 'copy')).resolves.toMatchObject({ status: 'saved', name: 'selected (copy 2).docx', topFolder: true });
     expect(files.get(locked)).toEqual(fileBytes('original'));
     expect(files.get('/repo/selected (copy 2).docx')).toEqual(fileBytes('hello'));
 

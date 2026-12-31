@@ -452,11 +452,13 @@ function validatedReadResult(value: unknown): OpenableContentReadResultV1 {
     return parsed.success ? parsed.data : { status: 'unavailable' };
 }
 
+type SavedCopy = Readonly<{ name: string; topFolder?: true }>;
+
 type WorkspaceSaveRecovery = Readonly<{
     as: OpenableContentSaveRequestV1['as'];
     copyNameSuffix?: Extract<OpenableContentSaveRequestV1, { as: 'copy' }>['copyNameSuffix'];
     path: string;
-    name?: string;
+    copied?: SavedCopy;
     expectedRevision: OpenableContentSaveRequestV1['expectedRevision'];
     original: string | null;
     prepared: string;
@@ -501,8 +503,8 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
     const { target, filePath, accountId } = input;
     let pending: WorkspaceSaveRecovery | undefined;
 
-    function saved(sizeBytes: number, hash: string, name?: string): OpenableContentSaveResultV1 {
-        return { status: 'saved', revision: revisionFromWorkspaceStat(sizeBytes, hash), ...(name ? { name } : {}) };
+    function saved(sizeBytes: number, hash: string, copied?: SavedCopy): OpenableContentSaveResultV1 {
+        return { status: 'saved', revision: revisionFromWorkspaceStat(sizeBytes, hash), ...copied };
     }
 
     async function compareAfterFinalize(
@@ -511,11 +513,11 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
         prepared: string,
         continuation: WorkspaceSaveRecovery['continuation'] | undefined,
         signal: AbortSignal | undefined,
-        name?: string,
+        copied?: SavedCopy,
     ): Promise<OpenableContentSaveResultV1> {
         const observed = await statWorkspaceFileMetadata({ target, filePath: path, signal });
         if (observed.status === 'ready' && observed.revision === prepared) {
-            return { status: 'saved', revision: observed.revision, ...(name ? { name } : {}) };
+            return { status: 'saved', revision: observed.revision, ...copied };
         }
         const current = observed.status === 'ready' ? observed.revision
             : observed.status === 'unavailable' && observed.missing ? null : undefined;
@@ -536,20 +538,20 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
             if (pending?.prepared === prepared && pending.as === request.as && pending.copyNameSuffix === copyNameSuffix
                 && pending.expectedRevision === request.expectedRevision) {
                 const attempt = pending;
-                const observed = await compareAfterFinalize(attempt.path, attempt.original, prepared, attempt.continuation, signal, attempt.name);
+                const observed = await compareAfterFinalize(attempt.path, attempt.original, prepared, attempt.continuation, signal, attempt.copied);
                 if (signal?.aborted) return { status: 'cancelled' };
                 if (observed.status !== 'unconfirmed' || !observed.canApplyAgain) return observed;
                 const result = await attempt.continuation.invoke('retry_finalize', signal);
                 if (result.status === 'finalized' && result.response.success) {
                     if (pending === attempt) pending = undefined;
-                    return saved(bytes.byteLength, result.response.sha256, attempt.name);
+                    return saved(bytes.byteLength, result.response.sha256, attempt.copied);
                 }
                 if (result.status === 'unavailable' && result.errorCode) {
                     if (pending === attempt) pending = undefined;
                     return isFilesystemWriteGuardErrorCode(result.errorCode)
                         ? { status: 'changed' } : openableSaveRefusal(result.errorCode);
                 }
-                return await compareAfterFinalize(attempt.path, attempt.original, prepared, attempt.continuation, signal, attempt.name);
+                return await compareAfterFinalize(attempt.path, attempt.original, prepared, attempt.continuation, signal, attempt.copied);
             }
 
             const original = request.as === 'replace' ? request.expectedRevision : null;
@@ -557,6 +559,7 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
             if (expectedHash === undefined) return { status: 'changed' };
             const separator = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
             let folder = filePath.slice(0, separator + 1);
+            let topFolder = false;
             const basename = filePath.slice(separator + 1);
             for (let copy = 1; ; copy += 1) {
                 const suffix = copyNameSuffix
@@ -564,28 +567,30 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
                     : ` (copy${copy === 1 ? '' : ` ${copy}`})`;
                 const name = original === null ? appendOpenableCopySuffix(basename, suffix) : undefined;
                 const path = name === undefined ? filePath : folder + name;
+                const copied: SavedCopy | undefined = name === undefined ? undefined : { name, ...(topFolder ? { topFolder } : {}) };
                 let recovery: WorkspaceSaveRecovery['continuation'] | undefined;
                 const written = await workspaceWriteFile(target, path, bytes, expectedHash, {
                     signal,
                     accountId,
                     onFinalizeRecovery: continuation => { recovery = continuation; },
                 });
-                if (written.success) return saved(bytes.byteLength, written.hash, name);
+                if (written.success) return saved(bytes.byteLength, written.hash, copied);
                 if (name !== undefined && written.errorCode === 'expected_file_absent') continue;
                 if (written.kind === 'conflict') return { status: 'changed' };
                 // A copy beside a file in a read-only folder can't be written: it goes to the top folder instead.
                 if (name !== undefined && folder && !/^([\\/~]|[A-Za-z]:)/.test(folder) && classifyTransferFailure(written) === 'permission') {
                     folder = '';
+                    topFolder = true;
                     copy = 0;
                     continue;
                 }
                 if (!recovery && classifyTransferFailure(written) !== 'unconfirmed') {
                     return openableSaveRefusal(written.errorCode, written.approvalArtifactId);
                 }
-                const result = await compareAfterFinalize(path, original, prepared, recovery, signal, name);
+                const result = await compareAfterFinalize(path, original, prepared, recovery, signal, copied);
                 if (recovery && result.status === 'unconfirmed' && result.canApplyAgain) {
                     pending?.continuation.releaseLocalScope?.();
-                    pending = { as: request.as, copyNameSuffix, expectedRevision: request.expectedRevision, path, name, original, prepared, continuation: recovery };
+                    pending = { as: request.as, copyNameSuffix, expectedRevision: request.expectedRevision, path, copied, original, prepared, continuation: recovery };
                 } else {
                     recovery?.releaseLocalScope?.();
                 }

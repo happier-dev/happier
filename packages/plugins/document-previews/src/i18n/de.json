@@ -122,6 +122,7 @@
   "plugins.documentPreviews.typing.notSaved": "Deine Änderung wurde nicht gespeichert",
   "plugins.documentPreviews.typing.readOnly": "Nicht gespeichert: Dieser Computer lässt hier keine Änderungen zu",
   "plugins.documentPreviews.typing.savedCopy": "Als {name} gespeichert",
+  "plugins.documentPreviews.typing.savedCopyTop": "Als {name} im obersten Ordner des Projekts gespeichert",
   "plugins.documentPreviews.typing.whyLocked": "Dieses Blatt ist geschützt, deshalb wurde nichts geändert. Wer es geschützt hat, kann den Schutz in Excel aufheben.",
   "plugins.documentPreviews.typing.whyFormula": "Dieser Wert wird aus anderen Zellen berechnet. Ändere stattdessen diese.",
   "plugins.documentPreviews.typing.whyMacros": "Diese Arbeitsmappe enthält Makros und kann hier nur angesehen werden.",

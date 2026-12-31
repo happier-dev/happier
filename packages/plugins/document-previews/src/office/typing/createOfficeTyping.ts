@@ -307,13 +307,13 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
             && attempt.savedEntries.every(entry => entries.get(keyOf(entry.draft.place)) === entry);
     }
 
-    async function finished(attempt: Attempt, revision: string, latest?: OpenableContentRef, copyName?: string, approved = false) {
+    async function finished(attempt: Attempt, revision: string, latest?: OpenableContentRef, copied?: Readonly<{ copyName: string; topFolder?: true }>, approved = false) {
         const { comparison: usedComparison } = attempt;
         if (attempt.request.as === 'copy') {
             const newest = await newestEdition();
             await adapter.open((newest ?? opened).bytes);
             if (newest) adopt(newest);
-            reset({ kind: 'saved', ...(copyName ? { copyName } : {}) });
+            reset({ kind: 'saved', ...copied });
             return;
         }
 
@@ -375,7 +375,7 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         }
         switch (result.status) {
             case 'saved':
-                await finished(attempt, result.revision, result.latest, result.name);
+                await finished(attempt, result.revision, result.latest, result.name === undefined ? undefined : { copyName: result.name, ...(result.topFolder ? { topFolder: true } : {}) });
                 return;
             case 'changed':
                 showConflict(result.latest ?? attempt.request.ref, result.by);

@@ -122,6 +122,7 @@
   "plugins.documentPreviews.typing.notSaved": "Ваше изменение не сохранено",
   "plugins.documentPreviews.typing.readOnly": "Не сохранено: этот компьютер не разрешает здесь изменения",
   "plugins.documentPreviews.typing.savedCopy": "Сохранено как {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "Сохранено как {name} в главной папке проекта",
   "plugins.documentPreviews.typing.whyLocked": "Этот лист защищён, поэтому ничего не изменилось. Снять защиту в Excel может тот, кто её установил.",
   "plugins.documentPreviews.typing.whyFormula": "Это значение вычисляется из других ячеек. Измените их.",
   "plugins.documentPreviews.typing.whyMacros": "В этой книге есть макросы, поэтому здесь её можно только просматривать.",

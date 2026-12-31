@@ -122,6 +122,7 @@
   "plugins.documentPreviews.typing.notSaved": "你的更改未保存",
   "plugins.documentPreviews.typing.readOnly": "未保存：这台电脑不允许在此处更改",
   "plugins.documentPreviews.typing.savedCopy": "已保存为 {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "已保存为项目顶层文件夹中的 {name}",
   "plugins.documentPreviews.typing.whyLocked": "此工作表受保护，因此没有更改任何内容。设置保护的人可以在 Excel 中解除保护。",
   "plugins.documentPreviews.typing.whyFormula": "这是根据其他单元格计算的。请更改那些单元格。",
   "plugins.documentPreviews.typing.whyMacros": "此工作簿包含宏，因此在这里只能查看。",

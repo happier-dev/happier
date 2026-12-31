@@ -122,6 +122,7 @@
   "plugins.documentPreviews.typing.notSaved": "Votre modification n’a pas été enregistrée",
   "plugins.documentPreviews.typing.readOnly": "Non enregistré : cet ordinateur n’autorise pas les modifications ici",
   "plugins.documentPreviews.typing.savedCopy": "Enregistré sous {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "Enregistré sous {name} dans le dossier principal du projet",
   "plugins.documentPreviews.typing.whyLocked": "Cette feuille est protégée, rien n’a donc été modifié. La personne qui l’a protégée peut la déverrouiller dans Excel.",
   "plugins.documentPreviews.typing.whyFormula": "Cette valeur est calculée à partir d’autres cellules. Modifiez plutôt celles-ci.",
   "plugins.documentPreviews.typing.whyMacros": "Ce classeur contient des macros : il peut seulement être consulté ici.",

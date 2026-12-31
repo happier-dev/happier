@@ -87,6 +87,7 @@
   "plugins.documentPreviews.typing.notSaved": "Your change wasn’t saved",
   "plugins.documentPreviews.typing.readOnly": "Not saved: this computer doesn’t allow changes here",
   "plugins.documentPreviews.typing.savedCopy": "Saved as {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "Saved as {name} in the Project’s top folder",
   "plugins.documentPreviews.typing.whyLocked": "This sheet is protected, so nothing was changed. Whoever protected it can unlock it in Excel.",
   "plugins.documentPreviews.typing.whyFormula": "This is counted from other cells. Change those instead.",
   "plugins.documentPreviews.typing.whyMacros": "This workbook has macros, so it can only be viewed here.",
