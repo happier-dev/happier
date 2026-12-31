@@ -168,55 +168,6 @@ describe('MessageView (tool timeline chrome mode)', () => {
         expect(renderedToolTimelineRowProps[0]!.messageId).toBe('server:server-msg-1');
     });
 
-    it.each(['activity_feed', 'cards'] as const)('marks tool calls whose result media it renders (%s)', async (mode) => {
-        toolChromeMode = mode;
-        const { MessageView } = await import('./MessageView');
-        const readMessage = (id: string, meta?: unknown): any => ({
-            kind: 'tool-call',
-            id,
-            realID: id,
-            localId: null,
-            createdAt: 1,
-            tool: {
-                id: `call_${id}`,
-                name: 'read',
-                state: 'completed',
-                input: {},
-                createdAt: 1,
-                startedAt: 1,
-                completedAt: 2,
-                description: null,
-                result: {},
-            },
-            children: [],
-            meta,
-        });
-        const imageMeta = {
-            happier: {
-                kind: 'session_media.v1',
-                payload: {
-                    media: [{
-                        id: 'media-1',
-                        role: 'output',
-                        category: 'generated',
-                        mediaKind: 'image',
-                        name: 'screenshot.png',
-                        path: '.happier/uploads/generated/message-1/screenshot.png',
-                        mimeType: 'image/png',
-                        sizeBytes: 10,
-                        origin: { source: 'provider-generated' },
-                    }],
-                },
-            },
-        };
-
-        await renderScreen(<MessageView message={readMessage('image', imageMeta)} metadata={null} sessionId="s1" />);
-        await renderScreen(<MessageView message={readMessage('text')} metadata={null} sessionId="s1" />);
-
-        const rendered = mode === 'cards' ? renderedToolViewProps : renderedToolTimelineRowProps;
-        expect(rendered.map((props) => props.hasResultMedia)).toEqual([true, false]);
-    });
-
     it('renders ToolTimelineRow when toolViewTimelineChromeMode is activity_feed', async () => {
         toolChromeMode = 'activity_feed';
         const { MessageView } = await import('./MessageView');

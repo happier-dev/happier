@@ -340,6 +340,8 @@ export const ToolView = React.memo<ToolViewProps>((props) => {
         lastVisibleBodyDetailLevelRef.current = bodyDetailLevel;
     }
     const renderBodyDetailLevel = isBodyVisible ? bodyDetailLevel : lastVisibleBodyDetailLevelRef.current;
+    // `children` hold the media and mount only while expanded: a collapsed preview has none to show.
+    const showsResultMedia = props.hasResultMedia === true && (isExpanded || !isBodyVisible);
 
     const collapsibleId =
         messageId ??
@@ -489,7 +491,7 @@ export const ToolView = React.memo<ToolViewProps>((props) => {
                         messageId={messageId}
                         interaction={props.interaction}
                         detailLevel={renderBodyDetailLevel}
-                        hasResultMedia={props.hasResultMedia}
+                        hasResultMedia={showsResultMedia}
                         setHeaderActions={setHeaderActions}
                     />
                     {isExpanded ? props.children : null}

@@ -269,6 +269,8 @@ export const ToolTimelineRow = React.memo((props: {
         lastVisibleBodyDetailLevelRef.current = bodyDetailLevel;
     }
     const renderBodyDetailLevel = isBodyVisible ? bodyDetailLevel : lastVisibleBodyDetailLevelRef.current;
+    // `children` hold the media and mount only while expanded: a collapsed preview has none to show.
+    const showsResultMedia = props.hasResultMedia === true && (effectiveIsExpanded || !isBodyVisible);
 
     const collapsibleId =
         props.messageId ??
@@ -373,7 +375,7 @@ export const ToolTimelineRow = React.memo((props: {
                             messageId={props.messageId}
                             interaction={props.interaction}
                             detailLevel={renderBodyDetailLevel}
-                            hasResultMedia={props.hasResultMedia}
+                            hasResultMedia={showsResultMedia}
                             setHeaderActions={setHeaderActions}
                         />
                         {effectiveIsExpanded ? props.children : null}
