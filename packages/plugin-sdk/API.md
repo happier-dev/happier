@@ -4384,6 +4384,7 @@
 | `./sessions` | `readStructuredInputMentionSourcesV1` | value | any |
 | `./sessions` | `readTranscriptPeerSenderV1` | value | any |
 | `./sessions` | `renderSessionInputContextPromptV1` | value | any |
+| `./sessions` | `renderTaskVerificationInstructionV1` | value | any |
 | `./sessions` | `resolveDefaultSessionApprovalProfileIdForSource` | value | any |
 | `./sessions` | `resolveSessionInputHandoffDeliveryV1` | value | any |
 | `./sessions` | `resolveSessionInputHandoffSelectionV1` | value | any |
