@@ -105,8 +105,9 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
                             // the still-valid synthetic event.
                             const result = context || invocation ? props.onSelect(id, context, invocation) : props.onSelect(id);
                             if (result === false) return;
-                            // A multiple choice toggles in place; only a single choice is terminal.
-                            if (props.selection?.kind === 'multiple') return;
+                            // A multiple choice toggles in place; only a single choice is terminal, or a row whose
+                            // caller answers `true` because it leads elsewhere.
+                            if (props.selection?.kind === 'multiple' && result !== true) return;
                             // FR3-B (FR3-3): on web, closing a portaled popover
                             // synchronously from an option click can allow the
                             // click event to "fall through" to the underlying

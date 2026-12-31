@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { createRecipientMultiSelectActionChip } from '@/components/sessions/agentInput/definitions/createRecipientActionChip';
 import { useDiscussionDraft } from './useDiscussionDraft';
 import { t } from '@/text';
 import { describeUnstartedMember, readDiscussionAddressing, useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
@@ -224,6 +225,45 @@ describe('Discussion recipient chip model', () => {
         expect(hook.getCurrent().selection.selectedIds).toEqual(['account:same-id']);
         act(() => hook.getCurrent().selection.clear());
         expect(hook.getCurrent().draft.recipients).toEqual([]);
+        await hook.unmount();
+    });
+    it('ticks Everyone while nobody is named, takes a choice back with it, and offers to invite while no agent is here', async () => {
+        const scope = { serverId: 'everyone-home', accountId: 'owner' };
+        const address = { kind: 'discussion' as const, discussionId: 'everyone-discussion' };
+        const roster = (sessionIds: readonly string[]) => DiscussionParticipantsListResponseV1Schema.parse({
+            discussionId: address.discussionId, ownerAccountId: 'owner', access: 'owner',
+            grants: [{ principal: { kind: 'account', accountId: 'sam' }, accessLevel: 'edit', createdByAccountId: 'owner', createdAt: 1, display: { name: 'Sam' } }],
+            participants: sessionIds.map(sessionId => ({ participant: { kind: 'session', sessionId }, answerPolicy: 'when_addressed', createdAt: 1 })) });
+        const label = () => 'Sam';
+        let invited = 0;
+        const invite = () => { invited += 1; };
+        const hook = await renderHook((props: Readonly<{ agents: readonly string[]; mayInvite: boolean }>) => {
+            const draft = useDiscussionDraft({ scope, address });
+            const current = React.useMemo(() => roster(props.agents), [props.agents]);
+            return { draft, selection: useDiscussionRecipientSelection({ draft, roster: current, label, viewerAccountId: 'owner',
+                onInviteAgent: props.mayInvite ? invite : undefined }) };
+        }, { initialProps: { agents: [] as readonly string[], mayInvite: true } });
+        const menu = () => {
+            const popover = createRecipientMultiSelectActionChip({ isReadOnly: false, model: hook.getCurrent().selection })!.collapsedOptionsPopover!;
+            if (popover.presentation !== 'list' || popover.selection?.kind !== 'multiple') throw new Error('Expected the To list');
+            const rows = popover.rootStep!.sections.flatMap(section => section.kind === 'static' ? section.options : []);
+            return { rows: rows.map(row => row.id), ticked: rows.map(row => row.id).filter(id => popover.selection!.selectedIds.has(id)),
+                press: (id: string) => act(() => rows.find(row => row.id === id)!.onSelect?.()) };
+        };
+        expect(menu().rows).toEqual(['everyone', 'account:sam', 'nobody', 'invite-agent']);
+        expect(menu().ticked).toEqual(['everyone', 'nobody']);
+        menu().press('account:sam');
+        // Naming a person doesn't make an agent answer: nobody is here to.
+        expect(menu().ticked).toEqual(['account:sam', 'nobody']);
+        menu().press('everyone');
+        expect(hook.getCurrent().draft.recipients).toEqual([]);
+        expect(menu().ticked).toEqual(['everyone', 'nobody']);
+        menu().press('invite-agent');
+        expect(invited).toBe(1);
+        await hook.rerender({ agents: [], mayInvite: false });
+        expect(menu().rows).not.toContain('invite-agent');
+        await hook.rerender({ agents: ['claude'], mayInvite: true });
+        expect(menu().rows).not.toContain('invite-agent');
         await hook.unmount();
     });
     it('shows and leaves out the default before sending, behind a personal choice and a reply', async () => {

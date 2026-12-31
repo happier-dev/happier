@@ -838,9 +838,13 @@ export type DiscussionInviteDraft = Readonly<{
   accounts: ReadonlyMap<string, TranscriptAccountActor>;
 }>;
 
+export type DiscussionInviteHandle = Readonly<{ open(): void }>;
+
 type DiscussionInviteButtonProps = Readonly<{
   scope: ServerAccountScope;
   accountLifetime?: ServerAccountScopeLifetime;
+  /** Lets the page open this same Invite from elsewhere (To, while no agent is here). */
+  openRef?: React.Ref<DiscussionInviteHandle>;
 }> & (
   | Readonly<{
       draft?: undefined;
@@ -1013,6 +1017,7 @@ export const DiscussionInviteButton = React.memo(
     React.useEffect(() => open ? watchRoster?.() : undefined, [open, watchRoster]);
     const close = React.useCallback(() => { setOpen(false); setAccessStep(false); }, []);
     const toggle = () => { setOpen(value => !value); setAccessStep(false); };
+    React.useImperativeHandle(props.openRef, () => ({ open: () => { setAccessStep(false); setOpen(true); } }), []);
     // A Discussion whose agents can't be managed here opens on who has access at once.
     const listsCandidates = Boolean(props.accountLifetime && !props.draft && props.management);
     // The candidate list owns its scroll (SelectionList contract), so the popover's surface does not

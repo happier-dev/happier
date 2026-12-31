@@ -34,11 +34,28 @@ export type RecipientMultiSelectModel<T> = Readonly<{
     checkedIds?: readonly string[];
     /** Present where agents can be asked or left out: they get their own group, ending in Nobody. */
     answers?: Readonly<{ onNobody(): void }>;
+    /** Present where a message that names nobody goes to everybody here: its own row, first, which clears the choice. */
+    everyone?: Readonly<{ checked: boolean; disabled?: true }>;
+    /** Opens the page's own invitation: the last row under who answers while no agent is here. */
+    onInviteAgent?(): void;
     selectedRecipients: readonly T[];
     removedRecipients: readonly T[];
     toggle(id: string): void;
     clear(): void;
 }>;
+
+export const RECIPIENT_EVERYONE_ID = 'everyone';
+/** The "Nobody" row under who answers. */
+export const RECIPIENT_NOBODY_ID = 'nobody';
+export const RECIPIENT_INVITE_ID = 'invite-agent';
+
+/** What the open list ticks. Where no agent can answer, nobody does, whoever else is named. */
+export function readRecipientCheckedIds(model: RecipientMultiSelectModel<unknown>): ReadonlySet<string> {
+    const checked = new Set(model.checkedIds ?? model.selectedIds);
+    if (model.everyone?.checked) checked.add(RECIPIENT_EVERYONE_ID);
+    if (model.answers && !model.targets.some((target) => target.agent && !target.disabled)) checked.add(RECIPIENT_NOBODY_ID);
+    return checked;
+}
 
 export function buildRecipientMultiSelectModel<T>(input: Readonly<{
     targets: readonly RecipientMultiSelectTarget<T>[];

@@ -5,12 +5,11 @@ import type { DiscussionDraftRecipientV2 } from '@happier-dev/protocol/drafts/se
 import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
 import { readComposerReferenceChipLabelV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import { buildRecipientMultiSelectModel, type RecipientMultiSelectModel } from '@/components/sessions/agentInput/routing/recipientMultiSelectModel';
+import { RECIPIENT_NOBODY_ID, buildRecipientMultiSelectModel, type RecipientMultiSelectModel } from '@/components/sessions/agentInput/routing/recipientMultiSelectModel';
 import type { DiscussionDraft, DiscussionDraftContentOptions } from './useDiscussionDraft';
 import type { DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionDefaultResponderRefV1 } from '@happier-dev/protocol/discussions/settings';
 import { discussionParticipantCanAnswerReplyV1, discussionParticipantCanAnswerV1 } from '@happier-dev/protocol/discussions/participants';
-import { RECIPIENT_NOBODY_ID } from '@/components/sessions/agentInput/definitions/createRecipientActionChip';
 import { joinRecipientNames, resolveRecipientNamesLabel } from '@/components/sessions/agentInput/routing/RecipientChip';
 import { t } from '@/text';
 import { readDiscussionMentionParticipant } from './discussionComposerDocument';
@@ -158,6 +157,8 @@ export function useDiscussionRecipientSelection(input: Readonly<{
     viewerAccountId?: string;
     /** Absent where the Home has no applicable default responder. */
     answerChoice?: DiscussionAnswerChoice;
+    /** Opens the page's Invite; absent for somebody who may not invite. */
+    onInviteAgent?(): void;
 }>): DiscussionRecipientSelection {
     return React.useMemo<DiscussionRecipientSelection>(() => {
         const { participants, readers, slotNames, waitingSlots, promote } = readRecipientRoster(input.roster);
@@ -204,7 +205,10 @@ export function useDiscussionRecipientSelection(input: Readonly<{
             if (askNobody) choice?.setAskNobody(false);
             if (!askNobody || !selection.selectedIds.includes(id)) selection.toggle(id);
         };
-        const answers = choice && selection.targets.some(target => target.agent) ? {
+        // Without an agent there is one answer, Nobody, and the way to invite one.
+        const withoutAgents = input.roster?.participants.length === 0;
+        const answers = withoutAgents ? { answers: { onNobody: () => undefined }, ...(input.onInviteAgent ? { onInviteAgent: input.onInviteAgent } : {}) }
+            : choice && selection.targets.some(target => target.agent) ? {
             answers: { onNobody: () => choice.setAskNobody(!askNobody) },
             toggle(id: string) {
                 if (id === inheritedId) { choice.setAskNobody(true); return; }
@@ -218,8 +222,8 @@ export function useDiscussionRecipientSelection(input: Readonly<{
         const model = { ...selection, ...answers, targets: [...selection.targets.filter(target => target.id !== viewerId), ...readerTargets],
             selectedIds: selection.selectedIds.filter(id => id !== viewerId) };
         // Nobody is named: whoever is here reads it, and whoever is added later.
-        const everyone: Readonly<{ summaryAudience: string; checkedIds?: readonly string[] }> = { summaryAudience: t('session.collaboration.discussion.controls.andLater') };
-        const nobody = { ...everyone, checkedIds: [RECIPIENT_NOBODY_ID], summaryLabel: resolveRecipientNamesLabel([]),
+        const toEveryone: Readonly<{ summaryAudience: string; checkedIds?: readonly string[] }> = { summaryAudience: t('session.collaboration.discussion.controls.andLater') };
+        const nobody = { ...toEveryone, checkedIds: [RECIPIENT_NOBODY_ID], summaryLabel: resolveRecipientNamesLabel([]),
             summaryDetail: t('session.collaboration.discussion.controls.asksNobody') };
         const pending = (state: 'loading' | 'unavailable') => ({ checkedIds: [] as readonly string[], summaryLabel: t('session.participants.to'),
             summaryDetail: state === 'loading' ? t('common.loading') : t('session.collaboration.discussion.controls.answererUnknown') });
@@ -231,11 +235,11 @@ export function useDiscussionRecipientSelection(input: Readonly<{
             if (askNobody) return nobody;
             if (saved.length > 0) return { checkedIds: saved.map(discussionRecipientKey).filter(id => id !== viewerId), ...nameRecipients(saved.map(labelRecipient)) };
             if (choice?.unresolved) return pending(choice.unresolved);
-            if (inherited && inheritedId) return { ...everyone, checkedIds: [inheritedId],
+            if (inherited && inheritedId) return { ...toEveryone, checkedIds: [inheritedId],
                 summaryDetail: t('session.collaboration.discussion.controls.answers', { name: labelRecipient(inherited) }) };
             // The default waits for whoever invited it, so this message asks nobody; it says so before it is sent.
             if (waitingDefault?.kind === 'awaitingInviter') return { checkedIds: [RECIPIENT_NOBODY_ID], summaryDetail: describeWaitingDefault(waitingDefault), summaryWraps: true as const };
-            return answers.answers ? { ...everyone, checkedIds: [RECIPIENT_NOBODY_ID] } : everyone;
+            return answers.answers ? { ...toEveryone, checkedIds: [RECIPIENT_NOBODY_ID] } : toEveryone;
         })();
         const defaultId = responder ? discussionRecipientKey(promote(responder)) : null;
         const toggleCrew = (memberIds: readonly string[]) => {
@@ -251,7 +255,9 @@ export function useDiscussionRecipientSelection(input: Readonly<{
             const first = memberIds.map(id => participants.get(id)).find(recipient => recipient !== undefined);
             if (first) input.draft.setRecipients([...saved, first]);
         };
-        const base = { ...model, ...ordinary, ...(replyingTo === undefined ? { toggleCrew } : {}) };
+        // To: Everyone is a message that names nobody; a reply or a mention in the text says itself whom it asks.
+        const everyone = { checked: !('summaryLabel' in ordinary) || 'summaryAudience' in ordinary, ...(reply ? { disabled: true as const } : {}) };
+        const base = { ...model, ...ordinary, everyone, ...(replyingTo === undefined ? { toggleCrew } : {}) };
         return {
             ...base,
             waitingDefault,
@@ -273,7 +279,7 @@ export function useDiscussionRecipientSelection(input: Readonly<{
                 }
                 if (named.size === 0) return base;
                 if (reply && !named.has(discussionRecipientKey(reply))) named.set(discussionRecipientKey(reply), input.label(reply));
-                return { ...model, toggle: toggleSaved, checkedIds: [...named.keys()], ...nameRecipients([...named.values()]),
+                return { ...model, everyone: { checked: false, disabled: true }, toggle: toggleSaved, checkedIds: [...named.keys()], ...nameRecipients([...named.values()]),
                     ...([...named.keys()].every(id => readers.has(id)) ? { summaryDetail: t('session.collaboration.discussion.controls.nobodyAnswers') } : {}) };
             },
             // An unavailable roster is not evidence that participants were removed.
@@ -320,5 +326,5 @@ export function useDiscussionRecipientSelection(input: Readonly<{
                 return prepare(selection.selectedRecipients);
             },
         };
-    }, [input.answerChoice, input.replyingTo, input.rosterFailed, input.archivedSessionIds, input.viewerAccountId, input.roster, input.ensureRoster, input.label, input.icon, input.resolveSlots, input.draft.recipients, input.draft.setRecipients, input.draft.replyTarget, input.draft.prepareContent]);
+    }, [input.answerChoice, input.onInviteAgent, input.replyingTo, input.rosterFailed, input.archivedSessionIds, input.viewerAccountId, input.roster, input.ensureRoster, input.label, input.icon, input.resolveSlots, input.draft.recipients, input.draft.setRecipients, input.draft.replyTarget, input.draft.prepareContent]);
 }

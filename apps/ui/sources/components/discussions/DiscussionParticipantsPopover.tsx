@@ -33,6 +33,7 @@ import {
   Popover,
 } from '@/components/ui/popover';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -459,13 +460,7 @@ export const DiscussionParticipantsPopover = React.memo(
                       onRequestClose={close}
                     />
                   ) : (
-                    <EmptyState
-                      layout="line"
-                      lineLoading
-                      title={t(
-                        'session.collaboration.discussion.participants.loading',
-                      )}
-                    />
+                    <DiscussionRosterPending management={management} />
                   )}
                   {management ? (
                     <DiscussionParticipantOperationLine
@@ -1057,6 +1052,15 @@ function DiscussionAgentMenu(
   );
 }
 
+/** Who is here isn't known yet: being read, or the read failed and says so with its repeat. */
+function DiscussionRosterPending(props: Readonly<{ management: Pick<DiscussionParticipantManagement, 'status' | 'refresh'> | null }>) {
+  const { management } = props;
+  return management?.status === 'error'
+    ? <SurfaceStateCard testID="discussion-roster-failed" size="line" kind="error" title={t('session.collaboration.discussion.controls.peopleFailed')}
+        action={{ testID: 'discussion-roster-retry', label: t('session.collaboration.discussion.retry'), onPress: () => { void management.refresh(); } }} />
+    : <EmptyState layout="line" lineLoading title={t('session.collaboration.discussion.participants.loading')} />;
+}
+
 /**
  * The Discussion page's People tab: the same roster sheet as the header's popover, people only
  * (agents have their own tab, Invite is the header's), with Leave at its foot. The owner's Leave resolves here too.
@@ -1116,7 +1120,7 @@ export function DiscussionParticipantsPanel(
             {...(bodyHeight === null ? {} : { maxHeight: bodyHeight })}
           />
         ) : (
-          <EmptyState layout="line" lineLoading title={t('session.collaboration.discussion.participants.loading')} />
+          <DiscussionRosterPending management={management} />
         )}
       </View>
       {management ? <DiscussionParticipantOperationLine management={management} serverId={props.scope.serverId} /> : null}
@@ -1155,7 +1159,7 @@ export function DiscussionAgentsPanel(
   React.useEffect(() => watchRoster?.(), [watchRoster]);
   if (!props.roster) {
     return <View testID="discussion-agents-tab" style={styles.panel}>
-      <EmptyState layout="line" lineLoading title={t('session.collaboration.discussion.participants.loading')} />
+      <DiscussionRosterPending management={props.management} />
     </View>;
   }
   return <DiscussionAgentsList {...props} roster={props.roster} />;

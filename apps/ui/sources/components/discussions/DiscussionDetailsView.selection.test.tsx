@@ -3070,6 +3070,51 @@ describe('DiscussionDetailsView selection', () => {
     expect(readParticipants.mock.calls.length).toBe(asked + 1);
   });
 
+  it('says in the People panel that the people could not be read, and reads them with Try again', async () => {
+    const { createDiscussionRightSidebarPanelsStore, DiscussionRightSidebarPanelsContext } = await import('./discussionRightSidebarPanels');
+    const store = createDiscussionRightSidebarPanelsStore();
+    function PublishedPeople() {
+      return <>{React.useSyncExternalStore(store.subscribe, store.read, store.read)?.discussionParticipants ?? null}</>;
+    }
+    const answer = await readParticipants();
+    readParticipants.mockReset().mockResolvedValue({ kind: 'failed', errorCode: 'server_error' });
+    const screen = await renderScreen(<DiscussionRightSidebarPanelsContext.Provider value={store}>
+      <DiscussionDetailsView active target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />
+      <PublishedPeople />
+    </DiscussionRightSidebarPanelsContext.Provider>);
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-roster-failed')).not.toBeNull());
+    readParticipants.mockReset().mockResolvedValue(answer);
+    await press(screen, 'discussion-roster-retry');
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-participants-leave')).not.toBeNull());
+    expect(screen.findByTestId('discussion-roster-failed')).toBeNull();
+  });
+
+  it('opens the Invite of the page from To, only for somebody who may invite', async () => {
+    const capabilities = snapshot.threads['discussion-a'].summary.capabilities;
+    const before = capabilities.manageAccess;
+    const answer = await readParticipants();
+    readParticipants.mockReset().mockResolvedValue({ ...answer, value: { ...answer.value, participants: [] } });
+    draftState.recipients = [{ kind: 'account', accountId: 'mention-private-456' }] as never;
+    const inviteFromTo = () => (composerProps.current?.recipients as { onInviteAgent?: () => void } | undefined)?.onInviteAgent;
+    const render = () => renderScreen(<DiscussionDetailsView active
+      target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+    try {
+      capabilities.manageAccess = true;
+      const screen = await render();
+      await vi.waitFor(() => expect(inviteFromTo()).toBeTypeOf('function'));
+      expect(screen.findByTestId('discussion-invite-access')).toBeNull();
+      await act(async () => inviteFromTo()!());
+      expect(screen.findByTestId('discussion-invite-access')).not.toBeNull();
+      await screen.unmount();
+      capabilities.manageAccess = false;
+      await render();
+      await vi.waitFor(() => expect((composerProps.current?.recipients as { answers?: unknown } | undefined)?.answers).toBeTruthy());
+      expect(inviteFromTo()).toBeUndefined();
+    } finally {
+      capabilities.manageAccess = before;
+    }
+  });
+
   it('offers Close tab when access to the conversation is removed', async () => {
     const thread = snapshot.threads['discussion-a'];
     const previousStatus = thread.status;

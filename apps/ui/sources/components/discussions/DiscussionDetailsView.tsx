@@ -83,6 +83,7 @@ import { createArtifactActionsClient, type ArtifactActionsClient } from '@/compo
 import { buildDiscussionRouteHref, buildDiscussionStorageRouteHref } from './discussionRoutes';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { DiscussionSpeakerFace } from '@/components/discussions/DiscussionSpeakerFace';
 import { AvatarStack } from '@/components/ui/avatar/AvatarStack';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
@@ -225,7 +226,7 @@ import { readDiscussionAnchorArtifactIdV1 } from '@happier-dev/protocol/discussi
 import { discussionAllowsDefaultResponderV1 } from '@happier-dev/protocol/discussions/settings';
 import { DiscussionRoomReplyPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { DiscussionInviteButton, DiscussionParticipantOperationLine } from '@/components/discussions/DiscussionInviteSheet';
+import { DiscussionInviteButton, DiscussionParticipantOperationLine, type DiscussionInviteHandle } from '@/components/discussions/DiscussionInviteSheet';
 import { carryDraftDiscussionAgents, readCrewDraftLaunch, useDraftDiscussionAgents, useInviteDraftDiscussionAgents } from './draftDiscussionAgents';
 import { useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
@@ -1236,21 +1237,24 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return resolveAccountLabel(participant.accountId) ?? grant?.display.name ?? grant?.display.username ?? t('session.collaboration.unnamed');
     }, [isSessionVisible, props.scope.serverId, resolveAccountLabel, resolveSessionLabel, roster?.grants]);
     const participantAccounts = participantProfiles.accounts;
-    const recipientIcon = React.useCallback((participant: DiscussionDraftRecipientV2): React.ReactNode => {
+    const recipientIcon = React.useCallback((participant: DiscussionDraftRecipientV2, size: number = ICON_SIZE.md): React.ReactNode => {
         if (participant.kind === 'model') {
             const slot = roster?.participants.find(row => 'sessionId' in row && row.participant.participantSlotId === participant.participantSlotId);
             const presentation = slot && resolveDiscussionParticipantPresentation(slot, props.scope.serverId, null, isSessionVisible);
-            return <ParticipantAgentMark agentId={presentation?.agentId} machineId={null} serverId={props.scope.serverId} size={ICON_SIZE.md} />;
+            return <ParticipantAgentMark agentId={presentation?.agentId} machineId={null} serverId={props.scope.serverId} size={size} />;
         }
         if (participant.kind === 'session') {
             const presentation = rosterPresentations.get(participant.sessionId);
             return <ParticipantAgentMark agentId={presentation?.agentId} machineId={presentation?.machineId ?? null}
-                serverId={props.scope.serverId} size={ICON_SIZE.md} />;
+                serverId={props.scope.serverId} size={size} />;
         }
         const avatar = resolveAccountActorAvatar({ serverId: props.scope.serverId, accountId: participant.accountId },
             participantAccounts.get(participant.accountId), props.scope);
-        return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={ICON_SIZE.md} />;
+        return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={size} />;
     }, [isSessionVisible, participantAccounts, props.scope, roster?.participants, rosterPresentations]);
+    // In To a person's face is an identity mark, larger than a row's glyph; the row resizes a bare mark, not a wrapped one.
+    const recipientRowIcon = React.useCallback((participant: DiscussionDraftRecipientV2) => participant.kind === 'account'
+        ? <View>{recipientIcon(participant, MENU_ROW_METRICS.identityMarkPx)}</View> : recipientIcon(participant), [recipientIcon]);
     const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false);
     const { accountLifetime } = props;
     const hasAgentParticipants = Boolean(discussion?.participantSessionIds?.length || roster?.participants.length);
@@ -1301,8 +1305,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         || (selectableDefault === undefined && !unresolved && !askNobody) ? undefined : {
         defaultResponder: selectableDefault, unresolved, askNobody, setAskNobody: (value) => setNobodyFor(value ? discussionId : null),
     }, [askNobody, selectableDefault, discussionId, hasAgentParticipants, unresolved]);
+    // To offers the header's own Invite to whoever sees it there; an item's comments have no header.
+    const inviteRef = React.useRef<DiscussionInviteHandle>(null);
+    const openInvite = React.useCallback(() => inviteRef.current?.open(), []);
+    const canManageParticipants = discussion !== null && discussion.capabilities.manageAccess && discussion.archivedAt === null;
     const recipientSelection = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participantManagement.ensureRoster,
-        label: recipientLabel, icon: recipientIcon, resolveSlots: resolveRecipientSlots, answerChoice, replyingTo: draft.replyTarget ? repliedSessionId : undefined,
+        label: recipientLabel, icon: recipientRowIcon, resolveSlots: resolveRecipientSlots, answerChoice, onInviteAgent: canManageParticipants && !embeddedItemThread ? openInvite : undefined, replyingTo: draft.replyTarget ? repliedSessionId : undefined,
         rosterFailed: rosterStatus === 'error', archivedSessionIds, viewerAccountId: props.scope.accountId });
     const removedRecipients = [...recipientSelection.removedRecipients, ...recipientSelection.removedRecipientSlots];
     const initialSummaryRef = React.useRef(props.initialSummary);
@@ -1968,7 +1976,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const lentMenuRows = useLentHeaderMenuRows() ?? [];
     const discussionTitle = discussion?.title ?? t('session.collaboration.discussion.encryptedTitle');
     const hasDiscussion = discussion !== null;
-    const canManageParticipants = discussion !== null && discussion.capabilities.manageAccess && discussion.archivedAt === null;
     const draftSidebarPanels = props.draftPresentation?.panels ?? null;
     const rightSidebarPanels = React.useMemo(() => (
         internalComposer && railHosted && hasDiscussion && discussionId ? {
@@ -2195,7 +2202,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         />
     );
     const headerActions = <View style={styles.headerActions} ref={railHosted && !phoneChrome ? patternCaptureAnchorRef : undefined} collapsable={false}>
-        {discussion.capabilities.manageAccess && discussion.archivedAt === null ? <DiscussionInviteButton
+        {canManageParticipants ? <DiscussionInviteButton
+            openRef={inviteRef}
             scope={props.scope}
             accountLifetime={props.accountLifetime}
             roster={roster}

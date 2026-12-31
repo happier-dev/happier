@@ -11,7 +11,7 @@ import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { buildRecipientMultiSelectRootStep, buildRecipientRootStep } from '../definitions/createRecipientActionChip';
+import { RECIPIENT_EVERYONE_LIST_WIDTH, buildRecipientMultiSelectRootStep, buildRecipientRootStep } from '../definitions/createRecipientActionChip';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
 import {
@@ -19,7 +19,7 @@ import {
     resolveRecipientLabel,
     resolveRecipientPopoverSelectedOptionId,
 } from './recipientOptions';
-import type { RecipientMultiSelectModel } from './recipientMultiSelectModel';
+import { RECIPIENT_INVITE_ID, readRecipientCheckedIds, type RecipientMultiSelectModel } from './recipientMultiSelectModel';
 
 const stylesheet = StyleSheet.create((theme) => ({
     // A recipient's name is the caller's text and can be long: the chip never outgrows the rail it sits in,
@@ -92,7 +92,7 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
     const accessibilityLabel = [label, ...facts].join(' · ');
     // A phone's one line keeps the last fact, who answers (lab story 11); the label still says both.
     const shownFacts = useSurfaceStateSize() === 'phone' ? facts.slice(-1) : facts;
-    const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.checkedIds ?? multi.selectedIds) }), [multi.checkedIds, multi.selectedIds]);
+    const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: readRecipientCheckedIds(multi) }), [multi]);
     const rootStep = React.useMemo(() => buildRecipientMultiSelectRootStep(multi), [multi]);
     return (
         <>
@@ -103,8 +103,9 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
                         if (!open) props.onIntent?.();
                         setOpen(!open);
                     }}
-                    style={({ pressed }) => props.ctx.chipStyle(Boolean(pressed))}
+                    style={({ pressed }) => [props.ctx.chipStyle(Boolean(pressed)), open ? { backgroundColor: theme.colors.surface.selected } : null]}
                     accessibilityRole="button"
+                    accessibilityState={{ expanded: open }}
                     accessibilityLabel={accessibilityLabel}
                 >
                     <View style={stylesheet.chipRow}>
@@ -127,10 +128,11 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
                 anchorRef={anchorRef}
                 rootStep={rootStep}
                 selection={selection}
-                // Rows toggle through their own onSelect; a multiple choice never closes the picker.
-                onSelect={() => {}}
+                // Rows toggle through their own onSelect and keep the list open; the invitation takes its place.
+                onSelect={(id) => id === RECIPIENT_INVITE_ID}
                 onRequestClose={() => setOpen(false)}
                 maxHeightCap={360}
+                maxWidthCap={multi.everyone ? RECIPIENT_EVERYONE_LIST_WIDTH : undefined}
             />
         </>
     );
