@@ -4,6 +4,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   automationRunGrantXWingContextV1,
   DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE,
+  isTerminalAutomationRunStateV3,
   type AutomationV3WorkerClaimRequest,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import {
@@ -415,9 +416,9 @@ async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
 ): Promise<T> {
   const { lost: lease, takenAway: stop } = hold;
   const { signal, heartbeatRun, leaseDurationMs, machineId } = input;
-  const storageSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
   const interruptedBefore = input.interruptedRunIds?.has(run.id) === true;
   const cleanupStop = createWorkflowCleanupStop();
+  const storageSignal = AbortSignal.any([lease.signal, cleanupStop.signal, ...(signal ? [signal] : [])]);
   const active: ActiveAutomationRun & { refreshReviewHolds?: () => void } = { runId: run.id, attempt: run.attempt, controller: stop, cleanupStop };
   const heartbeat = startAutomationLeaseHeartbeat({
     heartbeatMs: leaseDurationMs / 2, leaseExpiresAtMs: run.leaseExpiresAt,
@@ -574,7 +575,8 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
     },
     handleServerUpdate: update => {
       const { body } = update;
-      if (body.t === 'automation-run-updated' && body.workflowControl) {
+      if ((body.t === 'automation-run-updated' && (body.workflowControl || isTerminalAutomationRunStateV3(body.state)))
+        || (body.t === 'automation-run-state-changed' && isTerminalAutomationRunStateV3(body.currentState))) {
         const active = [...attempts].find(attempt => attempt.active?.run.runId === body.runId)?.active?.run;
         if (active) invalidateActiveAutomationRun({ update, active, machineId: input.machineId });
       }

@@ -1307,7 +1307,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   onInvocationSettled?: RecoveredInvocationPublisher;
   prepareStepReport?: PrepareWorkflowStepReport;
   cleanupTerminalRun?: TerminalRunCleanup;
-  isRunExecuting?: (runId: string) => boolean;
+  stopExecutingTerminalRun?: (runId: string, parentAttempt: number) => boolean;
 }> & WorkflowSessionReviewRecoveryContext): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
   let inFlight: Promise<ReadonlyMap<string, WorkflowReviewSettlementFailure>> | null = null;
   const requestedRecovery = new Map<string | undefined, Readonly<{ trigger: WorkflowRecoveryTrigger; signal?: AbortSignal }>>();
@@ -1321,8 +1321,9 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   ): Promise<WorkflowReviewSettlementFailure | undefined> => {
     const { run } = candidate;
     if (signal?.aborted) return;
-    // The local claim still owns ordering. Its unwind wakes recovery after execution ends.
-    if (isTerminalAutomationRunStateV3(run.state) && params.isRunExecuting?.(run.id)) return;
+    // Stop the incumbent on an authoritative terminal read. The worker's
+    // unwind returns custody to recovery after the local execution ends.
+    if (isTerminalAutomationRunStateV3(run.state) && params.stopExecutingTerminalRun?.(run.id, candidate.parentAttempt)) return;
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await params.storage.execute({
       operation: 'run-key.census', runId: run.id,
     }, signal ? { signal } : {}));

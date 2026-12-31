@@ -403,7 +403,7 @@ export function createDaemonMachineBootstrapRuntime(
     }>) => ReturnType<typeof createProductionWorkflowRunCoordinator> | Promise<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
     createWorkflowRecoveryForMachine?: (input: Readonly<{
       machineId: string;
-      isRunExecuting?: (runId: string) => boolean;
+      stopExecutingTerminalRun?: (runId: string, parentAttempt: number) => boolean;
       requesterCredentials?: StoredCredentials;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       serverIdentityId?: string;
@@ -799,7 +799,7 @@ export function createDaemonMachineBootstrapRuntime(
               );
               return createWorkflowRecovery({
                 machineId: registeredMachine.id,
-                isRunExecuting: runId => runWorker?.isRunExecuting?.(runId) === true,
+                stopExecutingTerminalRun: (runId, attempt) => runWorker?.stopExecutingTerminalRun?.(runId, attempt) === true,
                 ...(serverIdentityId ? { serverIdentityId } : {}),
                 ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
                 machineAdmissionTransport: async (request, options) =>
@@ -1288,7 +1288,7 @@ export function createDaemonMachineBootstrapRuntime(
           });
           return withWorkflowClaimRequester(runId, async () => {
             const recover = await params.createWorkflowRecoveryForMachine!({ machineId: runtimeMachineId,
-              isRunExecuting: runId => runWorker?.isRunExecuting?.(runId) === true,
+              stopExecutingTerminalRun: (runId, attempt) => runWorker?.stopExecutingTerminalRun?.(runId, attempt) === true,
               requesterCredentials: requester.credentials, requesterWorkAttributionV1: requester.attribution,
               ...(homeIdentity ? { serverIdentityId: homeIdentity } : {}),
               machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),

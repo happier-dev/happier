@@ -4,7 +4,13 @@ import { abortAutomationRunForAuthoritativeCancellation } from '../automation/au
 export function createWorkflowCleanupStop() {
   const running = new Set<AbortController>();
   const received = new Set<string>();
+  // The Home can end the claim after the first Stop already aborted its work signal.
+  const ended = new AbortController();
   return {
+    signal: ended.signal,
+    end() {
+      if (running.size > 0) ended.abort();
+    },
     registerStep(controller: AbortController) {
       running.add(controller);
       return () => { running.delete(controller); };

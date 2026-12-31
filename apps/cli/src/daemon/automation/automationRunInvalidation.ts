@@ -1,3 +1,4 @@
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationApiV3';
 import { isAuthoritativeAutomationRunCancellationCauseV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 
 import type { Update } from '@/api/types';
@@ -114,6 +115,10 @@ export function invalidateActiveAutomationRun(params: Readonly<{
   if (action === 'stop-again') {
     params.active?.cleanupStop?.stop(params.update.id);
     return action;
+  }
+  if (action !== 'none') {
+    const invalidation = getAutomationRunInvalidation(params.update);
+    if (invalidation && isTerminalAutomationRunStateV3(invalidation.state)) params.active?.cleanupStop?.end();
   }
   const controller = params.active?.controller;
   if (!controller) return action;

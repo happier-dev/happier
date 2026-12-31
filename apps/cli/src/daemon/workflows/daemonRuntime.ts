@@ -46,7 +46,7 @@ import { workflowLocatorRepairSearchRunIdV1 } from '@happier-dev/protocol/workfl
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import type { ActionCompletionOperation, ActionCompletionRun } from '@happier-dev/protocol/actions/actionCompletion';
-import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationCancelV1ResponseSchema, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
@@ -941,9 +941,11 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                   accountId: params.accountId, serverIdentityId: input.serverIdentityId, machineId: input.machineId },
               });
             },
+            cancelOperation: async (operation, observation) => ActionOperationCancelV1ResponseSchema.parse(
+              await operationRpc(input.machineActionDirectTargetTransport, operation, 'cancel', observation.signal, undefined, input.serverIdentityId)),
             observeOperation: async (operation, observation) => {
               const observed = ActionOperationGetV1ResponseSchema.parse(await operationRpc(input.machineActionDirectTargetTransport,
-                operation, 'wait', observation.signal, true, input.serverIdentityId));
+                operation, 'wait', observation.signal, observation.terminalOnly ? undefined : true, input.serverIdentityId));
               if (observed.kind !== 'found') throw new Error('action_operation_observation_unavailable');
               return observed.operation;
             },
@@ -1027,7 +1029,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     },
     createRecoveryForMachine(input: Readonly<{
       machineId: string;
-      isRunExecuting?: (runId: string) => boolean;
+      stopExecutingTerminalRun?: (runId: string, parentAttempt: number) => boolean;
       restoreWorkflowRunWait?: (request: Parameters<import('./detachedRunRecovery').RestoreWorkflowRunWait>[0] & {
         accountId: string;
       }) => ReturnType<import('./detachedRunRecovery').RestoreWorkflowRunWait>;
@@ -1088,7 +1090,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       return createWorkflowRunRecoveryReader({
         accountId: params.accountId,
         machineId: input.machineId,
-        isRunExecuting: input.isRunExecuting,
+        stopExecutingTerminalRun: input.stopExecutingTerminalRun,
         serverIdentityId: input.serverIdentityId,
         storage,
         paidWorkActionExecutor: actionExecutor,

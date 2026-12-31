@@ -1,8 +1,19 @@
 import axios, { AxiosHeaders } from 'axios';
+import { UpdateSchema } from '@/api/types';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { materializeWorkflowAcceptedSnapshotV1,
+  sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { reloadConfiguration } from '@/configuration';
+import { startAutomationWorker } from '@/daemon/automation/automationWorker';
+import { createProductionWorkflowRunCoordinator } from './production';
+import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
+import { createWorkflowRunRecoveryReader } from './recovery';
+import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import tweetnacl from 'tweetnacl';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -27,7 +38,7 @@ import { registerProjectFiniteRpcHandlers } from '@/rpc/handlers/projects/regist
 import { registerActionOperationRpcHandlers } from '@/daemon/actionOperations/actionOperationRpcHandlers';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
-import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationCancelV1ResponseSchema, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
@@ -40,8 +51,8 @@ import { ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Sc
 // Preparation, final Exec authorization, PTY custody, Actions, operation owner,
 // frozen Workflow materialization and completion all run their real logic.
 class FinitePty implements PtyProcess {
-  readonly pid = 12345;
-  readonly ownedProcessGroupId = 12345;
+  constructor(readonly pid = 12345) {}
+  get ownedProcessGroupId() { return this.pid; }
   private readonly exits = new Set<(event: PtyExitEvent) => void>();
   write() { throw new Error('Finite commands never use interactive terminal input'); }
   resize() {}
@@ -60,13 +71,25 @@ describe('finite Project command Workflow completion', () => {
   afterEach(async () => {
     managers.splice(0).forEach(manager => manager.dispose());
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    reloadConfiguration();
     await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
   });
 
   it.each([
     'setup', 'script', 'consent', 'script-without-context-home',
     'placement-refusal', 'receiver-refusal', 'lost-reply',
+    'stop-again-in-end-step', 'stop-again-after-body-stop', 'terminal-on-reconnect',
+    'terminal-wake', 'open-on-reconnect',
+    'normal-finish-terminal-wake', 'normal-finish-terminal-recovery',
   ] as const)('settles script custody through the real %s boundary', async scenario => {
+    const stopInBody = scenario === 'stop-again-after-body-stop';
+    const reconnect = scenario === 'terminal-on-reconnect' || scenario === 'open-on-reconnect';
+    const terminalWake = scenario === 'terminal-wake';
+    const normalFinishRecovery = scenario === 'normal-finish-terminal-recovery';
+    const normalFinish = scenario === 'normal-finish-terminal-wake' || normalFinishRecovery;
+    const workerJourney = scenario === 'stop-again-in-end-step' || stopInBody || reconnect || terminalWake || normalFinish;
     const failedPhase = scenario === 'script-without-context-home' ? 'script' : scenario;
     expect(getActionSpec('projects.script.run').operation).toBeDefined();
     const root = await mkdtemp(join(tmpdir(), 'happier-finite-workflow-'));
@@ -75,7 +98,8 @@ describe('finite Project command Workflow completion', () => {
     await mkdir(join(root, 'command-subdirectory'));
     const manifestPath = join(root, '.happier/project.json');
     const manifest = { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo finite' }] },
-      scripts: { check: { source: { kind: 'command', command: 'echo script', cwd: 'command-subdirectory' } } } };
+      scripts: { check: { source: { kind: 'command', command: 'echo script', cwd: 'command-subdirectory' } },
+        ...(workerJourney ? { second: { source: { kind: 'command', command: 'echo second' } } } : {}) } };
     const withoutDeclaration = { ...manifest, scripts: {} };
     await writeFile(manifestPath, JSON.stringify(manifest));
     const machineId = 'machine-1'; // The accepted Workflow fixture's canonical Machine.
@@ -129,9 +153,16 @@ describe('finite Project command Workflow completion', () => {
       reviewedEffectDigest: reviewed.plan.reviewedEffectDigest, approvedAtMs: 1 } };
     const processes: FinitePty[] = [];
     let stopRequests = 0;
-    const provider: PtyProvider = { spawn() { const process = new FinitePty(); processes.push(process); return process; } };
+    const provider: PtyProvider = { spawn() {
+      const process = new FinitePty(12345 + processes.length);
+      processes.push(process);
+      return process;
+    } };
     const terminals = createTerminalPtySessionManager({ ptyProvider: provider, env: { NODE_ENV: 'test', SHELL: '/bin/bash' },
-      stopProcessTree: async () => { stopRequests++; },
+      stopProcessTree: async ({ pid }) => {
+        stopRequests++;
+        if (workerJourney) processes.find(process => process.pid === pid)?.exit(143);
+      },
       // The OS boundary fixture has no surviving descendants after exit.
       probeProcessGroup: () => 'absent',
       config: { bufferMaxBytes: 100000, bufferMaxEvents: 1000,
@@ -140,7 +171,7 @@ describe('finite Project command Workflow completion', () => {
     let operationSequence = 0;
     const operations = createHostActionOperationRuntime({ serverId: 'home', machineId, resolveAccountId: async () => 'account',
       custodyBinding: { serverId: 'home', installationId: 'installation' },
-      generateOperationId: () => failedPhase === 'consent' && operationSequence++ === 0 ? 'blocker' : 'finite' });
+      generateOperationId: () => workerJourney ? `operation-${++operationSequence}` : failedPhase === 'consent' && operationSequence++ === 0 ? 'blocker' : 'finite' });
     const config = createWorkspaceExecutionConfigClientV1({ mode: 'plain', material: null, isCurrent: () => true,
       randomBytes: length => new Uint8Array(length), transport: {
         read: async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: {
@@ -249,6 +280,233 @@ describe('finite Project command Workflow completion', () => {
     ] };
     const runInput = { runId: 'run', definition, inputs: {}, executionTarget: { kind: 'session' as const },
       authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } } };
+    if (workerJourney) {
+      vi.stubEnv('HAPPIER_SERVER_URL', 'https://requester.example');
+      vi.stubEnv('HAPPIER_WEBAPP_URL', 'https://app.example.test');
+      vi.stubEnv('HAPPIER_HOME_DIR', join(root, 'daemon'));
+      reloadConfiguration();
+      vi.stubGlobal('fetch', async (url: string | URL | Request) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/profile') return Response.json({ username: 'requester' });
+        if (path.startsWith('/v1/features')) return Response.json({ features: {
+          automations: { enabled: true }, workflows: { enabled: true },
+        }, capabilities: {} });
+        return Response.json({ error: 'unexpected_network_request' }, { status: 404 });
+      });
+      const now = Date.now();
+      const runId = '00000000-0000-4000-8000-000000000075';
+      const automationId = 'automation-cleanup';
+      const accountId = 'account';
+      const credentials = preparation.requester.credentials;
+      const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+      const resolveAccountEncryption = async () => ({ kind: 'available' as const, witness });
+      const script = definition.blocks[0]!;
+      if (script.kind !== 'action') throw new Error('Missing Script fixture');
+      let bodyReached = false;
+      const bodyRelease = Promise.withResolvers<void>();
+      const materialized = await materializeWorkflowAcceptedSnapshotV1({
+        definition: { ...definition, blocks: [{ kind: 'action', id: 'body', actionId: 'machines.list', input: {} }],
+          alwaysAtEnd: normalFinish
+            ? [{ kind: 'action', id: 'end-read', actionId: 'machines.list', input: {} }]
+            : [{ ...script, id: 'end-first' }, { ...script, id: 'end-second',
+              input: { ...script.input, selection: { kind: 'literal', value: { kind: 'named', name: 'second' } } } }] },
+        context: { source: { kind: 'automation', automationId }, machineId, inputs: {}, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId, directory: root, checkoutRootPath: root } },
+          authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true,
+          readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+      });
+      if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: materialized.snapshot,
+      }));
+      const home = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'claimed', hasCleanup: true,
+        origin: { kind: 'automation', automationId }, acceptedEnvelope });
+      const storage = { execute: async (operation: WorkflowRunStorageTestkitOperation, options?: { signal?: AbortSignal }) => {
+        options?.signal?.throwIfAborted();
+        if (operation.operation === 'recovery.list') {
+          // With end steps outstanding and the root cancelling, Home omits
+          // this open Run from recovery.list until it has ended.
+          const run = home.run();
+          return { candidates: (run.state === 'cancelled' || run.state === 'succeeded') && run.workflowCustodyState === 'pending'
+            ? [{ run, parentAttempt: 1 }] : [] };
+        }
+        if (normalFinishRecovery && operation.operation === 'transition' && operation.state === 'succeeded') {
+          // Home can commit a successful verdict while independent custody remains pending.
+          const { settleCustodyWhenClear: _settleCustodyWhenClear, ...transition } = operation;
+          return await home.execute(transition, options);
+        }
+        return await home.execute(operation, options);
+      } };
+      vi.mocked(axios.get).mockImplementation(async url => {
+        if (String(url).endsWith('/run-lifecycle')) return { status: 200, data: { sources: [] } };
+        if (String(url).endsWith('/assignments')) return { status: 200, data: { runLifecycleSources: [], assignments: [
+          { machineId, automationId, nextClaimAt: now + 60_000, executionRecipeVersion: 2 }],
+          settings: { maxActiveRunsPerMachine: 1 } } };
+        if (String(url).endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return {
+          status: 200, data: { ...witness, signingKeyFingerprint: null, updatedAt: now } };
+        if (String(url).endsWith('/v1/machines')) {
+          bodyReached = true;
+          if (stopInBody) await bodyRelease.promise;
+          return { data: [] };
+        }
+        return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      });
+      let claimed = false;
+      const post = vi.mocked(axios.post).getMockImplementation()!;
+      vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+        if (String(url).endsWith('/heartbeat')) return { status: 200, data: { ok: true, leaseExpiresAt: Date.now() + 30_000 } };
+        if (!String(url).endsWith('/v3/automations/runs/claim')) return await post(url, body, options);
+        if (claimed) return { status: 200, data: { run: null, automation: null, accountCurrentness: null } };
+        claimed = true;
+        return { status: 200, data: { run: { id: runId, automationId, leaseExpiresAt: now + 30_000, attempt: 1, revision: 0,
+          recipeKind: 'workflow-v2', triggerId: null, triggerRetired: false, cause: { kind: 'manual', invokedAt: now },
+          executionInputEnvelope: '{}', automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: acceptedEnvelope },
+          automation: { id: automationId, name: 'Cleanup', enabled: true }, accountCurrentness: witness } };
+      });
+      let outcome: Awaited<ReturnType<ReturnType<typeof createProductionWorkflowRunCoordinator>>> | undefined;
+      const invokeOperation = (method: string, request: object, signal?: AbortSignal) =>
+        rpc.invokeLocal(method, request, { signal, rpcContext: { machineAdmission, callerAuthority: 'present_user' } });
+      const readOperation = (id: string, waitForTerminal?: true, signal?: AbortSignal, terminalOnly?: true) =>
+        invokeOperation(ACTION_OPERATION_RPC_METHODS_V2.get, { operationId: id,
+          ...(waitForTerminal ? { waitForTerminal, ...(terminalOnly ? {} : { includeSetupReview: true }) } : {}) }, signal);
+      const cancelOperation = (id: string, signal?: AbortSignal) =>
+        invokeOperation(ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: id }, signal);
+      let observing = false;
+      let activeClaim: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0] | undefined;
+      let savingStarted = false;
+      const savingRelease = Promise.withResolvers<void>();
+      const publicationPath = join(root, 'published-result');
+      const coordinate = createProductionWorkflowRunCoordinator({
+        token: credentials.token, accountId, machineId, storage,
+        onCommittedTransition: async ({ run, result }) => {
+          if (!normalFinish || run.state !== 'succeeded') return;
+          savingStarted = true;
+          await savingRelease.promise;
+          // Persist through the post-commit publication boundary using the claim's storage lifetime.
+          await writeFile(publicationPath, result.state, { signal: activeClaim?.storageSignal });
+        },
+        resolveControllerContext: async () => context, resolveAccountEncryption, isAcceptedAuthorizationCurrent: async () => true,
+        workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+        execution: { credentials, serverId: 'home', machineAdmissionTransport: async () => { throw new Error('Unexpected Machine admission'); },
+          resolveExistingSessionConversation: async () => null, detachedRun: { actionExecutor: executor, buildActionContext: () => context },
+          action: { executor, buildContext: async execution => ({ ...context, signal: execution.signal,
+            externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: root } } }),
+            cancelOperation: async (target, options) => ActionOperationCancelV1ResponseSchema.parse(await cancelOperation(target.operationId, options.signal)),
+            observeOperation: async (target, options) => {
+              if (target.operationId === 'operation-1') observing = true;
+              const result = ActionOperationGetV1ResponseSchema.parse(await readOperation(target.operationId, true, options.signal, options.terminalOnly));
+              if (result.kind !== 'found') throw new Error('Exact operation unavailable');
+              return result.operation;
+            }, observeRun: async () => { throw new Error('No invented Execution Run'); } },
+        },
+      });
+      const cleanupTerminalRun = vi.fn(async () => {});
+      const reconcileInvocation = createWorkflowInvocationRecoveryObserver({ credentials, machineId, actionExecutor: executor,
+          nativeActionOperations: {
+            get: (target, signal) => readOperation(target.operationId, undefined, signal),
+            wait: (target, signal) => readOperation(target.operationId, true, signal),
+            cancel: (target, signal) => cancelOperation(target.operationId, signal),
+          } });
+      const recovery = createWorkflowRunRecoveryReader({
+        accountId, machineId, storage, resolveAccountEncryption, cleanupTerminalRun,
+        stopExecutingTerminalRun: (id, attempt): boolean => worker.stopExecutingTerminalRun?.(id, attempt) === true,
+        reconcileInvocation,
+      });
+      const worker = startAutomationWorker({ token: credentials.token, credentials, machineId,
+        recoverWorkflowRuns: async (id, _requester, signal) => await recovery('control', signal, id),
+        coordinateWorkflowRun: async claim => {
+          activeClaim = claim;
+          outcome = await coordinate(claim);
+          return outcome;
+        },
+      });
+      const push = (seq: number, fields: object) => worker.handleServerUpdate(UpdateSchema.parse({
+        id: String(seq), seq, createdAt: now, body: { t: 'automation-run-updated', runId, automationId,
+          state: 'running', scheduledAt: now, startedAt: now, updatedAt: now, machineId, targetMachineId: machineId, attempt: 1, ...fields },
+      }));
+      const operation = (id: number) => operations.store.get({ accountId, machineId }, `operation-${id}`);
+      try {
+        await worker.resume();
+        push(1, { attempt: 0, state: 'queued', machineId: null });
+        if (normalFinish) {
+          await expect.poll(() => savingStarted).toBe(true);
+          expect(home.run().state).toBe('succeeded');
+          if (!activeClaim?.storageSignal) throw new Error('Missing claim storage lifetime');
+          expect(activeClaim.storageSignal.aborted).toBe(false);
+          if (normalFinishRecovery) {
+            expect(home.run().workflowCustodyState).toBe('pending');
+            await recovery('reconnect');
+            expect(cleanupTerminalRun).not.toHaveBeenCalled();
+          } else {
+            push(2, { state: home.run().state });
+          }
+          expect(activeClaim.storageSignal.aborted).toBe(false);
+          if (normalFinishRecovery) expect(activeClaim.signal?.aborted).toBe(false);
+          savingRelease.resolve();
+          await expect.poll(() => outcome?.state).toBe('succeeded');
+          expect(await readFile(publicationPath, 'utf8')).toBe('succeeded');
+          return;
+        }
+        if (stopInBody) await expect.poll(() => bodyReached).toBe(true);
+        else {
+          await expect.poll(() => operation(1)?.domainRef).toMatchObject({ kind: 'projectCommand', purpose: 'setup' });
+          await expect.poll(() => processes.length).toBe(1);
+          processes[0]!.exit(0);
+          await expect.poll(() => processes.length).toBe(2);
+          await expect.poll(() => observing).toBe(true);
+        }
+        home.requestControl('cancel_requested');
+        push(2, { workflowControl: 'cancel_requested' });
+        if (stopInBody) {
+          bodyRelease.resolve();
+          await expect.poll(() => processes.length).toBe(1);
+          processes[0]!.exit(0);
+          await expect.poll(() => processes.length).toBe(2);
+          await expect.poll(() => observing).toBe(true);
+        }
+        if (reconnect || terminalWake) {
+          if (scenario !== 'open-on-reconnect') home.requestControl('cancelled');
+          if (terminalWake) push(3, { state: 'cancelled' });
+          else {
+            worker.pause();
+            await worker.resume();
+            await recovery('reconnect');
+          }
+          if (scenario === 'open-on-reconnect') {
+            expect(operation(1)?.state).toBe('running');
+            expect(operation(2)).toBeNull();
+            expect(cleanupTerminalRun).not.toHaveBeenCalled();
+            return;
+          }
+          await expect.poll(() => operation(1)?.state).toBe('cancelled');
+          await expect.poll(() => home.run().workflowCustodyState).toBe('settled');
+          expect(home.run().state).toBe('cancelled');
+          expect(operation(2)).toBeNull();
+          expect(cleanupTerminalRun).toHaveBeenCalledTimes(1);
+          expect(stopRequests).toBe(1);
+        } else {
+          push(3, { workflowControl: 'cancel_requested', stopAgain: true });
+          await expect.poll(() => ({ run: home.run().state, first: operation(1)?.state, second: operation(2)?.state }))
+            .toMatchObject({ first: 'cancelled', second: 'running' });
+          await expect.poll(() => processes.length).toBe(3);
+          processes[2]!.exit(0);
+          await expect.poll(() => home.run().state).toBe('cancelled');
+          await expect.poll(() => outcome?.state).toBe('cancelled');
+          expect(operation(2)?.state).toBe('succeeded');
+          expect(operation(3)).toBeNull();
+          expect(stopRequests).toBe(1);
+        }
+      } finally {
+        bodyRelease.resolve();
+        savingRelease.resolve();
+        const stopping = worker.stop();
+        for (const process of processes) process.exit(0);
+        await stopping;
+      }
+      return;
+    }
     if (failedPhase === 'consent') {
       const blocker = await executor.execute('projects.script.run', { workspace: { serverId: 'home', machineId,
         workspaceId: workspace.id, rootPath: root }, selection: { kind: 'named', name: 'check' } },

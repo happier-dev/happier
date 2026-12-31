@@ -70,7 +70,7 @@ export type AutomationRunCredentials = Readonly<{ kind: 'installed'; credentials
 
 export type AutomationWorkerHandle = Readonly<{
   liveWorkProducer: LiveWorkProducerV1;
-  isRunExecuting?: (runId: string) => boolean;
+  stopExecutingTerminalRun?: (runId: string, parentAttempt: number) => boolean;
   submitWorkflowRunRevision?: (request: WorkflowRunRevisionDispatchV1) => Promise<WorkflowRunUpdateResultV1>;
   stop: () => void | Promise<void>;
   refreshAssignments: () => Promise<void>;
@@ -993,9 +993,10 @@ export function startAutomationWorker(params: {
                 const cleanupStop = createWorkflowCleanupStop();
                 if (active) active.cleanupStop = cleanupStop;
                 const result = await params.coordinateWorkflowRun!({ ...claim, cleanupStop,
+                  signal: claim.signal ? AbortSignal.any([claim.signal, cleanupStop.signal]) : cleanupStop.signal,
                   registerRunRevisionSubmission: submit => { if (active) active.submitRunRevision = submit; },
                   machineAdmission: claimed.run.machineAdmission,
-                  storageSignal: workerCancellation.signal,
+                  storageSignal: AbortSignal.any([workerCancellation.signal, cleanupStop.signal]),
                   onStepActivity: activity => observeStepActivity(claimed.run.id, executionController, activity),
                   registerLiveWorkProducer: producer => {
                     const active = activeExecutions.get(claimed.run.id);
@@ -1277,7 +1278,12 @@ export function startAutomationWorker(params: {
 
   return {
     liveWorkProducer,
-    isRunExecuting: runId => activeExecutions.has(runId),
+    stopExecutingTerminalRun: (runId, parentAttempt) => {
+      const active = activeExecutions.get(runId);
+      if (!active) return false;
+      if (parentAttempt >= active.attempt) active.cleanupStop?.end();
+      return true;
+    },
     submitWorkflowRunRevision: async ({ target, attempt, ...submission }) => {
       const active = activeExecutions.get(submission.runId);
       if (target.machineId !== params.machineId || !active?.submitRunRevision || active.attempt !== attempt

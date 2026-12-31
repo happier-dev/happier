@@ -2186,7 +2186,7 @@ describe('workflow Run startup/reconnect recovery', () => {
     const cleanupTerminalRun = vi.fn(async () => undefined);
     const recover = createWorkflowRunRecoveryReader({
       accountId, machineId, storage: { execute }, cleanupTerminalRun,
-      isRunExecuting: id => active && id === runId,
+      stopExecutingTerminalRun: id => active && id === runId,
       resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
       reconcileInvocation: vi.fn(async () => ({ kind: 'unresolved' as const })),
     });

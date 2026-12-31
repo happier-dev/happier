@@ -540,7 +540,9 @@ export type WorkflowActionExecutor = Readonly<{
     signal?: AbortSignal }>) => Promise<ActionExecutorContext>;
   observeRun: (run: ActionCompletionRun, params: Readonly<{ workspace: WorkflowWorkspaceDescriptorV1;
     signal?: AbortSignal }>) => Promise<ActionCompletionRunObservation>;
-  observeOperation?: (operation: ActionCompletionOperation, params: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
+  observeOperation?: (operation: ActionCompletionOperation, params: Readonly<{ signal?: AbortSignal; terminalOnly?: true }>) => Promise<unknown>;
+  cancelOperation?: (operation: ActionCompletionOperation, params: Readonly<{ signal?: AbortSignal }>) =>
+    Promise<import('@happier-dev/protocol/actions/operations/v1').ActionOperationCancelV1Response>;
   observeWorkflow?: (workflow: ActionCompletionWorkflow, context: ActionExecutorContext) => Promise<unknown>;
   /** Opens a requester-scoped runner MCP broker for Workflow `kind: 'code'` steps. */
   openCodeModeMcpBroker?: (params: Readonly<{
@@ -2081,6 +2083,7 @@ type ExecutionContext = Readonly<{
   alwaysAdmissionSignal?: AbortSignal;
   inCancelCleanup?: boolean;
   inAlwaysHandler?: true;
+  cleanupStep?: Readonly<{ signal: AbortSignal; parentSignal?: AbortSignal }>;
   inWorkflowHandler?: boolean;
   settlesCaughtFailures: boolean;
   browserRun: ReturnType<typeof createWorkflowBrowserRun>;
@@ -2805,7 +2808,7 @@ function isWorkflowCancellationBoundary(error: unknown): boolean {
 }
 
 function createCancelCleanupContext(context: ExecutionContext): ExecutionContext {
-  const signal = stopsWorkflowOwnedWork(context.signal) ? undefined : context.signal;
+  const signal = stopsWorkflowOwnedWork(context.signal) ? context.deps.cleanupStop?.signal : context.signal;
   return {
     ...context,
     signal,
@@ -3392,7 +3395,9 @@ async function executeBlock(
   const unregister = cleanupStop.registerStep(step);
   const signal = context.signal ? AbortSignal.any([context.signal, step.signal]) : step.signal;
   try {
-    await executeBlockWithFailureHandler(block, scope, frame, { ...context, signal }, parentKey, memberOrdinal, execute);
+    await executeBlockWithFailureHandler(block, scope, frame, {
+      ...context, signal, cleanupStep: { signal: step.signal, parentSignal: context.signal },
+    }, parentKey, memberOrdinal, execute);
   } catch (error) {
     if (!step.signal.aborted || !isWorkflowCancellationBoundary(error)) throw error;
     // The leaf has handled its Stop. Keep any claim-wide abort and let the next
@@ -5763,8 +5768,33 @@ async function executeActionBlock(
       : { ok: true, result: settlement.result }, completionContext?.serverId);
   }
   const stoppingBeforeObservation = stopsWorkflowOwnedWork(context.signal);
-  if (completionState && !stoppingBeforeObservation) {
-    assertWorkflowAbortSignal(context);
+  const cleanupStep = context.cleanupStep;
+  const { cancelOperation, observeOperation } = context.deps.action ?? {};
+  const isStoppingOperation = () => cleanupStep?.signal.aborted === true && !cleanupStep.parentSignal?.aborted;
+  let observedStoppedOperation = false;
+  const observeExactOperation = observeOperation && (async (operation: ActionCompletionOperation) => {
+    if (!cancelOperation || !isStoppingOperation()) {
+      try {
+        return await observeOperation(operation, { signal: context.signal });
+      } catch (error) {
+        if (!cancelOperation || !isStoppingOperation()) throw error;
+      }
+    }
+    // A stopped wait only detaches the observer. Stop the retained Operation
+    // and read its terminal result while the enclosing cleanup still owns it.
+    const signal = cleanupStep?.parentSignal;
+    assertWorkflowAdmissionSignal(signal);
+    const response = await cancelOperation(operation, { signal });
+    if (response.kind !== 'requested' && response.kind !== 'already_settled') {
+      throw new Error('action_operation_cancellation_unavailable');
+    }
+    const observed = await observeOperation(operation, { signal, terminalOnly: true });
+    observedStoppedOperation = true;
+    return observed;
+  });
+  const stopBeforeOperationWait = completionState?.awaitedOperations?.length && cancelOperation && isStoppingOperation();
+  if (completionState && (!stoppingBeforeObservation || stopBeforeOperationWait)) {
+    if (!stopBeforeOperationWait) assertWorkflowAbortSignal(context);
     if (!workspace || !builtinActionId.success) return await fail('outcome_uncertain', 'outcome_uncertain');
     const observationWorkspace = workspace;
     const completionActionId = builtinActionId.data;
@@ -5779,15 +5809,14 @@ async function executeActionBlock(
       completion: frozen.actionContract!.completion, state: completionState,
       ...(completionExecution?.kind === 'action' ? { context: { input: completionExecution.input } } : {}),
       resolveDeclaration: () => getActionSpec(completionActionId).completion,
-      ...(context.deps.action!.observeOperation ? { observeOperation: async (operation: ActionCompletionOperation) =>
-        await context.deps.action!.observeOperation!(operation, context.signal ? { signal: context.signal } : {}) } : {}),
+      ...(observeExactOperation ? { observeOperation: observeExactOperation } : {}),
       ...(context.deps.action!.observeWorkflow && workflowObservationContext ? { observeWorkflow: async (workflow: ActionCompletionWorkflow) =>
         await context.deps.action!.observeWorkflow!(workflow, workflowObservationContext) } : {}),
       observeRun: async (run) => await context.deps.action!.observeRun(run, { workspace: observationWorkspace, ...(context.signal ? { signal: context.signal } : {}) }) }));
   }
   // The one-shot call may have returned exact launch ids after this claim was
   // interrupted. Preserve that correspondence before stopping observation.
-  if (stoppingBeforeObservation && row.execution?.kind === 'action') {
+  if (stoppingBeforeObservation && !observedStoppedOperation && row.execution?.kind === 'action') {
     const output = completed?.value;
     const capture = settleCreateOnStop && completed?.kind === 'completed' ? captureResult?.(completed.value) : undefined;
     const uncertainCreation = settleCreateOnStop && capture === undefined && (
@@ -5834,7 +5863,11 @@ async function executeActionBlock(
       reason: completed.errorCode, execution: { ...row.execution, output: completed.value }, result: completed.value,
       ...(completed.failureCause === undefined ? {} : { failureCause: completed.failureCause }) });
   }
-  assertWorkflowAbortSignal(context);
+  if (observedStoppedOperation && completed.kind !== 'outcome_uncertain') {
+    assertWorkflowAdmissionSignal(cleanupStep?.parentSignal);
+  } else {
+    assertWorkflowAbortSignal(context);
+  }
   const result = completed.kind === 'outcome_uncertain' || completed.kind === 'observation_pending'
     ? completed.value : projectSettledResult(row, completed.value, completed.kind === 'completed');
   const settledBrowserId = row.execution?.kind === 'action' && completed.kind !== 'cancelled'
