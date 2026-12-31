@@ -3,6 +3,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
 import { BrowserOpenViewCommandV1Schema, type BrowserDaemonViewV1 } from '@happier-dev/protocol/browser/control/v1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { BrowserRequestRulesV1Schema } from '@happier-dev/protocol/browser/requestRules/v1';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { expect, it, vi } from 'vitest';
 
@@ -12,6 +13,7 @@ import { createBrowserRuntimeActionExecutor } from '@/sync/domains/browser/actio
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+import { createBrowserRequestRulesOwner } from '../../../../../cli/src/daemon/browser/sidecar/requestRulesOwner';
 import { openPageEditor, takePageEditorRequest } from './openPageEditor';
 
 const request = {
@@ -57,25 +59,32 @@ it('leaves a refused workspace open without an editor request and carries the re
     expect(takePageEditorRequest(lifetime, openedView)).toBeNull();
 });
 
-it('opens an isolated managed draft with live answers from the same view that reloads it', async () => {
+it('reopens an isolated managed draft after a restart and delivers new answers to the recovered view', async () => {
     const lifetime = accountLifetime('requester');
     const change = { projectSourceId: request.projectSourceId, environmentId: request.environmentId, address: request.address };
-    const installed = new Set<string>();
     const views: BrowserDaemonViewV1[] = [];
+    const makeRules = () => createBrowserRequestRulesOwner({
+        isOpen: id => views.some(view => view.browserSessionId === id),
+        stop: async () => { views.length = 0; },
+    });
+    let installed = makeRules();
+    const changes = ['Before restart', 'After restart'];
+    const reloads: string[] = [];
     machineRpc.mockImplementation(async ({ payload }) => ({
         protocolVersion: 1, views: views.filter(view => view.browserSessionId === payload.browserSessionId),
     }));
     const executeOnMachine: RuntimeActionExecute = async ({ actionId, input }) => {
         if (actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set) {
-            const registration = input as { browserSessionId: string; liveAnswers: boolean; rules: { services: unknown[] } };
-            expect(registration.liveAnswers).toBe(true);
-            expect(registration.rules.services[0]).toMatchObject({ origins: ['https://site.test'], unanswered: 'pass' });
-            installed.add(registration.browserSessionId);
-            return { ok: true, changed: true };
+            const registration = input as { browserSessionId: string; liveAnswers: boolean; rules: unknown };
+            const rules = BrowserRequestRulesV1Schema.parse(registration.rules);
+            expect(rules.services[0]).toMatchObject({ origins: ['https://site.test'], unanswered: 'pass' });
+            return installed.set(registration.browserSessionId, rules, {
+                liveAnswers: registration.liveAnswers, readRecording: async () => { throw new Error('Live answers have no recording'); },
+            });
         }
         if (actionId === 'browser.view.open') {
             const command = BrowserOpenViewCommandV1Schema.parse(input);
-            if (!installed.has(command.browserSessionId)) return { ok: false, errorCode: 'rules_missing', error: 'rules_missing' };
+            if (!installed.forBrowser(command.browserSessionId)) return { ok: false, errorCode: 'rules_missing', error: 'rules_missing' };
             const sourceId = 'shop-stream';
             views.push({ browserSessionId: command.browserSessionId, viewId: command.viewId, sourceId, target: command.target,
                 platform: 'web', adapterKind: 'chromiumSidecar', events: [], captureSource: {
@@ -86,6 +95,9 @@ it('opens an isolated managed draft with live answers from the same view that re
         }
         if (actionId === 'browser.reload') {
             expect(input).toMatchObject({ browserSessionId: views[0]?.browserSessionId, viewId: views[0]?.viewId });
+            const answer = installed.forBrowser(views[0]!.browserSessionId)?.answerRequest({ method: 'GET', address: change.address });
+            expect(answer).toMatchObject({ kind: 'answer', answer: { status: 200, body: { encoding: 'utf8', data: changes[reloads.length] } } });
+            reloads.push(changes[reloads.length]!);
             return { status: 'dispatched' };
         }
         throw new Error('Unexpected Machine action: ' + actionId);
@@ -110,7 +122,24 @@ it('opens an isolated managed draft with live answers from the same view that re
         expect(openDetailsTab).toHaveBeenCalledOnce();
         const delivered = takePageEditorRequest(lifetime, views[0]!);
         expect(delivered).toMatchObject(change);
+        const rulesFor = (text: string) => BrowserRequestRulesV1Schema.parse({ v: 1, services: [{
+            id: 'page-editor', name: 'Page editor', origins: ['https://site.test'], mode: 'answers', unanswered: 'pass',
+            answers: [{ method: 'GET', path: '/shop', status: 200, headers: {}, body: { encoding: 'utf8', data: text } }],
+        }] });
+        await expect(delivered?.deliveryControl?.setLiveRequestRules?.(rulesFor(changes[0]!)))
+            .resolves.toMatchObject({ ok: true, changed: true });
         await expect(delivered?.deliveryControl?.reload?.()).resolves.toEqual({ status: 'dispatched' });
+
+        const previous = views.pop()!;
+        installed = makeRules();
+        await expect(delivered?.deliveryControl?.reopenPage?.()).resolves.toEqual({ kind: 'ok' });
+        expect(views).toHaveLength(1);
+        expect(views[0]).toMatchObject({ browserSessionId: previous.browserSessionId, viewId: previous.viewId });
+        const recovered = takePageEditorRequest(lifetime, views[0]!);
+        await expect(recovered?.deliveryControl?.setLiveRequestRules?.(rulesFor(changes[1]!)))
+            .resolves.toMatchObject({ ok: true, changed: true });
+        await expect(recovered?.deliveryControl?.reload?.()).resolves.toEqual({ status: 'dispatched' });
+        expect(reloads).toEqual(changes);
         machineRpc.mockResolvedValueOnce({ ok: true, pngBase64: 'iVBORw0KGgo=', title: null });
         await expect(delivered?.deliveryControl?.capturePagePicture?.(change.address, new AbortController().signal))
             .resolves.toEqual('data:image/png;base64,iVBORw0KGgo=');

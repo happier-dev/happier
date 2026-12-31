@@ -38,7 +38,11 @@ import { usePageEditorHost, usePageEditorPress, type PageEditorHost, type PageEd
 type Active = NonNullable<PageEditorHost['active']>;
 type Editing = Readonly<{ active: Active; screen: PageEditorScreen; lifetime: ServerAccountScopeLifetime; title: string | null; compact: boolean }>;
 
-export type PageEditorHandle = Readonly<{ start: (mode: PageEditorMode) => void; press: PageEditorPress }>;
+export type PageEditorHandle = Readonly<{
+    start: (mode: PageEditorMode) => void;
+    press: PageEditorPress;
+    reopenPage(refresh: () => void): Promise<void> | undefined;
+}>;
 
 /** Somebody is editing, or asked to and the page isn't ready for it. */
 type Shown = Readonly<{ editing: Editing; pending: null } | { editing: null; pending: PageEditorPending }>;
@@ -71,11 +75,18 @@ export function PageEditorMount({ title, compact, slot, handleRef, onEditingChan
     handleRef: React.Ref<PageEditorHandle>;
     onEditingChange: (mode: PageEditorMode | null) => void;
 }>) {
-    const { onPagePress, active, pending, start } = usePageEditorHost(input);
+    const { onPagePress, active, pending, start, reopenPage } = usePageEditorHost(input);
     const { lifetime } = input;
     const screen = usePageEditorScreenOf(active?.editor ?? null, active?.request ?? null, undefined, onPagePress, active?.preparedWish ?? '');
     const press = usePageEditorPress((point) => { if (onPagePress) void screen?.press(point); }, active?.editor.writing ?? false, (inside) => onPagePress?.pointer?.(inside));
-    React.useImperativeHandle(handleRef, () => ({ start, press }), [press, start]);
+    const router = useRouter();
+    const reopen = useEventCallback((refresh: () => void) => reopenPage()?.then(result => {
+        if (result.kind === 'ok') refresh();
+        else presentResult(result, approvalId => {
+            if (lifetime?.isCurrent()) router.pushRetainingCurrent(buildApprovalHref(approvalId, lifetime.scope.serverId));
+        });
+    }));
+    React.useImperativeHandle(handleRef, () => ({ start, press, reopenPage: reopen }), [press, reopen, start]);
     const report = useEventCallback(onEditingChange);
     // The host answers with a new object on every render, so only its parts say whether something changed.
     const { editor, request, mode, agent, files, sessionAuthoring, opened, findPart, preparedWish } = active ?? {};

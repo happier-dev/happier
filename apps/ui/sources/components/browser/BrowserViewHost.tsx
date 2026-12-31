@@ -278,6 +278,7 @@ function StreamedBrowserView(props: Readonly<{
     agent: BrowserShellAgentPresence | null;
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     onPagePress?: React.ComponentProps<typeof BrowserStreamedTarget>['onPagePress'];
+    retryEditorPage?: (refresh: () => void) => void | Promise<void>;
     takesPage?: boolean;
     onOpenPageHere?: () => void;
     onClosePage?: () => void;
@@ -288,7 +289,12 @@ function StreamedBrowserView(props: Readonly<{
 }>): React.ReactElement {
     const identity = useBrowserSessionAgentIdentity(props.agent);
     const runtime = useBrowserStreamedPicture(props.runtime);
-    return <BrowserStreamedTarget runtime={runtime} agentName={identity.name} agentless={identity.agentless} onPageRectChange={props.onPageRectChange}
+    const { retryEditorPage } = props;
+    const onRetry = runtime?.onRetry;
+    const retry = React.useCallback(() => {
+        if (onRetry) return retryEditorPage?.(onRetry);
+    }, [onRetry, retryEditorPage]);
+    return <BrowserStreamedTarget runtime={runtime?.missingView && onRetry && retryEditorPage ? { ...runtime, onRetry: retry } : runtime} agentName={identity.name} agentless={identity.agentless} onPageRectChange={props.onPageRectChange}
         onPagePress={props.onPagePress} takesPage={props.takesPage} onOpenPageHere={props.onOpenPageHere} onClosePage={props.onClosePage} pageHost={props.pageHost}
         humanInControl={props.humanInControl} chromeTabEnd={props.chromeTabEnd} testID={props.testID} />;
 }
@@ -460,6 +466,7 @@ export function BrowserViewHost(props: Readonly<{
     /** Where a streamed view's page is drawn inside this host, for the agent cursor. */
     onStreamedPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     onPagePress?: React.ComponentProps<typeof BrowserStreamedTarget>['onPagePress'];
+    retryEditorPage?: (refresh: () => void) => void | Promise<void>;
     takesPage?: boolean;
     onOpenStreamedPageHere?: () => void;
     /** The shown Chrome tab ended: what it says, over its last picture. */
@@ -572,6 +579,7 @@ export function BrowserViewHost(props: Readonly<{
                     agent={props.agent ?? null}
                     onPageRectChange={props.onStreamedPageRectChange}
                     onPagePress={props.onPagePress}
+                    retryEditorPage={props.retryEditorPage}
                     takesPage={props.takesPage}
                     onOpenPageHere={props.onOpenStreamedPageHere}
                     onClosePage={props.onClosePage}

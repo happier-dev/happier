@@ -230,7 +230,8 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         [deriveSessionBrowserProfileId(view.browserSessionId), false, false, false],
         [undefined, false, true, false],
         ['saved-profile', false, false, true],
-    ] as const)('reads a real restarted daemon page as closed, retaining its open command for recovery (%s, window=%s, new view=%s, renewal=%s)', async (profileId, asWindow, openNewView, renewWhileReopening) => {
+        [undefined, false, false, false, true],
+    ] as const)('reads a real restarted daemon page as closed, retaining its open command for recovery (%s, window=%s, new view=%s, renewal=%s, editor=%s)', async (profileId, asWindow, openNewView, renewWhileReopening, editor) => {
         const root = await mkdtemp(join(tmpdir(), 'browser-restart-'));
         const makeStore = () => createBrowserProfileStore({ storageRootDirectory: root,
             partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
@@ -257,6 +258,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                     },
                     connectTransport: async () => ({ transport: {
                         openPage: async () => ({ targetId: 'target', sessionId: 'page' }),
+                        installPreparedRequests: async () => {},
                         dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async command => {
                             if (command.method === 'Browser.close') closeProcess();
                             return { success: true };
@@ -274,6 +276,13 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         const releaseOpen = createDeferred<void>();
         let openIssued = false;
         try {
+            if (editor) {
+                const { emptyPageEditorRequestRules } = await import('@/sync/domains/browser/pageEdits/previewDelivery');
+                const rules = emptyPageEditorRequestRules(new URL(view.currentUrl!).origin);
+                expect(await original.requestRules.set(command.browserSessionId, rules, {
+                    liveAnswers: true, readRecording: async () => { throw new Error('Empty live answers have no recording'); },
+                })).toMatchObject({ ok: true });
+            }
             if (asWindow) expect(await original.localWindow?.showAsWindow(command)).toMatchObject({ ok: true });
             else expect(await original.adapter.dispatchCommand(command)).toMatchObject({ status: 'dispatched' });
             await mkdir(join(profileDirectories[0]!, 'Default'), { recursive: true });
@@ -312,6 +321,21 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 onBrowserEvent: event => { retainedState = applyBrowserControlEvent(retainedState, event); } }), { initialProps: { selectedView: view } });
             hook = rendered;
             await flushHookEffects();
+            if (editor) {
+                expect(status.views).toEqual([]);
+                const { BrowserStreamedTarget } = await import('../adapters/BrowserStreamedTarget');
+                const { t } = await import('@/text');
+                const screen = await renderScreen(<BrowserStreamedTarget runtime={rendered.getCurrent()} agentName="" agentless testID="lost-editor" />);
+                try {
+                    const card = screen.findByType(SurfaceStateCard);
+                    expect(card.props.reason).toBe(t('browserPresence.stream.endedBody'));
+                    expect(card.props.action).toBeDefined();
+                    expect(card.props.diagnosticCode).toBeUndefined();
+                } finally {
+                    await screen.unmount();
+                }
+                return;
+            }
             expect(rendered.getCurrent()).toMatchObject({ closedAfterRestart: command, playerState: null });
             expect(status.views).toMatchObject([{ closedAfterRestart: command }]);
             // Somebody who may only watch sees that the page is closed, without a button that would be refused.

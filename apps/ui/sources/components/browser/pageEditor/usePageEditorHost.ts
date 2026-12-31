@@ -59,6 +59,7 @@ export type PageEditorHostInput = Readonly<{
 
 export type PageEditorHost = Readonly<{
     start(mode: PageEditorMode): void;
+    reopenPage(): Promise<PageEditorOperationResult> | undefined;
     onPagePress?: PageEditorPress<Promise<PageEditorPick | PageEditorResult>>;
     pending: PageEditorPending | null;
     active: Readonly<{
@@ -97,7 +98,6 @@ type OpenIntent = Readonly<{
 
 type OpenDraft = ActiveView & Readonly<{
     request: OpenPageEditorRequest & { key: string };
-    deliveryControl?: OpenedPageEditorRequest['deliveryControl'];
     source: ReturnType<typeof createPageEditorVersions>;
     /** What the draft was opened with. */
     asked: OpenPageEditorRequest;
@@ -121,11 +121,11 @@ function webOrigin(address: string | null): string | null {
     }
 }
 
-function openDraft(active: ActiveView, { deliveryControl, ...request }: OpenedPageEditorRequest): OpenDraft {
+function openDraft(active: ActiveView, request: OpenPageEditorRequest): OpenDraft {
     const savedKey = request.event?.key ?? request.key ?? (request.visitorTest ? request.from?.key : undefined);
     const source = createPageEditorVersions();
     source.addVersion();
-    return { ...active, request: { ...request, key: savedKey ?? randomUUID() }, reopen: savedKey !== undefined, asked: request, source, deliveryControl };
+    return { ...active, request: { ...request, key: savedKey ?? randomUUID() }, reopen: savedKey !== undefined, asked: request, source };
 }
 
 /** A changed draft waits when its view closes, until the Home has it or the Account goes. */
@@ -177,13 +177,19 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     const origin = webOrigin(address);
     const [opening, setOpening] = useState<OpenIntent | null>(null);
     const [failedOpen, setFailedOpen] = useState<OpenIntent | null>(null);
-    const [draft, setDraft] = useState<OpenDraft | null>(null);
+    const [selection, setDraft] = useState<Readonly<{
+        draft: OpenDraft;
+        deliveryControl?: OpenedPageEditorRequest['deliveryControl'];
+    }> | null>(null);
+    const draft = selection?.draft ?? null;
     const openInWorkspace = useOpenPageEditor(lifetime);
     // A view that has just opened has no address yet; that is not another page.
     const isSameView = (owner: OpenIntent) => owner.lifetime === lifetime
         && owner.browserSessionId === browserSessionId && owner.viewId === viewId && (address === null || owner.origin === origin);
     const pending = opening && isSameView(opening) ? opening : null;
     const active = draft && lifetime?.isCurrent() && isSameView(draft) ? draft : null;
+    const deliveryControl = active ? selection?.deliveryControl : undefined;
+    const reopenPage = useEventCallback(() => deliveryControl?.reopenPage());
 
     const leave = useEventCallback(() => {
         setOpening(null);
@@ -212,16 +218,25 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         if (!lifetime || !browserSessionId || !viewId) return;
         const identity = { browserSessionId, viewId };
         const receive = () => {
-            const request = takePageEditorRequest(lifetime, identity);
-            const origin = request && webOrigin(request.address);
-            if (!request || !origin) return;
+            const delivered = takePageEditorRequest(lifetime, identity);
+            if (!delivered) return;
+            const { deliveryControl, reopened, ...request } = delivered;
+            const origin = webOrigin(request.address);
+            if (!origin) return;
             setOpening(null);
             const owner = { ...identity, lifetime, origin, mode: request.event ? 'count' : request.look ? 'look' : 'change' } as const;
             const waiting = owner.mode === 'change' && !request.visitorTest ? readWaitingDraft(lifetime, request) : undefined;
-            const next = waiting ? { ...waiting, ...owner, request: { ...waiting.request, from: undefined }, reopen: false,
-                deliveryControl: request.deliveryControl } : openDraft(owner, request);
-            // The same page still open here only comes forward, with what it shows.
-            setDraft(current => current && waiting?.source === current.source && current.lifetime === lifetime && current.browserSessionId === browserSessionId && current.viewId === viewId ? current : next);
+            setDraft(current => {
+                if (current && current.draft.lifetime === lifetime && current.draft.browserSessionId === browserSessionId
+                    && current.draft.viewId === viewId) {
+                    // A recovered page has new delivery handlers and keeps the editor's draft.
+                    if (reopened) return { draft: current.draft, deliveryControl };
+                    if (waiting?.source === current.draft.source) return current;
+                }
+                const draft = waiting ? { ...waiting, ...owner, request: { ...waiting.request, from: undefined }, reopen: false }
+                    : openDraft(owner, request);
+                return { draft, deliveryControl };
+            });
         };
         const release = subscribePageEditorRequest(lifetime, identity, receive);
         receive();
@@ -243,7 +258,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         const owner = { lifetime, browserSessionId, viewId, origin, mode: pending.mode };
         const request = { address: currentUrl, projectSourceId: environment.projectSourceId, environmentId: environment.id };
         if (owner.mode === 'count') {
-            setDraft(openDraft(owner, { ...request, event: {} }));
+            setDraft({ draft: openDraft(owner, { ...request, event: {} }) });
             setOpening(null);
             return;
         }
@@ -281,33 +296,41 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
 
     const generation = view?.navigationGeneration;
     const previewInput = diagnostics?.preview;
+    const updateCleanupDelivery = useRef<((delivery: typeof deliveryControl) => void) | null>(null);
     useEffect(() => {
-        if (!active?.deliveryControl) return;
-        const { setLiveRequestRules, reload } = active.deliveryControl;
+        if (!active) return;
+        let latest: typeof deliveryControl;
+        updateCleanupDelivery.current = delivery => { latest = delivery; };
         return () => {
+            updateCleanupDelivery.current = null;
+            const { setLiveRequestRules, reload } = latest ?? {};
             void setLiveRequestRules?.(emptyPageEditorRequestRules(active.origin)).then(result => {
                 if (result && typeof result === 'object' && 'changed' in result && result.changed === true) return reload?.();
             }).catch(() => undefined);
         };
     }, [active]);
+    // The draft's cleanup uses its latest delivery, even if the page was reopened.
+    useEffect(() => { updateCleanupDelivery.current?.(deliveryControl); }, [active, deliveryControl]);
     const [previewState, setPreview] = useState<{
         draft: OpenDraft;
         document: string;
         input: typeof previewInput;
+        deliveryControl: typeof deliveryControl;
         binding: ReturnType<typeof createPageEditorPreview>;
     } | null>(null);
     const document = JSON.stringify([browserSessionId, viewId, generation, currentUrl]);
     const preview = previewState && previewState.draft === active && previewState.document === document && previewState.input === previewInput
+        && previewState.deliveryControl === deliveryControl
         ? previewState.binding : undefined;
     useEffect(() => {
         if (!active || !previewInput || !currentUrl || webOrigin(currentUrl) !== active.origin || generation === undefined) return;
         const binding = createPageEditorPreview({ ...previewInput,
-            ...(active.deliveryControl ? { delivery: { ...active.deliveryControl, environmentId: active.request.environmentId,
+            ...(deliveryControl ? { delivery: { ...deliveryControl, environmentId: active.request.environmentId,
                 pageAddress: active.request.address } } : {}), view: { browserSessionId: active.browserSessionId,
             viewId: active.viewId, currentUrl, navigationGeneration: generation } });
-        setPreview({ draft: active, document, input: previewInput, binding });
+        setPreview({ draft: active, document, input: previewInput, deliveryControl, binding });
         return () => binding.dispose();
-    }, [active, currentUrl, document, generation, previewInput]);
+    }, [active, currentUrl, deliveryControl, document, generation, previewInput]);
     const readBrowser = useEventCallback(() => {
         const browser = active ? diagnostics?.readBrowserContext?.() : null;
         return browser && browser.view.viewId === viewId && browser.view.navigationGeneration === generation ? browser : null;
@@ -352,7 +375,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     const editor = usePageEditor(active && view ? {
         browser: view, environmentId: active.request.environmentId,
         navigationKey: document, accountId: active.lifetime.scope.accountId, projectSourceId: active.request.projectSourceId,
-        captureToday: active.deliveryControl?.capturePagePicture,
+        captureToday: deliveryControl?.capturePagePicture,
         draftSource: active.source, preview, previewDevice: deviceShown,
         countVersions: countRequested ? currentCountPage?.versions ?? noCountVersions : undefined,
         picker: looking ? undefined : previewInput ? preview?.picker : diagnostics?.picker, session: say.session ?? undefined, deploymentPages, record, openTarget,
@@ -463,6 +486,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     }, editor.writing, inside => (preview?.picker ?? diagnostics?.picker)?.pointer?.(inside));
     return {
         start,
+        reopenPage,
         pending: pending ? { mode: pending.mode, kind: pendingKind, openManaged, close }
             : finishingOpen && active ? { mode: active.mode, kind: 'opening', openManaged, close } : null,
         onPagePress: presented && canReopen && !looking && (preview?.picker || diagnostics?.picker) ? press : undefined,

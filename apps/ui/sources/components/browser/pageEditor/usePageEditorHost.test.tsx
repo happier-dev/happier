@@ -154,12 +154,14 @@ it('gives the unpublished changes back when the person returns to the page, and 
                 return { ok: true, result: { revision: 4, publication: { audience: 'onlyUs', revision: 4 } } }; },
         }),
     });
-    const rules: unknown[] = [];
+    let browserOpens = 0;
+    const rules: Array<{ opened: number; rules: unknown }> = [];
     // Each visit of the page has its own reader of the Account.
     const visit = () => { const reader = { ...lifetime, accountLifetime: lifetime };
         return renderHook(() => usePageEditorHost({ lifetime: reader, view, record: binding })); };
     const open = (address: OpenPageEditorRequest) => act(async () => { await openPageEditor(address, { lifetime, open: async (_target, { onOpened }) => {
-        onOpened({ ...view, setLiveRequestRules: async next => { rules.push(next); return { ok: true, changed: true }; }, reload: async () => null });
+        const opened = ++browserOpens;
+        onOpened({ ...view, setLiveRequestRules: async next => { rules.push({ opened, rules: next }); return { ok: true, changed: true }; }, reload: async () => null });
         return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [], outcome: 'workspaceTab' } };
     } }); });
     let hook = await visit();
@@ -171,7 +173,15 @@ it('gives the unpublished changes back when the person returns to the page, and 
         expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'headline' }]);
         expect(rules).toEqual([]);
 
+        // Try again after the daemon lost its view. Even when the logical view is
+        // the same, subsequent delivery must use the binding from the new launch.
+        await act(async () => { expect(await hook.getCurrent().reopenPage()).toEqual({ kind: 'ok' }); });
+        expect(browserOpens).toBe(3);
+        expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'headline' }]);
+        expect(reopened).toBe(1);
+
         await hook.unmount();
+        expect(rules.at(-1)).toMatchObject({ opened: 3 });
         hook = await visit();
         await open(page);
         expect(hook.getCurrent().active?.editor).toMatchObject({ draft: { entries: [{ id: 'headline' }] }, publishState: { changedSince: true }, canUndo: true });

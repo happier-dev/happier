@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, renderScreen } from '@/dev/testkit';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 import { createBrowserAnnotationCaptureProvider, createBrowserContextState } from '@/sync/domains/browser/context';
@@ -103,6 +104,37 @@ describe('changing a page in the Browser', () => {
     beforeEach(() => {
         transport.readEnvironment.mockResolvedValue({ ok: false, failure: { code: 'not_found', retryable: false } });
         transport.listEnvironments.mockResolvedValue({ ok: true, value: { items: [], nextCursor: null } });
+    });
+
+    it('reopens a missing editor page through its original managed open', async () => {
+        const refresh = vi.fn();
+        const absent = { machineName: null, playerState: null, terminal: true, missingView: true, onRetry: refresh };
+        const operations: string[] = [];
+        const screen = await browser({ streamedBrowserRuntime: absent });
+        try {
+            await act(async () => {
+                await openPageEditor({ projectSourceId: 'site', environmentId: 'production', address }, {
+                    lifetime, open: async (_target, { liveRequestRules, onOpened }) => {
+                        expect(liveRequestRules?.services[0]).toMatchObject({ mode: 'answers', unanswered: 'pass' });
+                        operations.push('rules', 'open');
+                        onOpened({ browserSessionId: 'browser', viewId: 'shop',
+                            setLiveRequestRules: async () => ({ ok: true, changed: true }),
+                            reload: async () => ({ status: 'dispatched' }),
+                        });
+                        return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar',
+                            events: [], outcome: 'workspaceTab' } };
+                    },
+                });
+            });
+            expect(screen.findByTestId('page-editor.row')).toBeTruthy();
+            const card = screen.findByType(SurfaceStateCard);
+            await act(async () => { await card.props.action.onPress(); });
+            expect(operations).toEqual(['rules', 'open', 'rules', 'open']);
+            expect(screen.findByTestId('page-editor.row')).toBeTruthy();
+            expect(refresh).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it.each([390, 1440])('is offered in the page’s menu and says when the website is not one of yours at width %i', async (width) => {

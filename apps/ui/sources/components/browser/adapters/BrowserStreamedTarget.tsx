@@ -114,7 +114,9 @@ export type BrowserStreamedSurfaceRuntime = Readonly<{
     discoveryFailure?: ActionExecuteFailure;
     /** The lifecycle owner's terminal cause survives retirement of the capture stream. */
     diagnosticCode?: string;
-    /** The lifecycle reducer reports a crashed view or unavailable adapter. */
+    /** Discovery succeeded and the selected view has no registration on its machine. */
+    missingView?: true;
+    /** The selected view ended or its adapter is unavailable. */
     terminal?: boolean;
     /** Try to open the stream again after it failed. */
     onRetry?: () => void;

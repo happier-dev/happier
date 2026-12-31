@@ -620,6 +620,8 @@ export function BrowserShell(props: Readonly<{
     // Changing a page is another way to use the Browser, like marking it up: only one of the two is on.
     const [pageEditorSlot] = React.useState(createPageEditorSlot);
     const pageEditorRef = React.useRef<PageEditorHandle>(null);
+    const retryEditorPage = React.useCallback((refresh: () => void) =>
+        pageEditorRef.current?.reopenPage(refresh) ?? refresh(), []);
     const [pageEditorMode, setPageEditorMode] = React.useState<PageEditorMode | null>(null);
     // While the person only looks at a change, the page stays the ordinary page under their pointer.
     const editingPage = pageEditorMode !== null, workingOnPage = editingPage && pageEditorMode !== 'look';
@@ -1208,6 +1210,7 @@ export function BrowserShell(props: Readonly<{
                         streamedBrowserRuntime={props.streamedBrowserRuntime}
                         onStreamedPageRectChange={setStreamedPageRect}
                         onPagePress={workingOnPage ? pressPage : undefined}
+                        retryEditorPage={pageEditorView && props.interactionEnabled !== false ? retryEditorPage : undefined}
                         takesPage={editingPage}
                         onOpenStreamedPageHere={recoveredPage && props.onNavigateInPlace ? openStreamedPageHere : undefined}
                         onClosePage={closePage}

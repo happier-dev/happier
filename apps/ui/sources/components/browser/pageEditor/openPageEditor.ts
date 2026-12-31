@@ -38,9 +38,11 @@ export type OpenPageEditorRequest = Readonly<{
     look?: Readonly<{ versionId: string; us: boolean; names: readonly string[]; share: number }>;
 }>;
 
-type PageEditorDeliveryControl = Pick<BrowserWorkspaceOpenedView, 'setLiveRequestRules' | 'reload' | 'capturePagePicture'>;
+type PageEditorDeliveryControl = Pick<BrowserWorkspaceOpenedView, 'setLiveRequestRules' | 'reload' | 'capturePagePicture'> & Readonly<{
+    reopenPage: () => Promise<PageEditorOperationResult>;
+}>;
 
-export type OpenedPageEditorRequest = OpenPageEditorRequest & { deliveryControl?: PageEditorDeliveryControl };
+export type OpenedPageEditorRequest = OpenPageEditorRequest & { deliveryControl?: PageEditorDeliveryControl; reopened?: true };
 
 export type OpenPageEditor = (request: OpenPageEditorRequest) => Promise<PageEditorOperationResult>;
 
@@ -48,6 +50,7 @@ type OpenPageEditorWorkspace = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     open: (target: BrowserViewTargetV1, options: Readonly<{
         engineOverride: 'managed';
+        signal?: AbortSignal;
         liveRequestRules?: BrowserRequestRulesV1;
         onOpened: (view: BrowserWorkspaceOpenedView) => void;
     }>) => Promise<ActionExecuteResult>;
@@ -85,7 +88,8 @@ function pageEditorTargetId({ projectSourceId, environmentId, address, key, from
         from ? [from.key, from.versionId] : null, look ? [look.versionId, look.us] : null])}`;
 }
 
-export async function openPageEditor(request: OpenPageEditorRequest, opener: OpenPageEditorWorkspace): Promise<PageEditorOperationResult> {
+export async function openPageEditor(request: OpenPageEditorRequest, opener: OpenPageEditorWorkspace,
+    { signal, reopened }: Readonly<{ signal?: AbortSignal; reopened?: true }> = {}): Promise<PageEditorOperationResult> {
     const target = resolveExternalUrlTargetFromInput(request.address);
     const { lifetime } = opener;
     if (target?.kind !== 'externalUrl' || !lifetime.isCurrent()) return unavailable;
@@ -93,10 +97,11 @@ export async function openPageEditor(request: OpenPageEditorRequest, opener: Ope
     const page = request.event ? target : { ...target, targetId: pageEditorTargetId(request) };
     const response = await opener.open(page, {
         engineOverride: 'managed',
+        ...(signal ? { signal } : {}),
         ...(!request.event ? { liveRequestRules: emptyPageEditorRequestRules(new URL(target.url).origin) } : {}),
         onOpened: view => { opened.view = view; },
     });
-    if (!lifetime.isCurrent()) return unavailable;
+    if (!lifetime.isCurrent() || signal?.aborted) return unavailable;
     if (!response.ok) return { kind: 'refused', failure: response };
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response.result);
     if (approval.success) return { kind: 'approvalNeeded', approvalId: approval.data.artifactId };
@@ -107,7 +112,10 @@ export async function openPageEditor(request: OpenPageEditorRequest, opener: Ope
     const retirement = lifetime.onRetire(() => pendingRequests.delete(key));
     const { reload, setLiveRequestRules, capturePagePicture } = opened.view;
     const addressed = reload && setLiveRequestRules
-        ? { ...request, deliveryControl: { reload, setLiveRequestRules, capturePagePicture } } : request;
+        ? { ...request, reopened, deliveryControl: {
+            reload, setLiveRequestRules, capturePagePicture,
+            reopenPage: () => openPageEditor(request, opener, { reopened: true }),
+        } } : request;
     pendingRequests.set(key, { request: addressed, dispose: () => { retirement.dispose(); pendingRequests.delete(key); } });
     requestListeners.get(key)?.forEach(listener => listener());
     return { kind: 'ok' };
@@ -182,8 +190,8 @@ export function useOpenAddressedPage({ scopeId, lifetime, token, onSettled }: Re
         opening.current?.abort();
         const left = opening.current = new AbortController();
         void openPageEditor(addressed.request, { lifetime: addressed.lifetime, open: (target, options) => requestWorkspaceBrowserOpen({
-            scopeId, accountLifetime: addressed.lifetime, target, region: 'main', signal: left.signal, ...options,
-        }) }).then(result => { if (!left.signal.aborted) settle(result); });
+            scopeId, accountLifetime: addressed.lifetime, target, region: 'main', ...options,
+        }) }, { signal: left.signal }).then(result => { if (!left.signal.aborted) settle(result); });
     }, [lifetime, scopeId, settle, token]);
     useEffect(() => () => opening.current?.abort(), []);
 }

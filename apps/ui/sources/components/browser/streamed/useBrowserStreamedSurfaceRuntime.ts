@@ -124,9 +124,12 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     const discoveryBaseline = React.useRef<Readonly<{ scope: string; views: readonly BrowserDaemonViewV1[] }> | null>(null);
     const onBrowserEventRef = React.useRef(input.onBrowserEvent);
     onBrowserEventRef.current = input.onBrowserEvent;
-    const discoveredView = React.useMemo(() => discovery.status === 'ready' && discovery.scope === discoveryScope
-        ? discovery.views.find(candidate => candidate.viewId === viewId && resolveBrowserDaemonStreamTarget(candidate) !== null) ?? null
-        : null, [discovery, discoveryScope, viewId]);
+    const currentDiscovery = discovery.status === 'ready' && discovery.scope === discoveryScope ? discovery : null;
+    const listedView = React.useMemo(() => currentDiscovery?.views.find(candidate => candidate.viewId === viewId),
+        [currentDiscovery, viewId]);
+    const discoveredView = React.useMemo(() => listedView && resolveBrowserDaemonStreamTarget(listedView) ? listedView : null,
+        [listedView]);
+    const missingView = Boolean(viewId && currentDiscovery && !currentDiscovery.failure && !listedView);
     const reconcileDiscoveredViews = useEventCallback((views: readonly BrowserDaemonViewV1[], sourceMachineId?: string) => {
         const previous = discoveryBaseline.current?.scope === discoveryScope ? discoveryBaseline.current.views : undefined;
         const reconciled = reconcileBrowserDiscovery(previous, views);
@@ -472,7 +475,8 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         return {
             machineName,
             connecting,
-            terminal: view.adapterRefreshStatus === 'error',
+            terminal: missingView || view.adapterRefreshStatus === 'error',
+            ...(missingView ? { missingView: true } : {}),
             ...(unavailableReason ? { unavailableReason } : {}),
             ...(discoveryFailure ? { discoveryFailure } : {}),
             ...(view.loadingState === 'failed' && view.lastError ? { diagnosticCode: view.lastError } : {}),
@@ -483,5 +487,5 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                     saveDownload, clipboardShortcut, ...(inputStopped ? { hoveredLink: null } : {}) }
                 : null,
         };
-    }, [closedAfterRestart, discoveredView, interactionEnabled, reopen, clipboardShortcut, inputStopped, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, playerState, retry, saveDownload, sendControl, sendInput, socket, socketFailure, sourceId, streamId, unavailableReason, view, viewerKey]);
+    }, [closedAfterRestart, discoveredView, interactionEnabled, reopen, clipboardShortcut, inputStopped, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, missingView, playerState, retry, saveDownload, sendControl, sendInput, socket, socketFailure, sourceId, streamId, unavailableReason, view, viewerKey]);
 }
