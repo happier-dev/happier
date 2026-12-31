@@ -1,3 +1,4 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowSuiteMemberResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowAcceptedTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import {
@@ -19,7 +20,7 @@ type SuiteTest = Readonly<{
     outcome: WorkflowTestOutcomeV1 | 'running' | 'waiting' | 'not_chosen' | 'uncertain' | 'stopped';
     /** What the step that stopped the test left behind. */
     /** `message: null`: the step recorded its code alone. */
-    stop?: Readonly<{ code: string; message?: string | null; stderr?: string }>;
+    stop?: Readonly<{ code: string; message?: string | null; stderr?: string; failureCause?: ActionFailureCauseV1; execution?: WorkflowProgressEnvelopeV1['execution'] }>;
     seconds?: number;
     /** A step with id `check`: what the test does where it can fail. */
     check?: WorkflowBlock;
@@ -98,7 +99,8 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
         }));
     };
     const stopExtra = (stop: SuiteTest['stop']) => ({
-        reason: { code: stop?.code ?? 'command_failed', ...(stop?.message === null ? {} : { message: stop?.message ?? 'The command failed.' }) },
+        reason: { code: stop?.code ?? 'command_failed', ...(stop?.message === null ? {} : { message: stop?.message ?? 'The command failed.' }), ...(stop?.failureCause ? { failureCause: stop.failureCause } : {}) },
+        ...(stop?.execution ? { execution: stop.execution } : {}),
         ...(stop?.stderr === undefined ? {} : { result: { exitCode: 1, stdout: '', stderr: stop.stderr } }),
     });
     add({ id: 'root', parent: null, path: { blockId: '$root', scope: [] }, blockKind: 'root',

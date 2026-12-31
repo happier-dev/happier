@@ -1290,6 +1290,16 @@ export const en = {
         attentionStepNoAnswer: 'This step didn’t return an answer to the Session request.',
         stepTimedOut: 'This step exceeded its time limit.',
         codeTimedOutBeforeAnswer: 'This step ran out of time before it could answer anything. Try again, or set a longer time limit and run the workflow again.',
+        /** Why a Workflow step couldn’t open its page; `address` when the step kept it. */
+        pageNotOpened: {
+            refused: ({ address }: { address: string | null }) => address ? `${address} refused the connection. Is the app running?` : 'The page’s address refused the connection. Is the app running?',
+            unknownAddress: ({ address }: { address: string | null }) => address ? `The browser couldn’t find ${address}. Check that the address is right.` : 'The browser couldn’t find the page’s address. Check that it is right.',
+            cut: ({ address }: { address: string | null }) => address ? `The connection to ${address} was cut before the page opened.` : 'The connection was cut before the page opened.',
+            notSecure: ({ address }: { address: string | null }) => address ? `The browser couldn’t make a secure connection to ${address}, so the page didn’t open.` : 'The browser couldn’t make a secure connection, so the page didn’t open.',
+            download: ({ address }: { address: string | null }) => address ? `${address} started a download instead of opening a page.` : 'The address started a download instead of opening a page.',
+            timedOut: ({ address }: { address: string | null }) => address ? `${address} didn’t answer in time.` : 'The page didn’t answer in time.',
+            notOpened: ({ address }: { address: string | null }) => address ? `The browser couldn’t open the page at ${address}.` : 'The browser couldn’t open the page.',
+        },
         answerCameTooLate: 'This answer came too late and was skipped: its question was no longer open. If a new question replaced it, that one is still waiting for an answer.',
         stepAnswerWrongFormat: 'The Agent’s answer wasn’t in the format this step asks for.',
         stepResultWrongForm: 'The result didn’t have the form set for this step.',

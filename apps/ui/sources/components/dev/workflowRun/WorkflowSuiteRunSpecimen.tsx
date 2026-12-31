@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -50,6 +51,20 @@ const SCENES = {
         tests: TEN.slice(0, 3).map((name, index) => ({ id: `t${index}`, name, outcome: 'passed', seconds: 20 + index })) },
     answersGone: { state: 'failed', errorCode: 'workflow_not_set_up', tests: TEN.slice(0, 4).map((name, index) => ({ id: `t${index}`, name, seconds: 12 + index * 5,
         outcome: index === 1 ? 'not_set_up' : 'passed', ...(index === 1 ? { stop: { code: 'browser_request_rules_unsupported', message: null } } : {}) })) },
+    pages: { state: 'failed', errorCode: 'workflow_tests_failed', tests: ([
+        ['refused', 'Sign in', 'http://localhost:4173/sign-in', { nativeErrorCode: 'net::ERR_CONNECTION_REFUSED' }],
+        ['unknown', 'Search', 'https://preview.shop.exmaple/search', { nativeErrorCode: 'net::ERR_NAME_NOT_RESOLVED' }],
+        ['cut', 'Product page', 'https://preview.shop.example/products/42', { nativeErrorCode: 'net::ERR_CONNECTION_RESET' }],
+        ['insecure', 'Checkout', 'https://preview.shop.example/checkout', { nativeErrorCode: 'net::ERR_CERT_AUTHORITY_INVALID' }],
+        ['download', 'Order history', 'https://preview.shop.example/orders/export', { nativeErrorReason: 'navigation_download' }],
+        ['slow', 'Profile', 'https://preview.shop.example/profile', { nativeErrorReason: 'navigation_timeout' }],
+        ['other', 'Gift cards', 'https://preview.shop.example/gift-cards', { nativeErrorCode: 'net::ERR_TOO_MANY_REDIRECTS' }],
+    ] as const).map(([id, name, url, native]) => ({ id, name, outcome: 'failed' as const, seconds: 4,
+        check: { kind: 'action', id: 'check', name: 'Open the page', actionId: 'browser.navigate', input: {} } as WorkflowBlock,
+        stop: { code: 'adapter_unavailable', message: 'Chromium could not load the requested website.',
+            failureCause: { phase: 'browser.navigate', errorClass: 'Error' as const, errorCode: 'adapter_unavailable', httpStatus: null, ...native },
+            execution: { kind: 'action' as const, localInputId: `open-${id}`, actionId: 'browser.navigate', actionRequestId: `open-${id}`,
+                input: { kind: 'navigate', url } } } })) },
     locked: { state: 'failed', errorCode: 'workflow_not_set_up', tests: [{ id: 'checkout', name: 'Checkout', outcome: 'not_set_up' }] },
 } satisfies Readonly<Record<string, SuiteInput>>;
 

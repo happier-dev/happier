@@ -24,7 +24,7 @@ import {
 
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { describeKnownWorkflowRunFailure, presentWorkflowStepFailure, resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowStepStop, presentWorkflowStepFailure, resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
@@ -189,6 +189,35 @@ describe('managed workflow Run presentation', () => {
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: t(headline) });
         // The Run's own line has only the code.
         expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('workflows.recovery.stepTimedOut'));
+    });
+
+    it.each([
+        ['net::ERR_CONNECTION_REFUSED', 'refused'], ['net::ERR_NAME_NOT_RESOLVED', 'unknownAddress'],
+        ['net::ERR_CONNECTION_RESET', 'cut'], ['net::ERR_EMPTY_RESPONSE', 'cut'],
+        ['net::ERR_CERT_AUTHORITY_INVALID', 'notSecure'], ['net::ERR_SSL_PROTOCOL_ERROR', 'notSecure'],
+        ['net::ERR_CONNECTION_TIMED_OUT', 'timedOut'], ['net::ERR_ADDRESS_UNREACHABLE', 'notOpened'],
+        ['navigation_timeout', 'timedOut'], ['navigation_download', 'download'],
+        ['10000', null],
+    ] as const)('says why the browser couldn’t open a step’s page (%s)', (recorded, sentence) => {
+        const code = 'adapter_unavailable';
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'open', scope: [] },
+            execution: { kind: 'action', localInputId: 'input', actionId: 'browser.navigate', actionRequestId: 'request',
+                input: { kind: 'navigate', url: 'https://www.shop.example/cart?key=secret#top' } },
+            reason: { code, message: 'Chromium could not load the requested website.', failureCause: { phase: 'browser.navigate',
+                errorClass: 'Error', errorCode: code, httpStatus: null,
+                ...(recorded.startsWith('navigation_') ? { nativeErrorReason: recorded } : { nativeErrorCode: recorded }) } } });
+        const { failureCause } = projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+            invocation, progress, machineHomeDirectory: null });
+        const headline = failureCause?.kind === 'reported_failure' ? failureCause.headline : null;
+        const known = (['refused', 'unknownAddress', 'cut', 'notSecure', 'download', 'timedOut', 'notOpened'] as const)
+            .find((key) => headline === t(`workflows.recovery.pageNotOpened.${key}`, { address: 'shop.example/cart' })) ?? null;
+        expect(known).toBe(sentence);
+        // A surface with room for one sentence has the reason without the step's address.
+        if (sentence !== null) expect(describeWorkflowStepStop(progress.reason!, null))
+            .toBe(t(`workflows.recovery.pageNotOpened.${sentence}`, { address: null }));
     });
 
     it.each([

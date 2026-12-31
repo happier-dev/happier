@@ -4408,6 +4408,52 @@ describe('WorkflowRunContent', () => {
     }
   });
 
+  it.each([
+    { width: 1440, actionId: 'browser.view.open', input: { target: { kind: 'externalUrl', url: 'http://localhost:4173/?token=secret' } },
+      native: { nativeErrorCode: 'net::ERR_CONNECTION_REFUSED' }, key: 'refused', address: 'localhost:4173' },
+    { width: 390, actionId: 'browser.view.open', input: { target: { kind: 'externalUrl', url: 'http://localhost:4173/?token=secret' } },
+      native: { nativeErrorCode: 'net::ERR_CONNECTION_REFUSED' }, key: 'refused', address: 'localhost:4173' },
+    { width: 1440, actionId: 'browser.navigate', input: { kind: 'navigate', url: 'https://shop.example/report' },
+      native: { nativeErrorReason: 'navigation_download' }, key: 'download', address: 'shop.example/report' },
+    { width: 1440, actionId: 'browser.navigate', input: { kind: 'navigate', url: 'https://shop.example/' },
+      native: { nativeErrorCode: 'net::ERR_TOO_MANY_REDIRECTS' }, key: 'notOpened', address: 'shop.example' },
+  ])('says why a step couldn’t open its page ($key, width $width)', async ({ width, actionId, input, native, key, address }) => {
+    viewport.window = { width, height: 900 };
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', lifecycle: 'failed' });
+    // The step's record as the coordinator keeps it since d409f6e0dc3.
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'analyze', scope: [] }, blockKind: 'action',
+      attempt: '0', logicalInvocationRecordId: invocation.id,
+      execution: { kind: 'action', localInputId: 'input', actionId, actionRequestId: 'request', input },
+      reason: { code: 'adapter_unavailable', message: 'Chromium could not load the requested website.',
+        failureCause: { phase: actionId, errorClass: 'Error', errorCode: 'adapter_unavailable', httpStatus: null, ...native } },
+    });
+    const desktop = width === 1440;
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+      invocations: [invocation],
+      selectedInvocationId: desktop ? invocation.id : null,
+      selectedInvocationProgress: desktop ? progress : undefined,
+      invocationProgressById: new Map([[invocation.id, progress]]),
+      firstFailedInvocationId: invocation.id,
+      firstFailedInvocationResolution: 'resolved',
+    });
+    try {
+      const reason = desktop
+        ? screen.findAllByType(Item).find(item => item.props.testID === 'workflow-run-recovery-cause')?.props.title
+        : screen.findByTestId('workflow-run-failure-reason')?.props.children;
+      expect(reason).toContain(`workflows.recovery.pageNotOpened.${key}`);
+      expect(reason).toContain(address);
+      expect(reason).not.toContain('secret');
+      if (desktop) {
+        await screen.pressByTestIdAsync('workflow-run-invocation-technical.header');
+        expect(screen.getTextContent()).toContain(Object.values(native)[0]);
+      }
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it("keeps a failed step's cause in its open card, its code under Technical details, and completed steps quiet", async () => {
     const recordedStorageMessage = 'The Run store could not be written.';
     const retryFreshAgent = vi.fn();

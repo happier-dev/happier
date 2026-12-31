@@ -494,6 +494,12 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 lines.push({ key: 'failure-cause-phase', label: t('approvals.failureTechnicalLabels.causePhase'), value: diagnostics.phase });
                 lines.push({ key: 'failure-error-class', label: t('approvals.failureTechnicalLabels.errorClass'), value: diagnostics.errorClass });
                 if (diagnostics.errorCode !== null) lines.push({ key: 'failure-cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: diagnostics.errorCode });
+                if ('nativeErrorCode' in diagnostics && diagnostics.nativeErrorCode) {
+                    lines.push({ key: 'failure-native-code', label: t('approvals.failureTechnicalLabels.nativeErrorCode'), value: diagnostics.nativeErrorCode });
+                }
+                if ('nativeErrorReason' in diagnostics && diagnostics.nativeErrorReason) {
+                    lines.push({ key: 'failure-native-reason', label: t('approvals.failureTechnicalLabels.nativeErrorReason'), value: diagnostics.nativeErrorReason });
+                }
                 if (diagnostics.httpStatus !== null && diagnostics.httpStatus !== reportedFailure.runtimeIssue?.failureCause?.httpStatus) {
                     lines.push({ key: 'failure-http-status', label: t('approvals.failureTechnicalLabels.httpStatus'), value: String(diagnostics.httpStatus) });
                 }

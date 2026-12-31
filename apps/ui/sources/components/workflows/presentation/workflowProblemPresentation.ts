@@ -3,6 +3,7 @@ import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happ
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { formatBrowserDisplayUrl } from '@/sync/domains/browser/shell/address';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -1005,7 +1006,8 @@ export function describeKnownWorkflowRunFailure(
 
 /** Why a step stopped, for a surface that has room for one sentence: its known cause, its own words, or that this step didn't finish. Never its code. */
 export function describeWorkflowStepStop(reason: NonNullable<WorkflowProgressEnvelopeV1['reason']>, stepName: string | null): string | undefined {
-    return describeKnownWorkflowRunFailure(reason.code, reason.message)?.message
+    return describeWorkflowStepEnding({ reason })
+        ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message
         ?? (reason.message === reason.code ? undefined : reason.message)
         ?? (stepName ? t('workflows.run.failedStepOnlySentence', { step: stepName }) : undefined);
 }
@@ -1039,9 +1041,35 @@ export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): s
         : t(`workflows.problem.conversationChecks.${details.reason}`);
 }
 
+/** The browser's own reason for not opening a page, as a Workflow step records it (`net::ERR_…`), by what a person can tell apart. */
+const PAGE_NOT_OPENED_KEYS = [
+    [/^net::ERR_CONNECTION_REFUSED$/, 'workflows.recovery.pageNotOpened.refused'],
+    [/^net::ERR_NAME_(NOT_RESOLVED|RESOLUTION_FAILED)$/, 'workflows.recovery.pageNotOpened.unknownAddress'],
+    [/^net::ERR_(CONNECTION_(RESET|CLOSED|ABORTED)|EMPTY_RESPONSE)$/, 'workflows.recovery.pageNotOpened.cut'],
+    [/^net::ERR_(CERT|SSL)_/, 'workflows.recovery.pageNotOpened.notSecure'],
+    [/^net::ERR_(CONNECTION_)?TIMED_OUT$|^navigation_timeout$/, 'workflows.recovery.pageNotOpened.timedOut'],
+    [/^navigation_download$/, 'workflows.recovery.pageNotOpened.download'],
+    [/^net::ERR_/, 'workflows.recovery.pageNotOpened.notOpened'],
+] as const;
+
+function describeWorkflowPageNotOpened(cause: ActionFailureCauseV1 | undefined, execution: WorkflowProgressEnvelopeV1['execution']): string | null {
+    const recorded = cause === undefined ? undefined
+        : 'nativeErrorCode' in cause && cause.nativeErrorCode || 'nativeErrorReason' in cause && cause.nativeErrorReason || undefined;
+    const key = recorded === undefined ? undefined : PAGE_NOT_OPENED_KEYS.find(([pattern]) => pattern.test(recorded))?.[1];
+    return key === undefined ? null : t(key, { address: readWorkflowPageAddress(execution) });
+}
+
+/** The page a Browser step was to open, without its query: that part can carry a sign-in. */
+function readWorkflowPageAddress(execution: WorkflowProgressEnvelopeV1['execution']): string | null {
+    if (execution?.kind !== 'action') return null;
+    const { url, target } = execution.input;
+    const address = typeof url === 'string' ? url : isJsonObject(target) && typeof target.url === 'string' ? target.url : null;
+    return address !== null && /^https?:\/\//i.test(address) ? formatBrowserDisplayUrl(address.replace(/[?#].*$/s, '')) : null;
+}
+
 /**
- * What a step's own record says beyond its code: a Code step that ran out of time before it could answer anything, and
- * an answer whose question was closed or replaced, or a delegation whose Session could not resume.
+ * What a step's own record says beyond its code: a Code step that ran out of time before it could answer anything, a page
+ * the browser couldn't open, and an answer whose question was closed or replaced, or a delegation whose Session could not resume.
  */
 export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelopeV1, 'reason' | 'execution' | 'result'>): string | null {
     const { reason, execution, result } = progress;
@@ -1054,6 +1082,8 @@ export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelo
             && cause.nativeErrorReason === WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1
             ? t('workflows.recovery.codeTimedOutBeforeAnswer') : t('workflows.recovery.stepTimedOut');
     }
+    const pageNotOpened = describeWorkflowPageNotOpened(reason?.failureCause, execution);
+    if (pageNotOpened !== null) return pageNotOpened;
     return reason?.code === 'stale' && execution?.kind === 'action' && isSessionAttentionResponseActionId(execution.actionId)
         ? t('workflows.recovery.answerCameTooLate') : null;
 }
