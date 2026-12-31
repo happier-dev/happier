@@ -173,6 +173,7 @@ describe('Actions that change what belongs to the executing Account', () => {
     const answeredElsewhere = new Set<ActionId>([
       'artifact.export', 'plugins.dev.publication.prepare', // A document or template as a file; nothing starts from it.
       'automation.event.admit', // A plugin reports an event to triggers the owner saved.
+      'workflow.run.update', // Sends the whole Workflow back, but a changed secret, trigger or step is refused (workflowRunRevisionV1.test.ts).
       PROVIDER_MODEL_REFRESH_ACTION_ID_V1, // Reads the current catalog using its credential context without binding a Saved Secret.
     ]);
     const silent = ACTION_IDS.map(id => getActionSpec(id)).filter(spec => spec.changesAccount === false && !answeredElsewhere.has(spec.id)

@@ -62,6 +62,25 @@ describe('accepted Workflow Run settings revisions', () => {
       .toEqual({ kind: 'unsupported_change' });
   });
 
+  it('rewords a Run that holds a Saved Secret, but never adds or moves a secret, trigger or step', () => {
+    const { block, step } = loopFixture();
+    const secret = { v: 1, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:key', revision: 1 } } };
+    const at = (first: object, ...added: object[]) => WorkflowDefinitionV1Schema.parse({ ...accepted,
+      blocks: [{ ...block, body: [{ ...step, ...first }, block.body[1]!, ...added] }] });
+    const held = at({ execution: { secretReferenceOverlay: secret } });
+    const document = { ...step.document, text: 'Edited' };
+    expect(compareWorkflowRunDefinitionRevisionV1(held, at({ document, execution: { secretReferenceOverlay: secret } })))
+      .toMatchObject({ kind: 'settings', steps: [{ blockId: 'first', instructions: 'Edited' }] });
+    for (const edited of [
+      at({ execution: { secretReferenceOverlay: { v: 1, bindings: { OTHER_KEY: secret.bindings.API_KEY } } } }),
+      at({ document }),
+      at({ execution: { secretReferenceOverlay: secret } }, { ...step, id: 'added' }),
+      { ...held, defaults: { ...held.defaults, secretReferenceOverlay: secret } },
+      { ...held, triggers: [{ kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'] }] },
+    ]) expect(compareWorkflowRunDefinitionRevisionV1(held, edited as typeof held)).toEqual({ kind: 'unsupported_change' });
+    expect(compareWorkflowRunDefinitionRevisionV1(accepted, held)).toEqual({ kind: 'unsupported_change' });
+  });
+
   it('refuses creating side-effect retry consent inside a running Workflow', () => {
     const { block, step } = loopFixture();
     const noConsent = { ...accepted, blocks: [{ ...block, body: [{ ...step, retry: { maxAttempts: 1 } }, block.body[1]!] }] };
