@@ -8,7 +8,7 @@ import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rota
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { MachineAccessGrantsListResponseV1Schema, MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
@@ -560,7 +560,10 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         if (target.pathname === '/v1/account/authoring-memory') return json({ rows: [] });
         const otherComputerSignIn = answerOtherComputerSignInForTests(target, init, accountId);
         if (otherComputerSignIn) return otherComputerSignIn;
-        if (target.pathname === '/v1/account/entity-rows/prompt-library' && mode === 'plain') return json({ status: 'listed',
+        if (target.pathname === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides` && mode === 'plain') {
+            return json({ status: 'present', revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1('role-overrides') } });
+        }
+        if (target.pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1 && mode === 'plain') return json({ status: 'listed',
             rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) });
         // This person chose no AI account for any Agent.
         if (target.pathname === '/v1/account/entity-rows/connected-accounts/purposes' && options.scopedStart) return json({ status: 'present', revision: 1,
