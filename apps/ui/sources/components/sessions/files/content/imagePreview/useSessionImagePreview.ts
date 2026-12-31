@@ -161,6 +161,11 @@ export function useSessionImagePreview(input: Readonly<{
         let cancelled = false;
         const readConnectedAt = connectedAtRef.current;
         const reportFailure = (error: string) => {
+            if (readConnectedAt !== connectedAtRef.current) {
+                // Cut off by a connection that has been replaced since: not a failure to show, read it again.
+                retry();
+                return;
+            }
             if (canCache) {
                 imagePreviewCache.set(
                     { sessionId, signature: cacheKey!, filePath },
@@ -171,7 +176,7 @@ export function useSessionImagePreview(input: Readonly<{
             setState({ status: 'error', uri: null, error });
         };
         clearTransientPreview();
-        // A retry keeps reporting the failure until the picture arrives.
+        // A retry keeps showing what is on screen until the picture arrives.
         if (!isRetry) setState({ status: 'loading', uri: null, error: null });
 
         void (async () => {

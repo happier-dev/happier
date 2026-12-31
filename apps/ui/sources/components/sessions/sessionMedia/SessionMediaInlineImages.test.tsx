@@ -7,13 +7,15 @@ import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { installUnistylesMock } from '@/dev/testkit/mocks/unistyles';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 
+import type { SessionImagePreviewState } from '@/components/sessions/files/content/imagePreview/useSessionImagePreview';
+
 import { installSessionAttachmentCommonModuleMocks } from '../attachments/sessionAttachmentTestHelpers';
 
 const flashListCompatMockState = vi.hoisted(() => ({
     mappingKeyCalls: [] as Array<Readonly<{ index: number; itemKey: string | number | bigint }>>,
 }));
-const useSessionImagePreviewSpy = vi.hoisted(() => vi.fn(() => ({
-    status: 'loaded' as const,
+const useSessionImagePreviewSpy = vi.hoisted(() => vi.fn((): SessionImagePreviewState => ({
+    status: 'loaded',
     uri: 'blob:preview',
     svgXml: null,
     error: null,
@@ -293,6 +295,34 @@ describe('SessionMediaInlineImages', () => {
             width: 90,
             height: 160,
         });
+    });
+
+    it('shows progress on an image tile only while its picture is being downloaded', async () => {
+        const { SessionMediaInlineImages } = await import('./SessionMediaInlineImages');
+        const media = [{
+            name: 'photo.jpg',
+            path: '.happier/uploads/messages/message-1/photo.jpg',
+            mimeType: 'image/jpeg',
+            sizeBytes: 10,
+            category: 'attachment' as const,
+            role: 'input' as const,
+        }];
+        const renderTile = async (preview: SessionImagePreviewState) => {
+            useSessionImagePreviewSpy.mockReturnValueOnce(preview);
+            return await renderScreen(
+                <SessionMediaInlineImages sessionId="s1" media={media} onOpenPath={() => {}} fileOpenEnabled mediaPreviewEnabled />,
+            );
+        };
+        const spinnerTestID = `message-session-media-inline-image-loading:${media[0].path}`;
+
+        const loading = await renderTile({ status: 'loading', uri: null, error: null });
+        expect(loading.findAllHostsByTestId(spinnerTestID)).toHaveLength(1);
+
+        const failed = await renderTile({ status: 'error', uri: null, error: 'Machine disconnected' });
+        expect(failed.findAllHostsByTestId(spinnerTestID)).toHaveLength(0);
+
+        const loaded = await renderTile({ status: 'loaded', uri: 'blob:photo', svgXml: null, error: null });
+        expect(loaded.findAllHostsByTestId(spinnerTestID)).toHaveLength(0);
     });
 
     it('renders public media as inert metadata without invoking the preview hook', async () => {

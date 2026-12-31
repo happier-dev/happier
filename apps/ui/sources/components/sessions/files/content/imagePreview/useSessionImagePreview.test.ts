@@ -149,10 +149,14 @@ describe('useSessionImagePreview', () => {
         expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2);
     });
 
-    it('retries when a download broken by a lost connection only reports it after the reconnect', async () => {
+    it('keeps loading when a download broken by a lost connection only reports it after the reconnect', async () => {
         const firstDownload = createDeferred<typeof CUT_OFF>();
         downloadDaemonSessionFileToDestination.mockImplementationOnce(async () => await firstDownload.promise);
-        downloadDaemonSessionFileToDestination.mockImplementationOnce(completeDownload);
+        const secondDownload = createDeferred<void>();
+        downloadDaemonSessionFileToDestination.mockImplementationOnce(async (params: DownloadMockParams) => {
+            await secondDownload.promise;
+            return await completeDownload(params);
+        });
         const hook = await renderPhotoPreview('late-failure.jpg');
 
         socket.lastConnectedAt = 2;
@@ -160,8 +164,11 @@ describe('useSessionImagePreview', () => {
         expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(1);
 
         firstDownload.resolve(CUT_OFF);
+        await vi.waitFor(() => expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2));
+        expect(hook.getCurrent().status).toBe('loading');
+
+        secondDownload.resolve();
         await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
-        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2);
     });
 
     it('remembers a failed download for remounts only while the same connection lasts', async () => {

@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useSessionImagePreview } from '@/components/sessions/files/content/imagePreview/useSessionImagePreview';
@@ -154,6 +155,7 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
             testID={`${props.imageTestIDPrefix}:${props.media.path}`}
             accessibilityRole="imagebutton"
             accessibilityLabel={accessibilityLabel}
+            accessibilityState={{ busy: preview.status === 'loading' }}
             onPress={() => {
                 if (preview.status === 'error') {
                     if (props.fileOpenEnabled) {
@@ -181,11 +183,19 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
                 )
             ) : (
                 <View style={styles.placeholder}>
-                    <Icon
-                        name={preview.status === 'error' ? 'warning-circle' : 'image'}
-                        size={20}
-                        color={theme.colors.text.secondary}
-                    />
+                    {preview.status === 'loading' ? (
+                        <ActivitySpinner
+                            testID={`${props.imageTestIDPrefix}-loading:${props.media.path}`}
+                            size="small"
+                            color={theme.colors.text.secondary}
+                        />
+                    ) : (
+                        <Icon
+                            name={preview.status === 'error' ? 'warning-circle' : 'image'}
+                            size={20}
+                            color={theme.colors.text.secondary}
+                        />
+                    )}
                 </View>
             )}
         </Pressable>
