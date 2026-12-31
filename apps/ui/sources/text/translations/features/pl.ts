@@ -18787,7 +18787,7 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
         participantReturnFailed: ({ participant }: { participant: string | null }) => `Nie udało się opublikować odpowiedzi od ${participant ?? 'agenta'}.`,
         participantHeld: ({ participant }: { participant: string | null }) => `${participant ?? 'Agent'} czeka. Prośby z innego konta nie są jeszcze dostępne.`,
         participantPending: ({ participant }: { participant: string | null }) => `Twoja prośba czeka na dostarczenie do ${participant ?? 'agenta'}.`,
-        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} nie może czytać tej dyskusji. Działa na komputerze innej osoby i nie ma do niej klucza. Zaproś tu nowego agenta na tym komputerze i zapytaj jego.`,
+        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} nie może czytać tej dyskusji. Działa na komputerze innej osoby i nie ma do niej klucza. Usuń ją z tej dyskusji, zaproś ją ponownie samodzielnie i zapytaj jeszcze raz.`,
         participantNeedsNewDiscussion: 'Ta dyskusja nie może trafić na komputer innej osoby, bo na tym urządzeniu nie da się sprawdzić jej klucza. Zacznij nową dyskusję i zapytaj tam.',
         participantComputerTitle: ({ name, computer }: { name: string; computer: string }) => `${name} działa na ${computer}`,
         participantComputerBody: ({ name }: { name: string }) => `To komputer innej osoby. Otrzymuje tę dyskusję i to, co później się w niej pojawi, dopóki nie usuniesz ${name}.`,

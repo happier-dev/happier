@@ -16369,6 +16369,21 @@ export async function startDaemonSessionControlRuntime(
               });
               return facts ? { ok: true, result: { kind: 'admitted_facts', facts } } : unavailable;
             }
+            if (operation.kind === 'admitted_facts.read' && operation.demand.kind === 'guest_session_discussion_key') {
+              const requester = trackedSession?.scopedSessionRequester;
+              if (!requester || request.context.executionRunSnapshotId) return unavailable;
+              const { readScopedSessionDiscussionKey } = await import('../spawn/readScopedSessionDiscussionKey');
+              const signal = context.signal ?? shutdownCancellationDomains.daemonWorkSignal;
+              try {
+                const dataKey = await readScopedSessionDiscussionKey({ token: params.credentials.token, serverId: params.serverId,
+                  serverHttpBaseUrl: params.serverBaseUrl }, sessionId, requester, operation.demand.discussionId, signal);
+                return { ok: true, result: { kind: 'admitted_facts', facts: { kind: 'guest_session_discussion_key', dataKey } } };
+              } catch (error) {
+                signal.throwIfAborted();
+                if (!isPluginError(error)) throw error;
+                return { ok: false, error: { code: error.code, message: error.message, retryable: error.retryable } };
+              }
+            }
             const prepareSkills = async (input: Omit<Parameters<typeof import('../agentRuntime/prepareAdmittedSessionSkills').prepareAdmittedSessionSkills>[0],
               'sessionId' | 'machineId' | 'contributes' | 'skillRuntimeRegistry' | 'agentHasActionChannel' | 'skillStore' | 'startSkills' | 'startValues'>) => {
               const { prepareAdmittedSessionSkills } = await import('../agentRuntime/prepareAdmittedSessionSkills');

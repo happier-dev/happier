@@ -69,6 +69,8 @@ const sessionCredential = z.discriminatedUnion('kind', [
     // A Project chosen after birth names its checkout while keeping the same one-Project storage slot.
     z.strictObject({ kind: z.literal('startProject'), workspaceRef: z.optional(ProjectAccountWorkspaceRefKeyV1Schema) }),
     z.strictObject({ kind: z.literal('requesterSignIn') }),
+    /** The key of one encrypted Discussion the person invited this Session to. */
+    z.strictObject({ kind: z.literal('discussion'), discussionId: id }),
 ]);
 const sessionSubject = z.strictObject({ ...recipient, kind: z.literal('session'), sessionId: id,
     credential: sessionCredential });
@@ -125,6 +127,7 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
                 subject.credential.teamId, subject.credential.resourceId, subject.credential.resourceRevision]);
             case 'followSource': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
                 subject.credential.sourceSessionId, subject.credential.relation, subject.credential.attachedAt]);
+            case 'discussion': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind, subject.credential.discussionId]);
             case 'startEnvironment': case 'startSkills': case 'startProject': case 'requesterSignIn': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind]);
         }
     }

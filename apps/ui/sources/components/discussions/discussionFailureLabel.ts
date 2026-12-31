@@ -73,6 +73,8 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'discussion_archived': return t('session.collaboration.discussion.archivedNotice');
         case 'discussion_encryption_mode_mismatch': return t('session.collaboration.discussion.locked');
         case 'encryption_material_unavailable': return t('machine.lockedReason.missingKey');
+        case 'machine_key_changed': return t('homeGovernance.compute.refusedMachineChanged');
+        case 'discussion_creation_required': return t('session.collaboration.discussion.participantNeedsNewDiscussion');
         case 'discussion_idempotency_conflict': return t('session.collaboration.discussion.idempotencyConflict');
         case 'discussion_not_found':
         case 'discussions_unavailable': return t('session.collaboration.discussion.unavailable');

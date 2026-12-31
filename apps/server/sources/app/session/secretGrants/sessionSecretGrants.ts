@@ -116,11 +116,12 @@ function readScopedWorkGrantContent(value: string) {
 
 function storedSessionSubject(row: GrantRow): MachineSessionSecretGrantSubjectV1 | null {
     // What a start itself brought has no locator of its own, so the row's key says which kind it is.
-    return readStoredSessionSubject(row, 'startEnvironment') ?? readStoredSessionSubject(row, 'startSkills') ?? readStoredSessionSubject(row, 'startProject')
-        ?? readStoredSessionSubject(row, 'requesterSignIn');
+    return readStoredSessionSubject(row, { kind: 'startEnvironment' }) ?? readStoredSessionSubject(row, { kind: 'startSkills' })
+        ?? readStoredSessionSubject(row, { kind: 'startProject' }) ?? readStoredSessionSubject(row, { kind: 'requesterSignIn' })
+        ?? (row.name === null ? null : readStoredSessionSubject(row, { kind: 'discussion', discussionId: row.name }));
 }
 
-function readStoredSessionSubject(row: GrantRow, startKind: 'startEnvironment' | 'startSkills' | 'startProject' | 'requesterSignIn'): MachineSessionSecretGrantSubjectV1 | null {
+function readStoredSessionSubject(row: GrantRow, withoutLocator: MachineSessionSecretGrantSubjectV1['credential']): MachineSessionSecretGrantSubjectV1 | null {
     const parsed = MachineSessionSecretGrantSubjectV1Schema.safeParse({
         v: 1, kind: row.kind, machineId: row.machineId, installationId: row.installationId, sessionId: row.sessionId,
         credential: row.teamCredentialResourceId !== null
@@ -130,7 +131,7 @@ function readStoredSessionSubject(row: GrantRow, startKind: 'startEnvironment' |
                     accountId: row.connectedAccountId }
                 : row.resourceId !== null
                     ? { kind: 'savedSecret', resourceId: row.resourceId, resourceRevision: row.resourceRevision }
-                    : { kind: startKind },
+                    : withoutLocator,
     });
     return parsed.success && machineSecretGrantStorageKey(parsed.data) === row.subjectKey ? parsed.data : null;
 }
@@ -194,7 +195,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (recipient.status !== 'available'
             || recipient.recipient.installationId !== target.installationId
             || recipient.recipient.accountId !== admission.custodianAccountId) return failure('machine_unavailable');
-        if (issued.some(grant => grant.credential.kind === 'followSource' || !exactTarget(grant))) return failure('grant_invalid');
+        // A Follow relation and an invitation to a Discussion bring their own keys.
+        if (issued.some(grant => grant.credential.kind === 'followSource' || grant.credential.kind === 'discussion' || !exactTarget(grant))) return failure('grant_invalid');
         if (changesAttachedSelection) {
             const placement = readStoredSessionMachineBinding(session);
             if (admission.custodianAccountId === actorAccountId || placement?.machineId !== target.machineId
@@ -594,7 +596,8 @@ export async function readSessionProjectSelectionInTx(tx: Tx, input: Readonly<{
     const project = row ? readSessionProjectGrantContent(row)?.project : undefined;
     const workspaceRef = project && await isSessionGrantProjectAvailableInTx(tx, { ...input, machineId, project }) ? project : null;
     const hasProject = workspaceRef !== null || Boolean(row?.name === null && row.contentEnvelope);
-    return { ...installation, machineId, installationId, workspaceRef, hasProject };
+    return { ...installation, machineId, installationId, workspaceRef, hasProject,
+        ...(await hasFullGuestSignInAccessInTx(tx, { machineId, accountId: input.accountId }) ? {} : { accessRestricted: true as const }) };
 }
 
 async function readLentInstallationInTx(tx: Tx, input: Readonly<{

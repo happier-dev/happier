@@ -7,6 +7,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { decodeBase64 } from '@/api/encryption';
 import { readKeptScopedSession, readScopedSessionRequester } from '@/daemon/sessionRegistry';
 import { openRestrictedDaemonSession } from '@/daemon/spawn/resolveRestrictedDaemonSessionAttach';
+import { readScopedSessionDiscussionKey } from '@/daemon/spawn/readScopedSessionDiscussionKey';
 import { addScopedSessionHomeCallProof, readScopedSessionHomeAuthority } from '@/daemon/spawn/scopedSessionHomeCalls';
 import type { ScopedDiscussionReceiver } from '@/agent/runtime/session/follow/discussionFollowInput';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
@@ -76,10 +77,10 @@ export async function openScopedDiscussionReceiver(input: Readonly<{
   const receiver = await readScopedFollowReceiver(home, sessionId);
   if (!receiver || !await addScopedSessionHomeCallProof(home, sessionId, receiver.requester)) return null;
   const { accountId, accountEncryptionMode } = receiver.binding;
-  const discussion = receiver.requester.startValues?.discussion;
   return { accountId, send: params => sendToScopedReceiver(receiver, input, params), discussionAction: createDiscussionActionDeps({
     credentials: { token: home.token, encryption: null },
-    signedSession: { sessionId, accountId, encryptionMode: accountEncryptionMode === 'plain' ? 'plain' : 'e2ee', ...(discussion ? { discussion } : {}) },
+    signedSession: { sessionId, accountId, encryptionMode: accountEncryptionMode === 'plain' ? 'plain' : 'e2ee',
+      readDiscussionKey: (discussionId, signal) => readScopedSessionDiscussionKey(home, sessionId, receiver.requester, discussionId, signal ?? input.signal) },
     serverId: home.serverId, serverHttpBaseUrl: home.serverHttpBaseUrl,
     resolveServerFeaturesSnapshot: input.resolveServerFeaturesSnapshot }).discussionAction! };
 }

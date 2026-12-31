@@ -18666,7 +18666,7 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
         participantReturnFailed: ({ participant }: { participant: string | null }) => `無法發佈${participant ?? '該 Agent '}的回覆。`,
         participantHeld: ({ participant }: { participant: string | null }) => `${participant ?? '該 Agent '}已暫緩。目前尚不支援來自其他帳戶的請求。`,
         participantPending: ({ participant }: { participant: string | null }) => `你的請求正在等待傳送給 ${participant ?? '該 Agent'}。`,
-        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} 無法讀取這個討論。它在其他人的電腦上執行，沒有這個討論的金鑰。請在這裡邀請那台電腦上的新代理程式，再向它提問。`,
+        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} 無法讀取這個討論。它在其他人的電腦上執行，沒有這個討論的金鑰。請把它從這個討論中移除，由你自己重新邀請，然後再問一次。`,
         participantNeedsNewDiscussion: '這台裝置無法核對這個討論的金鑰，因此不能把它交給其他人的電腦。請新增一個討論並在那裡提問。',
         participantComputerTitle: ({ name, computer }: { name: string; computer: string }) => `${name} 在 ${computer} 上執行`,
         participantComputerBody: ({ name }: { name: string }) => `這是其他人的電腦。在你移除 ${name} 之前，它會收到這個討論以及之後寫入的內容。`,

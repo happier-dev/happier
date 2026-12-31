@@ -200,6 +200,8 @@ it('retains resolved initial Session invitations and the original E2EE key after
     const transport = answerDiscussionThreadForTests(homes, serverId, { discussionId, accountId: 'alice', mode: 'e2ee', loseCreate: true, loseFirstRejoin: false });
     serveItemShareRecord(homes, serverId, 'discussion');
     let selected = 'chosen-at-submit';
+    // Not on another person's computer, so the Home names none to seal a key for.
+    homes.answer(serverId, `/v1/sessions/${selected}/machine-secret-grants/lent`, { body: { lent: null, projectSelection: null } });
     homes.answer(serverId, '/v1/discussions/source/participants', { select: () => ({ body: {
         discussionId: 'source', ownerAccountId: 'alice', access: 'owner', grants: [],
         participants: [{ participant: { kind: 'session', sessionId: selected }, answerPolicy: 'when_addressed', createdAt: 1 }],
@@ -279,6 +281,7 @@ it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and
     await repository.refreshDiscussion(unrelatedId);
     const unrelated = repository.getSnapshot().threads[unrelatedId];
     expect(unrelated?.messages).toHaveLength(1);
+    homes.answer(serverId, '/v1/sessions/foreign-runtime/machine-secret-grants/lent', { body: { lent: null, projectSelection: null } });
     // Real atomic server admission returns this refusal for an unprepared
     // foreign runtime. Only the native HTTP boundary is substituted here.
     if (phase === 'create') {

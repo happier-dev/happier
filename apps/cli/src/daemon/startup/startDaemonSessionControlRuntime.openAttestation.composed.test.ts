@@ -255,6 +255,26 @@ it.each([
   expect(await readSignIn()).toMatchObject(refused);
 });
 
+it("serves a guest Session's runner the key of its Discussion, or why it can't be read now", async () => {
+  const fixture = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control as Parameters<typeof startDaemonControlServer>[0]);
+  const { tracked } = fixture;
+  const discussionId = `discussion-${'d'.repeat(64)}`;
+  const readKey = (id = discussionId) =>
+    fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'guest_session_discussion_key', discussionId: id } });
+  // A Session with an ordinary sign-in of its person opens the key itself.
+  expect(await readKey()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+  const requester = { attribution: tracked.requesterWorkAttributionV1!, homeServerIdentityId: 'srv_installed_project_fixture' };
+  tracked.requesterSessionRuntimeContext = undefined;
+  // The Home isn't asked without the start it signed, and says nothing about the key.
+  tracked.scopedSessionRequester = requester;
+  expect(await readKey()).toMatchObject({ ok: false, error: { code: 'server_unreachable', retryable: true } });
+  const dataKey = Buffer.alloc(32, 7).toString('base64');
+  tracked.scopedSessionRequester = { ...requester, startValues: { discussion: { discussionId, dataKey } } };
+  expect(await readKey()).toEqual({ ok: true, result: { kind: 'admitted_facts', facts: { kind: 'guest_session_discussion_key', dataKey } } });
+  expect(await readKey(`discussion-${'e'.repeat(64)}`)).toMatchObject({ ok: false, error: { code: 'server_unreachable' } });
+});
+
 it('reports failed protected provider identity persistence to the explicit attestation waiter', async () => {
   const fixture = await createInstalledProjectAgentDaemonFixture(
     () => boundary.control as Parameters<typeof startDaemonControlServer>[0]);

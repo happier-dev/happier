@@ -87,7 +87,6 @@ import { readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/disc
 import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { openResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
-import type { HeldDiscussionV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { Readable } from 'node:stream';
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { createDiscussionAttachmentFileReader, prepareDiscussionAttachmentUpload, type DiscussionAttachmentSourceReader } from './discussionAttachmentUpload';
@@ -119,7 +118,7 @@ function failure(code: string) {
 }
 
 /** An encrypted Discussion whose key this Session didn't get. The Agent tells the person. */
-const SESSION_WITHOUT_DISCUSSION_KEY = "This Session can't open this Discussion: it runs on another person's computer and has no key for it. Ask the person to write here in the Session instead.";
+const SESSION_WITHOUT_DISCUSSION_KEY = "This Session can't open this Discussion: it runs on another person's computer and has no key for it. Ask the person to remove this Session from the Discussion and invite it again in the app, or to write here instead.";
 
 /** The Home's refusal of an Agent's Discussion or message, with what helps when its Session can't reach that Discussion. The Agent tells the person. */
 function agentPublicationRefusal(code: string, publishes: 'discussion' | 'message') {
@@ -129,19 +128,25 @@ function agentPublicationRefusal(code: string, publishes: 'discussion' | 'messag
     : "This Session can only post in its own Discussion. Ask the person to add it there, or to post in the app." };
 }
 
-/** A Session on another person's computer that came without its person's sign-in. For an encrypted person its start can bring one Discussion's key. */
-export type SignedSessionDiscussions = Readonly<{ sessionId: string; accountId: string; encryptionMode: 'plain' | 'e2ee'; discussion?: HeldDiscussionV1 }>;
+/** A Session on another person's computer that came without its person's sign-in. */
+export type SignedSessionDiscussions = Readonly<{ sessionId: string; accountId: string; encryptionMode: 'plain' | 'e2ee';
+  /** For an encrypted person: the key of a Discussion that its start brought, or that came with a later invitation. */
+  readDiscussionKey?: (discussionId: string, signal?: AbortSignal) => Promise<string | null> }>;
 
 const SIGNED_SESSION_ACTIONS = new Set<string>(['discussion.read', 'discussion.attachment.read', 'discussion.post', 'discussion.reply']);
 
 /** Such a Session reads and answers where it takes part, which the Home checks each time. Nothing else in Discussions is open to it. */
-function refuseForSignedSession(own: SignedSessionDiscussions, actionId: string, input: unknown) {
+function refuseForSignedSession(actionId: string) {
   if (actionId === 'discussion.create') return agentPublicationRefusal('discussion_publication_context_unavailable', 'discussion');
   if (!SIGNED_SESSION_ACTIONS.has(actionId)) return { ...failure('discussion_read_denied'),
     error: 'This Session can only read and answer in its own Discussions. Ask the person to open the rest in the app.' };
-  if (own.encryptionMode === 'plain') return null;
-  const discussionId = input !== null && typeof input === 'object' && 'discussionId' in input ? input.discussionId : undefined;
-  return own.discussion && discussionId === own.discussion.discussionId ? null : { ...failure('encryption_material_unavailable'), error: SESSION_WITHOUT_DISCUSSION_KEY };
+  return null;
+}
+
+async function readSignedSessionKey(own: SignedSessionDiscussions, discussionId: unknown, signal?: AbortSignal): Promise<ResourceDataKey | null> {
+  if (own.encryptionMode === 'plain') return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
+  const dataKey = typeof discussionId === 'string' ? await own.readDiscussionKey?.(discussionId, signal) : null;
+  return dataKey ? { mode: 'e2ee', dataKey: decodeBase64(dataKey), dataEncryptionKey: '' } : null;
 }
 
 /** Preserve definite transport/domain failures across auxiliary reads. */
@@ -241,8 +246,6 @@ export function createDiscussionActionDeps(options: Readonly<{
     id => id === serverId || id === options.serverIdentityId ? options.serverIdentityId : null);
 
   const own = options.signedSession;
-  const ownKey: ResourceDataKey | null = !own ? null : own.encryptionMode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
-    : own.discussion ? { mode: 'e2ee', dataKey: decodeBase64(own.discussion.dataKey), dataEncryptionKey: '' } : null;
 
   async function openDiscussionKey(row: DiscussionKeyRow,
     history?: ResourceDataKeyHistory, readAnchor?: () => Promise<DiscussionSummaryV1['anchor']>): Promise<ResourceDataKey> {
@@ -350,7 +353,7 @@ export function createDiscussionActionDeps(options: Readonly<{
   type DiscussionInvocation = Parameters<NonNullable<ActionExecutorDeps['discussionAction']>>[0];
   const executeDiscussionAction = async ({ actionId, input, context, signal, shares }: DiscussionInvocation,
     transport: ReturnType<typeof createTransport>, openedAttachment?: OpenedDiscussionAttachment,
-    history?: ResourceDataKeyHistory): Promise<unknown> => {
+    history?: ResourceDataKeyHistory, ownKey?: ResourceDataKey): Promise<unknown> => {
     const openKey = (row: DiscussionKeyRow) => openDiscussionKey(row, history);
     if (context.serverId && !isSameHome(context.serverId)) return failure('server_target_mismatch');
     const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(input);
@@ -1137,10 +1140,19 @@ export function createDiscussionActionDeps(options: Readonly<{
     }
   };
   const discussionAction = async (input: DiscussionInvocation, openedAttachment?: OpenedDiscussionAttachment): Promise<unknown> => {
-    const refused = own && refuseForSignedSession(own, input.actionId, input.input);
-    if (refused) return refused;
+    if (own) {
+      const refused = refuseForSignedSession(input.actionId);
+      if (refused) return refused;
+      const asked: unknown = input.input;
+      let ownKey: ResourceDataKey | null;
+      try {
+        ownKey = await readSignedSessionKey(own, asked !== null && typeof asked === 'object' && 'discussionId' in asked ? asked.discussionId : undefined, input.signal);
+      } catch (error) { return projectDiscussionActionFailure(error); }
+      return ownKey ? executeDiscussionAction(input, createTransport(input), openedAttachment, undefined, ownKey)
+        : { ...failure('encryption_material_unavailable'), error: SESSION_WITHOUT_DISCUSSION_KEY };
+    }
     const transport = createTransport(input);
-    if (own || openedAttachment || getActionSpec(input.actionId).sideEffectClass !== 'read') {
+    if (openedAttachment || getActionSpec(input.actionId).sideEffectClass !== 'read') {
       return executeDiscussionAction(input, transport, openedAttachment);
     }
     return withDiscussionReadHistory(transport, input.signal,
@@ -1164,7 +1176,8 @@ export function createDiscussionActionDeps(options: Readonly<{
   });
   return { discussionAction: preparedDiscussionAction, readAttachmentContext: async input => {
     if (own) {
-      if (!ownKey || own.discussion && own.discussion.discussionId !== input.discussionId) throw new DiscussionRequestError('encryption_material_unavailable');
+      const ownKey = await readSignedSessionKey(own, input.discussionId, input.signal);
+      if (!ownKey) throw new DiscussionRequestError('encryption_material_unavailable');
       return ownKey;
     }
     const transport = createTransport({ actionId: 'discussion.attachment.read',

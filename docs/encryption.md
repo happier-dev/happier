@@ -1702,6 +1702,17 @@ every message of the Discussion, also later ones. What limits it is the Home, wh
 messages and attachments out only while the Session takes part. Whoever controls that
 computer can read what it received. Removing the reviewer stops the next read and post.
 
+When the person invites their own encrypted Session on such a computer later, or starts a
+Discussion with it, the App seals the same key as a Session grant of kind `discussion`:
+inside with the Session's data key, outside to the computer's installation keys. Where the
+computer's owner signed those keys they must match, or nobody is invited; without a
+signature the same rule as for the Session's start applies, and only a computer that has
+the Session's own key opens the inner layer. The key is sealed before the Session joins.
+The Home keeps the sealed grant in `MachineSecretGrant`
+and deletes it when the Session leaves the Discussion. The computer reads and opens it for
+each call, checks Session, installation and Discussion, and writes nothing to disk. An
+invitation that an Agent makes brings no key.
+
 ## Overview
 
 ```mermaid

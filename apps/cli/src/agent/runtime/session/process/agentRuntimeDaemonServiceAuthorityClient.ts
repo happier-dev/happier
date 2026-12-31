@@ -162,6 +162,26 @@ export const readCurrentRunnerGuestSessionFollowSourceProjection: ReadGuestSessi
   return { projection: page, dataKey };
 };
 
+/** Ask this runner's daemon for the key its person sealed here when they invited the Session to this Discussion. Null when there is none; throws when that can't be told now. */
+export async function readCurrentRunnerGuestSessionDiscussionKey(
+  sessionId: string, discussionId: string, signal?: AbortSignal, environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),
+): Promise<string | null> {
+  const path = environment[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  const response = path ? await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
+    authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId },
+    signal,
+    timeoutMs: null,
+    createRequest: token => ({ v: 1, context: { token, sessionId },
+      operation: { kind: 'admitted_facts.read', demand: { kind: 'guest_session_discussion_key', discussionId } } }),
+  }) : null;
+  signal?.throwIfAborted();
+  if (response?.ok && response.result.kind === 'admitted_facts' && response.result.facts.kind === 'guest_session_discussion_key') {
+    return response.result.facts.dataKey;
+  }
+  throw new PluginError(response && !response.ok ? { code: response.error.code, message: response.error.message, retryable: response.error.retryable ?? false }
+    : { code: 'service_unavailable', message: "This computer's service doesn't answer now.", retryable: true });
+}
+
 /** The existing Session capability selects the policy's Account and source. */
 export async function readCurrentRunnerAgentStartPolicyV1(
   sessionId: string, signal?: AbortSignal, environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),

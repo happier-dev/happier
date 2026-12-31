@@ -7,6 +7,7 @@ import {
     type SessionProjectSelectionV1,
     type SessionSecretGrantRequestV1,
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import type { DiscussionSessionKeyV1 } from '@happier-dev/protocol/discussions/participants';
 import { createSentWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { verifyGuestSessionInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -56,8 +57,14 @@ export async function readSessionProjectSelection({ scope, sessionId, signal }: 
     }
 }
 
-async function sealSelectedProject(account: LazyActionAccountContext, sessionId: string, selected: QualifiedProjectKeyV1,
-    target: SessionProjectSelectionV1, signal?: AbortSignal) {
+/**
+ * Runs `seal` with what a grant for this Session's computer is sealed to. Null unless the Session is the person's own and
+ * in an encrypted Account, its computer's keys match what that computer's owner signed, if they signed any. `other_mode` for a Session from
+ * before its Account's encryption changed.
+ */
+async function withSessionComputer<T>(account: LazyActionAccountContext, sessionId: string, target: SessionProjectSelectionV1,
+    signal: AbortSignal | undefined, seal: (computer: Readonly<{ installationXWingPublicKey: Uint8Array;
+        sessionCipher: ReturnType<typeof createSessionDataKeyCipher> | null }>) => Promise<T>): Promise<T | null | 'other_mode'> {
     const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
     const { accountId, serverId, credentials } = account;
     const { homeId, machineId, installationId, installation, custodianAccountId } = target;
@@ -68,7 +75,7 @@ async function sealSelectedProject(account: LazyActionAccountContext, sessionId:
             ? await encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal }) : null,
     });
     try {
-        if (session.encryptionMode !== accountMode) return null;
+        if (session.encryptionMode !== accountMode) return 'other_mode';
         let publicKey = installation.installationXWingPublicKey;
         if (session.encryptionMode === 'e2ee') {
             if (session.viewerRole !== 'owner') return null;
@@ -80,7 +87,47 @@ async function sealSelectedProject(account: LazyActionAccountContext, sessionId:
             if (!verified) return null;
             publicKey = verified.expected.installationXWingPk;
         }
+        return await seal({ installationXWingPublicKey: decodeBase64(publicKey, 'base64url'),
+            sessionCipher: session.sessionDataKey ? createSessionDataKeyCipher(session.sessionDataKey) : null });
+    } finally {
+        session.sessionDataKey?.fill(0);
+    }
+}
 
+/**
+ * The key of one encrypted Discussion for the person's own Session where their access is Restricted, sealed so that
+ * only this Session there opens it. No key for every other Session: it reads with its person's sign-in, or isn't theirs.
+ */
+export async function sealSessionDiscussionKeyInAccountContext(account: LazyActionAccountContext, input: Readonly<{
+    sessionId: string; discussionId: string; readDataKey: () => Promise<string>; signal?: AbortSignal;
+}>): Promise<Readonly<{ status: 'ready'; key?: DiscussionSessionKeyV1 }> | Readonly<{ status: 'refused'; code: 'server_unreachable' | 'machine_key_changed' }>> {
+    const { sessionId, discussionId, readDataKey, signal } = input;
+    const response = await account.request(`${grantPath(sessionId)}/lent?project=1`, { method: 'GET', signal });
+    // A sign-in from before this release, or on another person's computer, may hand over no key. It invites without one, as an Agent does.
+    if (response.status === 403) return { status: 'ready' };
+    const target = response.ok ? SessionLentAccountsResponseV1Schema.parse(await response.json()).projectSelection : undefined;
+    if (target === undefined) return { status: 'refused', code: 'server_unreachable' };
+    if (target === null || !target.accessRestricted) return { status: 'ready' };
+    const { homeId, custodianAccountId, machineId, installationId } = target;
+    const changed = { status: 'refused', code: 'machine_key_changed' } as const;
+    if (homeId !== account.serverIdentityId || custodianAccountId === account.accountId) return changed;
+    const sealed = await withSessionComputer(account, sessionId, target, signal, async ({ installationXWingPublicKey, sessionCipher }) => {
+        if (!sessionCipher) return null;
+        const { sealedContent } = await sealMachineSessionSecretGrantV1({
+            issuer: { homeId, accountId: account.accountId },
+            subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'discussion', discussionId } },
+            installationXWingPublicKey, sessionCipher, content: { kind: 'discussion', dataKey: await readDataKey() }, randomBytes: getRandomBytes,
+        });
+        return { status: 'ready' as const, key: { machineId, installationId, sealedContent } };
+    });
+    // A plain Session gets no key; the Discussion says that it can't read.
+    return sealed === 'other_mode' ? { status: 'ready' } : sealed ?? changed;
+}
+
+async function sealSelectedProject(account: LazyActionAccountContext, sessionId: string, selected: QualifiedProjectKeyV1,
+    target: SessionProjectSelectionV1, signal?: AbortSignal) {
+    const { homeId, machineId, installationId, custodianAccountId } = target;
+    const sealed = await withSessionComputer(account, sessionId, target, signal, async computerKeys => {
         const computer = createSavedSecretComputerInContext(account, custodianAccountId, signal);
         const { project, missingSecrets } = await readStartProjectOnDevice(account, { machineId, computer }, selected, signal);
         const [ref] = project.rows.workspaceRefs;
@@ -89,17 +136,15 @@ async function sealSelectedProject(account: LazyActionAccountContext, sessionId:
         if ((await config.getSettings({ workspace: { serverId: ref.serverId, refId: ref.id } })).status !== 'ready') return null;
         const workspaceRef = { kind: 'workspace-ref', serverId: ref.serverId, id: ref.id } as const;
         const grant = await sealMachineSessionSecretGrantV1({
-            issuer: { homeId, accountId },
+            issuer: { homeId, accountId: account.accountId },
             subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startProject', workspaceRef } },
-            installationXWingPublicKey: decodeBase64(publicKey, 'base64url'),
-            sessionCipher: session.sessionDataKey ? createSessionDataKeyCipher(session.sessionDataKey) : null,
+            ...computerKeys,
             content: { kind: 'startProject', project },
             randomBytes: getRandomBytes,
         });
         return { workspaceRef, grant };
-    } finally {
-        session.sessionDataKey?.fill(0);
-    }
+    });
+    return sealed === 'other_mode' ? null : sealed;
 }
 
 /** The guest pressed a Project in this Session, or removed it in the same picker. */

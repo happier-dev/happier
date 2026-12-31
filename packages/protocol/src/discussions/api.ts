@@ -5,7 +5,7 @@ import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionI
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { ResourceRecipientKeyEnvelopesV1Schema, type ResourceRecipientKeyEnvelopeInputV1 } from '../teams/resourceGrantAccessV1.js';
-import { DiscussionReviewedAudienceV1Schema, DiscussionInitialParticipantsV1Schema, DiscussionOwnedSessionV1Schema, DiscussionSessionParticipantRefV1Schema, type DiscussionInitialParticipantV1 } from './participants.js';
+import { DiscussionReviewedAudienceV1Schema, DiscussionInitialParticipantsV1Schema, DiscussionOwnedSessionV1Schema, DiscussionSessionKeyV1Schema, DiscussionSessionParticipantRefV1Schema, type DiscussionInitialParticipantV1 } from './participants.js';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from './replyTargets.js';
 import { SessionMessageDiscussionReplyReturnV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { WorkflowDiscussionOriginV1Schema } from '../workflows/workflowDestinationsV1.js';
@@ -309,6 +309,8 @@ export const DiscussionCreateRequestV1Schema = lazyZodSchema(() => z.strictObjec
   firstMessage: DiscussionReviewedMessageWriteV1Schema,
   anchor: z.optional(DiscussionAnchorV1Schema),
   participants: z.optional(DiscussionInitialParticipantsV1Schema),
+  /** For Sessions among the participants that run on another person's computer. */
+  sessionKeys: z.optional(z.array(z.extend(DiscussionSessionKeyV1Schema, { sessionId: DiscussionSessionParticipantRefV1Schema.shape.sessionId }))),
   dataEncryptionKey: z.optional(SessionDataKeyEnvelopeBytesV1Schema),
   expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
   recipientKeyEnvelopes: z.optional(ResourceRecipientKeyEnvelopesV1Schema),
@@ -477,6 +479,7 @@ export type DiscussionCreateMutationRequestBodyInputV1 = Readonly<{
   titleContent: StrictSessionStoredMessageContentEnvelope;
   anchor?: DiscussionAnchorV1;
   participants?: readonly DiscussionInitialParticipantV1[];
+  sessionKeys?: DiscussionCreateRequestV1['sessionKeys'];
   dataEncryptionKey?: string;
   expectedOwnerContentPublicKeyFingerprint?: string;
   recipientKeyEnvelopes?: readonly ResourceRecipientKeyEnvelopeInputV1[];
@@ -547,6 +550,7 @@ export function buildDiscussionMutationRequestBodyV1(
       titleContent: input.titleContent,
       ...(input.anchor === undefined ? {} : { anchor: input.anchor }),
       ...(input.participants === undefined ? {} : { participants: [...input.participants] }),
+      ...(input.sessionKeys?.length ? { sessionKeys: [...input.sessionKeys] } : {}),
       ...(input.dataEncryptionKey === undefined ? {} : { dataEncryptionKey: input.dataEncryptionKey }),
       ...(input.expectedOwnerContentPublicKeyFingerprint === undefined ? {} : { expectedOwnerContentPublicKeyFingerprint: input.expectedOwnerContentPublicKeyFingerprint }),
       ...(input.recipientKeyEnvelopes === undefined ? {} : { recipientKeyEnvelopes: [...input.recipientKeyEnvelopes] }),

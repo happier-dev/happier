@@ -141,6 +141,8 @@ type AdapterOptions = Readonly<{
     createTaskOptions?: () => TaskResourceClientOptionsV1;
     /** This person's own record of whom they chose. Read only when somebody still waits for a key. */
     readShares?: () => Promise<ItemSharesV1 | null>;
+    /** Seals an encrypted Discussion's key for the person's own Session on another person's Restricted computer. Undefined for any other Session. */
+    sealSessionKey?: (input: Readonly<{ sessionId: string; discussionId: string; readDataKey: () => Promise<string> }>) => Promise<DiscussionSessionKeyV1 | undefined>;
     /** The Artifact a comment is written on: the key its content opens with, and whose it is. Null for a Plain one, or one this device can't open. */
     openCommentedArtifact?: (artifactId: string, signal?: AbortSignal) => Promise<Readonly<{ mode: 'plain' }> | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; ownerAccountId?: string }> | null>;
     availability: SessionCollaborationAvailability;
@@ -291,6 +293,24 @@ async function readMutationKey(options: MutationAdapterOptions, discussionId: st
     return taskThread ? openDiscussionForMutation(options, taskThread, signal)
         : usable ? resourceKey(options, held)
         : openDiscussionForMutation(options, await getRawDiscussion(options, discussionId, signal), signal);
+}
+
+/** The key of an encrypted Discussion, only when its own sealed title names that Discussion. */
+async function openNamedDiscussionKey(options: AdapterOptions, row: DiscussionSummaryV1): Promise<string | null> {
+    const key = await resourceKey(options, row);
+    const title = key?.mode === 'e2ee' ? await openTitle(key, row.id, row.titleContent) : null;
+    return key?.mode === 'e2ee' && title?.discussionId === row.id ? encodeBase64(key.dataKey, 'base64') : null;
+}
+
+async function sealKeysForSessions(participants: readonly DiscussionInitialParticipantV1[], discussionId: string, dataKey: Uint8Array,
+    seal: NonNullable<AdapterOptions['sealSessionKey']>) {
+    const keys = await Promise.all(participants.map(async participant => {
+        if (participant.kind !== 'session') return [];
+        const { sessionId } = participant;
+        const key = await seal({ sessionId, discussionId, readDataKey: async () => encodeBase64(dataKey, 'base64') });
+        return key ? [{ sessionId, ...key }] : [];
+    }));
+    return keys.flat();
 }
 
 type StoredRoster = z.infer<typeof DiscussionStoredParticipantsListResponseV1Schema>;
@@ -795,11 +815,15 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                     });
                     assertCurrent();
                 }
+                // The Home takes a key from the person only, never from work done for them.
+                const sealSessionKey = context.authority === 'account_automation' ? undefined : options.sealSessionKey;
+                const sessionKeys = createdId && key.mode === 'e2ee' && !args.replayOnly && sealSessionKey ? await sealKeysForSessions(participants ?? [], createdId, key.dataKey, sealSessionKey) : [];
+                assertCurrent();
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId, replayOnly: args.replayOnly, titleContent: titleContent.content,
                     creationEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title,
                         anchor: args.anchor, participants,
                         firstMessage: { localId: messageLocalId, content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget } })),
-                    anchor: args.anchor, participants,
+                    anchor: args.anchor, participants, ...(sessionKeys.length > 0 ? { sessionKeys } : {}),
                     ...(taskKey ? { taskKey } : key.mode === 'e2ee' && ownerFingerprint ? { dataEncryptionKey: key.dataEncryptionKey,
                         expectedOwnerContentPublicKeyFingerprint: ownerFingerprint, recipientKeyEnvelopes: sourceRecipientKeyEnvelopes, artifactWrappedKey } : {}),
                     firstMessage: { localId: messageLocalId, content: messageContent.content, authoredContent: content, mentionedAccountIds, mentionedSessionIds,
@@ -876,6 +900,21 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                 participantReservation = await prepareParticipantReservation(options, DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input), signal);
                 body = participantReservation?.body;
                 assertCurrent();
+                const { discussionId, participant } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+                if (participant.kind === 'session' && options.sealSessionKey && options.accountE2eeCustody === 'active' && context.authority !== 'account_automation') {
+                    const { sessionId } = participant;
+                    const row = taskThread ?? await getRawDiscussion(options, discussionId, signal);
+                    // Sealed before the Session joins, so none joins that can't read.
+                    const sessionKey = row.encryptionMode === 'e2ee'
+                        ? await options.sealSessionKey({ sessionId, discussionId, readDataKey: async () => {
+                            const dataKey = await openNamedDiscussionKey(options, row);
+                            if (!dataKey) throw refusal('discussion_creation_required');
+                            return dataKey;
+                        } }) : undefined;
+                    assertCurrent();
+                    if (sessionKey) body = DiscussionStoredInviteRequestV1Schema.parse({
+                        ...Object(bindDiscussionActionHttpRequestV1(actionId, input).body), sessionKey });
+                }
             }
             const postAccept = actionId === 'discussion.post' || actionId === 'discussion.reply' ? DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1 : undefined;
             const dispatchOptions: AdapterOptions = {
@@ -1134,6 +1173,12 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
             return record.mode === 'e2ee' ? await record.store.read() : null;
         },
         openCommentedArtifact: (artifactId, signal) => openCommentedArtifact(account, artifactId, signal),
+        sealSessionKey: async input => {
+            const { sealSessionDiscussionKeyInAccountContext } = await import('@/sync/ops/connectedAccounts/sessionProjectSelection');
+            const sealed = await sealSessionDiscussionKeyInAccountContext(account, { ...input, signal: args.signal });
+            if (sealed.status === 'refused') throw refusal(sealed.code);
+            return sealed.key;
+        },
         resolveParticipantAccountStorage: async usage => {
             const { encryption } = await account.resolveAccountEncryption(args.signal);
             return resolveAccountScopedStorageContext(account.credentials, { encryption, serverId: account.serverId,
@@ -1168,10 +1213,9 @@ export async function readDiscussionKeyForSessionInAccountContext(account: LazyA
     const options: AdapterOptions = { ...discussionAccountOptions(account), availability: 'available',
         resolveEncryption: async () => (await account.resolveAccountEncryption(signal)).encryption };
     const row = await getRawDiscussion(options, discussionId, signal);
-    const key = await resourceKey(options, row);
-    const title = key?.mode === 'e2ee' ? await openTitle(key, row.id, row.titleContent) : null;
+    const dataKey = await openNamedDiscussionKey(options, row);
     account.assertCurrent();
-    return key?.mode === 'e2ee' && title?.discussionId === discussionId ? encodeBase64(key.dataKey, 'base64') : null;
+    return dataKey;
 }
 
 export function createDiscussionStoredContentCodec(key: ResourceDataKey) {

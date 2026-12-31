@@ -182,7 +182,8 @@ export async function readInstalledRestrictedSessionGrants(input: InstalledRestr
       installationXWingSeed: input.installationXWingSeed, sessionCipher });
     input.signal?.throwIfAborted();
     if (content?.kind !== grant.credential.kind) {
-      if (automaticKeys.has(key)) continue;
+      // A Discussion key that doesn't open counts as none: the person invites the Session again.
+      if (automaticKeys.has(key) || grant.credential.kind === 'discussion') continue;
       if (grant.credential.kind === 'startProject' && grant.sessionId === input.sessionId
         && grant.machineId === machineId && grant.installationId === installationId) {
         return { projectAuthenticationFailure: projectSessionGrantAuthenticationFailed };

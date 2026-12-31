@@ -126,6 +126,11 @@ function decodeEnvelope(plaintext: Uint8Array, subject: MachineSessionSecretGran
     }
 }
 
+/** Another item's key goes to an encrypted Session only. */
+function isEncryptedSessionOnly({ credential }: MachineSessionSecretGrantSubjectV1): boolean {
+    return credential.kind === 'followSource' || credential.kind === 'discussion';
+}
+
 /** Seals one selected credential to the admitted installation for exactly one Session. */
 export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     issuer: MachineSecretGrantIssuerV1;
@@ -136,8 +141,8 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     content: MachineSessionSecretGrantContentV1;
     randomBytes: (length: number) => Uint8Array;
 }>): Promise<MachineSessionSecretGrantV1> {
-    if (input.subject.credential.kind === 'followSource' && !input.sessionCipher) {
-        throw new Error('Follow source grants require a Session cipher');
+    if (isEncryptedSessionOnly(input.subject) && !input.sessionCipher) {
+        throw new Error('This grant requires a Session cipher');
     }
     const plaintext = input.sessionCipher
         ? new TextEncoder().encode(await input.sessionCipher.seal(admitEnvelope(input.subject, input.content)))
@@ -169,7 +174,7 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
     if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId
         || parsed.data.sessionId !== input.sessionId) return null;
     const { sealedContent, scopedWorkProofs: _proofs, ...subject } = parsed.data;
-    if (subject.credential.kind === 'followSource' && !input.sessionCipher) return null;
+    if (isEncryptedSessionOnly(subject) && !input.sessionCipher) return null;
     const teamEnvelope = subject.credential.kind === 'teamCredential' ? readTeamConnectedAccountSessionGrantEnvelopeV1(sealedContent) : null;
     const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: teamEnvelope?.ciphertext ?? sealedContent,
         recipientXWingSeed: input.installationXWingSeed, context: machineSecretGrantXWingContextV1(subject, input.issuer) });
@@ -255,6 +260,8 @@ const sessionProjectSelectionSchema = lazyZodSchema(() => z.strictObject({
     homeId: id,
     custodianAccountId: id,
     installation: sessionGrantInstallationSchema,
+    /** The computer keeps no sign-in of the Session's person: their access there or the computer itself is Restricted. */
+    accessRestricted: z.optional(z.literal(true)),
     workspaceRef: z.nullable(ProjectAccountWorkspaceRefKeyV1Schema),
     hasProject: z.boolean(),
 }));

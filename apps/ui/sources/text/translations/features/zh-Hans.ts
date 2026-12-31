@@ -18645,7 +18645,7 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
         participantReturnFailed: ({ participant }: { participant: string | null }) => `无法发布${participant ?? '该 Agent '}的回复。`,
         participantHeld: ({ participant }: { participant: string | null }) => `${participant ?? '该 Agent '}已暂缓。暂不支持来自其他账户的请求。`,
         participantPending: ({ participant }: { participant: string | null }) => `你的请求正在等待发送给 ${participant ?? '该 Agent'}。`,
-        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} 无法读取这个讨论。它在其他人的电脑上运行，没有这个讨论的密钥。请在这里邀请那台电脑上的新智能体，再向它提问。`,
+        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} 无法读取这个讨论。它在其他人的电脑上运行，没有这个讨论的密钥。请把它从这个讨论中移除，由你自己重新邀请，然后再问一次。`,
         participantNeedsNewDiscussion: '这台设备无法核对这个讨论的密钥，因此不能把它交给其他人的电脑。请新建一个讨论并在那里提问。',
         participantComputerTitle: ({ name, computer }: { name: string; computer: string }) => `${name} 在 ${computer} 上运行`,
         participantComputerBody: ({ name }: { name: string }) => `这是其他人的电脑。在你移除 ${name} 之前，它会收到这个讨论以及之后写入的内容。`,

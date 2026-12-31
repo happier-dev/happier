@@ -1887,9 +1887,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const waitingSessions = React.useMemo(() => discussion?.encryptionMode !== 'e2ee' ? [] : [...new Set(messages.flatMap(message =>
         message.participantDeliveryV1?.flatMap(delivery => delivery.disposition === 'pending' ? [delivery.participantSessionId] : []) ?? []))].flatMap(sessionId => {
         const presentation = rosterPresentations.get(sessionId);
+        if (roster?.participants.some(row => row.participant.kind === 'session' && 'hasKey' in row && row.participant.sessionId === sessionId)) return [];
         return presentation && 'sessionDisplay' in presentation && presentation.machineId
             && rosterOwn[rosterSessionAddresses.findIndex(address => address.sessionId === sessionId)] ? [{ sessionId, machineId: presentation.machineId }] : [];
-    }), [discussion?.encryptionMode, messages, rosterOwn, rosterPresentations, rosterSessionAddresses]);
+    }), [discussion?.encryptionMode, messages, roster, rosterOwn, rosterPresentations, rosterSessionAddresses]);
     const waitingMachines = useMachineListForServer(props.scope.serverId, waitingSessions.length > 0, true, 'launch');
     const sessionsWithoutKey = React.useMemo(() => waitingSessions.flatMap(({ sessionId, machineId }) =>
         isForeignMachineRestricted(waitingMachines?.find(machine => machine.id === machineId), props.scope.accountId) ? [sessionId] : []),

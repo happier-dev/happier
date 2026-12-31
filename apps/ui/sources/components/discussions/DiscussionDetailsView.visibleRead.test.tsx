@@ -271,13 +271,14 @@ describe('DiscussionDetailsView visible read', () => {
         { name: 'a computer that keeps no sign-in of theirs, for Anna\'s own Session', accessClass: 'restricted' as const, encryptionMode: 'e2ee' as const, own: false, unreadable: false },
         { name: 'a computer with Full access', accessClass: 'full' as const, encryptionMode: 'e2ee' as const, unreadable: false },
         { name: 'a Discussion that isn\'t encrypted', accessClass: 'restricted' as const, encryptionMode: 'plain' as const, unreadable: false },
-    ])('says whether a Session invited later can read the Discussion on $name (can\'t: $unreadable)', async ({ accessClass, encryptionMode, own = true, unreadable }) => {
+        { name: 'such a computer once its person sent the key along', accessClass: 'restricted' as const, encryptionMode: 'e2ee' as const, hasKey: true, unreadable: false },
+    ])('says whether a Session invited later can read the Discussion on $name (can\'t: $unreadable)', async ({ accessClass, encryptionMode, own = true, hasKey, unreadable }) => {
         const participantSessionId = 'invitedlater';
         const asked = { ...message(1, true), authorAccountId: 'viewer', localId: 'asked', participantDeliveryV1: [{ participantSessionId, disposition: 'pending' as const }] };
         installNetwork(() => [asked]);
         network.client!.participants = async () => ({ kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion-a',
             ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [{ participant: { kind: 'session', sessionId: participantSessionId },
-                answerPolicy: 'when_mentioned', createdAt: 1 }] }) });
+                answerPolicy: 'when_mentioned', createdAt: 1, ...(hasKey ? { hasKey } : {}) }] }) });
         const opened = { ...summary(1), encryptionMode, participantSessionIds: [participantSessionId] };
         network.client!.get = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: opened } });
         network.client!.list = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [opened], nextCursor: null, incomplete: false } });

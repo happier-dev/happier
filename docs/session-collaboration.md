@@ -1188,8 +1188,9 @@ the Discussion. The computer's service brings a question into the Session, the S
 own process returns the final answer, and the Home admits both only while the Session
 takes part. A repeated return keeps the same message id. If the process ends between the
 end of a turn and the return, that answer stays in the Session and the reviewer shows as
-stopped. If only its connection is down then, the end of its next turn returns it. Several reviewers there are refused in the preview. A Session that was invited
-later has no key: the Discussion says so and names the next step. A question from another
+stopped. If only its connection is down then, the end of its next turn returns it. Several reviewers there are refused in the preview. A Session
+that the person invites later in the App gets the key with the invitation. One that an
+Agent invited has no key: the Discussion says so and names the next step. A question from another
 Agent, a comment on a Doc passage and file uploads don't reach such a reviewer yet.
 A plain person's Session on that computer uses the same way without a key.
 

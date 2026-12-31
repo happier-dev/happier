@@ -18797,7 +18797,7 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
         participantReturnFailed: ({ participant }: { participant: string | null }) => `Не удалось опубликовать ответ от ${participant ?? 'агента'}.`,
         participantHeld: ({ participant }: { participant: string | null }) => `${participant ?? 'Агент'} ожидает. Запросы из другой учётной записи пока недоступны.`,
         participantPending: ({ participant }: { participant: string | null }) => `Ваш запрос ожидает доставки ${participant === null ? 'агенту' : `участнику ${participant}`}.`,
-        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} не может читать это обсуждение: работает на компьютере другого человека и не имеет ключа к нему. Пригласите сюда нового агента на том компьютере и спросите его.`,
+        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} не может читать это обсуждение: работает на компьютере другого человека и не имеет ключа к нему. Удалите эту сессию из обсуждения, сами пригласите её снова и задайте вопрос ещё раз.`,
         participantNeedsNewDiscussion: 'Это обсуждение нельзя передать на компьютер другого человека: его ключ невозможно проверить на этом устройстве. Начните новое обсуждение и спросите там.',
         participantComputerTitle: ({ name, computer }: { name: string; computer: string }) => `${name} работает на ${computer}`,
         participantComputerBody: ({ name }: { name: string }) => `Это компьютер другого человека. Он получает это обсуждение и всё, что в нём напишут позже, пока вы не удалите ${name}.`,

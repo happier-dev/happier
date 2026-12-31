@@ -18705,7 +18705,7 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
         participantReturnFailed: ({ participant }: { participant: string | null }) => `${participant ?? 'エージェント'}からの返信を投稿できませんでした。`,
         participantHeld: ({ participant }: { participant: string | null }) => `${participant ?? 'エージェント'}は保留中です。別のアカウントからの依頼にはまだ対応していません。`,
         participantPending: ({ participant }: { participant: string | null }) => `${participant === null ? 'エージェント' : `${participant} `}へのリクエストは配信待ちです。`,
-        participantWithoutKey: ({ participant }: { participant: string }) => `${participant}はこのディスカッションを読めません。ほかの人のコンピューターで動いていて、このディスカッションのキーを持っていません。そのコンピューターの新しいエージェントをここに招待して、質問してください。`,
+        participantWithoutKey: ({ participant }: { participant: string }) => `${participant}はこのディスカッションを読めません。ほかの人のコンピューターで動いていて、このディスカッションのキーを持っていません。このディスカッションから外し、自分でもう一度招待してから、あらためて質問してください。`,
         participantNeedsNewDiscussion: 'このデバイスではキーを確認できないため、このディスカッションをほかの人のコンピューターに渡せません。新しいディスカッションを始めて、そこで質問してください。',
         participantComputerTitle: ({ name, computer }: { name: string; computer: string }) => `${name}は${computer}で動きます`,
         participantComputerBody: ({ name }: { name: string }) => `ほかの人のコンピューターです。${name}を外すまで、このディスカッションと、このあと書き込まれる内容がそのコンピューターに届きます。`,

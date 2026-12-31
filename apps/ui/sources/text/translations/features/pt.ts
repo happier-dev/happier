@@ -18750,7 +18750,7 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
         participantReturnFailed: ({ participant }: { participant: string | null }) => `Não foi possível publicar a resposta ${participant === null ? 'do agente' : `de ${participant}`}.`,
         participantHeld: ({ participant }: { participant: string | null }) => `${participant ?? 'O agente'} está em espera. Pedidos de outra conta ainda não estão disponíveis.`,
         participantPending: ({ participant }: { participant: string | null }) => `Seu pedido está aguardando entrega ${participant === null ? 'ao agente' : `a ${participant}`}.`,
-        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} não pode ler esta discussão. É executado no computador de outra pessoa e não tem a chave dela. Convide aqui um novo agente nesse computador e pergunte a ele.`,
+        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} não pode ler esta discussão. É executado no computador de outra pessoa e não tem a chave dela. Remova-a desta discussão, convide-a de novo você mesmo e pergunte outra vez.`,
         participantNeedsNewDiscussion: 'Esta discussão não pode ir para o computador de outra pessoa, porque a chave dela não pode ser verificada neste dispositivo. Comece uma nova discussão e pergunte lá.',
         participantComputerTitle: ({ name, computer }: { name: string; computer: string }) => `${name} é executado em ${computer}`,
         participantComputerBody: ({ name }: { name: string }) => `É o computador de outra pessoa. Ele recebe esta discussão, e o que escreverem nela depois, até você remover ${name}.`,

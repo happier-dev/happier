@@ -36,6 +36,8 @@ export function discussionParticipantCanAnswerReplyV1(policy: string): boolean {
 export const DiscussionSessionParticipantV1Schema = lazyZodSchema(() => z.strictObject({
   participant: DiscussionSessionParticipantRefV1Schema,
   answerPolicy: DiscussionAnswerPolicyV1Schema,
+  /** Only for the Session's own person: their invitation brought this Discussion's key to its computer. */
+  hasKey: z.optional(z.literal(true)),
   createdAt: z.number().check(z.int()),
 }));
 export type DiscussionSessionParticipantV1 = z.infer<typeof DiscussionSessionParticipantV1Schema>;
@@ -156,9 +158,20 @@ export const DiscussionInviteRequestV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type DiscussionInviteRequestV1 = z.infer<typeof DiscussionInviteRequestV1Schema>;
 
+/**
+ * An encrypted Discussion's key for a Session that runs on another person's computer. The Session's own person seals it to
+ * that computer and that Session, so the Home keeps what it can't open. The Home adds the Session and Discussion ids it is for.
+ */
+export const DiscussionSessionKeyV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: z.string().check(z.minLength(1)),
+  installationId: z.string().check(z.minLength(1)),
+  sealedContent: z.string().check(z.minLength(1)),
+}));
+export type DiscussionSessionKeyV1 = z.infer<typeof DiscussionSessionKeyV1Schema>;
+
 export const DiscussionStoredInviteRequestV1Schema = lazyZodSchema(() => z.union([
   DiscussionInviteRequestV1Schema.def.options[0],
-  DiscussionInviteRequestV1Schema.def.options[1],
+  z.extend(DiscussionInviteRequestV1Schema.def.options[1], { sessionKey: z.optional(DiscussionSessionKeyV1Schema) }),
   z.extend(DiscussionInviteRequestV1Schema.def.options[2], {
     participant: z.extend(DiscussionModelParticipantRefV1Schema, { launch: DiscussionStoredParticipantLaunchV1Schema }),
   }),

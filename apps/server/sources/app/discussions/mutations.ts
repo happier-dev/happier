@@ -583,11 +583,16 @@ export async function createDiscussionInTx(
     let publishInitialBindingChanges = false;
     // Bind through the same current control/disclosure/key owner as a later Invite.
     // A typed decline unwinds this entire transaction, including earlier slots.
+    const sessionKeyOf = (sessionId: string) => {
+        const { sessionId: _of, ...key } = request.sessionKeys?.find(key => key.sessionId === sessionId) ?? {};
+        return 'sealedContent' in key ? key : undefined;
+    };
     for (const participant of request.participants ?? []) {
         if (participant.kind !== 'session') continue;
         const invited = await bindDiscussionExecutableParticipantInTx(tx, { actorAccountId: input.actorAccountId,
             authentication: creatorAuthentication, discussionId: row.id,
             participant: { kind: 'session', sessionId: participant.sessionId }, answerPolicy: participant.answerPolicy,
+            sessionKey: sessionKeyOf(participant.sessionId),
             ...(deferReaderPublication ? { deferReaderPublicationUntilCreation: true } : {}) });
         if (!invited.ok) throw new DiscussionCreationRejectedError(invited.error);
         publishInitialBindingChanges ||= deferReaderPublication && invited.value.changed;

@@ -18757,7 +18757,7 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
         participantReturnFailed: ({ participant }: { participant: string | null }) => `Die Antwort ${participant === null ? 'des Agenten' : `von ${participant}`} konnte nicht veröffentlicht werden.`,
         participantHeld: ({ participant }: { participant: string | null }) => `${participant ?? 'Der Agent'} wartet. Anfragen von einem anderen Konto sind noch nicht verfügbar.`,
         participantPending: ({ participant }: { participant: string | null }) => `Deine Anfrage wartet auf die Zustellung an ${participant ?? 'den Agenten'}.`,
-        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} kann diese Diskussion nicht lesen. Die Session läuft auf dem Rechner einer anderen Person und hat keinen Schlüssel dafür. Lade hier einen neuen Agenten auf diesem Rechner ein und frag ihn.`,
+        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} kann diese Diskussion nicht lesen. Die Session läuft auf dem Rechner einer anderen Person und hat keinen Schlüssel dafür. Entferne sie aus dieser Diskussion, lade sie selbst wieder ein und frag sie noch einmal.`,
         participantNeedsNewDiscussion: 'Diese Diskussion kann nicht an den Rechner einer anderen Person gehen, weil sich ihr Schlüssel auf diesem Gerät nicht prüfen lässt. Beginne eine neue Diskussion und frag dort.',
         participantComputerTitle: ({ name, computer }: { name: string; computer: string }) => `${name} läuft auf ${computer}`,
         participantComputerBody: ({ name }: { name: string }) => `Das ist der Rechner einer anderen Person. Er bekommt diese Diskussion und was später darin geschrieben wird, bis du ${name} entfernst.`,

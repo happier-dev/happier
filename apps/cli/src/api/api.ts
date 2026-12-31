@@ -2473,7 +2473,12 @@ export class ApiClient {
       ...(startAttachmentRequester ? { startAttachmentRequester } : {}),
       ...(restrictedRuntime && runtimePrincipalAccountId && authenticatedAccountId !== runtimePrincipalAccountId ? { signedSession: {
         sessionId: session.id, accountId: runtimePrincipalAccountId, encryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-        ...(restrictedRuntime.discussion ? { discussion: restrictedRuntime.discussion } : {}) } } : {}),
+        readDiscussionKey: async (discussionId, signal) => {
+          const started = restrictedRuntime.discussion;
+          if (started?.discussionId === discussionId) return started.dataKey;
+          const { readCurrentRunnerGuestSessionDiscussionKey } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
+          return await readCurrentRunnerGuestSessionDiscussionKey(session.id, discussionId, signal);
+        } } } : {}),
       ...(admittedLaunch || rootlessRequester ? { protectedLaunchPlacement: admittedLaunch?.launchPlacement ?? null } : {}),
       ...(admittedLaunch ? {
         readProtectedSessionSettings: async (minimumVersion: number | null, signal: AbortSignal) =>

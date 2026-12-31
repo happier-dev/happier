@@ -15,7 +15,7 @@ import type { DiscussionCreateRequestV1 } from "@happier-dev/protocol/discussion
 import { DiscussionStoredInviteRequestV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionSessionParticipantV1Schema,
     DiscussionStoredModelParticipantV1Schema, DiscussionStoredSharedModelParticipantV1Schema,
     DiscussionParticipantPolicySetRequestV1Schema, type DiscussionParticipantPolicySetRequestV1,
-    type DiscussionAnswerPolicyV1, type DiscussionStoredInviteRequestV1, type DiscussionOwnerTransferRequestV1, type DiscussionRemoveParticipantRequestV1,
+    type DiscussionAnswerPolicyV1, type DiscussionSessionKeyV1, type DiscussionStoredInviteRequestV1, type DiscussionOwnerTransferRequestV1, type DiscussionRemoveParticipantRequestV1,
     type DiscussionInviteResponseV1, type DiscussionRemoveParticipantResponseV1, type DiscussionStoredModelParticipantV1,
     type DiscussionAudiencePreviewV1, type DiscussionStoredParticipantsListResponseV1 } from "@happier-dev/protocol/discussions/participants";
 import type { DiscussionAccessGrantSetRequestV1, DiscussionAccessGrantRemoveRequestV1,
@@ -42,6 +42,7 @@ import { discussionFailure, discussionSuccess, type DiscussionFailure, type Disc
 import { initializeDiscussionCursorsOnGrantEntryInTx } from "./trackingEntry";
 import { markDiscussionAudiencesChangedInTx, markDiscussionReadersChangedInTx } from "./changes";
 import { attachDiscussionFollowSourceInTx, detachDiscussionFollowSourceInTx } from "@/app/session/follow/sessionFollowEdgeService";
+import { deleteSessionDiscussionGrantInTx, listSessionsWithDiscussionGrantInTx, setSessionDiscussionGrantInTx } from '@/app/session/secretGrants/sessionDiscussionGrant';
 import { withdrawDiscussionInputRepliesInTx } from "@/app/session/messages/sessionMessageReply";
 import { admitDiscussionSecondOpinionSourceInTx, admitDiscussionSecondOpinionGrantInTx } from './secondOpinion';
 import { loadDiscussionKnownAccountActorFactsInTx, loadDiscussionReactionActorIdsInTx, projectDiscussionAccountActorsInTx,
@@ -326,6 +327,7 @@ export async function inviteDiscussionParticipantInTx(tx: Tx, input: DiscussionA
     }
     const bound = await bindDiscussionExecutableParticipantInTx(tx, {
         ...input, participant: request.participant, answerPolicy: "answerPolicy" in request ? request.answerPolicy : undefined,
+        sessionKey: "sessionKey" in request ? request.sessionKey : undefined,
     });
     if (!bound.ok) return bound;
     const { ownerAccountId, changed, modelParticipant } = bound.value;
@@ -362,6 +364,8 @@ export async function describeDiscussionSessionDisclosureFailureInTx(tx: Tx, inp
 export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: DiscussionActorInput & Readonly<{
     participant: Exclude<DiscussionStoredInviteRequestV1["participant"], { kind: "account" }>;
     answerPolicy?: DiscussionAnswerPolicyV1;
+    /** Lets the invited Session open this encrypted Discussion where its person isn't signed in. */
+    sessionKey?: DiscussionSessionKeyV1;
     deferReaderPublicationUntilCreation?: true;
 }>): Promise<DiscussionResult<{
     ownerAccountId: string;
@@ -416,8 +420,11 @@ export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: Dis
         if (!projected.ok) throw new Error("Reserved model participant failed its own launch validation");
         return discussionSuccess({ ownerAccountId: context.ownerAccountId, changed, modelParticipant: projected.value });
     }
-    const session = await tx.session.findUnique({ where: { id: participant.sessionId }, select: { accountId: true, archivedAt: true } });
+    const session = await tx.session.findUnique({ where: { id: participant.sessionId }, select: { accountId: true, archivedAt: true, encryptionMode: true } });
     if (!session || session.archivedAt) return discussionFailure("discussion_subject_ineligible");
+    const { sessionKey } = input;
+    if (sessionKey && (context.storageMode !== 'e2ee' || session.encryptionMode !== 'e2ee' || session.accountId !== input.actorAccountId
+        || !input.authentication.verifiedPresentAccountCredential)) return discussionFailure('discussion_access_forbidden');
     const sourceQuote = await admitDiscussionSecondOpinionSourceInTx(tx, { ...input,
         allowMissingSource: true,
         anchor: discussion?.anchorV1,
@@ -438,6 +445,8 @@ export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: Dis
     const runtime = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: session.accountId,
         authentication: backgroundDeliveryAuthentication() });
     if (!runtime?.keyReadiness) return discussionFailure("discussion_content_unavailable");
+    if (sessionKey && !await setSessionDiscussionGrantInTx(tx, { accountId: input.actorAccountId, sessionId: participant.sessionId,
+        discussionId: input.discussionId, key: sessionKey })) return discussionFailure('machine_key_changed');
     const where = { discussionId_sessionId: { discussionId: input.discussionId, sessionId: participant.sessionId } };
     const existing = await tx.discussionParticipant.findUnique({ where, select: { answerPolicy: true, removedAt: true } });
     const readmitting = existing?.removedAt != null;
@@ -527,6 +536,7 @@ export async function removeDiscussionParticipantInTx(tx: Tx, input: DiscussionA
         if (row.sessionId) {
             await withdrawDiscussionInputRepliesInTx(tx, { discussionId: input.discussionId, participantSessionId: row.sessionId });
             await detachDiscussionFollowSourceInTx(tx, { discussionId: input.discussionId, destinationSessionId: row.sessionId });
+            await deleteSessionDiscussionGrantInTx(tx, { discussionId: input.discussionId, sessionId: row.sessionId });
         }
         if (row.modelLaunch == null) await tx.discussionParticipant.delete({ where: { discussionId_participantSlotId: {
             discussionId: input.discussionId, participantSlotId: row.participantSlotId } } });
@@ -578,6 +588,8 @@ export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionAc
     const attributable = input.includeInviters
         ? new Set([input.actorAccountId, ...(context.audienceAccountIds ?? []), ...(grants.accountActors ?? []).map(actor => actor.accountId)])
         : null;
+    const withKey = context.storageMode !== 'e2ee' ? null : await listSessionsWithDiscussionGrantInTx(tx, { accountId: input.actorAccountId,
+        discussionId: input.discussionId, sessionIds: rows.flatMap(row => row.modelLaunch == null && row.sessionId ? [row.sessionId] : []) });
     for (const row of rows) {
         if (row.modelLaunch != null) {
             const projected = projectModelParticipant(row, context.storageMode);
@@ -623,7 +635,7 @@ export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionAc
             continue;
         }
         const parsed = DiscussionSessionParticipantV1Schema.safeParse({ participant: { kind: "session", sessionId: row.sessionId },
-            answerPolicy: row.answerPolicy, createdAt: row.createdAt.getTime() });
+            answerPolicy: row.answerPolicy, createdAt: row.createdAt.getTime(), ...(row.sessionId && withKey?.has(row.sessionId) ? { hasKey: true } : {}) });
         if (!parsed.success) return discussionFailure("discussion_invalid_content");
         participants.push(parsed.data);
     }

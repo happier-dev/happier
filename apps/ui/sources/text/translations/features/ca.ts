@@ -18756,7 +18756,7 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
         participantReturnFailed: ({ participant }: { participant: string | null }) => `No s’ha pogut publicar la resposta ${participant === null ? 'de l’agent' : `de ${participant}`}.`,
         participantHeld: ({ participant }: { participant: string | null }) => `${participant ?? 'L’agent'} està en espera. Les peticions d’un altre compte encara no estan disponibles.`,
         participantPending: ({ participant }: { participant: string | null }) => `La teva sol·licitud està pendent de lliurar-se ${participant === null ? 'a l’agent' : `a ${participant}`}.`,
-        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} no pot llegir aquesta discussió. S’executa a l’ordinador d’una altra persona i no en té la clau. Convida aquí un agent nou en aquell ordinador i pregunta-li a ell.`,
+        participantWithoutKey: ({ participant }: { participant: string }) => `${participant} no pot llegir aquesta discussió. S’executa a l’ordinador d’una altra persona i no en té la clau. Treu-la d’aquesta discussió, torna-la a convidar tu i pregunta-li de nou.`,
         participantNeedsNewDiscussion: 'Aquesta discussió no pot anar a l’ordinador d’una altra persona, perquè la seva clau no es pot comprovar en aquest dispositiu. Comença una discussió nova i pregunta-hi allà.',
         participantComputerTitle: ({ name, computer }: { name: string; computer: string }) => `${name} s’executa a ${computer}`,
         participantComputerBody: ({ name }: { name: string }) => `És l’ordinador d’una altra persona. Rep aquesta discussió, i el que s’hi escrigui després, fins que treguis ${name}.`,

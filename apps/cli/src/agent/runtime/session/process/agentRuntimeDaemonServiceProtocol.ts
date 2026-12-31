@@ -255,6 +255,8 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   /** The sign-in this computer has now; a guest's Session connects with the computer's. */
   z.strictObject({ kind: z.literal('machine_sign_in') }),
   z.strictObject({ kind: z.literal('guest_session_follow_source'), projection: SessionFollowSourceProjectionRequestV1Schema }),
+  /** The key of an encrypted Discussion a guest's Session was invited to after it started. */
+  z.strictObject({ kind: z.literal('guest_session_discussion_key'), discussionId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('session_voice_prompt') }),
 ]);
 const SessionProjectPromptShape = { blocks: z.array(z.string()), designPrompt: z.nullable(z.string()) };
@@ -318,6 +320,8 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
     projection: SessionFollowSourceProjectionResponseV1Schema,
     dataKey: z.optional(z.base64()),
   }),
+  /** Null when no key came for it. */
+  z.strictObject({ kind: z.literal('guest_session_discussion_key'), dataKey: z.nullable(z.base64()) }),
   z.strictObject({ kind: z.literal('session_voice_prompt'), preparation: z.strictObject({
     systemAppendBlocks: z.readonly(z.array(z.string())),
     memoryRecallGuidanceEnabled: z.boolean(),

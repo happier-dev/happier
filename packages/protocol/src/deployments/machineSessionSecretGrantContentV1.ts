@@ -30,6 +30,10 @@ export const ConnectedServiceSessionGrantContentV1Schema = lazyZodSchema(() => z
     configuration: z.optional(TeamCredentialDirectConnectedAccountConfigurationV1Schema),
 }).check(z.refine(content => content.payload.secretRefs === undefined)));
 
+const itemDataKeySchema = z.string().check(z.refine(
+    value => readCanonicalPaddedBase64DecodedLength(value) === ENCRYPTED_DATA_KEY_V1_BYTES,
+));
+
 /**
  * Session grant content. A connected service carries its whole inline credential,
  * including a refresh token when the service refreshes. Saved Secret references
@@ -38,9 +42,7 @@ export const ConnectedServiceSessionGrantContentV1Schema = lazyZodSchema(() => z
 /** Deferred: the Team credential schemas it reads reach this module again through their own imports. */
 export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('savedSecret'), value: z.string() }),
-    z.strictObject({ kind: z.literal('followSource'), sourceDataEncryptionKeyBase64: z.string().check(z.refine(
-        value => readCanonicalPaddedBase64DecodedLength(value) === ENCRYPTED_DATA_KEY_V1_BYTES,
-    )) }),
+    z.strictObject({ kind: z.literal('followSource'), sourceDataEncryptionKeyBase64: itemDataKeySchema }),
     ConnectedServiceSessionGrantContentV1Schema,
     /** Direct Team material already opened and checked by the member's own device; never brokered. */
     z.strictObject({ kind: z.literal('teamCredential'), payload: TeamCredentialDirectMaterialPayloadV1Schema }),
@@ -53,5 +55,6 @@ export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.di
     z.strictObject({ kind: z.literal('startProject'), project: StartProjectV1Schema }),
     /** What a start with Full access carries itself: the sign-in made for this Machine, never an Account key. */
     z.strictObject({ kind: z.literal('requesterSignIn'), credentials: SessionRequesterBootstrapCredentialsV1Schema }),
+    z.strictObject({ kind: z.literal('discussion'), dataKey: itemDataKeySchema }),
 ]));
 export type MachineSessionSecretGrantContentV1 = z.infer<typeof MachineSessionSecretGrantContentV1Schema>;

@@ -60,6 +60,7 @@ export type RestrictedDaemonSessionGrants = Readonly<{
   startProject?: StartProjectV1;
   projectWorkspaceRef?: ProjectAccountWorkspaceRefKeyV1;
   signIn?: Extract<MachineSessionSecretGrantContentV1, { kind: 'requesterSignIn' }>['credentials'];
+  discussionKey?: string;
 }>;
 
 /** The start says that the person's Project comes along, and it isn't there. Their App brings it when they open the Session. */
@@ -110,6 +111,8 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   projectRead?: 'birth' | 'reopen';
   /** Reads the sign-in the person's device brought again for a Session whose own one ended. */
   bringsSignIn?: boolean;
+  /** Reads the key of the Discussion the person invited this Session to. */
+  discussionId?: string;
   bringsCrewStarts?: true;
   bringsRunOwnAgents?: true;
   /** Opens this Session with the key its grants were made with. */
@@ -126,16 +129,18 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   const startSkills = { kind: 'startSkills' as const };
   const startProject = { kind: 'startProject' as const };
   const requesterSignIn = { kind: 'requesterSignIn' as const };
+  const discussion = input.discussionId === undefined ? undefined : { kind: 'discussion' as const, discussionId: input.discussionId };
   const bringsSkills = chosenSkills.some(skill => skill.digest !== undefined);
   const purposePicks = teamSelection.filter((entry): entry is TeamPurposeSelection => entry.pick.slot.kind === 'connected_service_purpose');
   const teamModel = teamSelection.find((entry): entry is TeamModelSelection => entry.pick.slot.kind === 'provider_model');
   const credentials = [...[...selection, ...connectedSelection].map(({ credential }) => credential),
     ...teamSelection.flatMap(({ direct }) => direct ? [direct.credential] : []),
     ...(suppliedSecretNames.length > 0 || input.bringsCrewStarts || input.bringsRunOwnAgents ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : []),
-    ...(input.bringsProject ? [startProject] : []), ...(input.bringsSignIn ? [requesterSignIn] : [])];
+    ...(input.bringsProject ? [startProject] : []), ...(input.bringsSignIn ? [requesterSignIn] : []), ...(discussion ? [discussion] : [])];
   // A secret that something else in the Session uses too isn't optional.
   const required = new Set(selection.flatMap(({ name, credential }) => input.optionalSecretNames?.includes(name) ? [] : [credential.resourceId]));
   const optional = selection.flatMap(({ credential }) => required.has(credential.resourceId) ? [] : [credential]);
+  const optionalCredentials = [...optional, ...(input.projectRead === 'reopen' ? [startProject] : []), ...(discussion ? [discussion] : [])];
   const grantKey = (credential: MachineSessionSecretGrantSubjectV1['credential']) =>
     machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential });
   const readSelectedGrants = (grants: ReadonlyMap<string, OpenedRestrictedSessionGrant>): RestrictedDaemonSessionGrants | null => {
@@ -182,12 +187,14 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     if (bringsSkills && skills?.kind !== 'startSkills') return null;
     const project = input.bringsProject ? open(startProject) : undefined;
     const broughtSignIn = input.bringsSignIn ? open(requesterSignIn) : undefined;
+    const broughtDiscussion = discussion && open(discussion);
     return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials),
       ...(input.bringsCrewStarts && content?.kind === 'startEnvironment' ? { crewStarts: content.crewStarts } : {}),
       ...(input.bringsRunOwnAgents && content?.kind === 'startEnvironment' ? { runOwnAgents: content.runOwnAgents } : {}),
       ...(project?.kind === 'startProject' ? { startProject: project.project,
         ...(project.projectWorkspaceRef ? { projectWorkspaceRef: project.projectWorkspaceRef } : {}) } : {}),
       ...(broughtSignIn?.kind === 'requesterSignIn' ? { signIn: broughtSignIn.credentials } : {}),
+      ...(broughtDiscussion?.kind === 'discussion' ? { discussionKey: broughtDiscussion.dataKey } : {}),
       ...(teamModel ? { teamModel: { binding: teamModel.pick,
         ...(teamModel.direct && modelMaterial?.kind === 'teamCredential' ? {
           material: { grantRevision: teamModel.direct.credential.resourceRevision, payload: modelMaterial.payload },
@@ -260,7 +267,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
         installationXWingSeed: seed, credentials,
         automaticConnectedServices: input.automaticConnectedServices,
         keptConnectedAccountAuthority: input.keptConnectedAccountAuthority,
-        optional: input.projectRead === 'reopen' ? [...optional, startProject] : optional,
+        optional: optionalCredentials,
         skipSelectedProject: input.projectRead !== undefined,
         readSessionCipher: async () => {
           if (binding.accountEncryptionMode === 'plain') return null;
