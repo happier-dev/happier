@@ -25,6 +25,8 @@ export type ExecutionRunProfileDiagnostic = Readonly<{
 export type ExecutionRunProfileStartParams = Readonly<{
   /** Host-only original admission, excluded from provider inputs and retained state. */
   executionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+  /** The Run's recorded requester. Null records admission without an Account. */
+  admittedAccountId?: string | null;
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   /** Host-stamped origin Session of the admitted Workflow that started this detached Run. */
   workflowOriginSessionId?: string;

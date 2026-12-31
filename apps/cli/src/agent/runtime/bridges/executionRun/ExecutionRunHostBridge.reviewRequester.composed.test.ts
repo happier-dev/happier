@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { AsyncResource } from 'node:async_hooks';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -12,6 +13,13 @@ import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/ag
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { createRunnerExecutionRunProfileCatalog } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
+import { createRunnerExecutionRunSnapshots } from '@/daemon/agentRuntime/runnerExecutionRunSnapshots';
+import type { AgentRuntimeDaemonServiceRoutes } from '@/daemon/controlServer';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 
 vi.mock('node:fs', async importOriginal => {
@@ -37,6 +45,10 @@ vi.mock('@/daemon/controlClient', async importOriginal => ({
 it('carries the recorded Review requester through the bridge to the plugin, including an unnamed admission', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-review-requester-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-custody-' });
+  onTestFinished(() => rm(repository.rootPath, { recursive: true, force: true }));
+  await writeFile(join(repository.rootPath, repository.trackedPath), 'updated for the Review\n');
+  runScmExecutable(repository.rootPath, 'git', ['commit', '-am', 'Change the tracked file']);
   const admittedAccounts: (string | undefined)[] = [];
   const open: NonNullable<AgentRuntime['executionRuns']>['open'] = (request, context) => {
     if (request.kind !== 'create') throw new Error('Expected a new Review');
@@ -59,12 +71,13 @@ it('carries the recorded Review requester through the bridge to the plugin, incl
     } } });
   let fixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
   let bridge: ExecutionRunHostBridge | undefined;
+  let snapshots: ReturnType<typeof createRunnerExecutionRunSnapshots> | undefined;
   vi.stubEnv('HAPPIER_HOME_DIR', directory);
   reloadConfiguration();
   try {
     fixture = await createAuthoredAdmittedPluginRuntimeFixture({
       happyHomeDir: directory, controller: pluginReloadController,
-      runtimeOptions: { agentIsolation: {
+      runtimeOptions: { pluginIds: [plugin.manifest.id, 'happier.scm.backend.git'], agentIsolation: {
         requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'fixture-home',
           hostAccountAgent: { accountId: 'installed-account', custodianAccountId: 'installed-account',
             machineId: 'fixture-machine', installationId: 'fixture-installation' } }),
@@ -77,28 +90,73 @@ it('carries the recorded Review requester through the bridge to the plugin, incl
       }],
     });
     const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.registry });
-    const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog();
     const role = resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } });
     if (!role) throw new Error('Missing fixture Reviewer role');
+    const sessionId = 'review-session';
+    const retainedAgent = createAgentSessionRunnerFactoryBinding({ v: 1, pluginId: 'test.parent-agent', pluginVersion: '1.0.0',
+      agentId: 'parent', localAgentId: 'parent', sourceCustody: {
+        kind: 'managed', immutableGenerationId: `sha256:${'1'.repeat(64)}`, installSource: 'npm',
+      }, locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+      normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js' });
+    const runnerContext: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1] = {
+      sessionId, runner: { pid: 123, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'review' },
+      retainedAgent, invocationContext: { cwd: repository.rootPath, environment: {}, providerBindingActive: false },
+      trackedSession: { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: sessionId },
+      isCurrent: async () => true,
+    };
+    const daemonSnapshots = createRunnerExecutionRunSnapshots({ controller: fixture.controller, custodianAccountId: 'installed-account' });
+    snapshots = daemonSnapshots;
+    // The real transport crosses a process boundary and cannot carry the runner's ambient SCM scope.
+    const daemonTransport = new AsyncResource('fixtureReviewDaemonTransport');
+    onTestFinished(() => { daemonTransport.emitDestroy(); });
+    const dispatch = async (operation: unknown, executionRunSnapshotId?: string) => {
+      const request = AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1,
+        context: { token: 'A'.repeat(43), sessionId, executionRunSnapshotId }, operation });
+      const response = AgentRuntimeDaemonServiceResponseV1Schema.parse(await daemonTransport.runInAsyncScope(
+        () => daemonSnapshots.dispatch(request, runnerContext)));
+      if (!response.ok) throw new Error('Fixture daemon snapshot operation failed');
+      return response.result;
+    };
     bridge = new ExecutionRunHostBridge({
-      parentProvider: 'codex', cwd: directory, happyHomeDir: directory, runtimeAccountId: 'installed-account', machineId: 'fixture-machine',
-      sendAcp: async () => {}, resolveExecutionRunProfileCatalog: () => ({ engineRegistry, profileCatalog }),
+      parentProvider: 'codex', cwd: repository.rootPath, happyHomeDir: directory, runtimeAccountId: 'installed-account',
+      machineId: 'fixture-machine', sendAcp: async () => {},
+      resolveExecutionRunProfileCatalog: async (_target, _runner, _nativeRequester, _secrets, scmRequesterAccountId) => {
+        const snapshot = await dispatch({ kind: 'execution_run.snapshot.acquire_v1', scmRequesterAccountId });
+        if (snapshot.kind !== 'execution_run.snapshot') throw new Error('Missing fixture Review snapshot');
+        return { engineRegistry, profileCatalog: createRunnerExecutionRunProfileCatalog({ snapshot, engineRegistry, sessionId,
+          dispatch: operation => dispatch(operation, snapshot.snapshotId) }) };
+      },
     });
-    for (const admittedAccountId of ['guest-account', null] as const) {
-      const started = await bridge.start({
-        sessionId: null, intent: 'review', admittedAccountId, instructions: 'Review this guidance for clarity.',
-        backendTarget: { kind: 'agent', identity: { pluginId: plugin.manifest.id, localId: 'reviewer' } },
-        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-        roleId: role.roleId, resolvedRole: role,
-      });
+    const startReview = (admittedAccountId: string | null, committed: boolean,
+      sharedSessionAdmission?: Pick<Parameters<ExecutionRunHostBridge['start']>[0],
+        'sessionId' | 'admittedWithoutAccount' | 'requesterWorkAttributionV1'>) => bridge!.start({
+      sessionId: null, intent: 'review', admittedAccountId, instructions: 'Review this guidance for clarity.',
+      ...sharedSessionAdmission,
+      backendTarget: { kind: 'agent', identity: { pluginId: plugin.manifest.id, localId: 'reviewer' } },
+      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      roleId: role.roleId, resolvedRole: role,
+      ...(committed ? { intentInput: { changeType: 'committed', base: { kind: 'commit', baseCommit: repository.headCommit } } } : {}),
+    });
+    for (const [admittedAccountId, committed] of [['guest-account', true], [null, false]] as const) {
+      const started = await startReview(admittedAccountId, committed);
       await bridge.waitForTerminal(started.runId);
       expect(bridge.getStructuredMeta(started.runId), JSON.stringify(bridge.getPublic(started.runId))).toMatchObject({
         kind: 'review_findings.v2', payload: { summary: 'Reviewed', findings: [] },
       });
     }
+    await expect(startReview(null, true)).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+    await expect(startReview(null, true, {
+      sessionId,
+      admittedWithoutAccount: 'session_receipt',
+      requesterWorkAttributionV1: {
+        serverId: 'fixture-home', accountId: 'installed-account',
+        machineId: 'fixture-machine', installationId: 'fixture-installation',
+      },
+    })).rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
     expect(admittedAccounts).toEqual(['guest-account', undefined]);
   } finally {
     await bridge?.dispose();
+    await snapshots?.dispose();
     await fixture?.dispose();
     vi.unstubAllEnvs();
     reloadConfiguration();

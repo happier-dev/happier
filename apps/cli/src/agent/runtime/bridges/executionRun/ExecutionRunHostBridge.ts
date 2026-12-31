@@ -25,7 +25,7 @@ import { hasExplicitReviewRunnerBindingV1 } from '@happier-dev/protocol/reviews/
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
 import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isScopedDetachedRunAuthorization, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
-import { runWithScmExecutionRunAccountScope } from './profileStart';
+import { buildExecutionRunProfileStartParams, readExecutionRunScmRequesterAccountId, runWithScmExecutionRunAccountScope } from './profileStart';
 import { hasUnstoredReviewFindings, materializeReviewFindings, readReviewFindingsMaterializationError, writesOwnReviewResult } from './materializeReviewFindings';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
 import { applyExecutionRunListRequest } from '@/session/services/applyExecutionRunListRequest';
@@ -199,7 +199,6 @@ import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import { commitRuntimeTurnCancellationMarker, commitRuntimeTurnFailureMarker, projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { isSessionScopedRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
-import { buildExecutionRunProfileStartParams } from './profileStart';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { projectExecutionRunTranscriptBody } from './sidechainStreamText';
 import {
@@ -469,6 +468,7 @@ async function prepareExecutionRunManagerStartParams(
     || (params.intent === 'review' && Array.isArray(input.outputs) && input.outputs.includes('walkthrough')))
     ? await readExecutionRunOfferedModel({ ...params, cwd, optionalCatalog: true }) : undefined;
   const startProfilePatch = await runWithScmExecutionRunAccountScope({
+    admittedAccountId: params.admittedAccountId,
     requesterWorkAttributionV1: params.requesterWorkAttributionV1,
     executionAuthorization: params.requesterExecutionAuthorization ?? params.projectLaunchContext?.ingress?.callerInputAuthorization,
     workflowOriginSessionId: params.workflowOriginSessionId,
@@ -2098,7 +2098,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private async resolveExecutionRunProfileCatalog(backendTarget?: ExecutionRunManagerStartParams['backendTarget'], runId?: string,
     reuseLiveRuntimeOnly = false, runnerAgentTarget?: ExecutionRunManagerStartParams['runnerAgentTarget'],
     nativeRequester?: ExecutionRunManagerStartParams['nativeRequester'],
-    secretReferenceOverlay?: SecretReferenceOverlayV1, scmRequesterAccountId?: string): Promise<Readonly<{
+    secretReferenceOverlay?: SecretReferenceOverlayV1, scmRequesterAccountId?: string | null): Promise<Readonly<{
     profileCatalog: ExecutionRunProfileContributionCatalog;
     engineRegistry?: ResolvedCliEngineRegistry;
     release?: () => Promise<void>;
@@ -2124,7 +2124,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ?? (run ? resolveExecutionRunResumeBackendOptions({ run }).runnerAgentTarget : undefined),
       nativeRequester === undefined ? run?.nativeRequester : nativeRequester,
       pickedSecrets ? listSecretReferenceOverlayV1BindingNames(pickedSecrets) : run?.launch?.startEnvironment?.names,
-      scmRequesterAccountId ?? run?.requesterWorkAttributionV1?.accountId);
+      (scmRequesterAccountId === undefined ? readExecutionRunScmRequesterAccountId(run) : scmRequesterAccountId) ?? undefined);
     if (!isExecutionRunProfileCatalogResolution(resolved)) {
       throw executionRunContributionSnapshotUnavailable();
     }
@@ -3081,7 +3081,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const native = await prepareNativeOperation(...input);
           const current = this.runs.get(run.runId);
           if (current) {
-            const accountId = resolveExecutionRunRequesterAccountId(current, this.runtimeAccountId);
+            const accountId = readExecutionRunScmRequesterAccountId(current) ?? undefined;
             const executionAuthorization = captured.ingress?.callerInputAuthorization;
             const scmComparisonOperations = native?.memberIdentity
               ? runWithScmAccountScope(accountId, () => createMemberScmComparisonOperations({ native,
@@ -4740,7 +4740,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.ensurePermissionResponseTargetHandlerRegistered();
     const resolution = await this.resolveExecutionRunProfileCatalog(params.backendTarget, retained?.runId, false,
       params.runnerAgentTarget, params.nativeRequester, params.secretReferenceOverlay,
-      params.requesterWorkAttributionV1?.accountId).catch(async (error: unknown) => {
+      readExecutionRunScmRequesterAccountId(params)).catch(async (error: unknown) => {
       await admittedAccount?.release().catch(() => {});
       throw markExecutionRunStartPreparationFailure(error, 'execution_run_contribution_snapshot_unavailable');
     });

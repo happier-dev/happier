@@ -26,6 +26,10 @@ export function runWithScmAccountScope<T>(accountId: string | undefined, effect:
     ...(workflowOriginSessionId ? { workflowOriginSessionId } : {}) }, effect);
 }
 
+export function runWithoutScmAccountScope<T>(effect: () => T): T {
+  return requesterAccount.exit(effect);
+}
+
 export function readScmAccountScope(): string | undefined {
   return requesterAccount.getStore()?.accountId;
 }

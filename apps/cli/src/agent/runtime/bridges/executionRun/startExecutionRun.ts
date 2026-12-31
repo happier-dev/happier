@@ -63,7 +63,8 @@ import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { runScmCommand } from '@/scm/runtime';
-import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { readScmComparisonOperations, runWithScmComparisonOperations } from '@/scm/comparisons/comparisonOperations';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
@@ -469,10 +470,11 @@ type StartExecutionRunArgs = Readonly<{
 }>;
 
 export async function startExecutionRun(args: StartExecutionRunArgs): Promise<ExecutionRunStartResult> {
-  const accountId = args.params.requesterWorkAttributionV1?.accountId ?? readScmAccountScope();
-  return await (accountId ? runWithScmAccountScope(accountId, () => startExecutionRunInAccountScope(args),
-    args.params.projectLaunchContext?.ingress?.callerInputAuthorization)
-    : startExecutionRunInAccountScope(args));
+  return await runWithScmExecutionRunAccountScope({
+    admittedAccountId: args.params.admittedAccountId,
+    requesterWorkAttributionV1: args.params.requesterWorkAttributionV1,
+    executionAuthorization: args.params.requesterExecutionAuthorization ?? args.params.projectLaunchContext?.ingress?.callerInputAuthorization,
+  }, () => startExecutionRunInAccountScope(args));
 }
 
 async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Promise<ExecutionRunStartResult> {
