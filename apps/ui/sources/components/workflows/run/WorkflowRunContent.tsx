@@ -1812,6 +1812,39 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const titleEdge = phone || props.underTitle === true ? null : styles.onTitleEdge;
     // What the Run gave back, under its outcome. A phone's group brings the page's own edges itself.
     const outcomeSectionStyle = phone ? styles.section : [styles.section, pageSectionStyle, titleEdge];
+    // The problem and its repair read as one line: the sentence, then its inline action.
+    const problemLine = (
+        <View style={styles.problemLine}>
+        {props.errorLabel === null || props.errorLabel === undefined ? null : (
+            <Text
+                testID={`${testIDPrefix}-error`}
+                style={[styles.provenance, styles.problemText]}
+                // The canonical problem owner already decided whether
+                // this interrupts or reports; consumers discarded it and
+                // a failed Stop or Retry reached nobody using a reader.
+                accessibilityRole={(props.errorSemantics ?? 'alert') === 'alert' ? 'alert' : 'text'}
+                accessibilityLiveRegion={(props.errorSemantics ?? 'alert') === 'alert' ? 'assertive' : 'polite'}
+                role={props.errorSemantics ?? 'alert'}
+            >
+                {props.errorLabel}
+            </Text>
+        )}
+        {props.errorDetails?.length ? (
+            <TechnicalDetailsDisclosure testID={`${testIDPrefix}-error-details`}
+                title={t('approvals.technicalDetails')} lines={props.errorDetails} />
+        ) : null}
+        {props.onReload === undefined ? null : (
+            <ToolbarButton
+                testID={`${testIDPrefix}-reload`}
+                label={props.reloadLabel ?? t('common.retry')}
+                onPress={props.onReload}
+                busy={props.reloadBusy}
+                disabled={props.reloadBusy}
+                size="md"
+            />
+        )}
+        </View>
+    );
     const header = (
         <View style={styles.root}>
             {props.embedded === true ? (
@@ -1898,6 +1931,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     {t('cloudComputers.staysOnForRun', { until: computerHoursUntil,
                         payer: props.ownComputerHours?.teamId ? 'team' : props.ownComputerHours?.kind ? 'own' : 'unknown' })}
                 </Text>}
+                {/* What ended the Run stands directly under its state, before what else can be done with it. */}
+                {props.errorIsFailureReason ? problemLine : null}
                 {failureReason ? <Text testID={`${testIDPrefix}-failure-reason`} style={[styles.provenance, styles.outcomeDetail]}>
                     {failureReason}
                 </Text> : failureReasonPending ? (
@@ -2021,37 +2056,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                         </ItemGroup>
                     </ListPresentationProvider>
                 )}
-                {/* The problem and its repair read as one line: the sentence, then its inline action. */}
-                <View style={styles.problemLine}>
-                {props.errorLabel === null || props.errorLabel === undefined ? null : (
-                    <Text
-                        testID={`${testIDPrefix}-error`}
-                        style={[styles.provenance, styles.problemText]}
-                        // The canonical problem owner already decided whether
-                        // this interrupts or reports; consumers discarded it and
-                        // a failed Stop or Retry reached nobody using a reader.
-                        accessibilityRole={(props.errorSemantics ?? 'alert') === 'alert' ? 'alert' : 'text'}
-                        accessibilityLiveRegion={(props.errorSemantics ?? 'alert') === 'alert' ? 'assertive' : 'polite'}
-                        role={props.errorSemantics ?? 'alert'}
-                    >
-                        {props.errorLabel}
-                    </Text>
-                )}
-                {props.errorDetails?.length ? (
-                    <TechnicalDetailsDisclosure testID={`${testIDPrefix}-error-details`}
-                        title={t('approvals.technicalDetails')} lines={props.errorDetails} />
-                ) : null}
-                {props.onReload === undefined ? null : (
-                    <ToolbarButton
-                        testID={`${testIDPrefix}-reload`}
-                        label={props.reloadLabel ?? t('common.retry')}
-                        onPress={props.onReload}
-                        busy={props.reloadBusy}
-                        disabled={props.reloadBusy}
-                        size="md"
-                    />
-                )}
-                </View>
+                {props.errorIsFailureReason ? null : problemLine}
             </View>
 
             {attentionCount === 0 || (phoneDock && !hasKinds) ? null : (

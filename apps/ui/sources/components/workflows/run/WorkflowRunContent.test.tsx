@@ -5195,6 +5195,18 @@ describe('WorkflowRunContent', () => {
     ).toBe('alert');
   });
 
+  it('says why the Run failed and its next step before Open in Side Chat', async () => {
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'failed', errorCode: 'approval_required' }),
+      errorLabel: 'child.yaml changed', errorIsFailureReason: true, reloadLabel: 'Review file',
+      onReload: () => {}, onOpenFailureInSideChat: () => {},
+    });
+    const order = [...new Set(screen.root.findAll(node => typeof node.props.testID === 'string')
+      .map(node => String(node.props.testID)))].filter(id => ['workflow-run-outcome', 'workflow-run-error', 'workflow-run-reload',
+      'workflow-run-open-failure-side-chat'].includes(id));
+    expect(order).toEqual(['workflow-run-outcome', 'workflow-run-error', 'workflow-run-reload', 'workflow-run-open-failure-side-chat']);
+  });
+
   it('lets someone copy the exact technical identifiers', async () => {
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({

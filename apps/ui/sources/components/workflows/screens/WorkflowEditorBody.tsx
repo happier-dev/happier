@@ -615,6 +615,8 @@ export type WorkflowEditorBodyProps = Readonly<{
     currentWorkflowRef?: string | null;
     /** The file these steps are saved in; `null` for a new one, which its first Save names. */
     repositoryWorkflowRef?: string | null;
+    /** The page's schedule notice already says why a called file can't start. */
+    calledFileProblemSaid?: boolean;
     repositoryBranch?: string | null;
     pinWorkflowId?: string;
     testIDPrefix?: string;
@@ -974,6 +976,9 @@ function WorkflowEditorPaneScopeHost(props: Omit<React.ComponentProps<typeof App
 /** Flow: mounted only while shown, it reads the normalized definition and its nested children. */
 function WorkflowEditorFlowContent(props: Readonly<{
     draftStore: WorkflowEditorDraftStore;
+    /** The checkout of a repository file, whose called files are read there. */
+    repositoryProject: WorkflowEditorBodyProps['projectTarget'] | null;
+    calledFileProblemSaid: boolean | undefined;
     readValidation: ReadWorkflowEditorValidation;
     presented: boolean;
     testIDPrefix: string;
@@ -1012,7 +1017,8 @@ function WorkflowEditorFlowContent(props: Readonly<{
     // A mid-edit or brand-new draft still draws its candidate map so its cards can say what each step needs.
     const editableLists = props.documentEditable;
     const { drawn } = facts;
-    const flowChildren = useWorkflowFlowChildren(drawn, true);
+    const flowChildren = useWorkflowFlowChildren(drawn, true, undefined, props.repositoryProject);
+    const childProblem = props.calledFileProblemSaid ? null : flowChildren.problem;
     const flowProjection = React.useMemo(
         () => shown.projection = retainWorkflowFlowProjection(shown.projection,
             // A called workflow is one card (lab canvas): its own steps are edited, and drawn, on its own page.
@@ -1040,10 +1046,10 @@ function WorkflowEditorFlowContent(props: Readonly<{
                     {blockingIssue}
                 </View>
             ) : null}
-            {flowChildren.problem === null ? null : (
+            {childProblem === null ? null : (
                 <View>
                     <Text accessibilityRole="alert" style={styles.reason} testID={`${testIDPrefix}-flow-child-error`}>
-                        {flowChildren.problem.message}
+                        {childProblem.message}
                     </Text>
                     <RoundButton size="small" onPress={flowChildren.retry} title={t('common.retry')} testID={`${testIDPrefix}-flow-child-retry`} />
                 </View>
@@ -1954,7 +1960,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             presentation="canvas" onOpenWorkflowSettings={hasPageCommands ? openReportSettings : undefined} presented={!settingsPopoverShown} testIDPrefix={`${testIDPrefix}-canvas`} />
     ) : null;
     const flowContent = canvasShown ? (
-        <WorkflowEditorFlowContent draftStore={draftStore} readValidation={readValidation} presented={!settingsPopoverShown}
+        <WorkflowEditorFlowContent draftStore={draftStore}
+            repositoryProject={props.repositoryWorkflowRef === undefined ? null : props.projectTarget}
+            calledFileProblemSaid={props.calledFileProblemSaid} readValidation={readValidation} presented={!settingsPopoverShown}
             testIDPrefix={testIDPrefix}
             selectedBlockId={props.selectedBlockId} documentEditable={documentEditable} onSelectBlock={props.onSelectBlock}
             onOpenStep={openCanvasStep}

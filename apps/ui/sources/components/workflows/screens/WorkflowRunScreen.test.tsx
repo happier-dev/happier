@@ -4318,6 +4318,33 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.onReload).toBeUndefined();
     });
 
+    it.each([
+        ['a schedule', 'approval_required', 'workflows.destination.repository.notApproved'],
+        ['a hand', 'approval_required', 'workflows.destination.repository.notApproved'],
+        ['a hand', 'source_unavailable', null],
+    ] as const)('says why a Run %s started ended with %s once its schedule is gone, without calling anything private', async (start, errorCode, reason) => {
+        const at = Date.parse('2026-01-02T02:00:00.000Z');
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled', errorCode, sourceArtifactId: null,
+            origin: { kind: 'automation', automationId: '66666666-6666-4666-8666-666666666666',
+                cause: start === 'a hand' ? { kind: 'manual', invokedAt: at } : { kind: 'trigger', triggerId: '55555555-5555-4555-8555-555555555555',
+                    triggerRevision: 0, triggerKind: 'schedule', occurredAt: at, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: at } } } });
+        const screen = await renderRunScreen({ run, getRunFailure: new WorkflowActionError({ message: 'ended', rawCode: 'content_unavailable' }),
+            wrap: element => {
+                // The Home has nothing sealed for it; the Account's own reader says what kind of refusal it was.
+                detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: {}, runIdsWithoutContent: [run.id] });
+                getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, null)]);
+                return element;
+            } });
+        await vi.waitFor(() => expect(screen.findByTestId(reason === null ? 'workflow-run-failure-reason' : 'workflow-run-error')).not.toBeNull());
+        await act(async () => {});
+        expect(readContentProps()?.mapUnavailable).toBe('absent');
+        expect(screen.findByTestId('workflow-run-error')?.props.children ?? null).toBe(reason);
+        // The other reasons keep the Run's own line, once.
+        expect(screen.findByTestId('workflow-run-failure-reason') === null).toBe(reason !== null);
+        expect(screen.getTextContent()).not.toContain('workflows.contentUnavailable');
+        expect(readContentProps()?.onReload).toBeUndefined();
+    });
+
     describe('a schedule refused because a file waits for a yes', () => {
         const automationId = '66666666-6666-4666-8666-666666666666';
         const parent = 'repo:.happier/workflows/parent.yaml';
@@ -4387,7 +4414,7 @@ describe('WorkflowRunScreen', () => {
             expect(page.screen.root.findByType(RepositoryWorkflowFileReview).props.files.map((file: { workflow: string }) => file.workflow)).toEqual([child]);
             await page.screen.pressByTestIdAsync('repository-workflow-review-approve');
             await vi.waitFor(() => expect(page.updates).toEqual([{ workflow: child, expectedHash: 'b'.repeat(64), yaml: `# ${child}\n` }]));
-            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.approvedNow'));
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.notApproved\nworkflows.destination.repository.approvedNow'));
             expect(page.button()).toBe('workflows.editor.runNow');
             // The yes starts nothing by itself.
             expect(startResponse).not.toHaveBeenCalled();
@@ -4405,12 +4432,12 @@ describe('WorkflowRunScreen', () => {
             await vi.waitFor(() => expect(page.screen.findByTestId('repository-workflow-review-approve')).not.toBeNull());
             await page.screen.pressByTestIdAsync('repository-workflow-review-approve');
             await vi.waitFor(() => expect(page.updates).toMatchObject([{ workflow: parent }, { workflow: child }]));
-            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.approvedNow'));
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.notApproved\nworkflows.destination.repository.approvedNow'));
         });
 
         it('says that nothing waits any more', async () => {
             const page = await openRefusedRun({ [parent]: 'trusted', [child]: 'trusted' });
-            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.approvedNow'));
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.notApproved\nworkflows.destination.repository.approvedNow'));
             expect(page.button()).toBe('workflows.editor.runNow');
         });
 
@@ -4432,7 +4459,7 @@ describe('WorkflowRunScreen', () => {
             expect(page.button()).toBe('common.retry');
             page.state.fails = undefined;
             await page.screen.pressByTestIdAsync('workflow-run-reload');
-            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.approvedNow'));
+            await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.notApproved\nworkflows.destination.repository.approvedNow'));
         });
     });
 

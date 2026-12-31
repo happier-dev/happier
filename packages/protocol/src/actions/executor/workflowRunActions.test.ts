@@ -567,14 +567,17 @@ it.each([
   { errorCode: 'invalid_input', file: 'nightly.yaml' },
   { errorCode: 'source_unavailable', file: null },
   { errorCode: 'source_unavailable', file: 'nightly.yaml', pullRequest: true },
+  { errorCode: 'approval_required', file: null },
+  { errorCode: 'approval_required', file: 'nightly.yaml', byHand: true },
+  { errorCode: 'approval_required', file: null, byHand: true },
 ] as const)('names the refused repository Run from its exact source, when still saved (%j)', async ({ errorCode, file, ...start }) => {
   const { run: base, keyCensus } = runSnapshot();
   const automationId = 'automation-1';
-  const triggerId = 'schedule-1';
+  const triggerId = 'byHand' in start ? null : 'schedule-1';
   const at = Date.parse(base.createdAt);
   const origin = WorkflowRunSummaryV1Schema.shape.origin.parse({
     kind: 'automation', automationId,
-    cause: { kind: 'trigger', triggerId, triggerRevision: 0, occurredAt: at, occurrenceKey: 'A'.repeat(43),
+    cause: triggerId === null ? { kind: 'manual', invokedAt: at } : { kind: 'trigger', triggerId, triggerRevision: 0, occurredAt: at, occurrenceKey: 'A'.repeat(43),
       ...('pullRequest' in start ? { triggerKind: 'pluginEvent', evidence: {
         eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' },
         sourceSelectorId: 'c0569064-d4f5-4efb-9fee-8cc23c4036ff' } }

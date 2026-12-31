@@ -920,7 +920,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
                     refreshedSummary = readStoredSummary();
                     admissionHeld = code === 'custody_pending' && isAdmissionHold(refreshedSummary);
-                    nothingToOpen = code === 'content_unavailable' && !!refreshedSummary && readStoredRow()?.metadata === null;
+                    const stored = readStoredRow();
+                    nothingToOpen = code === 'content_unavailable' && !!refreshedSummary && (stored?.metadata === null
+                        || stored?.metadata?.kind === 'repository_source_refusal'
+                            && describeScheduledRepositoryRunRefusal(stored.metadata, refreshedSummary) === null);
                     if (!admissionHeld && !nothingToOpen) throw error;
                     return null;
                 });

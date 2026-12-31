@@ -7141,6 +7141,12 @@ describe('workflow trigger Automation composition', () => {
         { automationId: saved.set.automationId, triggerId: 'other-trigger' },
         { automationId: 'deleted-schedule', triggerId },
       ])).resolves.toEqual([{ automationId: saved.set.automationId, triggerId, file: 'nightly.yaml' }]);
+      // A Run started by hand names no trigger; an ordinary workflow has no file to name.
+      await expect(actions.readScheduledRepositoryFiles([
+        { automationId: saved.set.automationId, triggerId: null },
+        { automationId: ordinary.set.automationId, triggerId: null },
+        { automationId: 'deleted-schedule', triggerId: null },
+      ])).resolves.toEqual([{ automationId: saved.set.automationId, triggerId: null, file: 'nightly.yaml' }]);
       const unavailable = { automationId: saved.set.automationId, health: 'source_unavailable',
         target: { kind: 'workflow', ref: repository }, project: checkout, sourceUnavailableCode: code };
       await expect(actions.list({ scope: 'account_all' }, caller)).resolves.toMatchObject({ sets: expect.arrayContaining([

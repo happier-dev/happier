@@ -398,7 +398,8 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   }>;
 }>;
 
-export type ScheduledRepositoryFileReference = Readonly<{ automationId: string; triggerId: string }>;
+/** `triggerId` is null for a Run started by hand: it names no trigger, only the set whose file it starts. */
+export type ScheduledRepositoryFileReference = Readonly<{ automationId: string; triggerId: string | null }>;
 
 export interface WorkflowTriggerActions {
   /** Account-private projection from the saved trigger, including offline or unreadable files. */
@@ -2342,9 +2343,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }));
     },
     readScheduledRepositoryFiles: async (references: readonly ScheduledRepositoryFileReference[], signal?: AbortSignal) => {
-      const byAutomation = new Map<string, Set<string>>();
+      const byAutomation = new Map<string, Set<string | null>>();
       for (const { automationId, triggerId } of references) {
-        const ids = byAutomation.get(automationId) ?? new Set<string>();
+        const ids = byAutomation.get(automationId) ?? new Set<string | null>();
         ids.add(triggerId);
         byAutomation.set(automationId, ids);
       }
@@ -2354,9 +2355,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const files = await Promise.all([...uniqueRows.values()].map(async row => {
         if (row.scopeSessionId != null || row.executionRecipe?.v !== 2 || !isRepositoryWorkflowBindingV1(row.workflowDefinitionId)) return [];
         const selected = byAutomation.get(row.id);
-        const triggers = row.triggers.filter(trigger => selected?.has(trigger.id)
-          && readRepositoryWorkflowTriggerKindRefusalV1(row.workflowDefinitionId ?? null, trigger) === null);
-        if (triggers.length === 0) return [];
+        const triggerIds = [...(selected?.has(null) ? [null] : []), ...row.triggers.filter(trigger => selected?.has(trigger.id)
+          && readRepositoryWorkflowTriggerKindRefusalV1(row.workflowDefinitionId ?? null, trigger) === null).map(trigger => trigger.id)];
+        if (triggerIds.length === 0) return [];
         const value = await opened(row, true).catch(error => {
           const code = readActionErrorCodeV1(error);
           if (code === 'source_unavailable' || code === 'content_unavailable') return null;
@@ -2365,7 +2366,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const ref = value?.target.kind === 'workflow' && parseWorkflowDefinitionRefV1(value.target.ref);
         if (!ref || ref.kind !== 'repo') return [];
         const file = workflowRepositoryFileNameV1(ref.path);
-        return triggers.map(trigger => ({ automationId: row.id, triggerId: trigger.id, file }));
+        return triggerIds.map(triggerId => ({ automationId: row.id, triggerId, file }));
       }));
       signal?.throwIfAborted();
       return files.flat();

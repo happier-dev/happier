@@ -4,8 +4,13 @@ import { t } from '@/text';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { projectWorkflowRepositoryDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
+import { describeRepositoryWorkflowReadFailure } from '@/components/workflows/presentation/repositoryWorkflowPresentation';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { getWorkflowDefinition, listWorkflowDefinitions } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { readWorkflowFlowChildren, WorkflowFlowChildUnreadableError } from './readWorkflowFlowChildren';
@@ -21,12 +26,16 @@ export function useWorkflowFlowChildren(
     definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0] | null,
     enabled: boolean,
     explicitLifetime?: ServerAccountScopeLifetime | null,
+    /** The checkout a repository file is edited in: the files it calls are read there. */
+    repositoryProject?: WorkflowAuthoringTarget | null,
 ) {
     const accountLifetime = useWorkflowAccountLifetime(explicitLifetime);
     const activeLifetime = useActiveServerAccountScopeLifetime(accountLifetime === undefined);
     const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
     const scope = lifetime?.scope ?? null;
-    const scopeKey = scope === null ? null : serverAccountScopeKeySuffix(scope);
+    const checkoutKey = repositoryProject && isWorkflowProjectTarget(repositoryProject) ? JSON.stringify(repositoryProject) : null;
+    // The same file name in another checkout is another file.
+    const scopeKey = scope === null ? null : JSON.stringify([serverAccountScopeKeySuffix(scope), checkoutKey]);
     // Prompt edits do not re-read unchanged references. The actual definitions remain with their owners.
     const referenceKey = JSON.stringify(definition === null ? [] : [...new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
         .flatMap((block) => block.kind === 'workflow' ? [block.workflowRef] : []))]);
@@ -91,6 +100,8 @@ export function useWorkflowFlowChildren(
         const previous = readRef.current;
         const previousChildren = previous?.scopeKey === scopeKey && previous.isCurrent() ? previous.children : undefined;
         const requestedRefresh = refresh.current;
+        const checkout = checkoutKey === null ? null : JSON.parse(checkoutKey) as WorkflowProjectTargetV1;
+        let repositoryFailure: Readonly<{ error: unknown; workflow: string }> | null = null;
         void readWorkflowFlowChildren(referenceDefinition, {
             signal: controller.signal,
             previousChildren,
@@ -104,6 +115,15 @@ export function useWorkflowFlowChildren(
                     ...(accountLifetime === undefined ? {} : { accountLifetime }) }),
                 readPluginWorkflows: async (workflow: string) => (await listWorkflowDefinitions({ workflow, signal: controller.signal,
                     ...(accountLifetime === undefined ? {} : { accountLifetime }) })).pluginWorkflows ?? [],
+                ...(checkout === null ? {} : { readRepository: async (workflow: string) => {
+                    try {
+                        return projectWorkflowRepositoryDefinitionV1(await getRepositoryWorkflow({ project: checkout, workflow,
+                            accountLifetime: currentness, signal: controller.signal }));
+                    } catch (error) {
+                        repositoryFailure ??= { error, workflow };
+                        throw error;
+                    }
+                } }),
             }),
         }).then((children) => {
             if (isCurrent()) {
@@ -112,11 +132,12 @@ export function useWorkflowFlowChildren(
             }
         }, (error: unknown) => {
             if (isCurrent()) setRead({ referenceKey, scopeKey, children: previousChildren ?? EMPTY_CHILDREN,
-                problem: resolveWorkflowProblemPresentation(error),
+                problem: { ...resolveWorkflowProblemPresentation(error), ...(repositoryFailure?.error === error
+                    ? { message: describeRepositoryWorkflowReadFailure(error, repositoryFailure.workflow, null) } : {}) },
                 ...(error instanceof WorkflowFlowChildUnreadableError ? { unreadable: error } : {}), isCurrent: isScopeCurrent });
         });
         return () => { controller.abort(); retirement?.dispose(); };
-    }, [accountLifetime, enabled, hasReferences, lifetime, referenceDefinition, referenceKey, retryVersion, scopeKey]);
+    }, [accountLifetime, checkoutKey, enabled, hasReferences, lifetime, referenceDefinition, referenceKey, retryVersion, scopeKey]);
     const visible = enabled && read?.referenceKey === referenceKey && read.scopeKey === scopeKey && read.isCurrent() ? read : null;
     const unreadable = visible?.unreadable;
     const readUnreadableStepName = () => (definition === null ? undefined : walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))

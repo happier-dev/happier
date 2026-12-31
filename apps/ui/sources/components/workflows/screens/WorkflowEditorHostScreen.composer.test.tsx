@@ -1448,9 +1448,12 @@ describe('editor workflow composer', () => {
         const calledDigest = 'c'.repeat(64);
         let calls = false;
         let calledConsent: 'trusted' | 'changed_since_approved' = 'trusted';
+        let calledReadFails = false;
         const read = await answerExternalActionAccountForHome(home, serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
-            execute: input => (input as { workflow: string }).workflow === workflow ? { workflow, path, digest, consent, yaml,
+            execute: input => calledReadFails && (input as { workflow: string }).workflow !== workflow
+                ? { ok: false, errorCode: 'daemon_busy', error: 'busy' }
+                : (input as { workflow: string }).workflow === workflow ? { workflow, path, digest, consent, yaml,
                 document: { kind: 'happier.workflow', version: 1, definition: calls ? { ...savedAgentDefinition(),
                     blocks: [{ kind: 'workflow', id: 'called', workflowRef: `repo:${calledPath}`, input: {} }] } : savedAgentDefinition() } }
                 : { workflow: `repo:${calledPath}`, path: calledPath, digest: calledDigest, consent: calledConsent, yaml: '# called\n',
@@ -1576,6 +1579,12 @@ describe('editor workflow composer', () => {
         try {
             await waitForHomeGovernance(() => expect(called.getTextContent())
                 .toContain(t('workflows.destination.repository.waitingChanged', { file: 'called.yaml' })));
+            // One truth: the page doesn't call it approved, and the file that waits is read, not missing.
+            expect(called.getTextContent()).toContain(t('workflows.destination.repository.changed_since_approved'));
+            expect(called.root.findAll(node => node.props.title === t('workflows.destination.repository.trusted'))).toHaveLength(0);
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+            expect(called.findByTestId(`${prefix}-trigger-query-estimate-child-error`)).toBeNull();
+            expect(called.findByTestId(`${prefix}-flow-child-error`)).toBeNull();
             await called.pressByTestIdAsync(`${prefix}-schedule-consent-review`);
             await waitForHomeGovernance(() => expect(called.findByTestId('repository-workflow-review-approve')).not.toBeNull());
             const { RepositoryWorkflowFileReview } = await import('../presentation/RepositoryWorkflowFileReview');
@@ -1583,8 +1592,22 @@ describe('editor workflow composer', () => {
             await called.pressByTestIdAsync('repository-workflow-review-approve');
             await waitForHomeGovernance(() => expect(updates).toEqual([{ workflow: `repo:${calledPath}`, expectedHash: calledDigest, yaml: '# called\n' }]));
             await waitForHomeGovernance(() => expect(called.findByTestId(`${prefix}-schedule-consent`)).toBeNull());
+            await waitForHomeGovernance(() => expect(called.root.findAll(node => node.props.title === t('workflows.destination.repository.trusted')).length).toBeGreaterThan(0));
         } finally {
             await called.unmount();
+        }
+
+        // A read that got no answer says so once, and says nothing about a deleted file.
+        calledReadFails = true;
+        const unread = await open(project);
+        try {
+            const notRead = t('workflows.destination.repository.fileNotRead', { file: 'called.yaml' });
+            await waitForHomeGovernance(() => expect(unread.getTextContent()).toContain(notRead));
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+            expect(unread.findByTestId(`${prefix}-flow-child-error`)).toBeNull();
+            expect(unread.findByTestId(`${prefix}-trigger-query-estimate-child-error`)).toBeNull();
+        } finally {
+            await unread.unmount();
         }
     });
 

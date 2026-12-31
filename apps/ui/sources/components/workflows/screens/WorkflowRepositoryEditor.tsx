@@ -62,7 +62,7 @@ import { describeWaitingRepositoryFiles, useRepositoryWorkflowApproval, type Rep
 import { useWorkflowTriggerEditing } from '../triggers/useWorkflowTriggerEditing';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { removeWorkflowTriggerRow, type WorkflowTriggerIncomplete } from '../triggers/workflowTriggerStarts';
-import type { WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
+import { projectWorkflowTriggerRows, type WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
 import { describeWorkflowInputRepair } from '../presentation/workflowBlockedReasonText';
 import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
@@ -484,12 +484,20 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
         setFailure(null);
         setMode('visual');
     };
+    // The files it calls start with it: while one of them waits, the page doesn't say "Approved" about this one.
+    const calledApproval = heldFile?.consent === 'trusted' ? startApproval.approval : undefined;
+    const startConsent = calledApproval === undefined ? baseline?.consent
+        : calledApproval?.state === 'waiting' ? calledApproval.files.some(called => called.consent === 'changed_since_approved')
+            ? 'changed_since_approved' : 'review_required'
+        : calledApproval?.state === 'approved' || calledApproval?.state === 'unreadable' && scheduleNotice === null ? 'trusted'
+        : undefined;
     const notice = !authorized ? <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
         : failure ? <SurfaceStateCard size="line" kind="error" title={failure.title} reason={failure.message}
         action={creating ? undefined : { label: t('common.refresh'), onPress: () => { void reload(); } }} />
-        : baseline?.consent !== undefined ? <SurfaceStateCard kind={baseline.consent === 'trusted' ? 'success' : 'warning'} size="line"
-            title={saved && baseline.consent !== 'trusted' ? t('workflows.destination.repository.savedReview')
-                : t(`workflows.destination.repository.${baseline.consent}`)} accessibilitySemantics="status" /> : null;
+        : calledApproval === null ? <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
+        : startConsent !== undefined ? <SurfaceStateCard kind={startConsent === 'trusted' ? 'success' : 'warning'} size="line"
+            title={saved && baseline?.consent !== 'trusted' ? t('workflows.destination.repository.savedReview')
+                : t(`workflows.destination.repository.${startConsent}`)} accessibilitySemantics="status" /> : null;
     // A rare step back from what the line calls approved, so it stays out of the page and in its menu.
     const withdrawActions: readonly PageHeaderMenuAction[] = authorized && !failure && baseline?.consent === 'trusted'
         ? [{ id: 'withdraw-approval', testID: 'workflow-repository-editor-withdraw-approval',
@@ -805,6 +813,8 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         commandsRef={commands} documentPresentation={{ editable }}
         description={authored.description}
         onChange={onChange} {...(editable ? { history: history.controls, onCommitChange: history.commit } : {})}
+        calledFileProblemSaid={props.scheduleNotice !== null
+            && projectWorkflowTriggerRows(triggers.set, triggers.draft).some(row => row.effectiveEnabled)}
         machineName={props.machineName} projectTarget={props.seed.project} repositoryWorkflowRef={creating ? null : props.seed.workflow} repositoryBranch={props.baseline.branch} {...(creating ? {} : { pinWorkflowId })}
         showNameField={creating} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}
         view={view} onChangeView={setView} headerMeta={headerMeta}

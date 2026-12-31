@@ -25469,6 +25469,7 @@ const ca: WorkflowsDestinationTranslations = {
         waitingUnapproved: ({ file }: { file: string }) => `${file} encara no està aprovat.`,
         waitingSeveral: ({ files }: { files: string }) => `${files} esperen la teva aprovació.`,
         approvedNow: "Els seus fitxers ja estan aprovats.",
+        fileNotRead: ({ file }: { file: string }) => `${file} no s’ha pogut llegir ara mateix.`,
         pullRequestStart: "Pull request de GitHub",
         pullRequestSentence: "s’obre o canvia una pull request de GitHub",
         pullRequestStartDescription: ({ repository }: { repository: string | null }) => repository === null ? "Quan se n’obre o en canvia una" : `Quan se n’obre o en canvia una a ${repository}`,

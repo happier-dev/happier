@@ -20,6 +20,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
@@ -131,6 +132,10 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
     definitionSource?: WorkflowEditorReadable<EstimateDefinition | undefined>;
     machineId: string | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
+    /** The checkout of a repository file. */
+    repositoryProject?: WorkflowAuthoringTarget | null;
+    /** The surface already says, above these rows, which called file can't start. */
+    childProblemSaid?: boolean;
 }>) {
     const readDefinition = () => props.definitionSource?.get() ?? props.definition;
     const definition = React.useSyncExternalStore(
@@ -138,21 +143,22 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
     const boundLifetime = useWorkflowAccountLifetime(props.accountLifetime);
     const activeLifetime = useActiveServerAccountScopeLifetime(boundLifetime === undefined);
     const accountLifetime = boundLifetime === undefined ? activeLifetime : boundLifetime;
-    const { children, problem, retry } = useWorkflowFlowChildren(definition ?? null, definition !== undefined, accountLifetime);
+    const { children, problem, retry } = useWorkflowFlowChildren(definition ?? null, definition !== undefined, accountLifetime, props.repositoryProject);
     const childReadFailed = problem !== null;
     const rows = React.useMemo(() => definition ? [
         ...readScheduledQueryEstimates(definition, null, props.machineId),
         ...(childReadFailed ? [] : Object.entries(children).flatMap(([sourceKey, child]) => readScheduledQueryEstimates(child, sourceKey, props.machineId))),
     ] : [], [childReadFailed, children, definition, props.machineId]);
-    if (rows.length === 0 && problem === null) return null;
+    const saidProblem = props.childProblemSaid ? null : problem;
+    if (rows.length === 0 && saidProblem === null) return null;
     return (
         <ItemGroup header="none" surface="none">
             {rows.map(row => <ScheduledQueryEstimateRow key={JSON.stringify([row.id, row.actionId, props.machineId, row.authored, row.metricSeriesLookbackMs])}
                 testID={`${props.testIDPrefix}-trigger-query-estimate${rows.length === 1 ? '' : ':' + row.id}`}
                 name={row.name} accountLifetime={accountLifetime} estimate={row.estimate} />)}
-            {problem === null ? null : <Item
+            {saidProblem === null ? null : <Item
                 testID={`${props.testIDPrefix}-trigger-query-estimate-child-error`} mode="info"
-                title={problem.message} titleLines={0} accessibilityRole="alert" webRole="alert"
+                title={saidProblem.message} titleLines={0} accessibilityRole="alert" webRole="alert"
                 rightElement={<RoundButton size="small" onPress={retry} title={t('common.retry')}
                     testID={`${props.testIDPrefix}-trigger-query-estimate-child-retry`} />} />}
         </ItemGroup>

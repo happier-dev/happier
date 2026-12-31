@@ -34,6 +34,7 @@ export const en = {
         waitingUnapproved: ({ file }: { file: string }) => `${file} isn’t approved yet.`,
         waitingSeveral: ({ files }: { files: string }) => `${files} are waiting for your approval.`,
         approvedNow: "Its files are approved now.",
+        fileNotRead: ({ file }: { file: string }) => `${file} couldn’t be read just now.`,
         pullRequestStart: "GitHub pull request",
         pullRequestSentence: "a GitHub pull request opens or changes",
         pullRequestStartDescription: ({ repository }: { repository: string | null }) => repository === null ? "When one opens or changes" : `When one opens or changes in ${repository}`,

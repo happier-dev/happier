@@ -25328,6 +25328,7 @@ const zhHans: WorkflowsDestinationTranslations = {
         waitingUnapproved: ({ file }: { file: string }) => `${file} 尚未批准。`,
         waitingSeveral: ({ files }: { files: string }) => `${files} 正在等待你的批准。`,
         approvedNow: "相关文件现已批准。",
+        fileNotRead: ({ file }: { file: string }) => `暂时无法读取 ${file}。`,
         pullRequestStart: "GitHub 拉取请求",
         pullRequestSentence: "GitHub 拉取请求打开或更改",
         pullRequestStartDescription: ({ repository }: { repository: string | null }) => repository === null ? "当有拉取请求打开或更改时" : `当 ${repository} 中有拉取请求打开或更改时`,

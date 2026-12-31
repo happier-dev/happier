@@ -1,18 +1,16 @@
 import * as React from 'react';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { projectWorkflowRepositoryDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
-import { isWorkflowRepositorySourceRefusalCodeV1, parseWorkflowDefinitionRefV1, workflowRepositoryFileNameV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { workflowRepositoryFileNameV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 
 import { readWorkflowFlowChildren, WorkflowFlowChildUnreadableError } from '@/components/workflows/flow/readWorkflowFlowChildren';
-import { describeRepositoryWorkflowSourceRefusal, resolveRepositoryWorkflowProblem } from '@/components/workflows/presentation/repositoryWorkflowPresentation';
+import { describeRepositoryWorkflowReadFailure } from '@/components/workflows/presentation/repositoryWorkflowPresentation';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import type { WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
 import { getWorkflowDefinition, listWorkflowDefinitions } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { getRepositoryWorkflow, updateRepositoryWorkflow, type RepositoryWorkflowDefinition } from '@/sync/domains/workflows/workflowRepositoryActions';
-import { isMachineUnreachableFailureCode } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
@@ -32,18 +30,6 @@ export function describeWaitingRepositoryFiles(files: readonly Pick<RepositoryWo
     if (names.length !== 1) return t('workflows.destination.repository.waitingSeveral', { files: joinList(names) });
     return t(files[0]!.consent === 'changed_since_approved' ? 'workflows.destination.repository.waitingChanged'
         : 'workflows.destination.repository.waitingUnapproved', { file: names[0]! });
-}
-
-function describeUnreadable(error: unknown, workflow: string | null, machine: string | null): string {
-    const code = error instanceof WorkflowActionError ? error.rawCode : null;
-    if (isMachineUnreachableFailureCode(code)) return t('workflows.triggers.row.sourceComputerOff', { machine });
-    const ref = workflow === null ? null : parseWorkflowDefinitionRefV1(workflow);
-    if (ref?.kind === 'repo' && code !== 'approval_required' && isWorkflowRepositorySourceRefusalCodeV1(code)) {
-        return describeRepositoryWorkflowSourceRefusal(code, workflowRepositoryFileNameV1(ref.path));
-    }
-    if (error instanceof WorkflowFlowChildUnreadableError) return t('workflows.problem.calledWorkflowUnreadable', { step: error.stepName });
-    const { title, message } = resolveRepositoryWorkflowProblem(error);
-    return message ?? title;
 }
 
 async function readRepositoryWorkflowApproval({ project, workflow, held, machineName, ...operation }: WorkflowActionOperation & Readonly<{
@@ -75,7 +61,9 @@ async function readRepositoryWorkflowApproval({ project, workflow, held, machine
             readRepository: async ref => projectWorkflowRepositoryDefinitionV1(await read(ref)),
         });
     } catch (error) {
-        return { state: 'unreadable', message: describeUnreadable(error, refused, machineName) };
+        return { state: 'unreadable', message: error instanceof WorkflowFlowChildUnreadableError
+            ? t('workflows.problem.calledWorkflowUnreadable', { step: error.stepName })
+            : describeRepositoryWorkflowReadFailure(error, refused ?? workflow, machineName) };
     }
     const waiting = [...files.values()].filter(file => file.consent !== 'trusted');
     return waiting.length === 0 ? { state: 'approved' } : { state: 'waiting', files: waiting };

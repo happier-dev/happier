@@ -25491,6 +25491,7 @@ const ru: WorkflowsDestinationTranslations = {
         waitingUnapproved: ({ file }: { file: string }) => `Файл ${file} ещё не одобрен.`,
         waitingSeveral: ({ files }: { files: string }) => `Вашего одобрения ждут: ${files}.`,
         approvedNow: "Файлы теперь одобрены.",
+        fileNotRead: ({ file }: { file: string }) => `Сейчас не удалось прочитать файл ${file}.`,
         pullRequestStart: "Pull request на GitHub",
         pullRequestSentence: "pull request на GitHub открывается или меняется",
         pullRequestStartDescription: ({ repository }: { repository: string | null }) => repository === null ? "Когда он открывается или меняется" : `Когда он открывается или меняется в ${repository}`,

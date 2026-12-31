@@ -1,10 +1,11 @@
-import { isWorkflowRepositorySourceRefusalCodeV1, workflowRepositoryFileNameV1, type WorkflowRepositorySourceRefusalCodeV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { isWorkflowRepositorySourceRefusalCodeV1, parseWorkflowDefinitionRefV1, workflowRepositoryFileNameV1, type WorkflowRepositorySourceRefusalCodeV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { WorkflowRunPrivateMetadataV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowDocumentParseFailureV1Schema } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { RepositoryWorkflowRow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { isMachineUnreachableFailureCode } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { resolveWorkflowProblemPresentation } from './workflowProblemPresentation';
@@ -28,14 +29,18 @@ export function isPullRequestStartedWorkflowRun(origin: WorkflowRunSummaryV1['or
 export function describeScheduledRepositoryRunRefusal(metadata: WorkflowRunPrivateMetadataV1 | null | undefined,
     run: Pick<WorkflowRunSummaryV1, 'errorCode' | 'origin'> | null | undefined) {
     const code = run?.errorCode;
-    if (metadata?.kind !== 'repository_source_refusal' || !metadata.file || !run || !isWorkflowRepositorySourceRefusalCodeV1(code)) return null;
+    if (metadata?.kind !== 'repository_source_refusal' || !run || !isWorkflowRepositorySourceRefusalCodeV1(code)) return null;
+    const { file } = metadata;
+    // Its schedule is gone: only a repository file waits for a yes before a Run starts, so that is still said, without a name.
+    if (file === null && code !== 'approval_required') return null;
     // A pull request reads the file from its base branch, not from the checkout the person has open.
-    const message = isPullRequestStartedWorkflowRun(run.origin) && code !== 'invalid_input'
+    const message = file === null ? t('workflows.destination.repository.notApproved')
+        : isPullRequestStartedWorkflowRun(run.origin) && code !== 'invalid_input'
         ? t(code === 'source_unavailable' ? 'workflows.destination.repository.pullRequestBaseUnreadable'
-            : 'workflows.destination.repository.pullRequestBaseUnapproved', { file: metadata.file })
+            : 'workflows.destination.repository.pullRequestBaseUnapproved', { file })
         // The file that wasn't approved may be one this file calls, so this one is not named for it.
         : code === 'approval_required' ? t('workflows.destination.repository.notApproved')
-        : describeRepositoryWorkflowSourceRefusal(code, metadata.file);
+        : describeRepositoryWorkflowSourceRefusal(code, file);
     return {
         code,
         title: code === 'invalid_input' ? t('workflows.destination.repository.invalid') : message,
@@ -70,4 +75,18 @@ export function resolveRepositoryWorkflowProblem(error: unknown, file?: string) 
         title: t('workflows.interchange.importFailedInvalidYamlAt', failure.data.yamlLocation), message: undefined };
     return { ...problem, yamlLocation: failure.data.yamlLocation, title: t('workflows.destination.repository.invalid'),
         message: issue ? formatWorkflowIssueText(issue) : problem.message };
+}
+
+/** Why a repository file could not be read; a read that got no usable answer says nothing about the file itself. */
+export function describeRepositoryWorkflowReadFailure(error: unknown, workflow: string, machine: string | null): string {
+    const code = error instanceof WorkflowActionError ? error.rawCode : null;
+    if (isMachineUnreachableFailureCode(code)) return t('workflows.triggers.row.sourceComputerOff', { machine });
+    const ref = parseWorkflowDefinitionRefV1(workflow);
+    const file = ref?.kind === 'repo' ? workflowRepositoryFileNameV1(ref.path) : null;
+    if (file !== null && code !== 'approval_required' && isWorkflowRepositorySourceRefusalCodeV1(code)) {
+        return describeRepositoryWorkflowSourceRefusal(code, file);
+    }
+    const problem = resolveRepositoryWorkflowProblem(error);
+    return file !== null && problem.code === null && problem.repair === 'retry'
+        ? t('workflows.destination.repository.fileNotRead', { file }) : problem.message ?? problem.title;
 }

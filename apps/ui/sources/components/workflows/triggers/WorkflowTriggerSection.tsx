@@ -782,10 +782,6 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             sessionId: lifetimeSessionId, enabled: !cannotStart });
         openSettings?.(`new:${clientId}`);
     };
-    const queryEstimates = [...rowWhens, ...pending.map(row => row.when)].some(when => when !== null)
-        ? <ScheduledQueryEstimateRows testIDPrefix={props.testIDPrefix} definition={props.definition}
-            definitionSource={props.definitionSource} machineId={runsOn?.machineId ?? null} accountLifetime={props.accountLifetime} />
-        : null;
     const scheduleEditor = scheduleSetup !== null ? <React.Suspense fallback={null}>
         <AccountScheduleEditor anchorRef={scheduleAnchor} scheduleOnly accountLifetime={props.accountLifetime}
             initialProject={runsOn ?? undefined} deploymentEnvironment={deploymentEnvironment}
@@ -812,6 +808,11 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         : props.set?.enabled === false ? <TriggerSetOffCard testID={`${props.testIDPrefix}-triggers-off`}
             set={props.set} accountLifetime={props.accountLifetime} onRetry={props.onRetry} /> : null;
     const scheduleNotice = setStateCard === null && rows.some(row => (row.schedule !== null || repositoryFile) && row.effectiveEnabled) ? props.scheduleNotice ?? null : null;
+    const queryEstimates = [...rowWhens, ...pending.map(row => row.when)].some(when => when !== null)
+        ? <ScheduledQueryEstimateRows testIDPrefix={props.testIDPrefix} definition={props.definition}
+            definitionSource={props.definitionSource} machineId={runsOn?.machineId ?? null} accountLifetime={props.accountLifetime}
+            repositoryProject={repositoryFile ? props.whereTarget : null} childProblemSaid={scheduleNotice !== null} />
+        : null;
     // Triggers in another set that run this workflow (a Team's, another Automation's) are read here with their
     // History, in the card and on the Canvas's Starts card alike.
     const sharedRows = sharedTriggers.map(trigger => {

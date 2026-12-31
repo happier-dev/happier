@@ -5866,13 +5866,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               const census = keyCensusByRunId[run.id];
               const cause = origin.kind === 'automation' ? origin.cause : undefined;
               if (run.state !== 'failed' || !isWorkflowRepositorySourceRefusalCodeV1(run.errorCode)
-                || hasContentSlot(run.id) || origin.kind !== 'automation' || cause?.kind !== 'trigger'
-                || !(cause.triggerKind === 'schedule' || cause.triggerKind === 'pluginEvent'
-                  && readManagedGithubRepositoryEventV1(cause.evidence.eventRef) === 'pull_request')
+                || hasContentSlot(run.id) || origin.kind !== 'automation'
+                || !(cause?.kind === 'manual' || cause?.kind === 'trigger' && (cause.triggerKind === 'schedule'
+                  || cause.triggerKind === 'pluginEvent' && readManagedGithubRepositoryEventV1(cause.evidence.eventRef) === 'pull_request'))
                 || !census || callerAccessByRunId[run.id]?.historyOnly) return [];
               const parsed = WorkflowRunRecipientCensusResponseV1Schema.safeParse(census);
               if (!parsed.success || parsed.data.access !== 'owner') return [];
-              return [{ runId: run.id, automationId: origin.automationId, triggerId: cause.triggerId }];
+              return [{ runId: run.id, automationId: origin.automationId,
+                triggerId: cause.kind === 'manual' ? null : cause.triggerId }];
             });
             if (refused.length > 0) {
               const files = await deps.readScheduledRepositoryFiles(refused.map(({ automationId, triggerId }) => ({ automationId, triggerId })),

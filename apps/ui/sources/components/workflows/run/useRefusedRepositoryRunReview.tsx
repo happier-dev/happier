@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowPoolProject, isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 
 import { isPullRequestStartedWorkflowRun, type describeScheduledRepositoryRunRefusal } from '../presentation/repositoryWorkflowPresentation';
@@ -27,7 +27,7 @@ export function useRefusedRepositoryRunReview(run: WorkflowRunSummaryV1 | null, 
     const ids = React.useMemo(() => automationId === null ? NO_IDS : [automationId], [automationId]);
     const set = useHeldWorkflowTriggerSets(ids, accountLifetime).get(automationId ?? '');
     const workflow = set ? readRepositoryTriggerFile(set)?.workflow ?? null : null;
-    const project = set?.project && isWorkflowProjectTarget(set.project) ? set.project : null;
+    const project = set?.project && !isWorkflowPoolProject(set.project) && isWorkflowProjectTarget(set.project) ? set.project : null;
     const { approval, offline, busy, review, retry } = useRepositoryWorkflowApproval({ project, workflow, accountLifetime });
     const { start, startSheet } = useWorkflowPressedStart();
     const [starting, setStarting] = React.useState(false);
@@ -44,7 +44,8 @@ export function useRefusedRepositoryRunReview(run: WorkflowRunSummaryV1 | null, 
         case undefined: return { message: null, settled: false, action: { ...reviewing, busy: true }, startSheet };
         case 'waiting': return { message: describeWaitingRepositoryFiles(approval.files), settled: false,
             action: approval.files.length === 1 ? reviewing : { ...reviewing, label: t('workflows.destination.repository.reviewFiles') }, startSheet };
-        case 'approved': return { message: t('workflows.destination.repository.approvedNow'), settled: true,
+        // What stopped this Run stays said; what is different now follows it.
+        case 'approved': return { message: [refusal?.message, t('workflows.destination.repository.approvedNow')].filter(Boolean).join('\n'), settled: true,
             action: { label: t('workflows.editor.runNow'), busy: starting, onPress: runNow }, startSheet };
         case 'unreadable': return { message: approval.message, settled: false,
             action: offline ? null : { label: t('common.retry'), busy, onPress: retry }, startSheet };

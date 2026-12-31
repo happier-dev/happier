@@ -25480,6 +25480,7 @@ const pl: WorkflowsDestinationTranslations = {
         waitingUnapproved: ({ file }: { file: string }) => `Plik ${file} nie jest jeszcze zatwierdzony.`,
         waitingSeveral: ({ files }: { files: string }) => `Na Twoje zatwierdzenie czekają: ${files}.`,
         approvedNow: "Pliki są już zatwierdzone.",
+        fileNotRead: ({ file }: { file: string }) => `Nie udało się teraz odczytać pliku ${file}.`,
         pullRequestStart: "Pull request na GitHubie",
         pullRequestSentence: "pull request na GitHubie zostanie otwarty lub zmieniony",
         pullRequestStartDescription: ({ repository }: { repository: string | null }) => repository === null ? "Gdy zostanie otwarty lub zmieniony" : `Gdy zostanie otwarty lub zmieniony w ${repository}`,

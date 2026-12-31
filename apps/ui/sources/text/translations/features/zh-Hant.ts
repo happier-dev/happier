@@ -25349,6 +25349,7 @@ const zhHant: WorkflowsDestinationTranslations = {
         waitingUnapproved: ({ file }: { file: string }) => `${file} 尚未核准。`,
         waitingSeveral: ({ files }: { files: string }) => `${files} 正在等待你的核准。`,
         approvedNow: "相關檔案現已核准。",
+        fileNotRead: ({ file }: { file: string }) => `暫時無法讀取 ${file}。`,
         pullRequestStart: "GitHub 拉取請求",
         pullRequestSentence: "GitHub 拉取請求開啟或變更",
         pullRequestStartDescription: ({ repository }: { repository: string | null }) => repository === null ? "當有拉取請求開啟或變更時" : `當 ${repository} 中有拉取請求開啟或變更時`,

@@ -24960,6 +24960,7 @@ const de: WorkflowsDestinationTranslations = {
         waitingUnapproved: ({ file }: { file: string }) => `${file} ist noch nicht freigegeben.`,
         waitingSeveral: ({ files }: { files: string }) => `${files} warten auf deine Freigabe.`,
         approvedNow: "Die Dateien sind jetzt freigegeben.",
+        fileNotRead: ({ file }: { file: string }) => `${file} konnte gerade nicht gelesen werden.`,
         pullRequestStart: "GitHub-Pull-Request",
         pullRequestSentence: "ein GitHub-Pull-Request geöffnet oder geändert wird",
         pullRequestStartDescription: ({ repository }: { repository: string | null }) => repository === null ? "Wenn einer geöffnet oder geändert wird" : `Wenn in ${repository} einer geöffnet oder geändert wird`,
