@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
@@ -283,8 +284,12 @@ describe('a source whose list answers slowly', () => {
     /** As New Session: a chosen account's model also binds that account. */
     function Picker({ open = true }: { open?: boolean }) {
         const [choice, setChoice] = React.useState<{ value: SessionModelPickerValue; bound: boolean }>({ value: null, bound: false });
-        const connectedServices = React.useMemo(() => ({ v: 2 as const, bindingsByServiceId: choice.bound ? {
-            'happier.agent.muse/muse-account': { source: 'connected' as const, selection: 'profile' as const, profileId: 'quick' } } : {} }), [choice.bound]);
+        const connectedServices = React.useMemo<ConnectedServiceBindingsV2>(() => choice.bound ? {
+            v: 2,
+            bindingsByServiceId: {
+                'happier.agent.muse/muse-account': { source: 'connected', selection: 'profile', profileId: 'quick' },
+            },
+        } : EMPTY_PICKER_CONNECTED_SERVICES, [choice.bound]);
         const result = useProviderModelProjection({ enabled: true, open, serverId, machineId, agentTargetKey, mode: 'picker',
             currentSelection: choice.value ?? undefined, connectedServices, includeSavedConnections: true });
         return open ? <SessionModelPicker agentTargetKey={agentTargetKey} nativeModels={[{ value: 'native', label: 'Native model' }]}

@@ -57,7 +57,6 @@ import { routeSessionUsageLimitRecoveryWaitResumeEnable } from '@/session/usageL
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { projectTemporaryThrottleRecoveryMetadata } from '../connectedServices/runtimeAuth/projection/temporaryThrottleRecoveryMetadata';
 import tweetnacl from 'tweetnacl';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -22295,7 +22294,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             const signedInB = signedInCredentials.get(accountB)!;
                             expect(signedInB.credentialRevision).toBe(initialRevisionB);
                             revisionB = 'csr_dddddddddddddddddddddd';
-                            signedInCredentials.set(accountB, { ...signedInB, credentialRevision: ConnectedServiceCredentialRevisionV1Schema.parse(revisionB) });
+                            signedInCredentials.set(accountB, QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...signedInB, credentialRevision: revisionB }));
                         }
                         await runtime.reconcileConnectedServicesProjection({
                             source: 'reconnect', executionAuthority: 'passive_projection', signal: stopInput.signal,

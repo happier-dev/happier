@@ -272,7 +272,7 @@ describe('happier session create (action executor)', () => {
       execute: async (actionId, _input, _context) => {
         if (actionId === 'session.spawn_new') {
           const success = sessionSpawnSuccess(sessionId);
-          return { ...success, result: { ...success.result, initialInput } };
+          return completeSpawnActionResult({ ...success.result, initialInput });
         }
         if (actionId === 'session.input.result.get') {
           return { ok: true, result: { ok: true, sessionId, localId, result: firstReply } };

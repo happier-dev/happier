@@ -10,7 +10,7 @@ import {
   TeamCredentialResourceDiscoveryPageV1Schema,
   TeamCredentialResourceEntitledPageV1Schema,
 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import { matchesTeamCredentialProviderApplicationV1, type TeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { prepareSessionTeamCredentialLaunch } from '@/daemon/startup/prepareSessionTeamCredentialLaunch';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -268,7 +268,8 @@ describe('Workflow Session startup on the installed Account', () => {
         const availability = readBundledPluginAvailabilityHttpFixture(new URL(String(url)).pathname, body);
         return availability ? { status: 200, data: availability } : postHome(url, body, config);
       });
-      const application = readSessionTeamCredentialApplications({ agentId: 'claude', agentTargetKey, lease })[0];
+      const application = readSessionTeamCredentialApplications({ agentId: 'claude', agentTargetKey, lease })
+        .find((candidate): candidate is TeamCredentialProviderApplicationV1 => !('kind' in candidate));
       if (!application) throw new Error('Expected Claude to declare a compatible Team Provider');
       const resource = {
         id: pick.resourceId, teamId: pick.teamId, displayName: null, sourceOwnerDisplayName: null,
