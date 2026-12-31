@@ -76,4 +76,11 @@ it.each(['blocks', 'onRunFailure'] as const)('explains how a trigger profile app
         defaults: { conversation: { kind: 'origin_session' as const } }, [list]: [block] } };
     expect((await lineFor(host, 'custom:careful')).text).toContain(`${COPY}.applies.triggerKeepsSession`);
     expect((await lineFor(host, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).text).toContain(`${COPY}.applies.triggerAsksExistingSession`);
+
+    const withWorkflowChoice = { definition: { ...host.definition, defaults: { ...host.definition.defaults, approvalProfileId: null } } };
+    const overridden = await lineFor(withWorkflowChoice, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+    expect(overridden.chosen).toBe('ask');
+    expect(overridden.text).toContain('workflows.conversation.existingSession');
+    expect(overridden.text).toContain(`${COPY}.applies.fromWorkflow(profile=${COPY}.applies.yourSettings)`);
+    expect(overridden.text).not.toContain(`${COPY}.applies.triggerAsksExistingSession`);
 });

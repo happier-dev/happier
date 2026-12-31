@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, getBuiltInApprovalProfileV1, resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -18,25 +18,28 @@ const readableId = (id: string | null | undefined) => id == null || getBuiltInAp
  */
 export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, onChange, testID }: NonNullable<PluginEventAutomationComposerModel['approvalProfileChoice']>
     & Readonly<{ testID?: string }>) {
-    const { workflow, triggerSet, writesIntoExistingSession } = useTriggerApprovalHost();
-    const applied = resolveWorkflowApprovalProfileSelectionV1({ workflow, triggerSet, trigger: value });
+    const { applied, existing } = useTriggerApprovalHost(value);
     const overridden = applied.from === 'workflow' ? 'workflow' : applied.from === 'trigger' && applied.profileId !== value ? 'trigger' : null;
     const appliedId = readableId(applied.profileId);
-    const alsoNamed = React.useMemo(() => appliedId === undefined ? [] : [appliedId], [appliedId]);
+    const existingId = readableId(existing?.profileId);
+    const alsoNamed = React.useMemo(() => [...new Set([appliedId, existingId].filter(id => id !== undefined))], [appliedId, existingId]);
     const source = useApprovalProfiles(readableId(value), scope, { demand: false, alsoNamed });
-    const name = applied.profileId === null ? t('workflows.triggers.guided.profile.applies.yourSettings')
-        : builtInApprovalProfileTitle(applied.profileId) ?? source.displayProfiles.find((profile) => profile.id === applied.profileId)?.name;
+    const profileName = (id: string | null | undefined) => id === null ? t('workflows.triggers.guided.profile.applies.yourSettings')
+        : builtInApprovalProfileTitle(id) ?? source.displayProfiles.find((profile) => profile.id === id)?.name;
+    const name = profileName(applied.profileId);
     const outcome = name === undefined ? undefined
         : overridden === 'workflow' ? t('workflows.triggers.guided.profile.applies.runsFollowWorkflowInstead', { profile: name })
             : overridden === 'trigger' ? t('workflows.triggers.guided.profile.applies.runsFollowTriggersInstead', { profile: name })
                 : applied.profileId == null || applied.profileId === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
                     ? undefined : t('workflows.triggers.guided.profile.applies.runsFollowProfile', { profile: name });
-    const existingSessionNotice = writesIntoExistingSession && value != null
-        && resolveWorkflowApprovalProfileSelectionV1({ workflow, triggerSet, trigger: value, writesIntoExistingSession }).from !== 'workflow'
-        ? value === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
-            ? t('workflows.triggers.guided.profile.applies.triggerAsksExistingSession')
-            : t('workflows.triggers.guided.profile.applies.triggerKeepsSession')
-        : undefined;
+    const existingName = existing?.from === 'workflow' && applied.from !== 'workflow' ? profileName(existing.profileId) : undefined;
+    const existingSessionNotice = existingName !== undefined
+        ? `${t('workflows.conversation.existingSession')} · ${t('workflows.triggers.guided.profile.applies.fromWorkflow', { profile: existingName })}`
+        : existing?.from === 'trigger' && value != null
+            ? existing.profileId === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
+                ? t('workflows.triggers.guided.profile.applies.triggerAsksExistingSession')
+                : t('workflows.triggers.guided.profile.applies.triggerKeepsSession')
+            : undefined;
     const prefix = testID ?? 'automation-event-approval-profile';
     return <SegmentedChoiceItem<'run' | 'ask'>
         testID={prefix}

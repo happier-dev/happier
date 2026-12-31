@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import type { WorkflowEditorReadable } from '@/components/workflows/editor/workflowEditorDraftStore';
 import { workflowWritesIntoExistingSession } from '@/sync/domains/workflows/workflowAuthoring';
@@ -18,20 +18,19 @@ export const TriggerApprovalHostContext = React.createContext<TriggerApprovalHos
 
 const subscribeToNothing = () => () => {};
 
-export function useTriggerApprovalHost(): Readonly<{
-    /** The Workflow's own profile. */
-    workflow: string | null | undefined;
-    triggerSet: TriggerApprovalHost['triggerSet'];
-    writesIntoExistingSession: boolean;
-}> {
+export function useTriggerApprovalHost(trigger: string | null | undefined) {
     const { definition, definitionSource, triggerSet } = React.useContext(TriggerApprovalHostContext);
     const subscribe = definitionSource?.subscribe ?? subscribeToNothing;
     const read = () => definitionSource?.get() ?? definition;
     const readProfile = () => read()?.defaults.approvalProfileId;
-    const readWrites = () => { const current = read(); return current != null && workflowWritesIntoExistingSession(current); };
+    const readWrites = () => { const current = read(); return current != null && workflowWritesIntoExistingSession(current, true); };
+    const workflow = React.useSyncExternalStore(subscribe, readProfile, readProfile);
+    const writesIntoExistingSession = React.useSyncExternalStore(subscribe, readWrites, readWrites);
+    const choice = { workflow, triggerSet, trigger };
     return {
-        workflow: React.useSyncExternalStore(subscribe, readProfile, readProfile),
-        triggerSet,
-        writesIntoExistingSession: React.useSyncExternalStore(subscribe, readWrites, readWrites),
+        applied: resolveWorkflowApprovalProfileSelectionV1(choice),
+        existing: writesIntoExistingSession
+            ? resolveWorkflowApprovalProfileSelectionV1({ ...choice, writesIntoExistingSession })
+            : undefined,
     };
 }
