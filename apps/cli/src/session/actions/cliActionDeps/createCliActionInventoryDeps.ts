@@ -26,6 +26,7 @@ import { readAgentTargetReadinessV1 } from '@happier-dev/protocol/actions/execut
 import { AgentModelSearchRankSchema } from '@happier-dev/protocol/models/descriptor';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { resolveSessionSpawnMultiProviderPool } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 
 import type { resolveAccountSettingsHttpBaseUrl } from '@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl';
 import { readSettings, type StoredCredentials } from '@/persistence';
@@ -41,7 +42,7 @@ import type { AcpCatalogUnavailableError, requireReadyAcpCatalog } from '@/agent
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import type { SessionCreationAgentConnectedAccounts } from '@/session/creation/resolveSessionCreationAgentTarget';
+import { readDefaultSessionAgentTarget, type SessionCreationAgentConnectedAccounts } from '@/session/creation/resolveSessionCreationAgentTarget';
 import { readCliActionBoundSessionId } from '../cliActionBoundSession';
 import type { createCliBoundSessionMetadataReader } from '../resolveCliActionCallerSession';
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
@@ -764,9 +765,20 @@ export function createCliActionInventoryDeps(params: Readonly<{
         acpCatalogSnapshot: heldCatalog ?? captured?.catalog,
         agentCatalogSnapshot,
       });
+      const accountSettings = captured?.account.settings;
+      const admittedPool = context?.sessionCreationDefaults?.multiProviderPool;
+      const usesDefaultPool = admittedPool !== undefined ? admittedPool !== null
+        : accountSettings !== undefined && resolveSessionSpawnMultiProviderPool({
+          settings: accountSettings, authoredProviderBinding: false,
+        }).kind === 'pool';
+      const defaultAgentTarget = !usesDefaultPool
+        ? context?.sessionCreationDefaults?.context.agentTarget.value ?? readDefaultSessionAgentTarget(agentCatalogSnapshot) : undefined;
+      const defaultTargetKey = defaultAgentTarget ? buildBackendTargetKeyV2(defaultAgentTarget) : undefined;
+      const listedEnabledDefaultTargetKey = defaultTargetKey && items.some(item => item.targetKey === defaultTargetKey && item.enabled)
+        ? defaultTargetKey : undefined;
       await captured?.assertCurrent();
       onAcpCatalog?.(heldCatalog ?? captured?.catalog ?? null);
-      return { items };
+      return { items, ...(listedEnabledDefaultTargetKey ? { defaultTargetKey: listedEnabledDefaultTargetKey } : {}) };
     },
     agentsConnectedDefaultRoutesRead: async ({ machineId, agentIds, signal }, context) => {
       const { operation, credentials, requesterAccount, withheld } = resolveInventoryAccount(machineId ? context : undefined);
