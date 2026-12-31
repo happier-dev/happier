@@ -1378,9 +1378,12 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
     const proxyListCalls: Array<[string, boolean | undefined]> = [];
     const baseStore = createInMemoryWorkflowCoordinatorStore();
     const origList = baseStore.listCurrentMembers.bind(baseStore);
-    baseStore.listCurrentMembers = async (parentKey, openContent) => {
-      proxyListCalls.push([parentKey, openContent]);
-      return await origList(parentKey, openContent);
+    const wrappedStore: typeof baseStore = {
+      ...baseStore,
+      listCurrentMembers: async (parentKey: string, openContent?: boolean) => {
+        proxyListCalls.push([parentKey, openContent]);
+        return await origList(parentKey, openContent);
+      },
     };
     const rootKey = workflowInvocationKey({ runId: 'run-seed', blockId: '$root', scope: [], attempt: 0 });
     const execSeed = await prepareWorkflowExecutionSeed({
@@ -1392,7 +1395,7 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       definition: coldSeed.definition,
       frozenChildren: {},
       inputs: {},
-      store: baseStore,
+      store: wrappedStore,
       invocationKey: workflowInvocationKey,
     });
     await execSeed.results.listCurrentMembers(rootKey, true);
