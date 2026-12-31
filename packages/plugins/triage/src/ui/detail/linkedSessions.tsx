@@ -32,8 +32,10 @@ const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
   const read = props.read ?? fallbackRead;
   // The agent's card (lab c7/t1 "Claude's work"): the shared Session card, in Triage's words for its state.
   const status = read.state === null ? null : describeTriageAgentStatusV1(read.state);
+  // A worker somebody stopped says so in the page's own word; it is still what the Task waits on.
+  const stoppedWord = read.state?.archivedStopWord;
   // An archived Session is history: it stays one press away, quieter than the work still in hand.
-  const archived = read.state !== null && (read.state.lifecycle === 'archived' || read.state.lifecycle === 'cancelled');
+  const archived = read.state !== null && stoppedWord === undefined && (read.state.lifecycle === 'archived' || read.state.lifecycle === 'cancelled');
   const notice = props.failed
     ? <Status tone="danger" labelKey="plugins.triage.surface.detail.sessionOpenFailed" label="This Session could not be opened." />
     : props.unavailable
@@ -46,7 +48,7 @@ const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
       sessionId={props.sessionId}
       read={read}
       {...(props.lead === undefined ? {} : { lead: props.lead })}
-      status={status === null ? null : { label: text(status.labelKey, status.label, status.labelParams), tone: status.tone, live: status.live }}
+      status={status === null ? null : { label: stoppedWord ?? text(status.labelKey, status.label, status.labelParams), tone: status.tone, live: status.live }}
       onOpen={() => { void props.open(props.sessionId); }}
       openBusy={props.busy}
       openDisabled={props.unavailable}

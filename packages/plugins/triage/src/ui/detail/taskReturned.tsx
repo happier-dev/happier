@@ -82,10 +82,11 @@ const REPORT_LINES = 8;
 
 /**
  * Work that came back (lab 13-8): what it is, who waits for it, the result itself, then the person's step. It is what
- * the page is about now, so it stands above everything else. Without a step to take only the Run's own report stands here.
+ * the page is about now, so it stands above everything else. A report can stand here even when there is no step to take.
  */
 export function TriageTaskReturned(props: Readonly<{
   review: InternalTaskDetailDataV1 | null;
+  showResult?: boolean;
   complete: TriageEditTaskPlacementV1['complete'];
   /** The Agent that brought it back, once its Session is read. */
   agentName?: string | undefined;
@@ -105,7 +106,7 @@ export function TriageTaskReturned(props: Readonly<{
   const added = earlierResult?.addedAtSave !== true ? null : (
     <Text variant="meta" tone="muted" value={text('plugins.triage.tasks.review.addedAtSave', 'Result added when this was saved as a task')} />
   );
-  const answer = runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : (complete === null && acceptance === undefined) || !report ? null : (
+  const answer = runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : !report ? null : (
     <Card padding="medium">
       <ContentPreview lines={REPORT_LINES}
         showMoreLabel={text('happier.plugin-ui.returnedAnswer.showMore', 'Show more')}
@@ -114,7 +115,7 @@ export function TriageTaskReturned(props: Readonly<{
       </ContentPreview>
     </Card>
   );
-  const result = answer === null && added === null ? null : <>{answer}{added}</>;
+  const result = props.showResult === false || (answer === null && added === null) ? null : <>{answer}{added}</>;
   const changesUrl = earlierResult?.pullRequestUrl;
   // The yes stands for the edition it was given to; one that waits for its own says so instead.
   const accepted = props.acceptedBy === undefined || acceptance?.by === undefined || acceptance.asked === true ? null : (

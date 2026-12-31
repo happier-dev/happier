@@ -648,7 +648,8 @@ export async function startTriageEntrySessionInContext(
         releaseTaskClaim: (sessionId, receipt) => releaseInternalTaskForSession(receipt.task ?? input.entryRef, sessionId, receipt, context),
         linkSession: async (link) => {
             if (take !== undefined && 'expectedVersion' in take && sameTriageEntryReference(link.entryRef, input.entryRef)) {
-                const takeKey = input.delivery?.idempotencyKey ?? (input.destination.kind === 'existing' ? undefined : input.destination.creationKey);
+                const takeKey = input.delivery?.idempotencyKey ?? input.takeKey
+                    ?? (input.destination.kind === 'existing' ? undefined : input.destination.creationKey);
                 return takeInternalTaskForSession(link.entryRef, link.sessionId, take, takeKey, context);
             }
             const result = await relations.write({ ...link,

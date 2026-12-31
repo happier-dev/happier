@@ -28,6 +28,7 @@ const earlierResultSchema = defineProtocolObject({
     runId: defineProtocolString({ minLength: 1 }),
   }, { policy: 'closed' }).optional(),
   pullRequestUrl: defineProtocolString({ minLength: 1 }).optional(),
+  pullRequestHeadSha: defineProtocolString({ minLength: 1 }).optional(),
   results: defineProtocolArray(WorkerKeptArtifactAddressV1ProtocolSchema).optional(),
 }, { policy: 'closed' });
 

@@ -27,7 +27,10 @@ describe('Session start host-control preparation', () => {
         pageOwned: true,
     } as const;
 
+    const replaceAttempt = { sessionId: 'earlier-worker' };
     it.each([
+        { name: 'Task Hand over with Add instructions', entry: { ...taskEntry, replaceAttempt },
+            mode: 'review', taskComposer: 'instructions', prompt: undefined, replaceAttempt },
         { name: 'Task Add instructions', entry: taskEntry, mode: 'review', taskComposer: 'instructions', prompt: undefined },
         { name: 'Task Add instructions through a typed handoff', entry: { ...taskEntry, requestedTask: 'fix' },
             mode: 'review', taskComposer: 'instructions', prompt: undefined },
@@ -68,7 +71,9 @@ describe('Session start host-control preparation', () => {
             expect(seed?.prompt).toBe(prompt);
             expect(seed?.postCreateAction?.input).toHaveProperty('entryRef', entry.entryRef);
             const claim = seed?.postCreateAction?.input as { take?: unknown } | undefined;
-            expect(claim?.take).toEqual('taskVersion' in entry ? { expectedVersion: 4 } : undefined);
+            expect(claim?.take).toEqual('taskVersion' in entry ? {
+                expectedVersion: 4, ...('replaceAttempt' in scenario ? { replaceAttempt: scenario.replaceAttempt } : {}),
+            } : undefined);
             expect(seed?.attachments).toHaveLength(1);
         } finally { owner.dispose(); }
     });
@@ -80,7 +85,7 @@ describe('Session start host-control preparation', () => {
         } as unknown as TriageStartHostV1);
         try {
             const ask = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'ask')!;
-            owner.getSnapshot().start({ ...taskEntry, action: ask });
+            owner.getSnapshot().start({ ...taskEntry, action: ask, take: { expectedVersion: 4 } });
             await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
             const seed = openNewSession.mock.calls[0]?.[0];
             expect(seed?.taskComposer).toBe('question');

@@ -1793,7 +1793,7 @@ describe('the mounted PRs & Issues surface', () => {
         { host: 'Discussion with a linked Session that should still open', detailsTarget: 'app', refused: false, finalOpen: 'deferred' },
         { host: 'Discussion with a refused open', detailsTarget: 'app', refused: true },
         { host: 'Discussion remounted after the chooser loses its host', detailsTarget: 'app', refused: false, placement: 'unavailable' },
-        { host: 'Discussion with a finished Task start menu', detailsTarget: 'app', refused: false, terminal: true },
+        { host: 'Discussion with a Task finished meanwhile', detailsTarget: 'app', refused: false, terminal: true },
         { host: 'Discussion with uncertain start failure details', detailsTarget: 'app', refused: false, placement: 'diagnostic' },
         { host: 'Discussion with a late confirmed Task start', detailsTarget: 'app', refused: false, placement: 'known', evidence: 'claim' },
         { host: 'Discussion with a later Task result', detailsTarget: 'app', refused: false, placement: 'known', evidence: 'result' },
@@ -1957,7 +1957,7 @@ describe('the mounted PRs & Issues surface', () => {
         await press('Who does it');
         await press('Create and start');
         expect(persisted).toBe(true);
-        const startNotice = 'The session was created, but this entry is not linked to it yet. Press the same action again to finish linking.';
+        const startNotice = 'Someone else took this task first. Nothing was sent.';
         const assertStart = () => expect(starts).toEqual([expect.objectContaining({
             entryRef, take: { expectedVersion: 3 }, destination: expect.objectContaining({ kind: 'crew', crewId: 'deployers' }),
             finalOpen: 'suppressed',
@@ -1982,7 +1982,9 @@ describe('the mounted PRs & Issues surface', () => {
             await expect(saved.queryByRole('button', { name: 'Start with Claude' })).resolves.toBeUndefined();
             await expect(saved.queryByRole('button', { name: 'Start options' })).resolves.toBeUndefined();
             await act(async () => { await saved.press(await saved.getByRole('button', { name: 'More actions' })); });
-            await expect(saved.getByRole('menuitem', { name: 'Start' })).resolves.toBeDefined();
+            // Finished work is opened again first, so not even the menu starts it.
+            await expect(saved.findByRole('menuitem', { name: 'Investigate' })).resolves.toBeDefined();
+            await expect(saved.queryByRole('menuitem', { name: 'Start' })).resolves.toBeUndefined();
             return;
         }
         if (placement !== undefined) {

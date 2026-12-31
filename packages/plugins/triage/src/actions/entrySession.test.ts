@@ -116,6 +116,7 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/pr
 import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 
+import { graphFixture } from '../internalTasks/taskGraph.test-support.js';
 import type { TriageAdmittedSourceV1 } from './listEntries.js';
 
 /**
@@ -1291,7 +1292,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 ...('crewRowId' in destination ? { crewRowId: destination.crewRowId } : {}), title: display.title });
         }
 
-        // The second person still saw version 4 as ready.
+        // The second person still saw version 4 as ready. The current owner's claim is the writer's refusal.
         calls.length = 0;
         const conflict = TriageStartEntrySessionResultV1Schema.parse(await handler(
             { ...start, destination: { ...destination, creationKey: 'creation-key-2' } }, context,
@@ -2336,6 +2337,41 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 expect(await readLinkRows(collections, 'session-a')).toEqual([]);
             } finally { controller.dispose(); }
         });
+
+    it.each(['start', 'hand over', 'give to an existing draft'] as const)('reports a paused Task when asked to %s', async operation => {
+        const graph = await graphFixture();
+        try {
+            const row = graph.rows.get('todo.old')!;
+            const previousAttempt = { sessionId: 'earlier-session', runId: 'earlier-run' };
+            const task = graph.readStored('old');
+            row.value = { ...task, hold: { at: 2, by: { kind: 'person', accountId: graph.viewer.accountId } },
+                ...(operation === 'start' ? {} : { state: 'started', claimedAt: 1, attemptBinding: previousAttempt }) };
+            const entryRef = graph.ref('old');
+            const display = { locator: testkitLocator(), scopeLabel: 'Tasks' };
+            const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()] });
+            const { collections } = createTestkitCorpusCollections();
+            const context = await createContext(collections, invoker, async (id, input) => id === 'tasks.internal.transition'
+                ? graph.invoke(id, input)
+                : (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input));
+            const existing = operation === 'give to an existing draft';
+            const result = await registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1)({
+                v: 1, entryRef, display, workspaceMode: 'reference_only', finalOpen: 'suppressed',
+                destination: existing ? { kind: 'existing', sessionId: 'recipient' } : NEW_DESTINATION,
+                take: { expectedVersion: row.version, ...(operation === 'start' ? {} : { replaceAttempt: previousAttempt }) },
+                ...(existing ? { takeKey: 'give-to-session' } : { delivery: {
+                    kind: 'send', text: 'Work on this.', idempotencyKey: NEW_DESTINATION.creationKey,
+                    attachments: [{ entryRef, display, title: task.title }],
+                } }),
+            }, context);
+            expect(TriageStartEntrySessionResultV1Schema.parse(result)).toMatchObject({
+                type: 'linkPending', sessionId: existing ? 'recipient' : 'session-a', takeRefusal: 'on_hold',
+            });
+            expect(invoker.callsFor('session.message.send')).toHaveLength(0);
+            expect(graph.rows.get('todo.old')?.version).toBe(1);
+        } finally {
+            await graph.kit.dispose();
+        }
+    });
 
     it('never removes a link while starting a Session', async () => {
         // Destructive-by-default guard for the untouched case: the unlink writer

@@ -204,6 +204,7 @@ export type PropertyListProps = Readonly<{
   /**
    * Pills only: the verbs that end the flow's first line (a detail's Ask, its primary, "…"). The pills fill that line up
    * to them and wrap beneath it from the first pill's edge, under the verbs too (lab polish-1130 round 2, decision 13).
+   * A property without a value never makes a second line: when the row is full it waits behind the row's ⋯, the last first.
    */
   trailing?: ReactNode;
   accessibilityLabel?: string;
@@ -286,13 +287,18 @@ export function PropertyList(props: PropertyListProps): ReactElement {
       )] as const;
     const pills: Array<readonly [string, ReactNode]> = [
       ...shown.slice(0, leadsAt).map(pillOf), ...leading, ...shown.slice(leadsAt).map(pillOf),
-      ...(waiting.length === 0 && props.moreAction === undefined ? [] : [['\u0000more', (
-        <PropertyMoreMenu items={props.disabled && props.moreAction !== undefined ? [] : waiting}
+    ];
+    const unset = new Map(props.trailing == null ? [] : shown.filter(canYieldToMore).map((item) => [item.id, item] as const));
+    const renderMore = (yielded: ReadonlySet<string>) => {
+      const items = yielded.size === 0 ? waiting
+        : props.items.filter((item): item is WaitingProperty => isWaitingBehindMore(item) || (yielded.has(item.id) && unset.has(item.id)));
+      return items.length === 0 && props.moreAction === undefined ? null : (
+        <PropertyMoreMenu items={props.disabled && props.moreAction !== undefined ? [] : items}
           action={props.moreAction} disabled={props.disabled === true && props.moreAction === undefined}
           {...(props.testID === undefined ? {} : { testID: `${props.testID}.more` })} />
-      )] as const]),
-    ];
-    return <PropertyPillsFlow pills={pills} trailing={props.trailing} gap={theme.spacing.small}
+      );
+    };
+    return <PropertyPillsFlow pills={pills} unset={unset} renderMore={renderMore} trailing={props.trailing} gap={theme.spacing.small}
       {...(props.accessibilityLabel === undefined ? {} : { accessibilityLabel: props.accessibilityLabel })}
       {...(props.testID === undefined ? {} : { testID: props.testID })} />;
   }
@@ -476,9 +482,35 @@ function readPropertyPill(
 
 type ChoiceEditor = Extract<PropertyEditor, { kind: 'choice' | 'choices' }>;
 
-type WaitingProperty = PropertyListItem & Readonly<{ editor: ChoiceEditor & Readonly<{ onCommit(value: never): unknown }> }>;
+type WaitingProperty = PropertyListItem & Readonly<{ editor: PropertyEditor & Readonly<{ onCommit(value: never): unknown }> }>;
 
-/** An unset rarer property with a choice picker of its own: it waits behind ⋯ rather than standing as a pill. */
+/**
+ * Which unset properties leave a full first line for ⋯: the last ones first, and only as many as the line lacks room
+ * for. What has a value never leaves; if those alone are too wide they wrap, and no unset one adds to a second line.
+ */
+export function resolveYieldedProperties(input: Readonly<{
+  /** The pills in their order; `unset` ones may yield. A pill not measured yet takes no room, so it is drawn and measured. */
+  pills: ReadonlyArray<Readonly<{ key: string; width: number | undefined; unset: boolean }>>;
+  moreWidthPx: number;
+  /** ⋯ stands in the row already (rarer properties, a local action). */
+  hasMore: boolean;
+  roomPx: number;
+  trailingWidthPx: number;
+  gapPx: number;
+}>): ReadonlySet<string> {
+  const yielded = new Set<string>();
+  let used = input.trailingWidthPx + (input.hasMore ? input.gapPx + input.moreWidthPx : 0);
+  for (const { width } of input.pills) used += width === undefined ? 0 : input.gapPx + width;
+  for (let index = input.pills.length - 1; index >= 0 && used > input.roomPx; index -= 1) {
+    const pill = input.pills[index]!;
+    if (!pill.unset || pill.width === undefined) continue;
+    if (yielded.size === 0 && !input.hasMore) used += input.gapPx + input.moreWidthPx;
+    yielded.add(pill.key);
+    used -= input.gapPx + pill.width;
+  }
+  return yielded;
+}
+
 /**
  * How many of the flow's pills share its first line with the trailing verbs: the leading run whose widths, with the
  * gaps between them, fit in the room the verbs leave. A pill not measured yet ends the run, so it never draws under
@@ -511,6 +543,10 @@ export function resolvePropertyPillsOnFirstLine(input: Readonly<{
  */
 function PropertyPillsFlow(props: Readonly<{
   pills: ReadonlyArray<readonly [string, ReactNode]>;
+  /** The pills without a value: they wait behind ⋯ when the first line has no room for them. */
+  unset: Readonly<{ has(key: string): boolean }>;
+  /** The row's ⋯ with what waits behind it, or `null` when nothing does. */
+  renderMore(yielded: ReadonlySet<string>): ReactNode;
   trailing?: ReactNode;
   gap: number;
   accessibilityLabel?: string;
@@ -558,10 +594,22 @@ function PropertyPillsFlow(props: Readonly<{
     const width = event.nativeEvent.layout.width;
     setWidths(current => current.get(key) === width ? current : new Map(current).set(key, width));
   };
-  const firstLine = trailing === null ? props.pills.length
+  // A property takes another room with a value than without one, so the two are measured apart. Until a changed one is
+  // measured, its earlier room stands in: a layout that stays the same reports nothing.
+  const measureKey = (key: string) => props.unset.has(key) ? `${key}${UNSET_WIDTH_SUFFIX}` : key;
+  const widthOf = (key: string) => widths.get(measureKey(key)) ?? widths.get(props.unset.has(key) ? key : `${key}${UNSET_WIDTH_SUFFIX}`);
+  const yielded = trailing === null || roomPx === null || trailingSize === null ? NOTHING_YIELDED
+    : resolveYieldedProperties({ pills: props.pills.map(([key]) => ({ key, width: widthOf(key), unset: props.unset.has(key) })),
+      moreWidthPx: widths.get(MORE_PILL_KEY) ?? 0, hasMore: props.renderMore(NOTHING_YIELDED) !== null,
+      roomPx, trailingWidthPx: trailingSize.width, gapPx: props.gap });
+  const more = props.renderMore(yielded);
+  const pills: ReadonlyArray<readonly [string, ReactNode]> = [
+    ...props.pills.filter(([key]) => !yielded.has(key)), ...(more === null ? [] : [[MORE_PILL_KEY, more] as const]),
+  ];
+  const firstLine = trailing === null ? pills.length
     : roomPx === null || trailingSize === null
-      ? (props.pills[0]?.[0] === '\u0000leading' ? 1 : 0)
-      : resolvePropertyPillsOnFirstLine({ widths: props.pills.map(([key]) => widths.get(key)), roomPx,
+      ? (pills[0]?.[0] === '\u0000leading' ? 1 : 0)
+      : resolvePropertyPillsOnFirstLine({ widths: pills.map(([key]) => widthOf(key)), roomPx,
         trailingWidthPx: trailingSize.width, gapPx: props.gap });
   const room = trailing === null ? null : (
     <View key={'\u0000trailing-room'} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
@@ -576,12 +624,12 @@ function PropertyPillsFlow(props: Readonly<{
       } })}
       style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: props.gap, minWidth: 0, flexShrink: 1,
         ...(trailing === null ? { maxWidth: '100%' as const } : { flexGrow: 1, flexBasis: 0, minHeight: trailingSize?.height ?? 0 }) }}>
-      {props.pills.flatMap(([key, pill], index) => {
+      {pills.flatMap(([key, pill], index) => {
         const node = trailing === null ? <View key={key} style={PILL_CELL_STYLE}>{pill}</View>
-          : <View key={key} ref={SEEDS_FIRST_PAINT ? pillRef(key) : undefined} style={PILL_CELL_STYLE} onLayout={measurePill(key)}>{pill}</View>;
+          : <View key={key} ref={SEEDS_FIRST_PAINT ? pillRef(measureKey(key)) : undefined} style={PILL_CELL_STYLE} onLayout={measurePill(measureKey(key))}>{pill}</View>;
         return index === firstLine - 1 || (index === 0 && firstLine === 0) ? (firstLine === 0 ? [room, node] : [node, room]) : [node];
       })}
-      {props.pills.length === 0 ? room : null}
+      {pills.length === 0 ? room : null}
       {trailing === null ? null : (
         <View ref={trailingRef} style={TRAILING_STYLE} onLayout={(event) => {
           const { width, height } = event.nativeEvent.layout;
@@ -593,6 +641,9 @@ function PropertyPillsFlow(props: Readonly<{
 }
 
 const NO_PILL_WIDTHS: ReadonlyMap<string, number> = new Map();
+const NOTHING_YIELDED: ReadonlySet<string> = new Set();
+const MORE_PILL_KEY = '\u0000more';
+const UNSET_WIDTH_SUFFIX = '\u0000unset';
 /** Only the web paints before `onLayout` reports, so only the web reads the pill row's DOM before first paint. */
 const SEEDS_FIRST_PAINT = Platform.OS === 'web';
 
@@ -607,6 +658,15 @@ const PILL_CELL_STYLE = Object.freeze({ flexShrink: 0, maxWidth: '100%' as const
 const TRAILING_STYLE = Object.freeze({ position: 'absolute' as const, top: 0, right: 0, flexDirection: 'row' as const,
   alignItems: 'center' as const });
 
+/** A property without a value that the person can set from a menu: its pill may leave a full row for ⋯. */
+function canYieldToMore(item: PropertyListItem): item is WaitingProperty {
+  const { editor } = item;
+  if (item.value !== null || editor?.onCommit === undefined) return false;
+  // A picker whose owner searches for it stays a pill: ⋯ only filters the choices it holds.
+  return !('directory' in editor) || editor.directory?.onSearchChange === undefined;
+}
+
+/** A rarer property with a choice picker of its own: it waits behind ⋯ rather than standing as a pill. */
 function isWaitingBehindMore(item: PropertyListItem): item is WaitingProperty {
   const { editor, behindMore } = item;
   return editor?.onCommit !== undefined && (
@@ -628,21 +688,23 @@ function PropertyMoreMenu(props: Readonly<{
 }>): ReactElement {
   const translate = usePluginTranslation();
   const [open, setOpen] = useState(false);
+  // A property without choices (a due date) opens its own small form from here, at ⋯.
+  const [fieldId, setFieldId] = useState<string | null>(null);
+  const fieldItem = props.items.find((item) => item.id === fieldId);
   const write = usePropertyCommit();
   const label = translate('happier.plugin-ui.propertyList.more', 'More properties');
   // ⋯'s rows exist only while it is open: a page re-rendering under a closed ⋯ (a draft's title being typed) describes
   // nothing (round-8 P3 #3).
-  const items = useMemo((): readonly MenuItem[] => !open ? NO_MENU_ITEMS : [...props.items.map((item) => ({
+  const items = useMemo((): readonly MenuItem[] => !open ? NO_MENU_ITEMS : [...props.items.map(({ editor, ...item }): MenuItem => ({
     id: item.id,
     label: item.label,
     ...(item.icon === undefined ? {} : { icon: item.icon }),
-    submenu: {
+    ...(editor.kind !== 'choice' && editor.kind !== 'choices' ? {} : { submenu: {
       title: item.label,
       // The presentation host reads the choices while this submenu is open (`readChoices`), so a page re-rendering under
       // ⋯ (a draft's title being typed) and ⋯ itself list nothing (round-6 re-hunt P2 #2).
       items: NO_MENU_ITEMS,
       readChoices: () => {
-        const { editor } = item;
         const id = (choiceId: string) => `${item.id}${MORE_ID_SEPARATOR}${choiceId}`;
         const rows = readPropertyChoices(editor.choices).map((choice): ReturnType<NonNullable<MenuSubmenu['readChoices']>>[number] => {
           const row = { ...propertyChoiceMenuItem(choice), id: id(choice.id) };
@@ -652,7 +714,7 @@ function PropertyMoreMenu(props: Readonly<{
         if (item.behindMore === 'always' && editor.kind === 'choice' && editor.value !== null && item.clearable !== false) {
           rows.push({ id: id(CLEAR_ID), label: item.clearLabel ?? translate('happier.plugin-ui.propertyList.clear', 'Clear') });
         }
-        const directory = item.behindMore === 'always' ? editor.directory : undefined;
+        const directory = item.behindMore === true ? undefined : editor.directory;
         if (directory?.status === 'unavailable' && directory.retry) {
           rows.push({ id: id(DIRECTORY_RETRY_ID), label: translate('happier.plugin-ui.propertyList.retry', 'Try again'), keepMenuOpen: true });
         }
@@ -661,15 +723,15 @@ function PropertyMoreMenu(props: Readonly<{
         }
         return rows;
       },
-      ...(item.editor.searchable === true ? { search: { placeholder: item.label } } : {}),
-      ...(item.editor.directory?.onOpen === undefined ? {} : { onOpen: item.editor.directory.onOpen }),
+      ...(editor.searchable === true ? { search: { placeholder: item.label } } : {}),
+      ...(editor.directory?.onOpen === undefined ? {} : { onOpen: editor.directory.onOpen }),
       // Its empty line says why there is nothing to pick: still loading, unavailable, or nothing to choose yet.
-      emptyLabel: item.editor.directory?.status === 'loading'
+      emptyLabel: editor.directory?.status === 'loading'
         ? translate('happier.plugin-ui.propertyList.loading', 'Loading\u2026')
-        : item.editor.directory?.status === 'unavailable'
-          ? item.editor.directory.unavailableLabel ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded')
+        : editor.directory?.status === 'unavailable'
+          ? editor.directory.unavailableLabel ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded')
           : translate('happier.plugin-ui.propertyList.nothingToChoose', 'Nothing to choose yet'),
-    },
+    } }),
   })), ...(props.action === undefined ? [] : [{ id: MORE_ACTION_ID, label: props.action.label }])],
   [open, props.action, props.items, translate]);
   return (
@@ -692,11 +754,16 @@ function PropertyMoreMenu(props: Readonly<{
           return;
         }
         const at = id.indexOf(MORE_ID_SEPARATOR);
-        if (at < 0) return;
+        if (at < 0) {
+          setOpen(false);
+          setFieldId(id);
+          return;
+        }
         const item = props.items.find((candidate) => candidate.id === id.slice(0, at));
         const choiceId = id.slice(at + MORE_ID_SEPARATOR.length);
         if (item === undefined) return;
-        const editor = item.editor;
+        const { editor } = item;
+        if (editor.kind !== 'choice' && editor.kind !== 'choices') return;
         if (choiceId === DIRECTORY_RETRY_ID) { editor.directory?.retry?.(); return; }
         if (choiceId === DIRECTORY_CONTINUE_ID) { editor.directory?.continuation?.load(); return; }
         setOpen(false);
@@ -706,7 +773,14 @@ function PropertyMoreMenu(props: Readonly<{
           void write.commit(() => (editor.onCommit as (value: string | null) => unknown)(choiceId === CLEAR_ID ? null : choiceId));
         }
       }}
-    />{write.notice}</Stack>
+    />
+    {fieldItem === undefined || fieldItem.editor.kind === 'choice' || fieldItem.editor.kind === 'choices' ? null : (
+      <PropertyFieldPopover key={fieldItem.id} item={fieldItem} editor={fieldItem.editor} shown={fieldItem.label} toneOfValue="secondary"
+        pill={null} triggerAccessibilityLabel={fieldItem.accessibilityLabel ?? fieldItem.label} disabled={props.disabled}
+        onClosed={() => setFieldId(null)}
+        {...(props.testID === undefined ? {} : { testID: `${props.testID}.${fieldItem.id}` })} />
+    )}
+    {write.notice}</Stack>
   );
 }
 type FieldEditor = Exclude<PropertyEditor, ChoiceEditor>;
@@ -847,13 +921,19 @@ function PropertyFieldPopover(
     pill: PropertyPillTrigger | null;
     triggerAccessibilityLabel: string;
     disabled: boolean;
+    /** Opened from the row's ⋯: it starts open, draws no trigger of its own, and says when it is closed. */
+    onClosed?(): void;
     testID?: string;
   }>,
 ): ReactElement {
   const theme = usePluginTheme();
   const { locale, translate } = useHappierUiLocalization();
-  const { editor, item } = props;
-  const [open, setOpen] = useState(false);
+  const { editor, item, onClosed } = props;
+  const [open, setOpenState] = useState(onClosed !== undefined);
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    if (!next) onClosed?.();
+  };
   const [draft, setDraft] = useState<Readonly<{ text: string; names: readonly string[] }>>({ text: '', names: [] });
   const [issue, setIssue] = useState<string | null>(null);
   const write = usePropertyCommit();
@@ -930,6 +1010,7 @@ function PropertyFieldPopover(
       open={open}
       onOpenChange={openWith}
       disabled={props.disabled}
+      triggerHidden={onClosed !== undefined}
       trigger={props.shown}
       triggerTextTone={props.toneOfValue}
       triggerTextVariant="body"

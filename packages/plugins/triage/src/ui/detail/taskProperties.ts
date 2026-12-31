@@ -439,6 +439,7 @@ export function projectTriageTaskPropertiesV1(
           value: current,
           ...fieldCommit(input, (next: string | null) => ({ dueDate: next })),
         },
+        ...(values.dueDate == null ? {} : { icon: 'calendar' as const }),
       });
     } else if (field === 'parent') {
       const parentRead = values.parent == null ? undefined : input.readRelated?.(values.parent);

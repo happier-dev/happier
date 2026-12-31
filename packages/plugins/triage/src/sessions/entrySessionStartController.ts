@@ -143,6 +143,8 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     crew?: Omit<Extract<TriageStartEntrySessionInputV1['destination'], { kind: 'crew' }>, 'kind' | 'creationKey'>;
     workflowSubject?: TriageSourceWorkflowSubjectV1 | null;
     taskVersion?: number;
+    /** The observed attempt this press explicitly replaces. */
+    replaceAttempt?: Extract<TriageStartEntrySessionInputV1['take'], { expectedVersion: number }>['replaceAttempt'];
     /**
      * Where the reader asked this press to go, when not the action's own resolution (the split's Send to a
      * Session): `existingSession` hands the configured action to a Session selected by the host's picker. Choosing
@@ -161,8 +163,8 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     savedAction?: TriageActionV1;
     /** Final human-edited ORC prompt, not a configured Prompt Library or shipped fallback. */
     orchestrationPrompt?: string;
-    /** The editable request a handed-over Task opens with, in place of the action's own prompt. */
-    handoverText?: string;
+    /** The words the editable request opens with, in place of the action's own prompt (a handed-over Task, Investigate). */
+    openingText?: string;
     requestedTask?: TriageSessionHandoffInputV1['task'];
     investigationDefaults?: import('@happier-dev/triage-protocol/v1').TriageInvestigationDefaultsV1;
     forgeEvidence?: SessionInputForgeEvidenceV1;
@@ -604,14 +606,18 @@ function readSendStatus(
 /** A null result means this Task-taking send needs a native Task version. */
 export function planTriageEntryTaskTakeV1(
     action: TriageActionV1,
-    entry: Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'workflowSubject' | 'presentation' | 'take' | 'taskVersion'>,
+    entry: Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'workflowSubject' | 'presentation' | 'take' | 'taskVersion' | 'replaceAttempt'>,
 ): TriageStartEntrySessionInputV1['take'] | null {
     if (action.target.kind !== 'agent') return undefined;
     if (isInternalTaskReferenceV1(entry.entryRef)) {
+        const intent = readTriageActionIntentV1(action);
         const take = entry.take;
-        if (take !== undefined && 'expectedVersion' in take) return take;
-        if (readTriageActionIntentV1(action) === 'ask') return undefined;
-        return entry.taskVersion === undefined ? null : { expectedVersion: entry.taskVersion };
+        // A shipped Task-taking action can carry an explicit claim with a reference-only workspace.
+        if (take !== undefined && 'expectedVersion' in take
+            && (intent !== 'ask' || readTriageActionTakesTaskV1(action))) return take;
+        if (intent === 'ask') return undefined;
+        return entry.taskVersion === undefined ? null : { expectedVersion: entry.taskVersion,
+            ...(entry.replaceAttempt === undefined ? {} : { replaceAttempt: entry.replaceAttempt }) };
     }
     return readTriageActionTakesTaskV1(action) && isOutsideTaskSubjectV1(entry.workflowSubject)
         ? { kind: 'outside', title: entry.presentation.label }
@@ -1098,7 +1104,7 @@ export function createTriageEntrySessionStartController(
                 const preferences = references.profile?.preferences;
                 const permissionMode = request.requestedTask === 'investigate'
                     ? request.investigationDefaults?.permissionMode : undefined;
-                const authoredPrompt = request.orchestrationPrompt ?? request.handoverText ?? references.prompt?.text ?? null;
+                const authoredPrompt = request.orchestrationPrompt ?? request.openingText ?? references.prompt?.text ?? null;
                 const promptText = resolveTriageActionInstructionV1(
                     action,
                     authoredPrompt,
@@ -1520,7 +1526,7 @@ export function createTriageEntrySessionStartController(
                 }
                 session = choice.session;
             }
-            const handoff = buildTriageEntrySessionHandoffV1(request, session);
+            const handoff = buildTriageEntrySessionHandoffV1(request, session, existingTaskTake);
             const singleIntent: TriageRunConfiguredActionInputV1['singleIntent'] = session !== undefined ? undefined
                 : request.orchestrationPrompt !== undefined ? { kind: 'orchestrate', prompt: request.orchestrationPrompt }
                 : request.comparisonDestination?.kind === 'scmReview' ? { kind: 'comparison', comparison: request.comparisonDestination.comparison }
@@ -1556,7 +1562,7 @@ export function createTriageEntrySessionStartController(
                         setPhase(unavailable(referenceRefusal(references), references.status === 'referenceUnavailable' ? references.failure : undefined));
                         return null;
                     }
-                    const text = request.handoverText ?? resolveTriageActionInstructionV1(request.action, references.prompt?.text ?? null,
+                    const text = request.openingText ?? resolveTriageActionInstructionV1(request.action, references.prompt?.text ?? null,
                         { task: handoff.task, context: 'entry' });
                     taskTake = { take: existingTaskTake, delivery: { kind: 'send', returnResult: true,
                         ...(text === null || text.trim() === '' ? {} : { text }),

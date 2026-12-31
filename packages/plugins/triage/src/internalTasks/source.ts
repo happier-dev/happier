@@ -518,7 +518,10 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
       ...(task.results === undefined ? {} : { results: task.results }),
       ...(task.branch === undefined ? {} : { branch: task.branch }),
       ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
-      ...(task.handoff === undefined ? {} : { pullRequestUrl: task.handoff.prRef.url }),
+      ...(task.handoff === undefined ? {} : {
+        pullRequestUrl: task.handoff.prRef.url,
+        ...(task.handoff.prRef.headSha === undefined ? {} : { pullRequestHeadSha: task.handoff.prRef.headSha }),
+      }),
     } }),
     // The returned result is a closed object in older App readers.
     ...(returnedAtMs === undefined ? {} : { returnedAtMs }),

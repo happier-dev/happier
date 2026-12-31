@@ -48,6 +48,8 @@ export const TriageReadEntryDetailInputV1Schema = defineProtocolObject({
     sourceInstanceRowId: TriageIdentifierV1ProtocolSchema.optional(),
     /** Absent reads the first linked-Session page; present continues it opaquely. */
     linkedSessionsCursor: ProtocolCollectionOpaqueCursorV1Schema.optional(),
+    /** For a returned Task's handover, admit only the Review round for the returned PR head. */
+    returnedReviewHead: TriageIdentifierV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 export type TriageReadEntryDetailInputV1 = ReturnType<
     typeof TriageReadEntryDetailInputV1Schema.parse

@@ -308,3 +308,41 @@ it('folds the earlier of many steps behind one press', async () => {
   expect(await fixture.getByText('1 February: You added it')).toBeTruthy();
   expect(await fixture.getByText('2 February: You asked Pat to take it')).toBeTruthy();
 });
+
+it('shows the earlier worker’s returned result alongside the current worker after reopening', async () => {
+  const view = {
+    review: { state: 'started', earlierResult: {
+      by: { sessionId: 'first-worker' }, version: 3, report: 'Found the failing migration',
+      branch: 'worker/first', pullRequestUrl: 'https://example.test/work/pull/42',
+    } },
+    renderAgentStep: () => <Text value="Second worker is active" />,
+  };
+  const initial = await mountStory(HAPPIER_TASK, true, view);
+  expect(await initial.getByRole('heading', { name: 'Earlier result' })).toBeTruthy();
+  await initial.dispose();
+  mounted.splice(mounted.indexOf(initial), 1);
+  const reopened = await mountStory(HAPPIER_TASK, true, view);
+  expect(await reopened.getByText('Second worker is active')).toBeTruthy();
+  expect(await reopened.getByText('Found the failing migration')).toBeTruthy();
+  expect(await reopened.getByText('worker/first')).toBeTruthy();
+  expect(await reopened.getByRole('button', { name: 'Open pull request' })).toBeTruthy();
+});
+
+it('shows a returned report once above the notes while it awaits review, and in the story after completion without a Run link', async () => {
+  const report = 'The migration is ready.';
+  const earlierResult = { by: { sessionId: 'worker' }, version: 3, report };
+  for (const state of ['ready_for_review', 'completed'] as const) {
+    const fixture = await mountStory(HAPPIER_TASK, false, { review: { state, earlierResult } },
+      { ...placement(false), complete: null });
+    expect(await fixture.getByText(report)).toBeTruthy();
+    const content = document.body.textContent ?? '';
+    expect(content.split(report)).toHaveLength(2);
+    if (state === 'ready_for_review') {
+      expect(content.indexOf(report)).toBeLessThan(content.indexOf('Notes'));
+    } else {
+      expect(content.indexOf(report)).toBeGreaterThan(content.indexOf('Notes'));
+    }
+    await fixture.dispose();
+    mounted.splice(mounted.indexOf(fixture), 1);
+  }
+});

@@ -77,7 +77,7 @@ it('takes a Happier Task for a custom repository action and leaves a GitHub issu
     }
 });
 
-it('native Send delivers an unbound Task into the chosen workspace while preserving repository and workspace refusals', async () => {
+it('delivers an unbound Task into the chosen workspace by native Send or an explicit draft, with workspace refusals', async () => {
     const entryRef = { source: INTERNAL_TASK_SOURCE_V1,
         ...internalTaskLocalRefV1('db4dac1b-d60f-42f0-980f-54a1a19d6627', 'account-a') };
     const instance = { ...testkitConfiguredInstance(), instance: {
@@ -99,8 +99,9 @@ it('native Send delivers an unbound Task into the chosen workspace while preserv
 
     // Only host RPC transports are substituted. Native operand construction,
     // registered handler, workspace admission, orchestration and delivery are real.
-    for (const scenario of ['unbound', 'matching', 'mismatch', 'workspaceMissing', 'noInstruction'] as const) {
+    for (const scenario of ['unbound', 'draft', 'matching', 'mismatch', 'workspaceMissing', 'noInstruction'] as const) {
         const sent: JsonValue[] = [];
+        const drafts: unknown[] = [];
         const host = {
             version: () => ({ methods: [] }),
             context: async () => ({ targetedContributions: {
@@ -113,6 +114,18 @@ it('native Send delivers an unbound Task into the chosen workspace while preserv
             } }),
             readSession: async () => ({ ...session,
                 ...(scenario === 'workspaceMissing' ? {} : { acceptedWorkspace }) }),
+            ...(scenario === 'draft' ? {
+                readComposer: async () => ({ status: 'ready', snapshot: {
+                    revision: 1, ref: { kind: 'session', sessionId: session.sessionId }, text: 'My draft',
+                    selection: { start: 0, end: 0 }, references: [], attachments: [], layout: 'wrap',
+                    capabilities: { text: true, references: true, attachments: true, submit: true },
+                    state: { focused: true, editable: true, submittable: true, submitting: false, running: false },
+                } }),
+                applyComposer: async (_ref: unknown, transaction: unknown) => {
+                    drafts.push(transaction);
+                    return { status: 'applied' };
+                },
+            } : {}),
             selectActionInput: async (payload: unknown) => {
                 const parsed = PluginUiSelectActionInputRequestV1Schema.parse(payload);
                 expect(parsed).toMatchObject({ sessionCandidateQuery: { workspace: 'accepted' } });
@@ -159,13 +172,23 @@ it('native Send delivers an unbound Task into the chosen workspace while preserv
         } as unknown as PluginAccountActionContext & { ui: PluginClientActionUi };
         const owner = createTriageEntrySessionStartController(host as unknown as TriageStartHostV1);
         try {
-            const find = scenario === 'unbound' || scenario === 'matching';
+            const find = scenario === 'unbound' || scenario === 'matching' || scenario === 'draft';
             const prepared = await owner.getSnapshot().prepareAction(find ? {
-                ...request, destinationChoice: 'existingSession', ...(scenario === 'matching' ? { repository } : {}),
+                ...request, destinationChoice: 'existingSession',
+                ...(scenario === 'draft' ? { launchMode: 'review' } : {}),
+                ...(scenario === 'matching' ? { repository } : {}),
             } : request, { signal: context.signal }, find ? undefined : session);
             expect(prepared).not.toBeNull();
             const result = await handler(TriageRunConfiguredActionInputV1Schema.parse(prepared?.input), context);
-            if (scenario === 'noInstruction') {
+            if (scenario === 'draft') {
+                expect(result).toMatchObject({ handoff: { kind: 'composed', destination: { kind: 'existing', session } },
+                    result: { taskClaim: { version: 5, attempt: { sessionId: session.sessionId } }, delivery: 'notRequested' } });
+                expect(sent).toEqual([]);
+                expect(drafts).toMatchObject([{ expectedRevision: 1, operations: [
+                    { kind: 'text.insert', position: { offset: 'My draft'.length }, text: '\n\nRepair this issue.' },
+                    { kind: 'attachment.add', attachmentLocalId: 'entry' },
+                ] }]);
+            } else if (scenario === 'noInstruction') {
                 expect(result).toMatchObject({ handoff: { kind: 'unavailable', reason: 'configuredActionUnavailable' } });
                 expect(sent).toEqual([]);
             } else if (scenario === 'mismatch' || scenario === 'workspaceMissing') {

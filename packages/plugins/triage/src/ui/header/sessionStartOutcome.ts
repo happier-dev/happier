@@ -90,7 +90,10 @@ export function readTriageEntrySessionNoticeSessionV1(
 ): Readonly<{ serverId: string; sessionId: string }> | undefined {
   if (phase.kind !== 'handoffSettled') return undefined;
   const handoff = phase.result.handoff;
-  return handoff.kind === 'sendResult' ? handoff.session : undefined;
+  if (handoff.kind === 'sendResult') return handoff.session;
+  if (handoff.kind === 'composed' && handoff.destination.kind === 'existing') return handoff.destination.session;
+  const start = phase.result.result;
+  return start !== undefined && 'sessionAddress' in start ? start.sessionAddress : undefined;
 }
 
 function notice(

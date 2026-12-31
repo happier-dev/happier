@@ -1100,6 +1100,10 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   complete?: Readonly<{ label: string; action: string; controller: PluginUiActionControlController; disabled: boolean;
     /** The last press found something newer than what it said yes to. */
     changed?: boolean }> | null;
+  /** A finished Happier Task's own move back to a state that waits to be begun, through the same write as the Status menu. */
+  reopen?: Readonly<{ action: string; controller: PluginUiActionControlController; disabled: boolean }> | null;
+  /** An open Happier Task's "Mark as done" in the menu: the Status menu's own choice. `null` while the page already offers it. */
+  markDone?: Readonly<{ label: string; disabled: boolean; action: PluginUiActionBinding<string> }> | null;
 }>;
 
 const NO_RELATION_CANDIDATES: ReturnType<typeof triageTaskRelationCandidatesV1> = new Map();
@@ -1644,10 +1648,20 @@ export function TriageEditTaskScope(props: Readonly<{
   const complete = completeTransition === undefined || completeController === null ? null
     : { label: presentTriageStatusWordV1(completeTransition.label, text), action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       controller: completeController, disabled: statusDisabled, changed: changedSincePress };
-  if (!storyPlacement) return place({ lead, controls, relations, edit, form, complete }, null);
+  const reopenTransition = !happierTask || (currentCategory !== 'completed' && currentCategory !== 'canceled') ? undefined
+    : transitions.find(transition => transition.state !== undefined
+      && triageTaskStatusCategoryV1(transition.state) === 'unstarted' && (transition.requiredFields?.length ?? 0) === 0);
+  const reopen = reopenTransition === undefined ? null
+    : { action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, controller: workflow.control(reopenTransition, () => undefined), disabled: statusDisabled };
+  const doneTransition = !happierTask || complete !== null || currentCategory === 'completed' || currentCategory === 'canceled' ? undefined
+    : transitions.find(transition => transition.state !== undefined
+      && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0);
+  const markDone = doneTransition === undefined ? null
+    : { label: text('plugins.triage.tasks.complete', 'Mark as done'), disabled: statusDisabled, action: workflow.action<string>(doneTransition) };
+  if (!storyPlacement) return place({ lead, controls, relations, edit, form, complete, reopen, markDone }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
   // both routes; only the transition's fields and the write's outcome move into the story's first step.
-  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, complete },
+  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, complete, reopen, markDone },
     { facts: controls, claim: claimFacts });
 }
 

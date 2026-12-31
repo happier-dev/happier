@@ -483,6 +483,8 @@ const startEntrySessionInputMembers = {
     destination: startEntrySessionInputDestination,
     /** Take work for this Session before anything is sent. */
     take: TriageEntrySessionTakeV1Schema.optional(),
+    /** The press identity when taking a Task without sending a message. */
+    takeKey: triageIdentifier.optional(),
     delivery: TriageStartEntrySessionDeliveryV1Schema.optional(),
     /** Explicit birth-planning intent; the canonical start owner owns its role/trigger recipe. */
     orchestrate: defineProtocolLiteral(true).optional(),

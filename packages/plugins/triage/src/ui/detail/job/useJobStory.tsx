@@ -39,7 +39,7 @@ export type TriageJobStoryParts = Readonly<{
 }>;
 
 /** What an opened Task's own menu offers because it stands in a job. */
-export type TriageJobMenuItem = Readonly<{ id: 'rename' | 'before' | 'move'; label: string; onPress: () => void }>;
+export type TriageJobMenuItem = Readonly<{ id: 'rename' | 'before' | 'move'; icon: 'edit' | 'back' | 'forward'; label: string; onPress: () => void }>;
 
 type StoryProps = Readonly<{
   entryRef: TriageEntryRefV1;
@@ -167,10 +167,10 @@ function JobStory(props: StoryProps & Readonly<{
   React.useEffect(() => {
     if (onMenu === undefined || !canEdit) return;
     onMenu([
-      ...(menu.rename ? [{ id: 'rename' as const, label: text('plugins.triage.tasks.job.rename', 'Rename'), onPress: () => press.current('rename') }] : []),
-      ...(menu.before === null ? [] : [{ id: 'before' as const,
+      ...(menu.rename ? [{ id: 'rename' as const, icon: 'edit' as const, label: text('plugins.triage.tasks.job.rename', 'Rename'), onPress: () => press.current('rename') }] : []),
+      ...(menu.before === null ? [] : [{ id: 'before' as const, icon: 'back' as const,
         label: text('plugins.triage.tasks.job.moveBefore', 'Move before {name}', { name: menu.before }), onPress: () => press.current('before') }]),
-      ...(menu.move ? [{ id: 'move' as const,
+      ...(menu.move ? [{ id: 'move' as const, icon: 'forward' as const,
         label: `${text('plugins.triage.tasks.job.moveTitle', 'Move to another phase')}…`, onPress: () => press.current('move') }] : []),
     ]);
     return () => onMenu([]);

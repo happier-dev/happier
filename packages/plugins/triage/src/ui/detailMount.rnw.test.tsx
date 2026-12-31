@@ -95,6 +95,7 @@ import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../actions/entryDet
 import {
     TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
     TriageReobserveEntryInputV1Schema,
+    TriageReobserveEntryResultV1Schema,
 } from '../actions/reobserveEntryProtocol.js';
 import { readTriageEntryDetail } from '../actions/readEntryDetail.js';
 import { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks } from '../sessions/testkit/entrySessionTestkit.test-support.js';
@@ -416,6 +417,7 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
 });
 
 function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean;
+    sharedTaskEdit?: boolean;
     fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture }> = {}) {
     const contributesDetail = options.contributesDetail !== false;
     return createSurfaceContextFixture({
@@ -489,6 +491,14 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                             contributor: INTERNAL_TASK_CONTRIBUTOR, role,
                             action: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: `internal/tasks/${role}-v1` },
                         })),
+                        ...(options.sharedTaskEdit === undefined ? {} : {
+                            surfaces: [{ ...DETAIL_SURFACE, contributor: INTERNAL_TASK_CONTRIBUTOR }],
+                            operations: options.sharedTaskEdit ? [{
+                                point: { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocol: PROTOCOL },
+                                contributor: INTERNAL_TASK_CONTRIBUTOR, role: 'edit',
+                                action: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: 'internal/tasks/edit-v1' },
+                            }] : [],
+                        }),
                     }] : [])],
                 }],
             }],
@@ -1102,6 +1112,7 @@ async function mountShell(
         sharedTask?: boolean; taskGraph?: TaskGraphFixture; taskInventory?: boolean;
         taskPin?: Readonly<{ entryRef: ReturnType<TaskGraphFixture['ref']>; title: string }>;
         readSession?: PluginUiTestkitHostHandlers['readSession'];
+        sharedTaskEdit?: boolean;
         uninstalledSource?: boolean;
         onTaskEdit?: (input: unknown) => void;
         onTaskDraft?: (input: unknown) => void;
@@ -4435,6 +4446,80 @@ describe('opening a row into the source detail', () => {
         }
     });
 
+    it('opens the returned Task handover for an editor with the open findings from its PR head', async () => {
+        const selection = { source: INTERNAL_TASK_SOURCE_V1,
+            ...internalTaskLocalRefV1('a53badec-991d-4c1a-8747-078c17d09b5f', 'task-owner') };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection });
+        const pullRequestHeadSha = 'a'.repeat(40);
+        const pullRequestUrl = 'https://github.com/example/repository/pull/17';
+        const earlier = { by: { sessionId: 'earlier-session' }, version: 4, report: 'Implemented the first pass',
+            branch: 'first-pass', pullRequestUrl, pullRequestHeadSha };
+        const admittedReview = { reviewId: 'returned-review', roundOrdinal: 3 };
+        const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>();
+        const findingsRead = vi.fn();
+        const open = (editable: boolean) => mountShell({
+            subPath, activeSurface: true, automaticDemandOnly: true, accountData: true,
+            noScannedEntries: true, sharedTask: true, sharedTaskEdit: editable, sessionTitle: 'Earlier implementation',
+            detailHost: {
+                openNewSession,
+                async executeAction(request) {
+                    if (request.action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
+                        const reply = await currentHarness!.executeAction(request);
+                        const exact = TriageReobserveEntryResultV1Schema.parse(reply);
+                        if (exact.kind !== 'observed') return reply;
+                        const { observation } = exact;
+                        const { outcome } = observation;
+                        if (outcome.kind !== 'present') return reply;
+                        return { ...exact, observation: { ...observation, outcome: { ...outcome, snapshot: {
+                            ...outcome.snapshot, version: 5,
+                        } } }, taskFields: { title: 'Review onboarding checklist', body: 'Check the onboarding flow.' },
+                            detailData: { state: 'ready_for_review', access: editable ? 'edit' : 'view', earlierResult: earlier,
+                                links: [{ url: pullRequestUrl }] } };
+                    }
+                    if (request.action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1
+                        && TriageReadEntryDetailInputV1Schema.parse(request.input).entryRef.kindId === 'pull-request') {
+                        expect(request.input).toMatchObject({ returnedReviewHead: pullRequestHeadSha });
+                        return { kind: 'read', instance: configuredInstance(), linkedSessions: [], admittedReview };
+                    }
+                    if (request.action === 'reviews.comments.list') {
+                        findingsRead(request.input);
+                        return { items: [
+                            { state: 'open', findingId: 'a', body: 'Check missing input' },
+                            { state: 'open', findingId: 'b', body: 'Handle empty result' },
+                            { state: 'resolved', findingId: 'c', body: 'Already answered' },
+                        ] };
+                    }
+                },
+            },
+        });
+        const viewer = await open(false);
+        await vi.waitFor(() => viewer.getByText('Implemented the first pass'));
+        expect(await viewer.queryByRole('button', { name: 'Hand over…' })).toBeUndefined();
+        expect(findingsRead).not.toHaveBeenCalled();
+        await viewer.dispose();
+        mounted.splice(mounted.indexOf(viewer), 1);
+
+        const editor = await open(true);
+        await vi.waitFor(() => editor.getByText('Implemented the first pass'));
+        expect(await editor.queryByText('What came back')).toBeUndefined();
+        expect(findingsRead).not.toHaveBeenCalled();
+        const handover = await editor.findByRole('button', { name: 'Hand over…' });
+        await act(async () => { await editor.press(handover); });
+        const seed = await vi.waitFor(() => {
+            expect(openNewSession).toHaveBeenCalledTimes(1);
+            return openNewSession.mock.calls[0][0].request;
+        });
+        expect(seed.prompt).toContain('Check the onboarding flow.');
+        expect(seed.prompt).toContain('Implemented the first pass');
+        expect(seed.prompt).toContain(`Branch: first-pass
+Returned version: 4
+Its Session: Earlier implementation
+${pullRequestUrl}`);
+        expect(seed.prompt).toContain('Still open from the review:\n- Check missing input\n- Handle empty result');
+        expect(seed.prompt).not.toContain('Already answered');
+        expect(findingsRead).toHaveBeenCalledExactlyOnceWith({ ...admittedReview, states: ['open'], allPages: true });
+    });
+
     it.each(['readable', 'locked'] as const)('names an owner-qualified shared Task opened by link (%s)', async (access) => {
         const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
         const selection = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, 'task-owner') };
@@ -5281,6 +5366,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     subPath?: string;
     scope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
     holdDelete?: true | (() => boolean | void);
+    openNewSession?: PluginUiTestkitHostHandlers['openNewSession'];
     onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
     hostedDetail?: boolean;
@@ -5302,6 +5388,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         }),
         onNotification: options.onNotification,
         detailHost: { executeAction: options.executeAction, presentActionFailure: options.presentActionFailure,
+            ...(options.openNewSession === undefined ? {} : { openNewSession: options.openNewSession }),
             ...(options.onOpenTaskGraphDestination === undefined ? {} : {
             openSurface: ({ subPath }) => { if (subPath !== undefined) options.onOpenTaskGraphDestination?.(subPath); },
         }) },
@@ -5517,9 +5604,93 @@ it('reads an archived worker by ID and shows its stop beside the saved status on
             };
         } });
         await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
-        await vi.waitFor(() => expect(document.body.textContent).toContain('Stopped'));
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-session-card-session"]')?.textContent).toContain('Stopped'));
+        expect(document.body.textContent).not.toContain('Archived');
         expect(readIds).toContain('session');
         expect(graph.readStored('old').state).toBe('started');
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([
+    ['free', true], ['held by a worker that failed', false], ['finished', false],
+] as const)('offers a plain start only on a Task that can be taken (%s)', async (kind, offered) => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        if (kind === 'held by a worker that failed') startGraphTaskWithPi(graph, 'old');
+        else graph.rows.get('todo.old')!.value = kind === 'finished' ? { ...task, state: 'completed', done: true } : task;
+        const page = await openGraphPage(graph, 'old', { readSession: graphPiSession(true) });
+        await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+        if (kind === 'held by a worker that failed') await expect(page.findByRole('button', { name: 'Hand over…' })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await vi.waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0));
+        const starts = [...(await page.queryAllByRole('button')), ...(await page.queryAllByRole('menuitem'))]
+            .filter(control => control.name?.startsWith('Start'));
+        expect(starts.length > 0, starts.map(control => control.name).join()).toBe(offered);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('marks an open Task as done from its menu, which then no longer offers it', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'unstarted', done: false };
+        const page = await openGraphPage(graph, 'old');
+        await pressGraphButton(page, 'More actions');
+        await act(async () => { await page.press(await page.findByRole('menuitem', { name: 'Mark as done' })); });
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', done: true }));
+        await expect(page.findByRole('button', { name: 'Open again' })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await vi.waitFor(() => expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0));
+        expect(await page.queryByRole('menuitem', { name: 'Mark as done' })).toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([['open', false], ['finished', true]] as const)('keeps the Task’s own entries in one menu, in order (%s)', async (_kind, finished) => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: finished ? 'completed' : 'unstarted', done: finished };
+        const page = await openGraphPage(graph, 'old');
+        await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await expect(page.findByRole('menuitem', { name: 'Investigate' })).resolves.toBeDefined();
+        const names = (await page.queryAllByRole('menuitem')).map(item => item.name?.split(' · ')[0]);
+        expect(names.filter(name => name !== 'Share…')).toEqual(['Investigate', 'Edit title and notes',
+            ...(finished ? [] : ['Mark as done', 'Pause new work']), 'Orchestrate this', 'Delete']);
+        await pressGraphChoice('Edit title and notes');
+        await vi.waitFor(() => expect(document.querySelector('input[aria-label="Title"]')).not.toBeNull());
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([['free', 'unstarted'], ['finished', 'completed']] as const)(
+'opens an ordinary draft from Investigate and leaves the Task as it is (%s)', async (_kind, state) => {
+    const graph = await graphFixture();
+    const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state, done: state === 'completed' };
+        const before = graph.readStored('old');
+        const page = await openGraphPage(graph, 'old', { openNewSession });
+        await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+        await pressGraphMenu(page, 'Investigate');
+        await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledTimes(1));
+        expect(openNewSession.mock.calls[0][0].request.prompt).toBe('Look into this and tell me what you find.');
+        expect(graph.readStored('old')).toEqual(before);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('offers a finished Task Ask and Open again, and opening it keeps what came back', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        const settledClaim = { attempt: { sessionId: 'session', runId: 'returned-run' }, expectedVersion: 0 };
+        graph.rows.get('todo.old')!.value = { ...task, state: 'completed', done: true, settledClaim };
+        const page = await openGraphPage(graph, 'old');
+        await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
+        await act(async () => { await page.press(await page.getByRole('button', { name: 'Open again' })); });
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'unstarted', done: false, settledClaim }));
+        await vi.waitFor(async () => expect(await page.queryByRole('button', { name: 'Open again' })).toBeUndefined());
     } finally { await graph.kit.dispose(); }
 });
 
@@ -5790,6 +5961,7 @@ it.each([false, true])('accepts what came back on the Task page and says who did
         returnGraphTask(graph, 'Both emails are written.', 3);
         const page = await openGraphPage(graph, 'old');
         await seesText('Both emails are written.');
+        expect((await page.queryAllByRole('button')).filter(button => button.name === 'Accept')).toHaveLength(1);
         await pressGraphButton(page, 'Accept');
         await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', returnAcceptances: [YES] }));
         await seesText('You accepted it.');

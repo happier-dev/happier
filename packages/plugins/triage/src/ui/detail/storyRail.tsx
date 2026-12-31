@@ -33,7 +33,7 @@ import { TriageLinkedSessions } from './linkedSessions.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 
 /** The entry's agent entry points, published by its action row (one start controller) for the story to offer. */
-export type TriageAgentEntryV1 = Readonly<{ start(): void; disabledReason?: string | undefined; sendControl: PluginUiActionControlController }>;
+export type TriageAgentEntryV1 = Readonly<{ start(): void; handOver(): void; disabledReason?: string | undefined; sendControl: PluginUiActionControlController }>;
 
 type TriageFindingV1 = ReturnType<typeof useReviewCommentProposalsForEntry>['proposals'][number];
 
@@ -96,6 +96,8 @@ export function TriageAgentStep(props: Readonly<{
   entry?: TriageAgentEntryV1 | null;
   /** One quiet sentence under the Session cards: whose work this is, where the source itself says nothing of it. */
   note?: string;
+  /** A Happier Task that has a worker or came back from one, and that the reader may edit, can be handed over. */
+  canHandOver?: boolean;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const pluralCount = useTriagePluralCount();
@@ -111,6 +113,13 @@ export function TriageAgentStep(props: Readonly<{
   const reviewShown = useTriageDetailReviewShown();
   const findingsAbove = props.variant !== 'card' && props.reviewId !== undefined && reviewShown === props.reviewId;
   const opener = useLinkedSessionOpen();
+  const agentEntry = props.entry;
+  const handOver = props.canHandOver !== true || agentEntry === undefined || agentEntry === null || props.variant === 'card' ? null : (
+    <Row gap="small" align="center" wrap>
+      <Button title={text('plugins.triage.tasks.handover.press', 'Hand over\u2026')} variant="secondary" size="small"
+        disabled={agentEntry.disabledReason !== undefined} disabledReason={agentEntry.disabledReason} onPress={agentEntry.handOver} />
+    </Row>
+  );
   if (props.sessions.length === 0) {
     if (props.entry === undefined || props.entry === null || props.variant === 'card') return null;
     const entry = props.entry;
@@ -122,14 +131,14 @@ export function TriageAgentStep(props: Readonly<{
       >
         {/* Two equal ways in, both quiet: the header's agent button stays the page's one primary. The host draws an
             Action.Control at the plugin Button's default height, so Start takes that height too and the pair lines up. */}
-        <Row gap="small" align="center" wrap>
+        {handOver ?? <Row gap="small" align="center" wrap>
           <Button title={text('plugins.triage.surface.detail.agent.start', 'Start a Session')} variant="secondary"
             disabled={entry.disabledReason !== undefined} disabledReason={entry.disabledReason} onPress={entry.start} />
           {entry.disabledReason === undefined ? <Action.Control action={TRIAGE_SESSION_HANDOFF_ACTION_REF_V1}
             title={text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…')} variant="secondary"
             controller={entry.sendControl} /> : <Button variant="secondary" disabled disabledReason={entry.disabledReason}
             title={text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…')} onPress={() => {}} />}
-        </Row>
+        </Row>}
       </Step>
     );
   }
@@ -241,6 +250,7 @@ export function TriageAgentStep(props: Readonly<{
         {...(props.onLoadMore === undefined ? {} : { onLoadMore: props.onLoadMore })}
       />
       {props.note === undefined ? null : <Text variant="meta" tone="secondary" value={props.note} />}
+      {handOver}
     </Step>
   );
 }

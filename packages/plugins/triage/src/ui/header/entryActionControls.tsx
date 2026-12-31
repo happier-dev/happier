@@ -1,7 +1,7 @@
 import type { TriageCreatedTaskStart } from '../detail/taskCreatedParticipant.js';
 import * as React from 'react';
 import { readPluginErrorRequestIdV1, type PluginError } from '@happier-dev/plugin-sdk';
-import type { PluginUiActionBinding, PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionBinding, PluginUiActionControlController, PluginUiIconTokenV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import {
   AgentActionButton,
@@ -83,6 +83,10 @@ export type TriageEntryActionRequestV1 = Readonly<{
   launchMode?: TriageActionLaunchModeV1;
   fixButton?: Readonly<{ agentTarget?: import('@happier-dev/plugin-sdk/agents').AgentExecutionTargetV1 }>;
   createdStart?: TriageCreatedTaskStart;
+  /** Hand over…: the press opens the editable request and replaces the attempt that has the Task. */
+  handover?: true;
+  /** The words the editable request opens with, in place of the action's own prompt. */
+  openingText?: string;
 }>;
 
 /**
@@ -102,14 +106,16 @@ export type TriageReviewPreparationV1 = 'ready' | 'pending' | 'unsupported';
 /** One row of the header's More menu that is not a configured action. */
 export type TriageEntryOverflowItemV1 = Readonly<{
   id: string;
+  icon?: PluginUiIconTokenV1;
   label: string;
   /** What the press leaves as it is, or why it can't be pressed. */
   subtitle?: string;
   disabled?: boolean;
   /** Stands behind a line at the menu's end: what takes something away. */
   apart?: true;
-  onPress: () => void;
-}>;
+}> & (Readonly<{ onPress: () => void }>
+  /** A row that is itself the source's own write, like a Status row. */
+  | Readonly<{ action: PluginUiActionBinding<string> }>);
 
 export type TriageEntryActionControlsPropsV1 = Readonly<{
   /** Error detail supplies its exact reference; the existing task draft owns Where and creation. */
@@ -137,8 +143,12 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   agentAtWork?: boolean;
   /** What leads instead of the Agent's start, which is then a row of ⋯; `null` where the page itself leads. */
   leadInstead?: React.ReactElement | null;
+  /** One menu row that opens the entry's ordinary draft with these words; nothing starts until it is sent. */
+  investigate?: Readonly<{ label: string; words: string }>;
   /** Somebody already works on this entry: the way to that work leads, Fix isn't offered and Ask is a row of ⋯. */
   worked?: Readonly<{ title: string; busy: boolean; open(): void }>;
+  /** The Task can't be taken by a plain start now (it has a worker, or it is finished): none is offered, also not in ⋯. */
+  startWithheld?: boolean;
   /**
    * More things this entry can do that are not the one primary action: the header's More menu lists them after the
    * entry's other actions (a walkthrough, orchestration). Rows of the shared menu, never controls or a form.
@@ -284,6 +294,7 @@ function useTriageMakeTask(draft: TriageTaskDraftV1 | undefined) {
 }
 
 const MAKE_TASK_ITEM_ID = 'triage-make-task';
+const INVESTIGATE_ITEM_ID = 'triage-investigate';
 const SOURCE_WRITE_ITEM_PREFIX = 'triage-source-write:';
 
 function TriageEntryActionButton(props: Readonly<{
@@ -428,6 +439,10 @@ export function TriageEntryActionControls(
   const agentHandle = React.useMemo<TriageAgentEntryV1>(() => ({
     disabledReason: agentDisabledReason,
     start: () => { const { request, press: run } = latestAgent.current; if (request !== null) run(request); },
+    handOver: () => {
+      const { request, press: run } = latestAgent.current;
+      if (request !== null) run({ ...request, launchMode: 'review', handover: true });
+    },
     sendControl: {
       prepare(options) {
         const { request, prepareSend: prepare } = latestAgent.current;
@@ -501,7 +516,7 @@ export function TriageEntryActionControls(
   const beside = askYields ? null : asking;
   const overflowActions = [
     ...(askYields && asking !== null ? [asking] : []),
-    ...offered.filter((action) => (action !== primary || leadInstead !== undefined) && action !== asking),
+    ...offered.filter((action) => (action !== primary || (leadInstead !== undefined && props.startWithheld !== true)) && action !== asking),
   ];
   // Measured from the band's own layout, never from a guessed breakpoint: the primary's words, the agent it names and
   // the locale all change the width the row needs. The controls are drawn at their own widths while Ask is beside the
@@ -520,6 +535,9 @@ export function TriageEntryActionControls(
     fitBand(bandRoom ?? 0, bandControlsWidth.current);
   };
   const extraItems = props.overflowItems ?? [];
+  // The same draft Start opens; where Start isn't offered, the question that changes nothing.
+  const investigateAction = props.investigate === undefined ? null
+    : props.startWithheld === true || agentRequest === null ? asking : agentRequest.action;
   // Make task is a rarer action than Ask, so it is always a row of ⋯. On a phone the source's write is one too; a
   // write with several methods keeps them as one group.
   const write = compact ? props.sourceWrite : undefined;
@@ -527,7 +545,7 @@ export function TriageEntryActionControls(
     : write.pending || write.reading === true || write.disabledReason !== null || (write.methods !== undefined && write.methods.length === 0);
   const writeMethods = write?.methods !== undefined && write.methods.length > 1 && !writeBlocked ? write.methods : null;
   const writeShown = write !== undefined && !triageSourceWriteReplacedByNativeStateV1(write);
-  const hasOverflow = overflowActions.length > 0 || extraItems.length > 0 || mergeChoices !== null
+  const hasOverflow = overflowActions.length > 0 || investigateAction !== null || extraItems.length > 0 || mergeChoices !== null
     || props.taskDraft !== undefined || writeShown;
   // The reason a control cannot start sits with that control: under the row when a blocked action is in sight,
   // as the subtitle of its own menu row when it waits behind More, so the row never says "cannot" beside an action
@@ -644,6 +662,8 @@ export function TriageEntryActionControls(
   };
   const extraMenuItem = (item: TriageEntryOverflowItemV1) => ({
     id: `${EXTRA_ITEM_PREFIX}${item.id}`,
+    ...(item.icon === undefined ? {} : { icon: item.icon }),
+    ...('action' in item ? { action: item.action } : {}),
     label: item.label,
     ...(item.subtitle === undefined ? {} : { subtitle: item.subtitle }),
     ...(item.disabled === true ? { disabled: true } : {}),
@@ -666,6 +686,10 @@ export function TriageEntryActionControls(
       id: MAKE_TASK_ITEM_ID, label: makeTask.label, ...(makeTask.busy ? { disabled: true } : {}),
     }] : []),
     ...overflowActions.filter((action) => action !== asking).map(actionMenuItem),
+    ...(investigateAction === null || props.investigate === undefined ? [] : [{
+      id: INVESTIGATE_ITEM_ID, icon: 'preview' as const, label: props.investigate.label,
+      ...disabledLaunchItem(readLaunchDisabledReason(investigateAction, startDisabledReason)),
+    }]),
     ...extraItems.filter((item) => item.apart !== true).map(extraMenuItem),
     ...(mergeChoices === null ? [] : mergeChoices.items),
   ];
@@ -689,6 +713,11 @@ export function TriageEntryActionControls(
     // A row of ⋯ is its own press: no button in the row says it is starting.
     setPressedActionId(null);
     if (id === MAKE_TASK_ITEM_ID) { void makeTask.run(); return; }
+    if (id === INVESTIGATE_ITEM_ID) {
+      if (investigateAction !== null && props.investigate !== undefined) press({ action: investigateAction, entryRef, sourceInstanceId,
+        launchMode: 'review', openingText: props.investigate.words });
+      return;
+    }
     if (id === `${SOURCE_WRITE_ITEM_PREFIX}retry`) { void write?.retry?.(); return; }
     if (write !== undefined && id.startsWith(SOURCE_WRITE_ITEM_PREFIX)) {
       const method = id.startsWith(`${SOURCE_WRITE_ITEM_PREFIX}method:`) ? id.slice(`${SOURCE_WRITE_ITEM_PREFIX}method:`.length)
@@ -703,7 +732,8 @@ export function TriageEntryActionControls(
       else press({ action, entryRef, sourceInstanceId });
       return;
     }
-    extraItems.find((item) => `${EXTRA_ITEM_PREFIX}${item.id}` === id)?.onPress();
+    const extra = extraItems.find((item) => `${EXTRA_ITEM_PREFIX}${item.id}` === id);
+    if (extra !== undefined && 'onPress' in extra) extra.onPress();
   };
 
   const primaryControl = (

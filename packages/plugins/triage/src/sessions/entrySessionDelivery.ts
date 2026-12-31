@@ -4,6 +4,7 @@ import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan.js';
 import { planTriageActionDeliveryV1 } from './actionDelivery.js';
+import type { TriageActionDeliveryV1 } from '../settings/actions.js';
 import type { TriageEntrySessionLinkDisplayV1 } from './entrySessionLinks.js';
 import type { TriageSessionActionInvokerV1 } from './entrySessionOpen.js';
 import { buildTriageForgeEvidenceAttachmentDraftV1 } from '../composer/mutationPlan.js';
@@ -79,12 +80,13 @@ export type TriageEntrySessionDeliveryRequestV1 = Readonly<{
  */
 export type TriageEntrySessionDeliveryOutcomeV1 = 'notRequested' | SessionInputDeliveryOutcomeV1;
 
-/** Builds the one structured input shared by creation and existing-Session delivery. */
-export function planEntrySessionInput(
+/** Projects a retained press into the shared action-input planner. */
+export function planEntrySessionActionDelivery(
     delivery: TriageEntrySessionDeliveryRequestV1,
-): TriagePlannedEntrySessionInputV1 {
-    const plan = planTriageActionDeliveryV1({
-        delivery: 'send',
+    mode: TriageActionDeliveryV1,
+) {
+    return planTriageActionDeliveryV1({
+        delivery: mode,
         promptText: delivery.text ?? null,
         entries: delivery.attachments.map((entry) => ({
             entryRef: entry.entryRef,
@@ -101,6 +103,13 @@ export function planEntrySessionInput(
         })),
         attachments: delivery.forgeEvidence === undefined ? [] : [buildTriageForgeEvidenceAttachmentDraftV1(delivery.forgeEvidence)],
     });
+}
+
+/** Builds the structured input shared by creation and existing-Session sends. */
+export function planEntrySessionInput(
+    delivery: TriageEntrySessionDeliveryRequestV1,
+): TriagePlannedEntrySessionInputV1 {
+    const plan = planEntrySessionActionDelivery(delivery, 'send');
     if (plan.kind !== 'send') return { kind: 'none' };
     // The planner exposes an immutable projection. The generated Action input
     // owns its transport array, so take that ownership at this boundary rather

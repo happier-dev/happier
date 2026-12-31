@@ -3,6 +3,7 @@ import * as React from 'react';
 import {
   AnchoredDiscussionThread,
   Banner,
+  Button,
   Divider,
   ErrorState,
   HAPPIER_PAGE_METRICS,
@@ -12,11 +13,14 @@ import {
   Stack,
   Step,
   Text,
+  usePluginHostApi,
   usePluginTranslation,
+  WorkerUpdateCard,
 } from '@happier-dev/plugin-ui';
 import { SessionQuestion, TaskPersonTop, type TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
 import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
+import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 import type { TriageTaskClaimReleaseReasonV1 } from '../../internalTasks/claimRelease.js';
 
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
@@ -52,6 +56,8 @@ export function TriageTaskStory(
     /** A Happier Task's own read (its state and the Run that last worked on it), from its exact-read `detailData`. */
     review?: InternalTaskDetailDataV1 | null;
     steps?: readonly TaskStep[] | undefined;
+    /** The current worker's Session has settled into the Task page's ready-for-review state. */
+    startedTaskReadyForReview?: boolean;
     /** The positive fact that released this Task's claim (its Run ended or its Machine went offline); `null` while held. */
     claimRelease?: TriageTaskClaimReleaseReasonV1 | null;
     /** The Task's working Session, where a question of its agent would wait. */
@@ -123,7 +129,15 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
         ? text('plugins.triage.tasks.released.hostLost', 'The agent’s Machine went offline, so this task is free to take again. Nothing it already did is lost.')
         : text('plugins.triage.tasks.released.runEnded', 'The agent’s Run ended before it finished, so this task is free to take again. Nothing it already did is lost.')} />
   );
-  const returned = <TriageTaskReturned review={props.review ?? null} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place} />;
+  // The returned card above owns a result somebody still answers. Afterwards it stays readable here, also while the next worker is on it.
+  const earlier = props.review?.earlierResult;
+  const readyForReview = props.review?.state === 'ready_for_review' || props.startedTaskReadyForReview === true;
+  const current = readyForReview || props.review?.state === 'completed';
+  const runLink = props.review?.runLink;
+  const shownAbove = readyForReview || (current && runLink !== undefined);
+  const storyResult = shownAbove ? null : earlier !== undefined ? <TaskEarlierResult earlier={earlier} current={current} />
+    : runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : null;
+  const returned = <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place} />;
   const sections: Array<readonly [string, React.ReactNode]> = [
     ['notes', (
       <Step
@@ -164,6 +178,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
         </Stack>
       </Row>
     )] as const]),
+    ...(storyResult === null ? [] : [['earlier', storyResult] as const]),
     ...(props.entryRef === undefined || !isInternalTaskReferenceV1(props.entryRef) ? [] : [['activity', (
       <Step title={text('plugins.triage.tasks.activity', 'Activity')}>
         {props.steps === undefined ? null : <TaskSteps steps={props.steps} />}
@@ -205,6 +220,34 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
 
 const ORDER_COLUMNS = Object.freeze({ columnGap: 28, rowGap: 16 });
 const ORDER_COLUMN = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 240, minWidth: 0 });
+/** One returned result: its report, then where its work is. */
+function TaskEarlierResult(props: Readonly<{
+  earlier: NonNullable<InternalTaskDetailDataV1['earlierResult']>;
+  current: boolean;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  const host = usePluginHostApi();
+  const opener = useLinkedSessionOpen();
+  const { by, report, branch, pullRequestUrl } = props.earlier;
+  return (
+    <Step testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:earlier`}
+      title={props.current ? text('plugins.triage.tasks.handover.cameBack', 'What came back') : text('plugins.triage.tasks.earlier.title', 'Earlier result')}
+      {...(branch === undefined ? {} : { trailing: <Text variant="micro" tone="secondary" value={branch} numberOfLines={1} /> })}>
+      <Stack gap="small">
+        <Text variant="reading" value={report?.trim() || text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />
+        <Row gap="small" align="center" wrap>
+          {pullRequestUrl === undefined ? null : <Button size="small" variant="secondary"
+            title={text('plugins.triage.tasks.earlier.pullRequest', 'Open pull request')} onPress={() => { void host.openExternalLink(pullRequestUrl); }} />}
+          <Button size="small" variant="secondary" busy={opener.busySessionId !== null}
+            title={text('plugins.triage.tasks.earlier.session', 'Open its Session')} onPress={() => { void opener.open(by.sessionId); }} />
+        </Row>
+        {opener.failedSessionId === null ? null : <Text variant="micro" tone="secondary"
+          value={text('plugins.triage.surface.detail.sessionOpenFailed', 'This Session could not be opened.')} />}
+      </Stack>
+    </Step>
+  );
+}
+
 /** A section's header stands the shared heading gap under the hairline above it, and its body as far over the next. */
 const STORY_SECTION_GAP_PX_V1 = HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx;
 const STORY_FIRST_SECTION_STYLE_V1 = Object.freeze({ paddingBottom: STORY_SECTION_GAP_PX_V1 });

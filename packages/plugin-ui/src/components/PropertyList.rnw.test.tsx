@@ -578,6 +578,64 @@ describe('lazy property choices', () => {
   });
 });
 
+describe('a full pill row beside its verbs', () => {
+  /** The browser's layout (a genuine boundary): the row has `room`, every pill 100, ⋯ 30, the verbs 150. */
+  async function withLayout(room: number, run: () => Promise<void>) {
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function boxOf(this: HTMLElement) {
+      const width = this.dataset.testid === 'pills' ? room
+        : this.querySelector('[data-testid="verbs"]') !== null ? 150
+          : this.querySelector('[data-testid="pills.more"]') !== null ? 30 : 100;
+      return new DOMRect(0, 0, width, 28);
+    };
+    try { await run(); } finally { HTMLElement.prototype.getBoundingClientRect = original; }
+  }
+  const row = (saved: (value: string | null) => void, labels: string | null = null) => <PluginUi.PropertyList presentation="pills" testID="pills"
+    trailing={<PluginUi.Text value="Ask" testID="verbs" />} items={[
+      { id: 'status', label: 'Status', value: 'Done' },
+      { id: 'who', label: 'Who does it', value: 'Nina' },
+      { id: 'due', label: 'Due date', value: null, editor: { kind: 'date', value: null, onCommit: saved } },
+      { id: 'labels', label: 'Labels', value: labels, editor: { kind: 'list', value: labels === null ? [] : [labels], onCommit: () => undefined } },
+    ]} />;
+  const shown = (container: HTMLElement) => ['status', 'who', 'due', 'labels'].filter(id =>
+    container.querySelector(`[data-testid="pills.${id}.value"]`) !== null);
+
+  it('keeps what has a value and moves what has none behind ⋯, where a due date can still be set', async () => {
+    await withLayout(440, async () => {
+      const saved: Array<string | null> = [];
+      const mount = mountWithPopoverHost(row((value) => { saved.push(value); }));
+      try {
+        expect(shown(mount.container)).toEqual(['status', 'who']);
+        await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="pills.more"]')!.click(); });
+        const due = [...mount.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('Due date'));
+        await act(async () => { due!.click(); });
+        await act(async () => { typeInto(mount.container.querySelector<HTMLInputElement>('input')!, '2027-03-02'); });
+        await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="pills.more.due.save"]')!.click(); });
+        expect(saved).toEqual(['2027-03-02']);
+        expect(mount.container.querySelector('input')).toBeNull();
+      } finally { mount.unmount(); }
+    });
+  });
+  it('gives up only what the line lacks room for, and nothing when all of it fits', async () => {
+    await withLayout(560, async () => {
+      const mount = mountWithPopoverHost(row(() => undefined));
+      try {
+        expect(shown(mount.container)).toEqual(['status', 'who', 'due']);
+        // A value always stays on the page: now the due date gives way instead.
+        await mount.rerender(row(() => undefined, 'Shop'));
+        expect(shown(mount.container)).toEqual(['status', 'who', 'labels']);
+      } finally { mount.unmount(); }
+    });
+    await withLayout(620, async () => {
+      const mount = mountWithPopoverHost(row(() => undefined));
+      try {
+        expect(shown(mount.container)).toEqual(['status', 'who', 'due', 'labels']);
+        expect(mount.container.querySelector('[data-testid="pills.more"]')).toBeNull();
+      } finally { mount.unmount(); }
+    });
+  });
+});
+
 // Round-8 P2 #2: a direct searchable pill's rows (choices, checked state, radio group) are built once per unchanged
 // choices and selection; typing in its search only filters them, so the host's projection memo holds.
 describe('direct property picker rows', () => {

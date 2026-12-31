@@ -8,6 +8,7 @@ import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DatabaseInsightBriefBuildIn
 import { normalizePluginUiMountedContributedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../internalTasks/identity.js';
 import { createTriageRunConfiguredActionHandler } from '../actions/configuredActionRun.js';
 import { createTriageConfiguredActionHost } from '../actions/configuredActionHost.js';
 import { TriageLegacyRunConfiguredActionResultV1Schema as TriageRunConfiguredActionResultV1Schema,
@@ -15,9 +16,8 @@ import { TriageLegacyRunConfiguredActionResultV1Schema as TriageRunConfiguredAct
     TriageRunConfiguredActionResultV1Schema as TriagePublicHandoffActionResultV1Schema } from '../actions/configuredActionRunProtocol.js';
 import { TriageReadActionsResultV1Schema } from '../actions/actionsCatalogProtocol.js';
 import type { TriageActionV1 } from '../settings/actions.js';
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../internalTasks/identity.js';
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
-import { startTriageEntrySession } from '../actions/entrySession.js';
+import { startTriageEntrySession, startTriageEntrySessionInContext } from '../actions/entrySession.js';
 import { TriageStartEntrySessionInputV1Schema, TriageStartEntrySessionResultV1Schema, TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1 } from '../actions/entrySessionProtocol.js';
 import { createTriagePullRequestReviewActionTestkit, readTestkitSourceSessionLinks, TESTKIT_SELECTED_WORKSPACE, createTestkitActionInvoker, createTestkitEntrySessionLinkWriter, createTestkitSourceSessionRelations, spawnSuccess, testkitConfiguredInstance, TESTKIT_OBSERVED_REVISION, TESTKIT_REVIEW_WORKFLOW_RECEIPT, testkitTriageActionId as triageBoundaryActionId } from './testkit/entrySessionTestkit.test-support.js';
 import { resolveTriageEntryForDispatch } from '../composer/resolveForDispatch.js';
@@ -2215,6 +2215,100 @@ describe('configured action execution through the shared Session owner', () => {
             else expect(seeds[0]).toHaveProperty('checkoutIntent', checkoutIntent);
             expect(invoker.callsFor('session.spawn_new')).toEqual([]);
         }
+    });
+    it.each(['claimed', 'refused', 'composerUnavailable', 'ask'] as const)('handles a Task Session draft (%s)', async (mode) => {
+        const session = { serverId: 'server-a', sessionId: 'session-a' };
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1') };
+        const selected = { entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId };
+        const task = { ...entry, entryRef, sourceInstance: { ...entry.sourceInstance, source: entryRef.source },
+            presentation: { label: 'Upgrade onboarding' } };
+        const taskClaim = { version: 5, attempt: { sessionId: session.sessionId } };
+        const take = { expectedVersion: 4, replaceAttempt: { sessionId: 'previous-session' } };
+        const delivery = { kind: 'send' as const, idempotencyKey: 'give-to-session', returnResult: true as const,
+            text: 'Work from the returned result.', attachments: [{ ...selected, display: task.display, title: task.presentation.label }] };
+        const invoker = createTestkitActionInvoker();
+        const effects: string[] = [];
+        const takes: JsonValue[] = [];
+        const transactions: Array<Parameters<TestAccountActionContext['ui']['applyComposer']>[1]> = [];
+        const { collections } = createTestkitCorpusCollections();
+        const signal = new AbortController().signal;
+        const context = {
+            signal, services: {
+                storage: { account: { collection: () => collections.userMarks } },
+                actions: { execute: async (id: string, value: JsonValue) => {
+                    if (id !== 'tasks.internal.transition') {
+                        return (invoker.execute as (action: string, input: JsonValue) => Promise<unknown>)(id, value);
+                    }
+                    effects.push('take');
+                    takes.push(value);
+                    if (mode === 'refused') return { status: 'refused', reason: 'task_version_conflict' };
+                    return { status: 'applied', scope: { serverId: session.serverId, accountId: 'owner' }, todo: {
+                        id: entryRef.entryId, ownerAccountId: 'owner', taskId: entryRef.entryId, title: task.presentation.label,
+                        done: false, state: 'started', createdAt: 1, updatedAt: 2, version: 5, attemptBinding: taskClaim.attempt,
+                    } };
+                } },
+            },
+        } as unknown as PluginAccountActionContext; // Account storage and host Actions are RPC boundaries.
+        const host = {
+            readSession: async () => ({ ...session, acceptedWorkspace }),
+            readComposer: async () => {
+                effects.push('read draft');
+                if (mode === 'composerUnavailable') return { status: 'unavailable' };
+                return { status: 'ready', snapshot: {
+                    revision: 17, ref: { kind: 'session', sessionId: session.sessionId }, text: 'My unsent draft',
+                    selection: { start: 2, end: 4 }, references: [], attachments: [], layout: 'wrap',
+                    capabilities: { text: true, references: true, attachments: true, submit: true },
+                    state: { focused: true, editable: true, submittable: true, submitting: false, running: false },
+                } };
+            },
+            applyComposer: async (_ref: unknown, transaction: Parameters<TestAccountActionContext['ui']['applyComposer']>[1]) => {
+                effects.push('edit draft');
+                transactions.push(transaction);
+                return { status: 'applied' };
+            },
+            executeAction: async (id: string) => {
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action,
+                    workspaceMode: mode === 'ask' ? 'reference_only' : 'repository', target: { ...action.target, delivery: 'compose' } }] };
+                throw new Error(`Unexpected Action ${id}`);
+            },
+            startTaskSession: (input: Parameters<typeof startTriageEntrySessionInContext>[0],
+                placement: Parameters<typeof startTriageEntrySessionInContext>[3]) =>
+                startTriageEntrySessionInContext(TriageStartEntrySessionInputV1Schema.parse(input), context, undefined, placement),
+        } as unknown as Parameters<typeof runTriageConfiguredHandoffV1>[0]; // Mounted composer and Task/Session writes are host boundaries.
+        const input = parseHandoffInput({ v: 1, handoff: {
+            task: mode === 'ask' ? 'investigate' : 'fix', configuredActionId: action.actionId,
+            context: { kind: 'entry', entry: selected }, evidence: [{ kind: 'entry', entry: selected }],
+            sessionChoice: { kind: 'existing', session: 'session-a' }, agentChoice: { kind: 'configured' }, delivery: 'compose',
+        }, ...(mode === 'ask' ? {} : { taskTake: { take, delivery } }) });
+        const result = await runTriageConfiguredHandoffV1(host, input.handoff, {
+            entries: [task], signal, session, taskTake: input.taskTake,
+        });
+        expect(invoker.callsFor('session.message.send')).toHaveLength(0);
+        expect(takes).toEqual(mode === 'ask' ? [] : [{
+            taskId: entryRef.entryId, expectedVersion: take.expectedVersion, state: 'started',
+            claim: { kind: 'take', attemptBinding: taskClaim.attempt, replaceAttempt: take.replaceAttempt, takeKey: delivery.idempotencyKey },
+        }]);
+        if (mode === 'refused') {
+            expect(effects).toEqual(['take']);
+            expect(result).toMatchObject({ handoff: { kind: 'unavailable', detail: { cause: 'task_version_conflict' } },
+                result: { takeRefusal: 'task_version_conflict' } });
+            return;
+        }
+        if (mode === 'composerUnavailable') {
+            expect(effects).toEqual(['take', 'read draft']);
+            expect(result).toMatchObject({ handoff: { kind: 'unavailable', reason: 'composerUnavailable' },
+                result: { taskClaim, delivery: 'notRequested' } });
+            return;
+        }
+        expect(effects).toEqual(mode === 'ask' ? ['read draft', 'edit draft'] : ['take', 'read draft', 'edit draft']);
+        expect(result).toMatchObject({ handoff: { kind: 'composed', destination: { kind: 'existing', session } } });
+        if (mode === 'ask') expect(result.result).toBeUndefined();
+        else expect(result.result).toMatchObject({ taskClaim, delivery: 'notRequested' });
+        expect(transactions[0]).toMatchObject({ expectedRevision: 17, operations: [
+            { kind: 'text.insert', position: { offset: 'My unsent draft'.length },
+                ...(mode === 'ask' ? {} : { text: '\n\nWork from the returned result.' }) },
+            { kind: 'attachment.add', attachmentLocalId: 'entry' },
+        ] });
     });
     it.each(['ready', 'conflict', 'unavailable', 'wrongSession'] as const)('preserves the existing draft while composing selected evidence (%s)', async (availability) => {
         const transactions: Array<Parameters<TestAccountActionContext['ui']['applyComposer']>[1]> = [];
