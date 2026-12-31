@@ -4423,7 +4423,7 @@ const apiTokenSettingsTranslations = { de: translated({
             signOutEverywhere: {
                 title: 'Überall abmelden',
                 subtitle: 'Dieses Konto auf allen Geräten abmelden.',
-                body: 'Dieses Konto wird in allen Browsern und auf allen Geräten abgemeldet. Geräte behalten bereits heruntergeladene Daten. Dein Wiederherstellungsschlüssel bleibt gleich. Geplante Workflows auf Cloud-Computern oder Computern mit eingeschränktem Zugriff und Alarme, die Happier für dich prüft, stoppen, bis du sie erneut speicherst.',
+                body: 'Dieses Konto wird in allen Browsern und auf allen Geräten abgemeldet. Deine Computer müssen erneut gekoppelt werden. Geräte behalten bereits heruntergeladene Daten. Dein Wiederherstellungsschlüssel bleibt gleich. Geplante Workflows auf Cloud-Computern oder Computern mit eingeschränktem Zugriff und Alarme, die Happier für dich prüft, stoppen, bis du sie erneut speicherst.',
                 revokeApiTokens: 'Auch alle API-Tokens widerrufen',
                 revokeApiTokensDescription: 'Skripte und Integrationen, die sie verwenden, funktionieren dann nicht mehr.',
                 confirm: 'Überall abmelden',

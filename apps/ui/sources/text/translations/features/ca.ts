@@ -4411,7 +4411,7 @@ const apiTokenSettingsTranslations = { ca: translated({
             signOutEverywhere: {
                 title: 'Tanca la sessió a tot arreu',
                 subtitle: 'Tanca la sessió d’aquest compte en tots els dispositius.',
-                body: 'El compte es desconnectarà de tots els navegadors i dispositius. Els dispositius conserven el que ja han baixat i la clau de recuperació no canvia. Els fluxos de treball programats en ordinadors al núvol o amb accés restringit i les alertes que Happier comprova per a tu s’aturen fins que els tornis a desar.',
+                body: 'El compte es desconnectarà de tots els navegadors i dispositius. Hauràs de tornar a vincular les teves màquines. Els dispositius conserven el que ja han baixat i la clau de recuperació no canvia. Els fluxos de treball programats en ordinadors al núvol o amb accés restringit i les alertes que Happier comprova per a tu s’aturen fins que els tornis a desar.',
                 revokeApiTokens: 'Revoca també tots els tokens d’API',
                 revokeApiTokensDescription: 'Els scripts i les integracions que els utilitzen deixaran de funcionar.',
                 confirm: 'Tanca la sessió a tot arreu',

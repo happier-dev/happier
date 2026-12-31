@@ -4306,7 +4306,7 @@ const apiTokenSettingsTranslations = { es: translated({
             signOutEverywhere: {
                 title: 'Cerrar sesión en todas partes',
                 subtitle: 'Cierra la sesión de esta cuenta en todos los dispositivos.',
-                body: 'Se cerrará el acceso a esta cuenta en todos los navegadores y dispositivos. Los dispositivos conservan lo que ya descargaron y tu clave de recuperación sigue siendo la misma. Los flujos de trabajo programados en ordenadores en la nube o con acceso restringido y las alertas que Happier comprueba por ti se detendrán hasta que vuelvas a guardarlos.',
+                body: 'Se cerrará el acceso a esta cuenta en todos los navegadores y dispositivos. Tendrás que volver a vincular tus máquinas. Los dispositivos conservan lo que ya descargaron y tu clave de recuperación sigue siendo la misma. Los flujos de trabajo programados en ordenadores en la nube o con acceso restringido y las alertas que Happier comprueba por ti se detendrán hasta que vuelvas a guardarlos.',
                 revokeApiTokens: 'Revocar también todos los tokens de API',
                 revokeApiTokensDescription: 'Los scripts y las integraciones que los usan dejarán de funcionar.',
                 confirm: 'Cerrar sesión en todas partes',

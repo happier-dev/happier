@@ -4446,7 +4446,7 @@ const apiTokenSettingsTranslations = { fr: translated({
             signOutEverywhere: {
                 title: 'Se déconnecter partout',
                 subtitle: 'Déconnecte ce compte sur tous les appareils.',
-                body: 'Ce compte sera déconnecté de tous les navigateurs et appareils. Les appareils conservent les données déjà téléchargées et votre clé de récupération reste la même. Les workflows planifiés sur des ordinateurs cloud ou à accès restreint et les alertes que Happier vérifie pour vous s’arrêtent jusqu’à ce que vous les enregistriez à nouveau.',
+                body: 'Ce compte sera déconnecté de tous les navigateurs et appareils. Vos machines devront être associées de nouveau. Les appareils conservent les données déjà téléchargées et votre clé de récupération reste la même. Les workflows planifiés sur des ordinateurs cloud ou à accès restreint et les alertes que Happier vérifie pour vous s’arrêtent jusqu’à ce que vous les enregistriez à nouveau.',
                 revokeApiTokens: 'Révoquer aussi tous les jetons API',
                 revokeApiTokensDescription: 'Les scripts et intégrations qui les utilisent cesseront de fonctionner.',
                 confirm: 'Se déconnecter partout',

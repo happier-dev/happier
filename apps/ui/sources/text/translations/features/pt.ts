@@ -4405,7 +4405,7 @@ const apiTokenSettingsTranslations = { pt: translated({
             signOutEverywhere: {
                 title: 'Sair de todos os lugares',
                 subtitle: 'Desconecte esta conta de todos os dispositivos.',
-                body: 'Esta conta será desconectada em todos os navegadores e dispositivos. Os dispositivos mantêm os dados já transferidos e a tua chave de recuperação não muda. Os fluxos de trabalho agendados em computadores na nuvem ou com acesso restrito e os alertas que o Happier verifica para você param até que você os salve novamente.',
+                body: 'Esta conta será desconectada em todos os navegadores e dispositivos. Você precisará emparelhar suas máquinas novamente. Os dispositivos mantêm os dados já transferidos e a tua chave de recuperação não muda. Os fluxos de trabalho agendados em computadores na nuvem ou com acesso restrito e os alertas que o Happier verifica para você param até que você os salve novamente.',
                 revokeApiTokens: 'Revogar também todos os tokens de API',
                 revokeApiTokensDescription: 'Os scripts e as integrações que os utilizam deixam de funcionar.',
                 confirm: 'Sair de todos os lugares',

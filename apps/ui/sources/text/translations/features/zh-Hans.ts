@@ -4315,7 +4315,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
             signOutEverywhere: {
                 title: '在所有位置退出登录',
                 subtitle: '在所有设备上退出此帐户。',
-                body: '所有浏览器和设备都会退出此帐户。设备会保留已下载的数据，你的恢复密钥保持不变。云端或访问受限的电脑上的定时工作流，以及 Happier 替你查看的提醒会停止，直到你重新保存它们。',
+                body: '所有浏览器和设备都会退出此帐户。你的机器需要重新配对。设备会保留已下载的数据，你的恢复密钥保持不变。云端或访问受限的电脑上的定时工作流，以及 Happier 替你查看的提醒会停止，直到你重新保存它们。',
                 revokeApiTokens: '同时撤销所有 API 令牌',
                 revokeApiTokensDescription: '使用这些令牌的脚本和集成将停止工作。',
                 confirm: '在所有位置退出登录',

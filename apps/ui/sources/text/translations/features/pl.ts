@@ -4424,7 +4424,7 @@ const apiTokenSettingsTranslations = { pl: translated({
             signOutEverywhere: {
                 title: 'Wyloguj wszędzie',
                 subtitle: 'Wyloguj to konto ze wszystkich urządzeń.',
-                body: 'To konto zostanie wylogowane ze wszystkich przeglądarek i urządzeń. Urządzenia zachowają pobrane dane, a Twój klucz odzyskiwania pozostanie bez zmian. Zaplanowane przepływy pracy na komputerach w chmurze lub z ograniczonym dostępem oraz alerty, które Happier sprawdza za Ciebie, zostaną wstrzymane, dopóki nie zapiszesz ich ponownie.',
+                body: 'To konto zostanie wylogowane ze wszystkich przeglądarek i urządzeń. Trzeba będzie ponownie sparować maszyny. Urządzenia zachowają pobrane dane, a Twój klucz odzyskiwania pozostanie bez zmian. Zaplanowane przepływy pracy na komputerach w chmurze lub z ograniczonym dostępem oraz alerty, które Happier sprawdza za Ciebie, zostaną wstrzymane, dopóki nie zapiszesz ich ponownie.',
                 revokeApiTokens: 'Unieważnij również wszystkie tokeny API',
                 revokeApiTokensDescription: 'Skrypty i integracje, które ich używają, przestaną działać.',
                 confirm: 'Wyloguj wszędzie',
