@@ -79,6 +79,7 @@ export const experiments: ExperimentsCopy = {
   outcomeNotConfirmed: "沒有維持住",
   outcomeLeftOut: "你已排除",
   outcomeUnmeasured: "無法測量",
+  slowerBody: ({ difference }) => `比之前慢 ${difference}。`,
   keptBody: ({ change }) => `與先前最好的相比 ${change}。`,
   brokeBody: ({ change }) => `${change}，但弄壞了必須保留的東西。`,
   brokeBodyPlain: "弄壞了必須保留的東西。",

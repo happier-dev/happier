@@ -159,17 +159,23 @@ export function formatWorkflowExecutionLiteral(value: JsonValue, fieldName: stri
     return null;
 }
 
+/** How a loop ended, in words; null for anything else. */
+export function formatWorkflowLoopOutcome(value: JsonValue): string | null {
+    const outcome = WorkflowLoopOutcomeV1Schema.safeParse(value);
+    if (!outcome.success) return null;
+    switch (outcome.data.kind) {
+        case 'stop_condition': return outcome.data.arm === undefined ? t('workflows.input.stopCondition')
+            : t('workflows.input.stopConditionArm', { arm: outcome.data.arm + 1 });
+        case 'exhausted': return t('workflows.input.roundLimit', { rounds: outcome.data.rounds });
+        case 'decision': return `${t('workflows.input.decision')} · ${outcome.data.value}${outcome.data.reason ? ` · ${outcome.data.reason}` : ''}`;
+        case 'time_limit': return t('experiments.endTime');
+    }
+}
+
 /** Literal data is readable too; typed loop outcomes never leak their wire objects. */
 function formatWorkflowLiteralValue(value: JsonValue): string {
-    const outcome = WorkflowLoopOutcomeV1Schema.safeParse(value);
-    if (outcome.success) {
-        switch (outcome.data.kind) {
-            case 'stop_condition': return outcome.data.arm === undefined ? t('workflows.input.stopCondition')
-                : t('workflows.input.stopConditionArm', { arm: outcome.data.arm + 1 });
-            case 'exhausted': return t('workflows.input.roundLimit', { rounds: outcome.data.rounds });
-            case 'decision': return `${t('workflows.input.decision')} · ${outcome.data.value}${outcome.data.reason ? ` · ${outcome.data.reason}` : ''}`;
-        }
-    }
+    const outcome = formatWorkflowLoopOutcome(value);
+    if (outcome !== null) return outcome;
     if (typeof value === 'string') return `“${value}”`;
     if (typeof value === 'boolean') return t(value ? 'common.yes' : 'common.no');
     if (value === null) return t('workflows.page.inspector.none');

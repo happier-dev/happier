@@ -12,7 +12,7 @@ import { describeExperimentOutcome, describeExperimentReason, describeExperiment
 import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from './ExperimentVisitorRoundDetails';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
-import { isExperimentTryBroken, isExperimentTryRefused, readExperimentBaseValue, readExperimentNotHeld, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
+import { isExperimentMeasuredTwice, isExperimentTryBroken, isExperimentTryRefused, readExperimentTryBase, readExperimentNotHeld, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
 import { useExperimentTryDetail, type ExperimentTryEvidence, type ExperimentTryEvidenceContext } from './useExperimentTryDetail';
 
 export function describeExperimentTryHeader(view: ExperimentView, id: string): Readonly<{ title: string; subtitle: string }> {
@@ -189,7 +189,7 @@ function MustStay(props: Readonly<{ items: readonly ExperimentMustStay[]; eviden
 function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>) {
     const { item, view } = props;
     const { theme } = useUnistyles();
-    const from = readExperimentBaseValue(view, item.baseId);
+    const from = readExperimentTryBase(view, item);
     const kept = item.outcome === 'kept';
     // Better in its try, and measuring it again gave no answer.
     const sure = kept && item.reason === undefined;
@@ -200,8 +200,10 @@ function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>)
     // One the person kept all the same still counts: it only says its two numbers.
     const fell = item.id === view.bestId ? null : readExperimentNotHeld(item);
     const outcome = broke || kept ? describeExperimentReason(item, view) : describeExperimentOutcome(item, view);
-    const body = item.verdict ? item.verdict.said ?? null : kept ? from !== null && item.value !== null ? t(view.compared ? 'experiments.compareBestBody' : sure && item.readings.some((entry) => entry.label === 'again') ? 'experiments.keptTwice' : 'experiments.keptBody', { change: view.measure.formatChange(from, item.value) }) : null
+    const body = item.verdict ? item.verdict.said ?? null : kept ? from !== null && item.value !== null ? t(view.compared ? 'experiments.compareBestBody' : sure && isExperimentMeasuredTwice(view, item) ? 'experiments.keptTwice' : 'experiments.keptBody', { change: view.measure.formatChange(from, item.value) }) : null
         : broke ? from !== null && item.value !== null ? t('experiments.brokeBody', { change: view.measure.formatChange(from, item.value) }) : t('experiments.brokeBodyPlain')
+        : item.outcome === 'worse' && !view.compared && item.reason === undefined && from !== null && item.value !== null ? view.measure.isTime && view.measure.lowerIsBetter && item.value > from
+            ? t('experiments.slowerBody', { difference: view.measure.format(item.value - from) }) : t('experiments.keptBody', { change: view.measure.formatChange(from, item.value) })
         : fell ? t('experiments.notHeldBody', { first: view.measure.format(fell.first), again: view.measure.format(fell.again) }) : describeExperimentReason(item, view) === outcome ? null : describeExperimentReason(item, view);
     return (
         <View style={styles.line}>

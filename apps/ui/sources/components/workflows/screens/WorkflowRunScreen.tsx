@@ -3361,7 +3361,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             style={props.embedded ? styles.embeddedRoot : styles.root}
         >
             <WorkflowAccountLifetimeProvider value={accountLifetime}>{experiment === null ? runPage : <ExperimentRunPage
-                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} definition={shownDefinition} steps={runPage} stepsUnderTitle={React.cloneElement(runPage, { underTitle: true })}
+                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} definition={shownDefinition} steps={runPage} stepsUnderTitle={(lead) => React.cloneElement(runPage, { underTitle: true, lead })}
                 hold={experimentHold}
                 maxTries={visibleAcceptedContext?.inputs?.mode === 'keep_trying' && Number.isInteger(maxTries) && maxTries > 0 ? maxTries : null}
                 spending={visibleUsageLabel ?? undefined}

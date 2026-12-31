@@ -25058,6 +25058,18 @@ const ru: WorkflowBuiltinTranslations = {
             "standard-review": "Стандартная проверка",
         },
     },
+    previewWaits: {
+        'builtin:improve-through-experiments': {
+            "ask-me": { text: "Посмотрите результат этого раунда. Продолжайте в оговорённых пределах или закончите на лучшей пока версии.", choices: { continue: "Продолжить", leave_out: "Пропустить эту", finish: "Закончить на лучшей пока" } },
+            "visitor-reading-date": { text: "Ждёт запланированного подсчёта этого раунда. Посетители, уже получившие версию, остаются с ней." },
+            "visitor-reading-retry": { text: "Ждёт, прежде чем снова запросить у Home этот же подсчёт." },
+            "visitor-answer-next": { text: "Решите, что сохранить или показать. Сам подсчёт не меняет то, что видят посетители.", choices: { not_now: "Не сейчас", show: "Показать" } },
+            "visitor-answer": { text: "Выберите один из вариантов. Чтобы сохранить версию, выберите и её показанный ID." },
+        },
+    },
+    previewResults: {
+        'builtin:improve-through-experiments': { mode: "Способ", outcome: "Чем закончилось", confirmationCommand: "Измерено повторно командой", confirmationReason: "Почему не подтверждено", baselineReason: "Почему нет сегодняшнего числа", visitors: "Посетители", keptVersion: "Сохранённая версия", continuationRevision: "Сохранённый коммит" },
+    },
     previewInputs: { automationId: "ID автоматизации", instructions: "Инструкции" },
     keepGoing: { title: 'Продолжать до готовности', description: 'Продолжает, пока цель не достигнута' },
     improveThroughExperiments: { title: "Улучшайте с помощью экспериментов", description: "Пробуйте изменения, измеряйте их эффект и подтверждайте результат." },

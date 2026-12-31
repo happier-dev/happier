@@ -9,14 +9,14 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 import { describeExperimentReason } from './experimentCopy';
-import type { ExperimentTry, ExperimentView } from './experimentView';
+import { isExperimentMeasuredTwice, type ExperimentTry, type ExperimentView } from './experimentView';
 import type { ExperimentAnswering } from './useExperimentAnswer';
 
 /** Between two tries: what the last one brought, and whether it goes on. */
 export function ExperimentQuestion(props: ExperimentAnswering & Readonly<{ view: ExperimentView; item: ExperimentTry }>) {
     const { view, item, onAnswer, answering } = props;
     const { theme } = useUnistyles();
-    const twice = item.readings.some((entry) => entry.label === 'again');
+    const twice = isExperimentMeasuredTwice(view, item);
     const title = item.value === null ? item.name : t('experiments.rounds.askTitle', { name: item.name, value: view.measure.format(item.value), twice });
     // Only a better try can be built on; after one that nobody could decide, the person says whether it goes on at all.
     const better = item.outcome === 'kept';

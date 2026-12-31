@@ -10,7 +10,8 @@ import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture }
 import { projectExperimentRun, type ExperimentInvocation } from '@/sync/domains/workflows/experimentRun';
 import { t } from '@/text';
 
-import { describeExperimentHeadline, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
+import { describeExperimentEnd, describeExperimentHeadline, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
+import { isExperimentGain, readExperimentTryBase } from './experimentView';
 import { readExperimentView, type ExperimentViewLabels } from './experimentViewFromRun';
 
 type Phase = Parameters<typeof executeWorkflowExperimentV1>[0];
@@ -476,7 +477,7 @@ describe('experiment Run page evidence', () => {
     });
 
     it.each([
-        { values: [1.51, 1.54], status: 'held', bestId: 'trials:1', outcome: 'kept', value: 1.8, again: 1.5 },
+        { values: [1.51, 1.54], status: 'held', bestId: 'trials:1', outcome: 'kept', value: 1.5, again: 1.5 },
         { values: [2.61, 2.64], status: 'did_not_hold', bestId: null, outcome: 'not_confirmed', value: 2.6, again: 2.6 },
         { values: [], status: 'not_known', bestId: null, outcome: 'not_confirmed', value: 1.8, again: null },
     ] as const)('shows pending evidence and then $status from the independent confirmation', async ({ values, status, bestId, outcome, value, again }) => {
@@ -508,7 +509,7 @@ describe('experiment Run page evidence', () => {
     ] as const)('reopens the slower version the person kept when confirmation is $confirmed', async ({ again, confirmed, reached, outcome, reason }) => {
         const view = await compare(speed, [3.4, 1.9, 1.8], again, revisions[1]);
         expect(view).toMatchObject({ bestId: 'compare-trials:1', chosen: true, confirmed, reached });
-        expect(view.tries.map((item) => [item.outcome, item.value])).toEqual([[outcome, 1.9], ['worse', 1.8]]);
+        expect(view.tries.map((item) => [item.outcome, item.value])).toEqual([[outcome, again], ['worse', 1.8]]);
         expect(view.tries[0]?.reason).toBe(reason);
         expect(view.tries[0]?.readings.slice(1)).toEqual([
             { label: 'with', value: 1.9, values: [1.9] },
@@ -535,7 +536,7 @@ describe('experiment Run page evidence', () => {
     it('reopens the addressed result when two versions have the same revision', async () => {
         const view = await compare(speed, [3.4, 1.9, 1.8], 1.7, '', undefined, [revisions[0]!, revisions[1]!, revisions[1]!]);
         expect(view).toMatchObject({ bestId: 'compare-trials:2', confirmed: 'held', reached: true });
-        expect(view.tries.find(({ id }) => id === view.bestId)).toMatchObject({ name: 'Rebuilt', value: 1.8 });
+        expect(view.tries.find(({ id }) => id === view.bestId)).toMatchObject({ name: 'Rebuilt', value: 1.7 });
     });
 
     it.each([
@@ -548,6 +549,41 @@ describe('experiment Run page evidence', () => {
         run.loop({ kind: 'exhausted', rounds: 1 });
         await run.confirm(samples(speed, again));
         expect(run.view()).toMatchObject({ bestId: 'trials:0', confirmed: 'held', reached: false, end: 'tries' });
+    });
+
+    it('does not call it good enough when only the first of the two measurements was', async () => {
+        const run = improve({ goodEnough: { ...speed, target: '1' } });
+        await run.trial(samples(speed, 0.4));
+        run.loop({ kind: 'stop_condition', arm: 0 });
+        await run.confirm(samples(speed, 1.2));
+        const view = run.view();
+        expect(view).toMatchObject({ bestId: 'trials:0', confirmed: 'held', reached: false, end: 'fell_short', tries: [{ outcome: 'kept', value: 1.2 }] });
+        expect(describeExperimentEnd(view.end!, view.measure)).toBe(t('experiments.notGoodEnough', { target: view.measure.formatTarget(1) }));
+        expect(describeExperimentHeadline(view).sentence).toContain('1.2');
+    });
+
+    it('tells the best one by its second number, and a later try by what that one was judged against', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 1.2));
+        await run.trial(samples(speed, 1.6));
+        run.loop({ kind: 'exhausted', rounds: 2 });
+        await run.confirm(samples(speed, 1.8));
+        const view = run.view();
+        expect(view.tries.map(({ outcome, value }) => [outcome, value])).toEqual([['kept', 1.8], ['worse', 1.6]]);
+        expect(readExperimentTryBase(view, view.tries[1]!)).toBe(1.2);
+        expect(view.tries[0]?.readings.slice(1).map(({ label, value }) => [label, value])).toEqual([['with', 1.2], ['again', 1.8]]);
+    });
+
+    it('does not call the kept one a gain where its second number is behind the step below it', async () => {
+        const run = improve({ primary: { ...speed, target: '3' } });
+        await run.trial(samples(speed, 2));
+        await run.trial(samples(speed, 1));
+        await run.confirm(samples(speed, 2.4));
+        const view = run.view();
+        const kept = view.tries[1]!;
+        expect([view.bestId, kept.outcome, kept.value]).toEqual(['trials:1', 'kept', 2.4]);
+        expect(isExperimentGain(view, readExperimentTryBase(view, kept), kept.value)).toBe(false);
+        expect(isExperimentGain(view, view.before.value, kept.value)).toBe(true);
     });
 
     it('keeps showing what was called good enough where the experiment goes on past it', async () => {
@@ -563,7 +599,7 @@ describe('experiment Run page evidence', () => {
         const view = await compare(speed, [3.4, 2.4, 1.8], 1.7);
         expect(view).toMatchObject({ title: 'Improve checkout', compared: true, before: { value: 3.4 }, bestId: 'compare-trials:2', confirmed: 'held' });
         expect(view.tries.map(({ name, outcome, value }) => [name, outcome, value])).toEqual([
-            ['Tuned', 'worse', 2.4], ['Rebuilt', 'kept', 1.8],
+            ['Tuned', 'worse', 2.4], ['Rebuilt', 'kept', 1.7],
         ]);
         expect(view.tries.map(({ reviewComparison }) => reviewComparison)).toEqual([
             { kind: 'revisionRange', baseOid: revisions[0], headOid: revisions[1] },
@@ -585,7 +621,7 @@ describe('experiment Run page evidence', () => {
         expect(describeExperimentHeadline(equalOrSlower).tally).toBe(t('experiments.compareTally', { count: 2, best: null }));
         const qualifies = await compare(throughput, [5, 6, 11], 12);
         expect(qualifies).toMatchObject({ bestId: 'compare-trials:2', reached: true, confirmed: 'held' });
-        expect(qualifies.tries.at(-1)).toMatchObject({ name: 'Rebuilt', value: 11, outcome: 'kept' });
+        expect(qualifies.tries.at(-1)).toMatchObject({ name: 'Rebuilt', value: 12, outcome: 'kept' });
     });
 
     it.each([

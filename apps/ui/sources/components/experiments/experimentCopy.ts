@@ -86,7 +86,7 @@ export function describeExperimentStage(current: Pick<ExperimentCurrentTry, 'sta
     }
 }
 
-export function describeExperimentEnd(end: ExperimentEnd): string {
+export function describeExperimentEnd(end: ExperimentEnd, measure: ExperimentView['measure']): string {
     switch (end) {
         case 'reached': return t('experiments.endReached');
         case 'tries': return t('experiments.endTries');
@@ -94,6 +94,7 @@ export function describeExperimentEnd(end: ExperimentEnd): string {
         case 'time': return t('experiments.endTime');
         case 'stuck': return t('experiments.endStuck');
         case 'nothing_better': return t('experiments.endNothingBetter');
+        case 'fell_short': return measure.target === null ? t('experiments.endTries') : t('experiments.notGoodEnough', { target: measure.formatTarget(measure.target) });
         case 'stopped': return t('experiments.endStopped');
         case 'failed': return t('experiments.endFailed');
     }

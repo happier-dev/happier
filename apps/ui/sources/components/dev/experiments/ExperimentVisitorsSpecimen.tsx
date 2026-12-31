@@ -105,7 +105,7 @@ function VisitorsPage(props: Readonly<{ option?: string }>) {
     const view = React.useMemo(() => readExperimentVisitorView(step === 'kept' || step === 'left_out' || step === 'ended' ? { ...VIEW, end: 'stopped' } : step === 'nobody' ? { ...VIEW, before: { value: null, readings: [] } }
         : step === 'unfinished' || step === 'refused' ? { ...VIEW, end: 'failed', endReason: describeWorkflowStepStop({ code: step === 'refused' ? 'deployment_invalid' : 'invalid_condition' }, 'Open the pull request') } : VIEW, record(step), EXPERIMENT_VISITOR_WORDS), [step]);
     return (
-        <ExperimentPage view={view} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} onOpenSession={() => {}} initialOpenId={useWindowDimensions().width >= 820 ? view.current?.id : undefined}
+        <ExperimentPage view={view} steps={(lead) => <View>{lead}</View>} onOpenExperiments={() => {}} onBack={() => {}} onOpenSession={() => {}} initialOpenId={useWindowDimensions().width >= 820 ? view.current?.id : undefined}
             visitorQuestion={{ onAnswer: setAnswer, answering: answer, problem: null, chosenId, onChoose }}
             messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude')} agentId="claude" onSend={() => setWords('')} />}
             {...(view.end === null ? { onPause: () => {}, onResume: () => {}, onStop: () => {} } : {})} />

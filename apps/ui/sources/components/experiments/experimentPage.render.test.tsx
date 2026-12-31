@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
-import type { ReactTestInstance } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 
 import type { ExperimentView } from './experimentView';
 
@@ -38,6 +38,40 @@ describe('the page of one experiment', () => {
         const kept = (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="kept_anyway" open="try-2" /></AppPaneProvider>)).getTextContent();
         expect(kept).toContain(both);
         expect(kept).not.toContain(t('experiments.notHeldBody', { first: '1.8 s', again: '2.4 s' }));
+    });
+
+    it('says how much slower a try was, and calls a number measured twice only once it was', async () => {
+        const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { ExperimentTryDetails } = await import('./ExperimentTryDetails');
+        const read = async (view: ExperimentView, open: string) => (await renderScreen(<ExperimentTryDetails view={view} openId={open} />)).getTextContent();
+        const ended = EXPERIMENT_SCENES.ended!;
+        expect(await read(ended, 'try-5')).toContain('0.3 s slower than before.');
+        // A count is not slow: it says by how much it differs.
+        expect(await read({ ...ended, measure: { ...ended.measure, isTime: false } }, 'try-5')).toContain(t('experiments.keptBody', { change: '+0.3 s' }));
+        const twice = t('experiments.keptTwice', { change: '−0.2 s' });
+        expect(await read(ended, 'try-8')).toContain(twice);
+        expect(await read(EXPERIMENT_SCENES.again!, 'try-8')).not.toContain(twice);
+    });
+
+    it('shows the steps on a phone under the same head as its other views, and keeps the message field', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { SegmentedTabBar } = await import('@/components/ui/navigation/SegmentedTabBar');
+        const { Dimensions } = await import('react-native');
+        const size = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        try {
+            const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="ended" /></AppPaneProvider>);
+            const field = () => screen.root.findAll(({ props }) => props.testID === 'experiment-message.input')[0];
+            await act(async () => field()!.props.onChangeText('Try the pictures again'));
+            const select = (view: string) => act(async () => screen.findAllByType(SegmentedTabBar)[0]!.props.onSelectTab(view));
+            await select('steps');
+            expect(screen.findByTestId('experiment-ladder')).toBeNull();
+            expect(screen.getTextContent()).toContain('1.8 instead of 3.4');
+            expect(field()?.props.value).toBe('Try the pictures again');
+            await select('path');
+            expect(field()?.props.value).toBe('Try the pictures again');
+        } finally {
+            size.mockRestore();
+        }
     });
 
     it('keeps the sign of something broken for a try that broke something, not for one that did not hold', async () => {
@@ -186,7 +220,7 @@ describe('the page of one experiment', () => {
         const { EXPERIMENT_SCENES, EXPERIMENT_REVIEWS } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const asked = vi.fn(); const opened = vi.fn();
         const page = (scene: string, openId?: string) => renderScreen(<AppPaneProvider><ExperimentPage view={EXPERIMENT_SCENES[scene]!} reviewByTry={EXPERIMENT_REVIEWS[scene]} initialOpenId={openId}
-            steps={null} onBack={() => {}} onReview={asked} onOpenReviewHref={opened} /></AppPaneProvider>);
+            steps={() => null} onBack={() => {}} onReview={asked} onOpenReviewHref={opened} /></AppPaneProvider>);
         const kept = await page('ended');
         await kept.pressByTestIdAsync('experiment-review');
         expect(asked).toHaveBeenCalledTimes(1);

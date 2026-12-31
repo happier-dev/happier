@@ -16,7 +16,7 @@ import { isLowerBetter, type ExperimentComparator } from './experimentStartDraft
 /** What the page reads from the accepted results of the starter's own steps. */
 const conditionSchema = z.object({
     id: z.string(), name: z.string(), kind: z.string(), mustStay: z.boolean(),
-    unit: z.optional(z.string()), measure: z.optional(z.string()), subject: z.optional(z.string()), comparator: z.optional(z.string()), target: z.optional(z.string()),
+    unit: z.optional(z.string()), measure: z.optional(z.string()), subject: z.optional(z.string()), comparator: z.optional(z.string()), target: z.optional(z.string()), precision: z.optional(z.number()),
 });
 const ruleSchema = z.object({
     conditions: z.array(conditionSchema), goodEnough: z.nullable(conditionSchema), aimFor: z.string(), repeats: z.number(), differentBeginning: z.boolean(),
@@ -168,7 +168,20 @@ function isEndedByPerson(run: ExperimentRun): boolean {
     return run.state === 'cancelled' || (outcome?.kind === 'stop_condition' && outcome.arm === 3);
 }
 
-function readEnd(run: ExperimentRun, reached: boolean, better: boolean, paused: boolean): ExperimentEnd | null {
+function isGoodEnough(value: number | null, goal: Condition | undefined): boolean {
+    const target = toNumber(goal?.target);
+    if (value === null || target === null) return false;
+    const counted = goal?.precision === undefined ? value : Number(value.toFixed(goal.precision));
+    switch (goal?.comparator) {
+        case 'lt': return counted < target;
+        case 'lte': return counted <= target;
+        case 'gt': return counted > target;
+        case 'gte': return counted >= target;
+        default: return false;
+    }
+}
+
+function readEnd(run: ExperimentRun, reached: boolean, held: boolean, better: boolean, paused: boolean): ExperimentEnd | null {
     if (run.state === 'cancelled') return 'stopped';
     // Nobody knows whether its last step finished, and it doesn't go on: over all the same.
     if (run.state === 'failed' || run.state === 'outcome_uncertain') return 'failed';
@@ -183,6 +196,8 @@ function readEnd(run: ExperimentRun, reached: boolean, better: boolean, paused: 
     if (outcome?.kind === 'stop_condition' && outcome.arm === 2) return 'stuck';
     // Then the answer to its question: the person finished it with the best so far.
     if (outcome?.kind === 'stop_condition' && outcome.arm === 3) return 'stopped';
+    // It stopped because its best one was good enough. Measured again it still helped, and is not there yet.
+    if (outcome?.kind === 'stop_condition' && outcome.arm === 0 && held) return 'fell_short';
     return better ? 'tries' : 'nothing_better';
 }
 
@@ -245,8 +260,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         : undefined;
     const best = keptAttempt ?? provisional;
     const bestId = best ? readExperimentAttemptId(best) : null;
-    const reached = keptAttempt !== undefined && checkedAttempt === keptAttempt && confirmed === 'held'
-        && (compared || read(evaluationSchema, keptAttempt.evaluation)?.goodEnough === true);
+    const held = keptAttempt !== undefined && checkedAttempt === keptAttempt && confirmed === 'held';
 
     const values = new Map<string, Readonly<{ values: readonly number[]; value: number | null }>>();
     const byRound = new Map(run.attempts.map((attempt) => [attempt.scope.index, readExperimentAttemptId(attempt)]));
@@ -309,6 +323,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const kept = best === attempt;
         const didNotHold = isChecked && confirmed === 'did_not_hold';
         const unanswered = isChecked && confirmed === 'not_known' && keptVersion.status !== 'pending';
+        // What is kept is told by its second, independent measurement. Today stays the start that the others are told against.
+        const told = kept ? isChecked && attempt !== today && (confirmed === 'held' || didNotHold) : unanswered || didNotHold;
         const outcome = leftOut ? 'left_out'
             : didNotHold || (!kept && unanswered) ? 'not_confirmed'
             : readOutcome(candidate, kept || (!compared && gain), value, baseValue, compared);
@@ -338,13 +354,15 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
                 : unanswered ? labels.unanswered : unmet ? missed !== null ? didNotHold ? undefined : labels.notGoodEnough(measure.formatTarget(missed)) : labels.brokeName(unmet.name) : undefined;
         values.set(id, { values: measured, value });
         tries.push({
-            ...shared, value: outcome === 'unmeasured' ? null : outcome === 'not_confirmed' && !kept ? againValue ?? value : value, outcome,
+            ...shared, value: outcome === 'unmeasured' ? null : told ? againValue ?? value : value, outcome,
             ...(build ? { lesson: build.lesson } : {}), ...(mustStay.length ? { mustStay } : {}), ...(improved ? { improved } : {}),
             ...(attempt.revision ? { revision: attempt.revision.slice(0, 7) } : {}), ...(cost ? { cost } : {}), ...(reason ? { reason } : {}),
         });
     }
 
-    const over = readEnd(run, reached, bestId !== null || hadGain || confirmed !== null, labels.paused);
+    // The evaluator asked the first measurement whether it is good enough; the number that counts has to be, too.
+    const reached = held && (compared || (read(evaluationSchema, keptAttempt.evaluation)?.goodEnough === true && isGoodEnough(tries.find((item) => item.id === bestId)?.value ?? null, primary)));
+    const over = readEnd(run, reached, held, bestId !== null || hadGain || confirmed !== null, labels.paused);
     const beforeValue = evaluatedBefore ?? beforeEstimate;
     // Without that measurement there is nothing to compare with, and the round ends before its first try.
     const unretained = retained !== undefined && retainedValues.length === 0 && beforeProblem === undefined && over !== null && run.attempts.length === 0;

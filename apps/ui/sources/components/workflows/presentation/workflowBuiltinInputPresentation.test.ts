@@ -4,8 +4,12 @@ import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workfl
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
+import type { SupportedLanguage } from '@/text/_all';
 import { workflowBuiltinTranslations } from '@/text/translations/workflowBuiltinTranslations';
 
+import { resolveWorkflowRunReport } from '../run/workflowRunReport';
+import { formatWorkflowRoundLimit } from './workflowContainerSentences';
+import { readWorkflowResultRows } from './workflowResultReading';
 import { formatWorkflowValueReference } from './workflowValuePresentation';
 import { listWorkflowPersonInputs, localizeWorkflowBuiltinDefinition, resolveWorkflowInputTitle } from './workflowBuiltinInputPresentation';
 
@@ -62,6 +66,52 @@ describe('built-in workflow input presentation', () => {
         await preloadTranslationsForSettings('de');
         expect(readNames(localizeWorkflowBuiltinDefinition('builtin:improve-through-experiments', definition, 'de')))
             .toEqual(new Map(ids.map(id => [id, (workflowBuiltinTranslations.de.previewSteps['builtin:improve-through-experiments'] as Readonly<Record<string, string>>)[id]])));
+    });
+
+    it('says what the experiments starter waits for in every language', async () => {
+        const id = 'builtin:improve-through-experiments' as const;
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments')!;
+        const readWaits = (shown: typeof definition) => [...walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(shown))]
+            .flatMap(block => block.kind === 'wait' ? [[block.id, block.document.text, ...(block.choices ?? []).map(({ label }) => label)]] : []);
+        const admitted = readWaits(definition);
+        expect(admitted.length).toBeGreaterThan(3);
+        for (const table of Object.keys(workflowBuiltinTranslations)) {
+            const language = table.replace(/^zh(?=H)/u, 'zh-') as SupportedLanguage;
+            await preloadTranslationsForSettings(language);
+            const shown = readWaits(localizeWorkflowBuiltinDefinition(id, definition, language));
+            if (language === 'en') expect(shown).toEqual(admitted);
+            else shown.forEach((words, index) => words.slice(1).forEach((word, at) => expect(word, `${language} ${words[0]}`).not.toBe(admitted[index]![at + 1])));
+        }
+    });
+
+    it('reads what the experiments starter gives back in German, and keeps the stored value', async () => {
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments')!;
+        const result = { mode: 'keep_trying', outcome: { kind: 'exhausted', rounds: 3 }, confirmationCommand: 'node measure.mjs', continuationRevision: 'c'.repeat(40) };
+        const report = resolveWorkflowRunReport({ definition, result, catalogRef: 'builtin:improve-through-experiments' })!;
+        expect(report.value).toEqual(result);
+        const titles = Object.fromEntries(Object.entries(report.contract?.kind === 'json' ? report.contract.schema.properties ?? {} : {}).map(([name, { title }]) => [name, title]));
+        expect(readWorkflowResultRows(report.shown!, titles)?.map(({ label, text }) => [label, text])).toEqual([
+            ['Art', 'Weiter versuchen'], ['Wie es endete', 'Rundenlimit erreicht · 3 Runden'],
+            ['Noch einmal gemessen mit', 'node measure.mjs'], ['Behaltener Commit', 'c'.repeat(40)],
+        ]);
+        // Nothing kept is what the end already says, not a field with a word of the machine.
+        const nothing = resolveWorkflowRunReport({ definition, result: { mode: 'keep_trying', keptVersion: { status: 'none' } }, catalogRef: 'builtin:improve-through-experiments' })!;
+        expect(readWorkflowResultRows(nothing.shown!, titles)?.map(({ label, text }) => [label, text])).toEqual([['Art', 'Weiter versuchen']]);
+        // An ordinary Workflow keeps the names of its own fields.
+        expect(resolveWorkflowRunReport({ definition, result, catalogRef: null })).toEqual({ value: result, contract: undefined });
+    });
+
+    it('says no number of rounds where nothing limits them', () => {
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments')!;
+        const limits = [...walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))].flatMap(block => block.kind === 'loop' && block.repetition.kind === 'until'
+            ? [formatWorkflowRoundLimit(definition, block.repetition.maxIterations)] : []);
+        expect(limits).toContain(null);
+        expect(limits.filter(limit => limit?.includes('9007') || limit?.includes('9,007'))).toEqual([]);
+        expect(formatWorkflowRoundLimit(definition, 4)).toContain('4');
     });
 
     it('shows an authored text input even when its name matches the JSON replay binding', () => {

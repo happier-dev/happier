@@ -24956,6 +24956,18 @@ const es: WorkflowBuiltinTranslations = {
             "standard-review": "Revisión estándar",
         },
     },
+    previewWaits: {
+        'builtin:improve-through-experiments': {
+            "ask-me": { text: "Mira el resultado de esta ronda. Continúa dentro de los límites acordados o termina con la mejor versión hasta ahora.", choices: { continue: "Continuar", leave_out: "Dejar esta fuera", finish: "Terminar con la mejor hasta ahora" } },
+            "visitor-reading-date": { text: "Espera el recuento previsto de esta ronda. Los visitantes que ya recibieron una versión la conservan." },
+            "visitor-reading-retry": { text: "Espera antes de volver a pedir al Home este mismo recuento." },
+            "visitor-answer-next": { text: "Decide qué conservar o mostrar. El recuento en sí no cambia lo que ven los visitantes.", choices: { not_now: "Ahora no", show: "Mostrarlas" } },
+            "visitor-answer": { text: "Elige una de las opciones. Para conservar una versión, selecciona también su ID de versión." },
+        },
+    },
+    previewResults: {
+        'builtin:improve-through-experiments': { mode: "Método", outcome: "Cómo terminó", confirmationCommand: "Medido de nuevo con", confirmationReason: "Por qué no se confirmó", baselineReason: "Por qué no hay número de hoy", visitors: "Visitantes", keptVersion: "Versión conservada", continuationRevision: "Commit conservado" },
+    },
     previewInputs: { automationId: "ID de automatización", instructions: "Instrucciones" },
     keepGoing: { title: 'Seguir hasta terminar', description: 'Sigue hasta cumplir el objetivo' },
     improveThroughExperiments: { title: "Mejora con experimentos", description: "Prueba cambios, mide qué funciona y confirma el resultado." },

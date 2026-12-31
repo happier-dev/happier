@@ -24895,6 +24895,18 @@ const zhHans: WorkflowBuiltinTranslations = {
             "standard-review": "标准审查",
         },
     },
+    previewWaits: {
+        'builtin:improve-through-experiments': {
+            "ask-me": { text: "查看这一轮的结果。在约定的范围内继续，或以目前最好的版本结束。", choices: { continue: "继续", leave_out: "不采用这个", finish: "以目前最好的结束" } },
+            "visitor-reading-date": { text: "等待这一轮预定的统计。已经收到某个版本的访客会继续使用它。" },
+            "visitor-reading-retry": { text: "等待片刻，再向 Home 询问同一次统计。" },
+            "visitor-answer-next": { text: "决定保留或展示什么。统计本身不会改变访客看到的内容。", choices: { not_now: "暂不", show: "展示" } },
+            "visitor-answer": { text: "从列出的选项中选择。要保留某个版本，还需选择它显示的版本 ID。" },
+        },
+    },
+    previewResults: {
+        'builtin:improve-through-experiments': { mode: "方式", outcome: "如何结束", confirmationCommand: "再次测量所用命令", confirmationReason: "为什么没有确认", baselineReason: "为什么今天没有数字", visitors: "访客", keptVersion: "保留的版本", continuationRevision: "保留的提交" },
+    },
     previewInputs: { automationId: "自动化 ID", instructions: "指令" },
     keepGoing: { title: '持续直到完成', description: '持续进行，直到达成目标' },
     improveThroughExperiments: { title: "通过实验改进", description: "尝试变更、衡量效果并确认结果。" },

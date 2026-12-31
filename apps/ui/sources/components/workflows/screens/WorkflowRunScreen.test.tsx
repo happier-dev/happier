@@ -102,6 +102,7 @@ import { readTriggerWorkflowSeed, storeTriggerWorkflowSeed } from '../triggers/t
 import { WorkflowRunScreen } from './WorkflowRunScreen';
 import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
 import { createExperimentRoute } from '@/components/experiments/experimentRoute';
+import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { ExperimentTryDetails } from '@/components/experiments/ExperimentTryDetails';
 import { createWorkflowRunRoute, createWorkflowRunUpdateRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowEditorHostScreen, type WorkflowEditorSource } from './WorkflowEditorHostScreen';
@@ -2498,6 +2499,28 @@ describe('WorkflowRunScreen', () => {
         }
     });
 
+    it('shows the steps of an experiment on a phone in its own page, without a second bar over the message field', async () => {
+        Object.assign(platformViewport, { width: 390, height: 844 });
+        const { PresentedDetailNavigationProvider, usePresentedDetailNavigationChrome } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
+        let bar: ReturnType<typeof usePresentedDetailNavigationChrome> = null;
+        const Bar = () => { bar = usePresentedDetailNavigationChrome(); return null; };
+        const run = createWorkflowRunSummaryFixture({ state: 'cancelled', origin: { kind: 'direct' } });
+        const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN },
+            wrap: (page) => <PresentedDetailNavigationProvider>{page}<Bar /></PresentedDetailNavigationProvider> });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+            await act(async () => screen.findAllByType(SegmentedTabBar).find((tabs) => tabs.props.activeTabId === 'path')!.props.onSelectTab('steps'));
+            await vi.waitFor(() => expect(bar?.pageKind).toBe('workflowRun'));
+            expect(bar!.phoneChrome(async () => true)).toBeNull();
+            // What the bar offered stands in the page, once, under the head of the experiment.
+            expect(screen.findAllByType(SegmentedTabBar).map((tabs) => tabs.props.tabs.map(({ id }: { id: string }) => id)))
+                .toEqual([['path', 'list', 'steps'], expect.arrayContaining(['flow', 'steps', 'activity'])]);
+            expect(screen.getTextContent()).toContain(t('experiments.endStopped'));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     /** Rows of one experiment whose visitors decide: what its site is called, and the round they saw. */
     const visitorRow = (runId: string, blockId: string, round: number, sequence: string, lifecycle: 'completed' | 'waiting_for_review' | 'failed', result?: unknown, reason?: { code: string; message?: string }) => {
         const index = createWorkflowInvocationIndexFixture({ id: `${blockId}-row`, runId, sequence, lifecycle });
@@ -2640,10 +2663,8 @@ describe('WorkflowRunScreen', () => {
         }
     });
 
-    it('shows the same try again after its change was opened', async () => {
-        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
-        await prepareSessionDraftPersistenceStorage();
-        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', origin: { kind: 'direct', originSessionId: 'session-1' } });
+    /** A start and two tries, as the Run keeps them. */
+    const createExperimentTryRows = (run: ReturnType<typeof createWorkflowRunSummaryFixture>) => {
         const row = (round: number, blockId: 'baseline' | 'trials' | 'measure', envelope: Record<string, unknown>) => {
             const index = createWorkflowInvocationIndexFixture({ id: `${blockId}-${round}`, runId: run.id, sequence: String(round * 3 + ['baseline', 'trials', 'measure'].indexOf(blockId)), lifecycle: 'completed' });
             return { index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: index.attempt,
@@ -2653,10 +2674,46 @@ describe('WorkflowRunScreen', () => {
             source: { invocation: { runId: run.id, invocationRecordId: `${blockId}-${round}`, invocationAttempt: '0' }, revision: revision.repeat(40), environment: 'bench', runner: 'runner' },
             reading: { kind: 'value', measure: 'latency', subject: 'search', unit: 'ms', period: { from: 100, to: 200 }, value, coverage: 'complete' },
         } });
-        const details = [reading('baseline', 0, 'a', 400), ...[0, 1].flatMap((round) => [
+        return [reading('baseline', 0, 'a', 400), ...[0, 1].flatMap((round) => [
             row(round, 'trials', { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: String(round) } }, container: { kind: 'body', nextBlockOrdinal: '0' } }),
             reading('measure', round, String(round + 1), 100),
         ])];
+    };
+
+    it.each(['experiment-try-differently', 'experiment-dont-try-again'])('begins the message in the field of the page when a phone presses %s in an opened try', async (button) => {
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        Object.assign(platformViewport, { width: 390, height: 844 });
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct', originSessionId: 'session-1' } });
+        const details = createExperimentTryRows(run);
+        const screen = await renderRunScreen({ run, acceptedContext: { ...ACCEPTED_CONTEXT, origin: run.origin }, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN },
+            invocations: details.map(({ index }) => index), invocationDetails: details });
+        const words = () => screen.root.findAll(({ props }) => props.testID === 'experiment-message.input')[0]?.props.value;
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+            await act(async () => screen.findAllByType(SegmentedTabBar).find((bar) => bar.props.activeTabId === 'path')!.props.onSelectTab('list'));
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-row-trials:0')).not.toBeNull());
+            await screen.pressByTestIdAsync('experiment-row-trials:0');
+            const { name } = screen.findAllByType(ExperimentTryDetails)[0]!.props.view.tries[0]!;
+            await screen.pressByTestIdAsync(button);
+            const begun = t(button === 'experiment-try-differently' ? 'experiments.messageDifferently' : 'experiments.messageDontTry', { name });
+            await vi.waitFor(() => expect(words()).toBe(begun));
+            expect(screen.findAllByType(ExperimentTryDetails)).toHaveLength(0);
+            // Another look at the try and back: the words are still the draft of this experiment.
+            await screen.pressByTestIdAsync('experiment-row-trials:1');
+            expect(words()).toBeUndefined();
+            await act(async () => screen.findAllByType(PaneHeader)[0]!.props.navigation.onBack());
+            expect(words()).toBe(begun);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('shows the same try again after its change was opened', async () => {
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', origin: { kind: 'direct', originSessionId: 'session-1' } });
+        const details = createExperimentTryRows(run);
         const open = () => renderRunScreen({ run, acceptedContext: { ...ACCEPTED_CONTEXT, origin: run.origin }, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN },
             invocations: details.map(({ index }) => index), invocationDetails: details });
         routerSpy.setParams.mockImplementation((params) => { routeState.try = String(params.try); });

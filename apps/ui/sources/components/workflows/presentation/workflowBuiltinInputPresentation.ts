@@ -1,5 +1,6 @@
 import { getTranslationValue } from '@/text';
 import type { SupportedLanguage } from '@/text/_all';
+import { isJsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { BuiltinWorkflowIdV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -57,8 +58,34 @@ export function localizeWorkflowBuiltinDefinition(
     for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(localized))) {
         localizeName(block);
         if (block.kind === 'parallel') block.branches.forEach(localizeName);
+        if (block.kind === 'wait') localizeWorkflowBuiltinWait(builtinId, block, language);
     }
     return { ...localized, inputs: localized.inputs.map(input => localizeWorkflowBuiltinInput(input, language)) };
+}
+
+function localizeWorkflowBuiltinWait(builtinId: BuiltinWorkflowIdV1, block: Extract<WorkflowBlock, { kind: 'wait' }>, language?: SupportedLanguage): void {
+    const key = `workflows.builtins.previewWaits.${builtinId}.${block.id}`;
+    const text = readWorkflowTranslation(`${key}.text`, language);
+    if (text !== undefined) Object.assign(block.document, { text });
+    for (const choice of block.choices ?? []) {
+        const label = readWorkflowTranslation(`${key}.choices.${choice.id}`, language);
+        if (label !== undefined) Object.assign(choice, { label });
+    }
+}
+
+/** What a built-in gives back, with its fields under their names and its own way in words. The stored value stays as it is. */
+export function localizeWorkflowBuiltinResult(catalogRef: string, result: JsonValue): Readonly<{ titles: Readonly<Record<string, string>>; shown: JsonValue }> | null {
+    if (!isJsonObject(result)) return null;
+    const titles = Object.fromEntries(Object.keys(result).flatMap((name) => {
+        const title = readWorkflowTranslation(`workflows.builtins.previewResults.${catalogRef}.${name}`);
+        return title === undefined ? [] : [[name, title]];
+    }));
+    if (Object.keys(titles).length === 0) return null;
+    const way = titles.mode === undefined || typeof result.mode !== 'string' ? undefined : readWorkflowTranslation(`experiments.ways.${result.mode}.title`);
+    // That nothing was kept is no fact of its own beside how it ended.
+    const { keptVersion, ...rest } = result;
+    const shown = keptVersion !== undefined && isJsonObject(keptVersion) && keptVersion.status === 'none' ? rest : result;
+    return { titles, shown: way === undefined ? shown : { ...shown, mode: way } };
 }
 
 function localizeWorkflowBuiltinInput(input: WorkflowInputDefinition, language?: SupportedLanguage): WorkflowInputDefinition {

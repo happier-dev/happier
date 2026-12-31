@@ -62,8 +62,8 @@ export function WorkflowRunReportCard(
   const namesFiles = typeof value === 'string' && namesReturnedFile(value);
   const { rows: results } = useWorkflowRunResults(namesFiles && props.results ? props.results : NO_RESULTS);
   const shownValue = React.useMemo(
-    () => typeof value === 'string' && namesFiles ? readReturnedLines(value, new Set(results.map(({ key }) => key))) : value,
-    [namesFiles, results, value],
+    () => typeof value === 'string' && namesFiles ? readReturnedLines(value, new Set(results.map(({ key }) => key))) : reportText === null ? props.report.shown ?? value : value,
+    [namesFiles, props.report.shown, reportText, results, value],
   );
   const measured = React.useMemo(() => {
     const reading = WorkflowReadingV1Schema.safeParse(value).data;

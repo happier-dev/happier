@@ -287,6 +287,8 @@ export type WorkflowRunContentProps = Readonly<{
     embedded?: boolean;
     /** The page around this Run already names it and leads back; on a wide window it also holds Pause and Stop. */
     underTitle?: boolean;
+    /** What that page says above this Run, in one scroll with it: on a phone there is no second place for it. */
+    lead?: React.ReactNode;
     /** The frozen definition this Run was admitted with, when it has been read. */
     definition: WorkflowDefinitionV1 | null;
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
@@ -738,11 +740,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const goesOverItems = React.useMemo(() => workflowGoesOverItems(props.definition, props.frozenChildren), [props.definition, props.frozenChildren]);
     const navigation = useWorkflowNavigation({ pageKind: 'workflowRun', runItemsAvailable: goesOverItems, identity: props.run.id, scope: navigationScope,
         activeId: props.view,
-        phone, presented: props.active !== false,
+        // Under another page's title the pages stand in the page: a bar of their own would lie over that page's foot.
+        phone, phoneStepOpen: props.underTitle === true, presented: props.active !== false,
         selectPage });
     const executeNavigation = useMountedScopeActionCommand(navigationScope);
     // The navigation owner's one answer to whether page tabs show, so a row with nothing in it never keeps its space.
-    const navigationShown = useWorkflowPageNavigationShown(navigation, phone);
+    const navigationShown = useWorkflowPageNavigationShown(navigation, phone, props.underTitle === true);
     // One identity for the page tabs, so live progress does not re-render them.
     const selectNavigation = React.useCallback((id: string) => selectWorkflowNavigationItem(executeNavigation, navigation.model, id),
         [executeNavigation, navigation.model]);
@@ -1862,6 +1865,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     );
     const header = (
         <View style={styles.root}>
+            {props.lead}
             {props.embedded === true ? (
                 // Inside a host pane (a Work peek, the Inbox's detail) the Run wears the pane's band
                 // header, as a peeked Session does (lab session-D): mark, name and facts on the band,
@@ -2223,7 +2227,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             {showViewSwitch ? (
             <View testID={`${testIDPrefix}-view-switch`} style={[styles.viewSwitch, phone ? styles.viewSwitchPhone : styles.viewSwitchOnMark]}>
                 {/* A phone's pages usually live in the bottom bar; no wrapper, so an absent strip leaves no gap. */}
-                {phone ? <WorkflowPageNavigation navigation={navigation} phone
+                {phone ? <WorkflowPageNavigation navigation={navigation} phone inPage={props.underTitle === true}
                     testIDPrefix={`${testIDPrefix}-view`}
                     onSelect={selectNavigation} /> : <View style={styles.viewTabs}>
                     <WorkflowPageNavigation navigation={navigation} phone={false}

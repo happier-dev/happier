@@ -135,7 +135,7 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
     const [answer, setAnswer] = React.useState<ExperimentAnswer | null>(null);
     const [words, setWords] = React.useState('');
     return (
-        <ExperimentPage view={view} tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
+        <ExperimentPage view={view} tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={(lead) => <View>{lead}</View>} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
             messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude')} agentId="claude" onSend={() => setWords('')} />} onOpenSession={() => {}}
             note={view.moved && view.endReason === undefined ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
             question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}

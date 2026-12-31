@@ -89,6 +89,7 @@ export const experiments = {
   outcomeNotConfirmed: "Didn’t hold",
   outcomeLeftOut: "You left it out",
   outcomeUnmeasured: "Not measured",
+  slowerBody: ({ difference }: Readonly<{ difference: string }>) => `${difference} slower than before.`,
   keptBody: ({ change }: Readonly<{ change: string }>) => `${change} against the best one before it.`,
   brokeBody: ({ change }: Readonly<{ change: string }>) => `${change}, but it broke something that must stay.`,
   brokeBodyPlain: "It broke something that must stay.",

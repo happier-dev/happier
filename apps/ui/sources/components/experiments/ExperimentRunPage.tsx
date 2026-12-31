@@ -41,7 +41,7 @@ export function ExperimentRunPage(props: Readonly<{
     originalCommittedRevision?: string | undefined;
     /** The Run's own page, which stands alone when the tries can't be read. */
     steps: React.ReactNode;
-    stepsUnderTitle: React.ReactNode;
+    stepsUnderTitle: (lead?: React.ReactNode) => React.ReactNode;
     /** What the Run was started with. */
     inputs: Readonly<Record<string, JsonValue>>;
     /** Starts this Run's Workflow again with other inputs and opens it. */
@@ -88,7 +88,15 @@ export function ExperimentRunPage(props: Readonly<{
     const reviewProject = project && workspaceRefId ? { workspaceRefId, directory: project.directory } : undefined;
     const reviewByTry = useExperimentReviews({ scope: accountLifetime.scope, runId: run.id, tries, project: reviewProject });
     const sessionId = run.origin.originSessionId;
-    const field = React.useRef<ExperimentMessageFieldHandle>(null);
+    const field = React.useRef<ExperimentMessageFieldHandle | null>(null);
+    /** Begun in a try that covers the field on a phone: written as soon as the field is there again. */
+    const begun = React.useRef<string | null>(null);
+    const attachField = React.useCallback((handle: ExperimentMessageFieldHandle | null) => {
+        field.current = handle;
+        if (handle === null || begun.current === null) return;
+        handle.begin(begun.current);
+        begun.current = null;
+    }, []);
     const [sending, setSending] = React.useState(false);
     const send = (message: string) => {
         if (sessionId === undefined || sending) return;
@@ -113,7 +121,10 @@ export function ExperimentRunPage(props: Readonly<{
     const problem = view?.before.problem;
     const begin = (message: 'messageDifferently' | 'messageDontTry') => (id: string) => {
         const item = view?.tries.find((candidate) => candidate.id === id);
-        if (item) field.current?.begin(t(`experiments.${message}`, { name: item.name }));
+        if (!item) return;
+        const text = t(`experiments.${message}`, { name: item.name });
+        if (field.current) field.current.begin(text);
+        else begun.current = text;
     };
     /** Keep it: this version is measured once more, in a Run of its own that says whether it holds. */
     const keep = (id: string | null) => {
@@ -130,7 +141,7 @@ export function ExperimentRunPage(props: Readonly<{
     const openKeptReview = view.visitors ? undefined : bestId !== null && keptComparison !== undefined ? () => onOpenReviewHref(keptComparison, bestId)
         : !reviewProject && sessionId !== undefined ? () => hand('review', bestId) : undefined;
     return (
-        <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={<NavigationTitleChromeProvider showsTitle>{stepsUnderTitle}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
+        <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={(lead) => <NavigationTitleChromeProvider showsTitle>{stepsUnderTitle(lead)}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
             reviewByTry={reviewByTry} onOpenReviewHref={onOpenReviewHref} onReview={openKeptReview}
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             note={view.moved && movedFrom !== null ? <ExperimentRunMovedNote view={view} runId={movedFrom} accountLifetime={accountLifetime} /> : undefined}
@@ -139,7 +150,7 @@ export function ExperimentRunPage(props: Readonly<{
             {...(onMeasure === undefined || view.visitors ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             {...(sessionId === undefined ? { messageField: startStatus } : {
-                messageField: <>{startStatus}<ExperimentMessageField ref={field} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime} view={view} /></>,
+                messageField: <>{startStatus}<ExperimentMessageField ref={attachField} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime} view={view} /></>,
                 // With visitors, keeping is their site’s: the question of the round offers it.
                 ...(view.visitors ? {} : { onKeepAnyway: keepAnyway }),
                 onSeeChange: (id: string) => {

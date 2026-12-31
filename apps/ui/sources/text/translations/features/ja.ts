@@ -24955,6 +24955,18 @@ const ja: WorkflowBuiltinTranslations = {
             "standard-review": "標準レビュー",
         },
     },
+    previewWaits: {
+        'builtin:improve-through-experiments': {
+            "ask-me": { text: "このラウンドの結果を確認してください。決めた範囲で続けるか、これまでの最良のバージョンで終えます。", choices: { continue: "続ける", leave_out: "これは外す", finish: "これまでの最良で終える" } },
+            "visitor-reading-date": { text: "このラウンドの予定された集計を待ちます。すでにバージョンを受け取った訪問者には、同じものが表示され続けます。" },
+            "visitor-reading-retry": { text: "同じ集計をHomeにもう一度問い合わせる前に待ちます。" },
+            "visitor-answer-next": { text: "何を残すか、何を見せるかを決めてください。集計だけでは、訪問者に見えるものは変わりません。", choices: { not_now: "今はしない", show: "見せる" } },
+            "visitor-answer": { text: "表示された選択肢から選んでください。バージョンを残すには、表示されたバージョンIDも選びます。" },
+        },
+    },
+    previewResults: {
+        'builtin:improve-through-experiments': { mode: "進め方", outcome: "終わり方", confirmationCommand: "再測定に使ったコマンド", confirmationReason: "確認できなかった理由", baselineReason: "今日の数値がない理由", visitors: "訪問者", keptVersion: "残したバージョン", continuationRevision: "残したコミット" },
+    },
     previewInputs: { automationId: "自動化ID", instructions: "指示" },
     keepGoing: { title: '完了まで続ける', description: '目標を達成するまで続けます' },
     improveThroughExperiments: { title: "実験で改善", description: "変更を試し、効果を測定して結果を確認します。" },

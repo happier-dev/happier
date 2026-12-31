@@ -25034,6 +25034,18 @@ const ca: WorkflowBuiltinTranslations = {
             "standard-review": "Revisió estàndard",
         },
     },
+    previewWaits: {
+        'builtin:improve-through-experiments': {
+            "ask-me": { text: "Mira el resultat d’aquesta ronda. Continua dins dels límits acordats o acaba amb la millor versió fins ara.", choices: { continue: "Continua", leave_out: "Deixa aquesta fora", finish: "Acaba amb la millor fins ara" } },
+            "visitor-reading-date": { text: "Espera el recompte previst d’aquesta ronda. Els visitants que ja han rebut una versió la conserven." },
+            "visitor-reading-retry": { text: "Espera abans de tornar a demanar al Home aquest mateix recompte." },
+            "visitor-answer-next": { text: "Decideix què es conserva o es mostra. El recompte en si no canvia el que veuen els visitants.", choices: { not_now: "Ara no", show: "Mostra-les" } },
+            "visitor-answer": { text: "Tria una de les opcions. Per conservar una versió, selecciona també el seu ID de versió." },
+        },
+    },
+    previewResults: {
+        'builtin:improve-through-experiments': { mode: "Mètode", outcome: "Com ha acabat", confirmationCommand: "Mesurat de nou amb", confirmationReason: "Per què no s’ha confirmat", baselineReason: "Per què no hi ha xifra d’avui", visitors: "Visitants", keptVersion: "Versió conservada", continuationRevision: "Commit conservat" },
+    },
     previewInputs: { automationId: "ID de l’automatització", instructions: "Instruccions" },
     keepGoing: { title: 'Continua fins acabar', description: 'Continua fins que s’assoleix l’objectiu' },
     improveThroughExperiments: { title: "Millora amb experiments", description: "Prova canvis, mesura què funciona i confirma el resultat." },

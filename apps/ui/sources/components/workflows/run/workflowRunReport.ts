@@ -8,6 +8,7 @@ import type {
 } from '@happier-dev/protocol/workflows/workflowV1';
 import { readReviewImproveStopReasonV1 } from '@happier-dev/protocol/reviews/reviewApplyV1';
 
+import { localizeWorkflowBuiltinResult } from '../presentation/workflowBuiltinInputPresentation';
 import { formatWorkflowLoopEnd, readWorkflowFinalLoopOutcome } from '../presentation/workflowTriggerRunFoldPresentation';
 
 /** What a finished Run's Report card reads: the authored final output's value and the contract it was produced under. */
@@ -15,6 +16,8 @@ export type WorkflowRunReport = Readonly<{
   value: JsonValue;
   /** Absent when the reported path lands below the producer's declared fields; the value then reads by shape. */
   contract: WorkflowResultContract | undefined;
+  /** The value as it reads, where a built-in has words for it; Raw JSON and Copy keep `value`. */
+  shown?: JsonValue;
   /** The document the reported Action saved; Open result opens it, and its id is left out of `value`. */
   savedArtifactId?: string;
   /** The result only records how its loop ended, which the Run's outcome says; `value` is that end in words, or null. */
@@ -99,6 +102,12 @@ export function resolveWorkflowRunReport(
   }
   if (loopOutcome !== null) {
     return { value: formatWorkflowLoopEnd(loopOutcome, input.catalogRef), contract: undefined, loopEnd: true };
+  }
+  const localized = producer?.kind === 'action' && finalOutput.path.length === 0 && input.catalogRef
+    ? localizeWorkflowBuiltinResult(input.catalogRef, input.result) : null;
+  if (localized !== null) {
+    return { value: input.result, shown: localized.shown, contract: { kind: 'json', schema: { type: 'object',
+      properties: Object.fromEntries(Object.entries(localized.titles).map(([name, title]) => [name, { title }])) } } };
   }
   return {
     value: input.result,

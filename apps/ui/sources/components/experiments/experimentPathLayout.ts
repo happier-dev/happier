@@ -1,4 +1,4 @@
-import { EXPERIMENT_BEFORE_ID, readExperimentBaseValue, readExperimentBestValue, readExperimentNotHeld, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, readExperimentBestValue, readExperimentNotHeld, readExperimentTryBase, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
 
 /** The path in px. A step is as high as what was measured, and up is always better, whatever is measured. */
 export type ExperimentPathStep = Readonly<{
@@ -129,7 +129,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     const postCount = groups.reduce((sum, group) => sum + group.posts.length, 0);
     const figures = groups.map(({ item, value }) => {
         if (item === null && before === null) return '';
-        const from = item ? readExperimentBaseValue(view, item.baseId) : null;
+        const from = item ? readExperimentTryBase(view, item) : null;
         return from === null ? view.measure.format(value) : view.measure.formatChange(from, value);
     });
     const figureWidth = FIGURE_ROOM_PX + FIGURE_CHARACTER_PX * Math.min(LONGEST_FIGURE, Math.max(...figures.map((figure) => figure.length)));

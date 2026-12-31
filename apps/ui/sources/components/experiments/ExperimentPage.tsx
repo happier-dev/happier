@@ -32,7 +32,7 @@ const OWN_BAR = Object.freeze({ headerShown: false });
 
 export type ExperimentPageView = 'path' | 'list' | 'steps';
 /** It ended before it was good enough, and could go on. */
-const MORE_ENDS: ReadonlySet<ExperimentEnd> = new Set(['tries', 'money', 'time', 'stuck', 'nothing_better', 'stopped']);
+const MORE_ENDS: ReadonlySet<ExperimentEnd> = new Set(['tries', 'money', 'time', 'stuck', 'nothing_better', 'fell_short', 'stopped']);
 const MAIN_MINIMUM_PX = 620;
 const DETAILS_WIDTH_PX = 400;
 /** Beside the title there is room for the whole toolbar, and in the dock for the message beside what happens now. */
@@ -45,8 +45,8 @@ const ROOMY_PX = 820;
 export function ExperimentPage(props: Readonly<{
     view: ExperimentView;
     tryEvidence?: ExperimentTryEvidenceContext | undefined;
-    /** The Run's own steps page. */
-    steps: React.ReactNode;
+    /** The Run's own steps page. On a phone it scrolls under what stands above every view of this page. */
+    steps: (lead?: React.ReactNode) => React.ReactNode;
     /** The field to say something to the Session the experiment came from. */
     messageField?: React.ReactNode;
     onOpenExperiments?: () => void;
@@ -171,24 +171,29 @@ export function ExperimentPage(props: Readonly<{
 
     if (!beside) {
         if (openId !== null && header) {
+            // What a person says is written in the one field of the page this try was opened from.
+            const say = (begin: ((id: string) => void) | undefined) => begin && ((id: string) => { close(); begin(id); });
             return (
                 <View testID="experiment-page" style={styles.root}>
                     <Stack.Screen options={OWN_BAR} />
                     <PaneHeader title={header.title} subtitle={header.subtitle} navigation={{ onBack: close, includeTopInset: true }} actions={move} />
-                    <ExperimentTryDetails view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} />
+                    <ExperimentTryDetails view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={say(props.onTryDifferently)} onDontTryAgain={say(props.onDontTryAgain)} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} />
                 </View>
             );
         }
+        const lead = <>
+            <Headline view={view} phone />
+            {props.note}
+            {asking ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} visitorQuestion={props.visitorQuestion} onTryAgain={props.onTryAgain} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
+            <View style={styles.phoneTools}>{tabs}{controls}</View>
+        </>;
         return (
             <View testID="experiment-page" style={styles.root}>
                 <Stack.Screen options={OWN_BAR} />
                 <PaneHeader title={view.title} subtitle={t('experiments.kind')} navigation={{ onBack: props.onBack, includeTopInset: true }} actions={<View style={styles.controls}>{spending}{session}</View>} />
-                {pageView === 'steps' ? <><View style={styles.phoneBar}>{tabs}</View><View style={styles.fill}>{props.steps}</View></> : (
+                {pageView === 'steps' ? <View style={styles.fill}>{props.steps(<View style={styles.phoneLead}>{lead}</View>)}</View> : (
                     <ScrollView contentContainerStyle={styles.phoneBody}>
-                        <Headline view={view} phone />
-                        {props.note}
-                        {asking ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} visitorQuestion={props.visitorQuestion} onTryAgain={props.onTryAgain} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
-                        <View style={styles.phoneTools}>{tabs}{controls}</View>
+                        {lead}
                         {pageView === 'path' ? <ExperimentLadder view={view} onOpen={open} />
                             : <ExperimentTryList view={view} openId={null} compact onOpen={open} />}
                     </ScrollView>
@@ -204,7 +209,7 @@ export function ExperimentPage(props: Readonly<{
                 toolbar={<View style={[styles.toolbar, roomy ? null : styles.toolbarTight]}>{tabs}{spending}{controls}{session}</View>} />
             {props.note ? <View style={styles.note}>{props.note}</View> : null}
             <View style={styles.body}>
-                {pageView === 'steps' ? props.steps : pageView === 'list' ? <ExperimentTryList view={view} openId={openId} compact={false} onOpen={open} /> : (
+                {pageView === 'steps' ? props.steps() : pageView === 'list' ? <ExperimentTryList view={view} openId={openId} compact={false} onOpen={open} /> : (
                     <ExperimentPath testID="experiment-path" view={view} openId={openId} onOpen={open} header={<Headline view={view} />} />
                 )}
             </View>
@@ -253,11 +258,11 @@ const styles = StyleSheet.create((theme) => ({
     dockField: { flexGrow: 0, flexShrink: 1, flexBasis: 342 },
     limit: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, marginLeft: ICON_SIZE.sm + theme.space.s12 },
     limitNear: { marginLeft: 0, marginTop: theme.space.s12 },
-    share: { flexGrow: 1, flexWrap: 'wrap' },
+    share: { flexGrow: 1, flexShrink: 1, flexWrap: 'wrap' },
     grow: { flexGrow: 1 },
     limitWords: { flexShrink: 1 },
     phoneEnding: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: theme.space.s12 },
-    phoneBar: { paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
+    phoneLead: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, gap: theme.space.s16 },
     phoneBody: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s32, gap: theme.space.s16 },
     phoneTools: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8, flexWrap: 'wrap' },
     phoneField: { paddingHorizontal: theme.space.s8, paddingBottom: theme.space.s8 },

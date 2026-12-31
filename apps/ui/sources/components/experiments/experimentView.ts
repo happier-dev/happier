@@ -62,7 +62,7 @@ export type ExperimentCurrentTry = ExperimentTryRevision & Readonly<{
     readings: readonly ExperimentReadings[];
 }>;
 
-export type ExperimentEnd = 'reached' | 'tries' | 'money' | 'time' | 'stuck' | 'nothing_better' | 'stopped' | 'failed';
+export type ExperimentEnd = 'reached' | 'tries' | 'money' | 'time' | 'stuck' | 'nothing_better' | 'fell_short' | 'stopped' | 'failed';
 
 export type ExperimentMeasure = Readonly<{
     /** True when a smaller number is better. */
@@ -146,6 +146,21 @@ export function readExperimentBestValue(view: ExperimentView): number | null {
 
 export function readExperimentBaseValue(view: ExperimentView, baseId: string | null): number | null {
     return baseId === null ? view.before.value : view.tries.find((item) => item.id === baseId)?.value ?? null;
+}
+
+/** What a try was judged against: the best one as it counted then, whatever measuring that one again said later. */
+export function readExperimentTryBase(view: ExperimentView, item: ExperimentTry): number | null {
+    return item.readings.find((entry) => entry.label === 'before')?.value ?? readExperimentBaseValue(view, item.baseId);
+}
+
+/** Its number is better than the one it is told against. What is kept beat the start twice, and can still be behind the step below it. */
+export function isExperimentGain(view: Pick<ExperimentView, 'measure'>, from: number | null, to: number | null): boolean {
+    return from !== null && to !== null && (view.measure.lowerIsBetter ? to < from : to > from);
+}
+
+/** Its second measurement is complete; while that one still runs, the number is the first one's alone. */
+export function isExperimentMeasuredTwice(view: Pick<ExperimentView, 'confirmed'>, item: ExperimentTry): boolean {
+    return view.confirmed !== 'not_known' && item.readings.some((entry) => entry.label === 'again');
 }
 
 /** The step a try stands on: what it was built from, or the nearest step below when that one wasn't kept after all. */

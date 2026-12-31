@@ -51,7 +51,7 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
         return (
             // What ended it at a limit is over; what failed, or has no answer, isn't settled.
             <ExperimentNowLine icon={endMark(sure ? 'good' : end === 'stopped' ? 'stopped' : end === 'failed' || end === 'reached' ? 'open' : 'over')}
-                title={sure && view.measure.target !== null ? capitalizeExperimentWords(view.measure.formatTarget(view.measure.target)) : view.endReason !== undefined && isExperimentStartUnmeasured(view) ? t('experiments.moved.unmeasured') : describeExperimentEnd(end)}
+                title={sure && view.measure.target !== null ? capitalizeExperimentWords(view.measure.formatTarget(view.measure.target)) : view.endReason !== undefined && isExperimentStartUnmeasured(view) ? t('experiments.moved.unmeasured') : describeExperimentEnd(end, view.measure)}
                 line={best && best.value !== null ? view.confirmed === 'held' && view.confirmedByOwnCheck !== true ? t('experiments.endHeldTwice', { value: view.measure.format(best.value), name: best.name }) : [t('experiments.endBest', { value: view.measure.format(best.value), name: best.name }), ...(again === null ? [] : [again])].join(' ') : view.endReason ?? t('experiments.endStays')} />
         );
     }

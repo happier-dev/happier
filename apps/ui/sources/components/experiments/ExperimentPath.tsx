@@ -11,7 +11,7 @@ import { VersionPicture } from '@/components/projects/deployments/versions/Versi
 
 import { capitalizeExperimentWords, describeExperimentNotHeld, describeExperimentOutcome, describeExperimentReason, describeExperimentStage, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
 import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath, TARGET_WORDS_PX } from './experimentPathLayout';
-import { EXPERIMENT_BEFORE_ID, isExperimentTryBroken, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, readExperimentBestValue, readExperimentTryBase, type ExperimentView } from './experimentView';
 
 const MARK_RADIUS = M.markRadius;
 /** In a list a narrower step carries only its number; its name would be two letters. */
@@ -169,7 +169,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                     })}
                     {layout.steps.map((step) => {
                         const item = step.item;
-                        const from = item ? readExperimentBaseValue(view, item.baseId) : null;
+                        const from = item ? readExperimentTryBase(view, item) : null;
                         const change = item && item.value !== null && from !== null ? measure.formatChange(from, item.value) : null;
                         const name = item?.name ?? beforeName;
                         const value = measure.format(item?.value ?? view.before.value!);
@@ -178,7 +178,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                                 accessibilityLabel={[name, change, value].filter(Boolean).join(', ')} selected={openId === step.id}
                                 onPress={() => onOpen(item?.id ?? EXPERIMENT_BEFORE_ID)}
                                 style={[styles.words, { left: step.x, top: step.y, width: step.ownWidth, height: layout.groundY - step.y }]}>
-                                <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={1} style={[styles.figure, change && !small && item?.outcome === 'kept' && (!view.chosen || item.improved) ? { color: reached } : null]}>{small ? measure.formatBare(item?.value ?? view.before.value!) : change ?? value}</Text>
+                                <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={1} style={[styles.figure, change && !small && item?.outcome === 'kept' && isExperimentGain(view, from, item.value) && (!view.chosen || item.improved) ? { color: reached } : null]}>{small ? measure.formatBare(item?.value ?? view.before.value!) : change ?? value}</Text>
                                 {small && step.ownWidth < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{name}</Text>}
                                 {change && !small ? <Text variant="meta" style={styles.quiet}>{value}</Text> : null}
                             </HappierPressable>

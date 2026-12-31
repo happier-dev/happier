@@ -82,6 +82,7 @@ export const experiments: ExperimentsCopy = {
   outcomeNotConfirmed: "No s’ha mantingut",
   outcomeLeftOut: "L’has descartat",
   outcomeUnmeasured: "No mesurat",
+  slowerBody: ({ difference }) => `${difference} més lent que abans.`,
   keptBody: ({ change }) => `${change} respecte del millor anterior.`,
   brokeBody: ({ change }) => `${change}, però ha trencat una cosa que ha de continuar igual.`,
   brokeBodyPlain: "Ha trencat una cosa que ha de continuar igual.",

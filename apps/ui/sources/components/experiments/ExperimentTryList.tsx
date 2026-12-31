@@ -7,24 +7,21 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
 import { describeExperimentReason, describeExperimentStage, describeExperimentVisitorRound } from './experimentCopy';
-import { EXPERIMENT_BEFORE_ID, isExperimentTryBroken, readExperimentBaseValue, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, readExperimentBaseValue, readExperimentTryBase, type ExperimentView } from './experimentView';
 
-type Row = Readonly<{ id: string; name: string; result: string; against: string; verdict: string; kept?: boolean; start?: boolean; broken?: boolean }>;
+type Row = Readonly<{ id: string; name: string; result: string; against: string; verdict: string; kept?: boolean; gain?: boolean; start?: boolean; broken?: boolean }>;
 
 /** Every try in the order it was made, in fixed columns; a narrow page keeps the name, the result and the reason, the newest first. */
 export const ExperimentTryList = React.memo(function ExperimentTryList(props: Readonly<{ view: ExperimentView; openId: string | null; compact: boolean; onOpen: (id: string) => void }>) {
     const { view, compact } = props;
     const { theme } = useUnistyles();
     const { measure } = view;
-    const against = (baseId: string | null, value: number | null) => {
-        const from = readExperimentBaseValue(view, baseId);
-        return value === null || from === null ? '' : value === from ? measure.formatBare(0) : measure.formatChange(from, value);
-    };
+    const against = (from: number | null, value: number | null) => value === null || from === null ? '' : value === from ? measure.formatBare(0) : measure.formatChange(from, value);
     const tries = view.tries.map((item): Row => ({ id: item.id, name: item.name, result: item.value === null ? '' : measure.format(item.value),
-            against: against(item.baseId, item.value), verdict: describeExperimentReason(item, view), kept: item.outcome === 'kept', broken: isExperimentTryBroken(item) }));
+            against: against(readExperimentTryBase(view, item), item.value), verdict: describeExperimentReason(item, view), kept: item.outcome === 'kept', gain: item.outcome === 'kept' && isExperimentGain(view, readExperimentTryBase(view, item), item.value), broken: isExperimentTryBroken(item) }));
     /** What is being tried has a value as soon as it was measured once: the middle of what there is so far. */
     const soFar = view.current?.readings.find((reading) => reading.label === 'with')?.value ?? null;
-    const current: readonly Row[] = view.current ? [{ id: view.current.id, name: view.current.name, result: soFar === null ? '' : measure.format(soFar), against: against(view.current.baseId, soFar),
+    const current: readonly Row[] = view.current ? [{ id: view.current.id, name: view.current.name, result: soFar === null ? '' : measure.format(soFar), against: against(readExperimentBaseValue(view, view.current.baseId), soFar),
         verdict: view.paused ? t('experiments.paused') : describeExperimentVisitorRound(view) ?? describeExperimentStage(view.current) }] : [];
     // On a phone the newest stands first: the rest is a long way down.
     const made = [...tries, ...current];
@@ -54,7 +51,7 @@ export const ExperimentTryList = React.memo(function ExperimentTryList(props: Re
                             {compact && row.verdict ? <Text variant="body" style={{ color: verdictColor(row) }}>{row.verdict}</Text> : null}
                         </View>
                         <View style={[styles.result, compact ? styles.resultEnd : null]}><Text variant="body" emphasis={strong(row) ? 'semiBold' : 'medium'} style={[styles.number, strong(row) ? null : styles.quiet]}>{row.result}</Text></View>
-                        {compact ? null : <View style={styles.against}><Text variant="body" emphasis="medium" style={[styles.number, { color: row.kept ? theme.colors.state.success.textForeground : theme.colors.text.secondary }]}>{row.against}</Text></View>}
+                        {compact ? null : <View style={styles.against}><Text variant="body" emphasis="medium" style={[styles.number, { color: row.gain ? theme.colors.state.success.textForeground : theme.colors.text.secondary }]}>{row.against}</Text></View>}
                         {compact ? null : <View style={styles.verdict}><Text variant="body" numberOfLines={2} style={{ color: verdictColor(row) }}>{row.verdict}</Text></View>}
                     </HappierPressable>
                 ))}

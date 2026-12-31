@@ -7,6 +7,11 @@ const REVIEW_IMPROVE_NO_LIMIT_EVALUATIONS = reviewImproveEvaluationCountV1({
     automaticFixRounds: REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1,
 });
 
+/** A loop carries a number even when nothing bounds it: the largest one a Run can count to, which nobody chose. */
+export function isWorkflowRoundCountUnlimited(count: number): boolean {
+    return count >= REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1;
+}
+
 /** The wire progress carries the technical loop bound as the total for No limit. */
 export function describeWorkflowRunUnboundedLoopProgress(progress: WorkflowRunSummaryV1['stepProgress']): string | null {
     const loop = progress?.currentLoop;

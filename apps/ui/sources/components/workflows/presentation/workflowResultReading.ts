@@ -8,7 +8,7 @@ import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { formatWorkflowFieldLabel } from './workflowValuePresentation';
+import { formatWorkflowFieldLabel, formatWorkflowLoopOutcome } from './workflowValuePresentation';
 
 /** One label/value line of a result read as words (lab `run-A_completed` Final output). */
 export type WorkflowResultReadingRow = Readonly<{
@@ -136,6 +136,8 @@ export function readWorkflowValueText(input: JsonValue): string {
     return value.length === 0
       ? t('workflows.page.inspector.none')
       : value.map(readWorkflowValueText).join(', ');
+  const outcome = formatWorkflowLoopOutcome(value);
+  if (outcome !== null) return outcome;
   const entries = Object.entries(value);
   if (entries.length === 0) return t('workflows.page.inspector.none');
   return entries

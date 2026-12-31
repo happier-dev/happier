@@ -10,7 +10,7 @@ import { VersionPicture } from '@/components/projects/deployments/versions/Versi
 
 import { describeExperimentReason, describeExperimentStage, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
 import type { ExperimentVisitorVersion } from './experimentVisitorView';
-import { EXPERIMENT_BEFORE_ID, isExperimentTryBroken, readExperimentBaseValue, readExperimentNotHeld, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, readExperimentNotHeld, readExperimentTryBase, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
 
 const LONGEST_RISE_PX = 72;
 
@@ -25,7 +25,7 @@ export const ExperimentLadder = React.memo(function ExperimentLadder(props: Read
     const missesOf = (id: string) => view.tries.filter((item) => !stepIds.has(item.id)
         && resolveExperimentStepId(view, item.baseId, (stepId) => stepIds.has(stepId)) === id);
     const rise = (item: ExperimentTry) => {
-        const from = readExperimentBaseValue(view, item.baseId);
+        const from = readExperimentTryBase(view, item);
         return from === null || item.value === null ? 0 : Math.abs(item.value - from);
     };
     const highest = Math.max(...view.tries.filter((item) => item.outcome === 'kept').map(rise), 0) || 1;
@@ -38,7 +38,7 @@ export const ExperimentLadder = React.memo(function ExperimentLadder(props: Read
             ) : null}
             {steps.slice().reverse().map((item, index) => {
                 const id = item?.id ?? EXPERIMENT_BEFORE_ID;
-                const from = item ? readExperimentBaseValue(view, item.baseId) : null;
+                const from = item ? readExperimentTryBase(view, item) : null;
                 const value = item ? item.value : view.before.value;
                 const misses = missesOf(id);
                 return (
@@ -49,7 +49,7 @@ export const ExperimentLadder = React.memo(function ExperimentLadder(props: Read
                         <Rung mark={id === (view.bestId ?? EXPERIMENT_BEFORE_ID) ? 'best' : 'step'} testID={`experiment-rung-${id}`} picture={view.visitors?.pictures[id]}
                             first={!view.current && index === 0 && misses.length === 0} last={item === null}
                             name={item?.name ?? (view.compared ? t('experiments.today') : t('experiments.before'))} line={value === null ? describeExperimentUnmeasuredBefore(view) : measure.format(value)}
-                            change={item && from !== null && item.value !== null ? measure.formatChange(from, item.value) : undefined} changeColor={reached}
+                            change={item && from !== null && item.value !== null ? measure.formatChange(from, item.value) : undefined} changeColor={isExperimentGain(view, from, value) ? reached : theme.colors.text.secondary}
                             room={item ? (rise(item) / highest) * LONGEST_RISE_PX : 0} onPress={() => onOpen(id)} />
                     </React.Fragment>
                 );

@@ -129,7 +129,7 @@ describe('an experiment whose visitors decide, from its window to its page', () 
         const accountLifetime = { scope: { serverId: 'home', accountId: 'me' }, isCurrent: () => true } as unknown as Parameters<typeof useExperimentVisitorAnswer>[0]['accountLifetime'];
         function Page(props: Readonly<{ record: string }>) {
             const experiment = { visitorAnswer: { blockId: 'visitor-answer', address: { runId: 'run', invocationRecordId: props.record }, contentRevision: 1 } } as unknown as ExperimentRun;
-            return <AppPaneProvider><ExperimentPage view={view} steps={null} onBack={() => {}} visitorQuestion={useExperimentVisitorAnswer({ experiment, accountLifetime, canAnswer: true })} /></AppPaneProvider>;
+            return <AppPaneProvider><ExperimentPage view={view} steps={() => null} onBack={() => {}} visitorQuestion={useExperimentVisitorAnswer({ experiment, accountLifetime, canAnswer: true })} /></AppPaneProvider>;
         }
         const get = Dimensions.get;
         let width = 1440;

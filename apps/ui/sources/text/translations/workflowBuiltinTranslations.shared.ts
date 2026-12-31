@@ -165,6 +165,20 @@ export const en = {
             "standard-review": "Standard review",
         },
     },
+    /** What a waiting step says, and its answers. */
+    previewWaits: {
+        'builtin:improve-through-experiments': {
+            "ask-me": { text: "Review the result of this round. Continue within the agreed limits or finish with the best version so far.", choices: { continue: "Continue", leave_out: "Leave this one out", finish: "Finish with the best so far" } },
+            "visitor-reading-date": { text: "Wait for the round’s scheduled reading. Visitors who already received a version keep it." },
+            "visitor-reading-retry": { text: "Wait before asking the Home again for this exact reading." },
+            "visitor-answer-next": { text: "Decide what to keep or show. The reading itself does not change traffic.", choices: { not_now: "Not now", show: "Show them" } },
+            "visitor-answer": { text: "Choose from the listed options. To keep a version, also select its shown version ID." },
+        },
+    },
+    /** The names of what it gives back. */
+    previewResults: {
+        'builtin:improve-through-experiments': { mode: "Way", outcome: "How it ended", confirmationCommand: "Measured again with", confirmationReason: "Why it wasn’t confirmed", baselineReason: "Why today has no number", visitors: "Visitors", keptVersion: "Kept version", continuationRevision: "Kept commit" },
+    },
     previewInputs: { automationId: "Automation ID", instructions: "Instructions" },
     keepGoing: { title: BUILTIN_WORKFLOW_TITLES_V1['builtin:keep-going'], description: 'Continues until the goal is met' },
     improveThroughExperiments: { title: BUILTIN_WORKFLOW_TITLES_V1['builtin:improve-through-experiments'], description: "Try changes, measure what works, and confirm the result." },

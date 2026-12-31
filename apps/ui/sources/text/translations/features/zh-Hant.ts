@@ -24916,6 +24916,18 @@ const zhHant: WorkflowBuiltinTranslations = {
             "standard-review": "標準審查",
         },
     },
+    previewWaits: {
+        'builtin:improve-through-experiments': {
+            "ask-me": { text: "查看這一輪的結果。在約定的範圍內繼續，或以目前最好的版本結束。", choices: { continue: "繼續", leave_out: "不採用這個", finish: "以目前最好的結束" } },
+            "visitor-reading-date": { text: "等待這一輪預定的統計。已經收到某個版本的訪客會繼續使用它。" },
+            "visitor-reading-retry": { text: "稍候再向 Home 詢問同一次統計。" },
+            "visitor-answer-next": { text: "決定保留或展示什麼。統計本身不會改變訪客看到的內容。", choices: { not_now: "暫不", show: "展示" } },
+            "visitor-answer": { text: "從列出的選項中選擇。要保留某個版本，還需選擇它顯示的版本 ID。" },
+        },
+    },
+    previewResults: {
+        'builtin:improve-through-experiments': { mode: "方式", outcome: "如何結束", confirmationCommand: "再次測量所用命令", confirmationReason: "為什麼沒有確認", baselineReason: "為什麼今天沒有數字", visitors: "訪客", keptVersion: "保留的版本", continuationRevision: "保留的提交" },
+    },
     previewInputs: { automationId: "自動化 ID", instructions: "指示" },
     keepGoing: { title: '持續直到完成', description: '持續進行，直到達成目標' },
     improveThroughExperiments: { title: "透過實驗改進", description: "試驗變更、衡量成效並確認結果。" },
