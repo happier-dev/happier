@@ -23,6 +23,7 @@ const IGNORED_UNTRANSLATED_KEYS = new Set([
     'files.sourceControlOperations.update.remotes.namePlaceholder',
     'settingsSession.handoff.includeIgnoredMode.globsPlaceholder',
     'connectedServices.detail.prompts.accessTokenPlaceholder',
+    'connectedServices.detail.prompts.openAiApiKeyPlaceholder',
     'connectedServices.serviceNames.github',
     // Provider product name, shared across locales.
     'connectedServices.serviceNames.antigravity',
@@ -197,6 +198,7 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'connectedServices.detail.groupDetail.routeTitle',
         'connectedServices.detail.groups.title',
         'connectedServices.detail.prompts.accessTokenPlaceholder',
+    'connectedServices.detail.prompts.openAiApiKeyPlaceholder',
         'connectedServices.detail.prompts.accessTokenTitle',
         'connectedServices.detail.prompts.apiKeyPlaceholder',
         'connectedServices.detail.prompts.profileIdPlaceholder',
@@ -569,6 +571,7 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
         'connectedServices.detail.groupDetail.routeTitle',
         'connectedServices.detail.groups.title',
         'connectedServices.detail.prompts.accessTokenPlaceholder',
+    'connectedServices.detail.prompts.openAiApiKeyPlaceholder',
         'connectedServices.detail.prompts.apiKeyPlaceholder',
         'connectedServices.detail.prompts.profileIdPlaceholder',
         'connectedServices.detail.prompts.setupTokenPlaceholder',

@@ -7,6 +7,7 @@ import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
 
 export const ConnectedServiceDetailActionsGroup = React.memo(function ConnectedServiceDetailActionsGroup(props: Readonly<{
+  serviceId?: string | null;
   supportsOauth: boolean;
   oauthAddActionModes?: ReadonlyArray<'device' | 'paste' | 'browser'>;
   oauthAddActionTitle?: string;
@@ -49,7 +50,9 @@ export const ConnectedServiceDetailActionsGroup = React.memo(function ConnectedS
               ? t('connectedServices.detail.connectSetupTokenSubtitle')
               : props.tokenKind === 'access-token'
                 ? t('connectedServices.detail.connectAccessTokenSubtitle')
-                : t('connectedServices.detail.connectApiKeySubtitle')
+                : props.serviceId === 'openai'
+                  ? t('connectedServices.detail.connectOpenAiApiKeySubtitle')
+                  : t('connectedServices.detail.connectApiKeySubtitle')
           }
           icon={<Icon name="key" size={20} color={theme.colors.accent.blue} />}
           onPress={props.onConnectToken}

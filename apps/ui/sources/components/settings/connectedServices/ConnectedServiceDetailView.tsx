@@ -335,7 +335,7 @@ export const ConnectedServiceDetailView = React.memo(function ConnectedServiceDe
     if (!serviceId || !entry) return;
     const profileId = await promptProfileId();
     if (!profileId) return;
-    const tokenValue = await promptConnectedServiceTokenValue(entry.tokenKind ?? null);
+    const tokenValue = await promptConnectedServiceTokenValue(entry.tokenKind ?? null, serviceId);
     if (!tokenValue) return;
     await storeTokenProfile(profileId, tokenValue);
   };
@@ -350,7 +350,7 @@ export const ConnectedServiceDetailView = React.memo(function ConnectedServiceDe
       );
       return;
     }
-    const tokenValue = await promptConnectedServiceTokenValue(entry.tokenKind ?? null);
+    const tokenValue = await promptConnectedServiceTokenValue(entry.tokenKind ?? null, serviceId);
     if (!tokenValue) return;
     await storeTokenProfile(profileId, tokenValue);
   };
@@ -596,6 +596,7 @@ export const ConnectedServiceDetailView = React.memo(function ConnectedServiceDe
       </ItemGroup>
 
       <ConnectedServiceDetailActionsGroup
+        serviceId={serviceId}
         supportsOauth={Boolean(entry.supportsOauth)}
         oauthAddActionModes={oauthAddActionModes}
         oauthAddActionTitle={entry.oauthAddActionTitleKey ? t(entry.oauthAddActionTitleKey) : undefined}
