@@ -147,6 +147,15 @@ function applyLinkedPermission(
             && applyTranscriptPermission(message.tool, details, { toolId: id, createdAt, hasCall: message.realID !== null, input: link.input })) {
             changed.add(message.id);
         }
+        // The Agent's state keeps an answer under the ids of the question it admitted. The call itself may carry none.
+        const admitted = fromAgentState && message.tool.permission?.id === id ? asRecord(link.input) : null;
+        if (admitted && Array.isArray(admitted.questions)) {
+            const input = { ...asRecord(message.tool.input), ...admitted };
+            if (!sameStrictJsonValue(message.tool.input, input)) {
+                message.tool.input = input;
+                changed.add(message.id);
+            }
+        }
         if (message.tool.permission?.id === id) {
             const toolIds = sidechainId || child ? state.sidechainToolIdToMessageId : state.toolIdToMessageId;
             if (!toolIds.has(id)) toolIds.set(id, message.id);

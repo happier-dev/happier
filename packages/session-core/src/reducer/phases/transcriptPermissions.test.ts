@@ -490,3 +490,40 @@ describe('linked Session permission deliveries', () => {
         }
     });
 });
+
+describe('an answered question that is opened again', () => {
+    const id = 'ask-1';
+    const turnId = 'native-turn-1';
+    const createdAt = 200;
+    const admitted = { questions: [{ id: 'discount', question: 'Who gets the discount?', required: true, selection: 'single',
+        options: [{ id: 'choice-1', label: 'Everybody' }], allowCustom: true }] };
+    const permission = { id, turnId, toolCallId: id };
+    const ask = row(1, { type: 'tool-call', callId: id, name: 'AskUserQuestion',
+        input: { questions: [{ question: 'Who gets the discount?', header: 'Discount', multiSelect: false, options: [{ label: 'Everybody' }] }] } },
+    { source: 'runtime', runtimeEventKind: 'tool-call', runtimeTurnId: turnId });
+    const offered = row(2, { type: 'tool-call', callId: id, id: `permission-request:${id}:${createdAt}:pending`, name: 'AskUserQuestion', input: {},
+        permission: { ...permission, status: 'pending', questionFormV1: [{ allowCustom: true, required: true, multiple: false }] } });
+    const settled = row(3, { type: 'tool-call', callId: id, id: `permission-request:${id}:${createdAt}:settled`, name: 'AskUserQuestion', input: {},
+        permission: { ...permission, status: 'approved', decision: 'approved' } });
+    const result = row(4, { type: 'tool-result', callId: id, output: { value: 'Regulars only' } },
+        { source: 'runtime', runtimeEventKind: 'tool-result', runtimeTurnId: turnId });
+    const request = { tool: 'AskUserQuestion', kind: 'user_action', arguments: admitted, createdAt, turnId, toolCallId: id };
+    const completedRequests = { [id]: { ...request, status: 'approved', decision: 'approved', completedAt: 300,
+        structuredAnswersV1: { discount: ['Regulars only'] } } };
+
+    it.each([
+        ['at once', [[ask, offered, settled, result]]],
+        ['page by page', [[settled, result], [ask, offered]]],
+    ])('finds the answer by the id of its question when history loads %s', (_order, pages) => {
+        const state = createReducer();
+        let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };
+        for (const page of pages) {
+            const update = reducer(state, page, AgentStateSchema.parse({ completedRequests }));
+            transcript = applyReducedMessages(transcript, update.messages, update.removedRootMessageIds);
+        }
+        const tools = Object.values(transcript.messagesById).flatMap(message => message?.kind === 'tool-call' ? [message.tool] : []);
+        expect(tools).toHaveLength(1);
+        expect(tools[0]).toMatchObject({ state: 'completed', input: { questions: [{ id: 'discount' }] },
+            permission: { questionAnswer: { answers: { discount: ['Regulars only'] } } } });
+    });
+});
