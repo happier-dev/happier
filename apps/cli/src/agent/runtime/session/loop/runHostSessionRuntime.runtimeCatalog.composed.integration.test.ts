@@ -7838,7 +7838,7 @@ describe('runHostSessionRuntime', () => {
       modelId: 'standin-1', endpointTemplateId: protocol } as const;
     const account = { service: { pluginId: 'example.gateway', localId: 'gateway' }, accountId: 'gateway-account' };
     const binding = { purpose, target: targetKind === 'account' ? { kind: 'account', account }
-      : { kind: 'group', group: { service: account.service, groupId: 'gateway-pool' } } } as const;
+      : { kind: 'group', service: account.service, groupId: 'gateway-pool' } } as const;
     const materialization = { v: 1, kind: 'spawnEnv' } as const;
     const handoff = (modelId: string) => ({
       v: 1 as const, materialization, selection: { ...initial, modelId }, connectedAccountBinding: binding,
