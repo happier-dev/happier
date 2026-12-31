@@ -136,6 +136,10 @@ export function createSessionBirthProjectLookup(input: Pick<SessionProjectPrompt
         || !await operationContext.isCurrent(signal)) return undefined;
       const { association, observation, homeId } = await observed;
       if (!observation || association.kind === 'pending') return undefined;
+      // Without any checkout the folder's repository cannot name a Project.
+      if (association.kind === 'none' && observation.snapshot.workspaceRefs.length === 0) {
+        return await observation.isCurrent() ? { projectKey: null } : undefined;
+      }
       const scm = await inspect({ candidatePath: directory, includeRepositoryIdentity: true, signal });
       if (scm.kind === 'undetermined' || !await observation.isCurrent()) return undefined;
       if (scm.kind === 'not_a_repository') return association.kind === 'none'

@@ -201,6 +201,17 @@ it('admits no Project for an unmatched directory or an inspected, unregistered r
   await expect(lookup.readPlacement('/other', async () => ({ kind: 'not_a_repository' }))).resolves.toEqual({ projectKey: null });
 });
 
+it('admits no Project without asking for the repository when the Account has no checkouts', async () => {
+  readRows([]);
+  let current = true;
+  const { lookup } = birthLookup(async () => current);
+  await expect(lookup.readAssociation('/repo/child')).resolves.toEqual({ kind: 'none' });
+  const undetermined = async () => ({ kind: 'undetermined' as const });
+  await expect(lookup.readPlacement('/repo/child', undetermined)).resolves.toEqual({ projectKey: null });
+  current = false;
+  await expect(lookup.readPlacement('/repo/child', undetermined)).resolves.toBeUndefined();
+});
+
 it('does not borrow a lookup from a different bearer or Home', async () => {
   const requests = readRows();
   const { credentials, operationContext } = birthLookup();
