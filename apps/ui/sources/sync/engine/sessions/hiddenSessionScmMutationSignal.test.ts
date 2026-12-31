@@ -1,4 +1,4 @@
-import { type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1, SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 
@@ -185,7 +185,7 @@ describe('deliverHiddenSessionScmMutationSignal', () => {
         const rawRecord = buildEditToolRawRecord('/repo/packages/app/src/encrypted.ts');
         // Boundary mock: session encryption is a crypto boundary; we assert the decrypted
         // outcome (normalized tool-call) rather than call counts alone.
-        const decryptMessage = vi.fn(async (message: SessionMessageV1) => ({
+        const decryptMessage = vi.fn(async (message: SessionMessagePageRowV1) => ({
             id: message.id,
             seq: message.seq,
             localId: message.localId ?? null,

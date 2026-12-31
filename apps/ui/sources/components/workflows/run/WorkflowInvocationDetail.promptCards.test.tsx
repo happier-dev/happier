@@ -41,8 +41,11 @@ vi.mock('react-native-unistyles', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key, params) => key === 'usage.board.plans.capacityResets'
-        ? `${key}(${String(params?.time)})` : params?.size === undefined ? key : `${key}(${String(params.size)})` });
+    return createTextModuleMock({ translate: (key, params) => {
+        if (key === 'usage.board.plans.capacityResets') return `${key}(${String(params?.time)})`;
+        if (key === 'usage.board.plans.resetMoment') return String(params?.date ?? params?.time);
+        return params?.size === undefined ? key : `${key}(${String(params.size)})`;
+    } });
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -454,9 +457,9 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         { outcome: { status: 'discarded', reason: 'report_account_encryption_changed' },
             message: 'sessionWork.cameBack.notKept.locked' },
     ] as const)('shows the report disposition reopened from Run progress ($outcome.status)', async ({ outcome, message }) => {
-        const progress = { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'step',
             invocationPath: { blockId: 'report', scope: [] }, attempt: '0', logicalInvocationRecordId: 'report',
-            result: 'The report step finished.', reportOutcome: outcome } as const;
+            result: 'The report step finished.', reportOutcome: outcome };
         const screen = await renderDetail({ progress, lifecycle: 'completed' });
         const content = screen.getTextContent();
         expect(content).toContain('The report step finished.');

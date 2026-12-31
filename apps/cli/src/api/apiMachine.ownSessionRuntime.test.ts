@@ -417,7 +417,12 @@ describe('ApiMachine own Session Account read custody', () => {
       if (String(url).endsWith(WORKFLOW_RUN_STORAGE_HTTP_PATH)) {
         expect(options?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid workflow storage request');
-        const operation: Record<string, unknown> = Object.fromEntries(Object.entries(body));
+        const { operation: kind, ...fields } = Object.fromEntries(Object.entries(body));
+        if (kind !== 'admit' && kind !== 'get' && kind !== 'run-key.census'
+          && kind !== 'invocations.list' && kind !== 'invocations.get' && kind !== 'invocations.current') {
+          throw new Error(`Unexpected workflow storage request: ${String(kind)}`);
+        }
+        const operation: WorkflowRunStorageOperation = { ...fields, operation: kind };
         if (refuseRunRead && operation.operation === 'get') throw Object.assign(new Error('Run read denied'), {
           response: { status: 403, data: { error: 'run_access_denied' } },
         });
@@ -431,8 +436,7 @@ describe('ApiMachine own Session Account read custody', () => {
         }
         // The server's opaque storage is the genuine network boundary. Run
         // admission, frozen input, envelope opening and public read stay real.
-        // The HTTP body is the untyped network boundary; the storage testkit owns operation semantics.
-        const data = await runStorage.execute({ ...operation, operation: String(operation.operation) as Exclude<WorkflowRunStorageOperation['operation'], 'summaries' | 'usage.month' | 'usage.settle'> });
+        const data = await runStorage.execute(operation);
         if (operation.operation === 'invocations.list' && operation.parentRecordId !== null && operation.memberOrdinal === appMemberOrdinal
           && observeDeployProgress) {
           observeDeployProgress();

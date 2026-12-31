@@ -602,7 +602,7 @@ it.each([
                 const reason = new Error('Conversion cancelled');
                 cancelled.abort(reason);
                 await expect(migrateToEncrypted({ ...plainBrokerReviewAuthority, signal: cancelled.signal })).rejects.toBe(reason);
-                await assertReviewDropped({ ...plainBrokerReviewAuthority, homeId: undefined });
+                await assertReviewDropped({ ...plainBrokerReviewAuthority, homeId: '' });
 
                 const withoutReview = await (async () => {
                     await removeDeviceLocalStorageString(signerKey);

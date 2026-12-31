@@ -38,6 +38,7 @@ import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secret
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createTerminalRuntimeSwitchHandlerService } from '@/agent/runtime/session/terminal/switchHandler';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
@@ -1821,7 +1822,7 @@ describe('daemon Account Action Session caller context', () => {
       settingsSecretsReadKeys: [], loadedAtMs: 1 });
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
     const queued: RegisteredSessionStateFieldMutationV1[] = [];
-    let nativePolicy: 'allow' | 'deny' = 'allow';
+    let nativePolicy: RoleWorkspaceWritesV1 = 'allow';
     // Home HTTP and the native/durable effects are the only replaced boundaries.
     // Row opening, demand, scoped publication, source and Role resolution remain real.
     const get = vi.spyOn(axios, 'get').mockImplementation(async input => {

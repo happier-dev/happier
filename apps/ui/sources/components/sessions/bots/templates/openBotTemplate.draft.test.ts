@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BotTemplateActionInputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { BotTemplateAuthoredDraftInputV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -115,7 +115,7 @@ describe('Give a copy…', () => {
             manifest: pet.manifest, mediaType: 'image/webp', spritesheetBytes: new Uint8Array([1, 2, 3]), origin,
         }) };
         expect(draftInput).toMatchObject({ content: { pet: { name: 'Moss', source: expectedSource }, identity: { face: { seed: 'moss-seed' } } } });
-        const parsed = BotTemplateActionInputSchemasV1['template.draft'].parse(draftInput);
+        const parsed = BotTemplateAuthoredDraftInputV1Schema.parse(draftInput);
         expect(parsed.content.pet).toEqual({ name: 'Moss', source: expectedSource });
         expect(parsed.content.identity.face).not.toHaveProperty('pet');
         expect(reads.filter(path => path.endsWith('/spritesheet'))).toHaveLength(kind === 'registry' ? 0 : 1);
@@ -140,7 +140,7 @@ describe('Give a copy…', () => {
         expect(result).toMatchObject({ ok: true });
         expect(calls.map(call => call.actionId)).not.toContain('session.message.send');
         const draft = calls.find(call => call.actionId === 'template.draft');
-        const input = BotTemplateActionInputSchemasV1['template.draft'].parse(draft?.input);
+        const input = BotTemplateAuthoredDraftInputV1Schema.parse(draft?.input);
         expect(input.sourceSessionRef).toEqual({ serverId: 'home', sessionId: 'garden-bot' });
         expect(input.content.identity).toMatchObject({ name: 'Garden keeper', face: { seed: 'garden-seed' } });
         expect(input.content.startsAs).toMatchObject({

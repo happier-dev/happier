@@ -218,7 +218,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     const unexpectedWrite = async () => { throw new Error('Unexpected transcript write'); };
     const environment = { ...process.env };
     const registration = hostedSessionScope.run({
-      environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: undefined, sessionId,
+      environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), startupStop: new AbortController(), termination: undefined, sessionId,
       ...(sessionKind === 'protected' ? { protectedRequesterLaunch: { projection: { accountId: 'guest', serverId, homeServerIdentityId, sessionId, versionFloor: 0 } } } : {}),
     }, () => registerSessionClientRuntimeHandlers({
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} }),
