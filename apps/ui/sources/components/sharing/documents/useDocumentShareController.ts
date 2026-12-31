@@ -131,6 +131,8 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
 }> | null): Readonly<{
     model: ShareSheetModel<DocumentShareRow>;
     actions: ShareSheetActions<DocumentShareLevel>;
+    /** The viewer's own name, for what tells others who shares. */
+    viewerProfile: ReturnType<typeof useShareViewerProfile>;
     issue?: DocumentShareIssue;
     notice?: ShareUiReason;
     loading: boolean;
