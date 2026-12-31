@@ -1242,7 +1242,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     { createSessionMcpCustomToolsBridge },
     { bootstrapAccountSettingsContext },
     { createInvocationSavedSecretOperationContextV1 },
-    { readMcpServersSettingsFromAccountSettings },
+    { McpServerCatalogUnavailableError, isRetryableMcpServerCatalogUnavailableError, readMcpServersSettingsFromAccountSettings },
     { isMcpPluginItemIdV1 },
     { selectRequesterMcpEnvironment },
     { readCurrentMcpServerCatalogForOperation },
@@ -1374,19 +1374,21 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       connection: customContext.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
       settings: customContext.settingsByName?.[source],
     }]));
-  const readPolicySnapshot = async (signal: AbortSignal) => {
+  const readLiveSettings = async (signal: AbortSignal) => {
     if (observation) {
       const catalog = await readCatalog(signal);
-      if (catalog.status !== 'ready') return null;
+      if (catalog.status !== 'ready') {
+        const error = new McpServerCatalogUnavailableError(catalog.reason);
+        if (isRetryableMcpServerCatalogUnavailableError(error)) throw error;
+        return null;
+      }
     }
-    return operationContext.readSnapshot();
-  };
-  const readLiveSettings = async (signal: AbortSignal) => {
-    const currentSnapshot = await readPolicySnapshot(signal);
+    const currentSnapshot = operationContext.readSnapshot();
     if (!currentSnapshot) return null;
     try {
       return readMcpServersSettingsFromAccountSettings(currentSnapshot);
-    } catch {
+    } catch (error) {
+      if (isRetryableMcpServerCatalogUnavailableError(error)) throw error;
       return null;
     }
   };

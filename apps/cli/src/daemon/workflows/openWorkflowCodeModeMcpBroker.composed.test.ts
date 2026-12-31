@@ -256,7 +256,9 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     expect({ happierOpens, combinedOpensBeforeSettlement }).toEqual({ happierOpens: 0, combinedOpensBeforeSettlement: 1 });
   });
 
-  it('reports an unavailable MCP catalog and can search again after the catalog recovers', async () => {
+  it('reports an unavailable MCP catalog before and after broker opening and recovers when it returns', async () => {
+    const remote = await startTestMcpHttpServer();
+    cleanups.push(remote.stop);
     const credentials = {
       token: makeToken('acct-installed'),
       encryption: null,
@@ -265,12 +267,13 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     const ready = makeSnapshot({
       scopeKey: resolveAccountSettingsScopeKey(credentials),
       revision: 1,
-      catalog: { v: 1, servers: [], bindings: [] },
+      catalog: makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } }),
     });
-    let snapshot: ActiveAccountSettingsSnapshot = {
+    const unavailable: ActiveAccountSettingsSnapshot = {
       ...ready,
       mcpServerCatalog: { status: 'unavailable', reason: 'unreachable' },
     };
+    let snapshot = unavailable;
     const operationContext = createInvocationSavedSecretOperationContextV1({
       credentials,
       serverHttpBaseUrl: resolveServerHttpBaseUrl(),
@@ -302,7 +305,25 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     await expect.soft(tools.call({ source: 'fixture', tool: 'echo', args: {} })).rejects.toMatchObject(catalogUnavailable);
 
     snapshot = ready;
-    await expect(tools.search({ source: 'fixture' })).resolves.toEqual({ tools: [] });
+    await expect(tools.search({ source: 'fixture' })).resolves.toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ source: 'fixture' })]),
+    });
+    await expect(tools.call({ source: 'fixture', tool: 'echo', args: { text: 'still here' } })).resolves.toMatchObject({ structuredContent: { echoed: 'still here' } });
+
+    snapshot = unavailable;
+    await expect.soft(tools.search({ source: 'fixture' })).rejects.toMatchObject(catalogUnavailable);
+    await expect.soft(tools.search({ query: 'session' })).resolves.toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ source: 'happier' })]),
+      warnings: [{ source: 'mcp', error: 'mcp_catalog_unavailable' }],
+    });
+    await expect.soft(tools.describe({ id: 'fixture/echo' })).rejects.toMatchObject(catalogUnavailable);
+    await expect.soft(tools.call({ source: 'fixture', tool: 'echo', args: {} })).rejects.toMatchObject(catalogUnavailable);
+
+    snapshot = ready;
+    await expect(tools.call({ source: 'fixture', tool: 'echo', args: { text: 'still here' } })).resolves.toMatchObject({ structuredContent: { echoed: 'still here' } });
+    snapshot = makeSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), revision: 2,
+      catalog: { v: 1, servers: [], bindings: [] } });
+    await expect(tools.call({ source: 'fixture', tool: 'echo', args: {} })).rejects.toMatchObject({ code: 'server_not_found' });
   });
 
   it('N2-F4: aborts the held Home settings request and closes the combined search', async () => {

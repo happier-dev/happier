@@ -169,6 +169,12 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     }
   };
 
+  const projectCatalogFailure = (error: unknown, signal: AbortSignal): WorkflowCodeMcpBrokerFailure => {
+    signal.throwIfAborted();
+    if (!(error instanceof McpServerCatalogUnavailableError)) throw error;
+    return { failure: { ok: false, errorCode: error.code, error: error.message, details: { reason: error.reason } } };
+  };
+
   const resolveMcpBridge = async (signal: AbortSignal): Promise<SessionMcpCustomToolsBridge | WorkflowCodeMcpBrokerFailure | null> => {
     if (params.mcpBridge) return params.mcpBridge;
     if (!params.openMcpBroker) return null;
@@ -185,12 +191,9 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     return await openedMcpBrokerPromise.then(handle => handle.bridge, (error: unknown): WorkflowCodeMcpBrokerFailure => {
       const refusal = parseActionExecuteFailure(error);
       if (refusal) return { failure: toScriptToolFailure(refusal) };
-      if (error instanceof McpServerCatalogUnavailableError) {
-        return { failure: { ok: false, errorCode: error.code, error: error.message, details: { reason: error.reason } } };
-      }
       if (isPluginError(error)) return { failure: { ok: false, errorCode: error.code, error: error.message,
         failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1) } };
-      throw error;
+      return projectCatalogFailure(error, signal);
     });
   };
 
@@ -288,10 +291,13 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         const brokerOpening = sourceFilter === 'happier' ? null : resolveMcpBridge(signal).catch(() => null);
         const [actionOutcome, broker] = await Promise.all([action, brokerOpening]);
         if (actionOutcome && !actionOutcome.ok && actionOutcome.errorCode === 'cancelled') return actionOutcome;
-        const refusal = broker && 'failure' in broker ? broker.failure : null;
+        const listed = broker && !('failure' in broker)
+          ? await broker.list(signal, sourceFilter).catch(error => projectCatalogFailure(error, signal))
+          : broker;
+        const refusal = listed && 'failure' in listed ? listed.failure : null;
         if (sourceFilter && refusal) return refusal;
-        const custom = broker && !('failure' in broker)
-          ? await broker.list(signal, sourceFilter)
+        const custom = listed && !('failure' in listed)
+          ? listed
           : { tools: [], warnings: refusal ? [{ source: 'mcp', error: refusal.errorCode }] : [] };
         const result = projectSessionToolSearch(search.data, actionOutcome?.ok ? actionOutcome.result : undefined, custom);
         if (actionOutcome && !actionOutcome.ok && result.tools.length === 0) return actionOutcome;
@@ -329,6 +335,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           signal.throwIfAborted();
           const refusal = parseActionExecuteFailure(error);
           if (refusal) return toScriptToolFailure(refusal);
+          if (error instanceof McpServerCatalogUnavailableError) return projectCatalogFailure(error, signal).failure;
           if (error instanceof Error && 'code' in error && error.code === 'unknown_tool') {
             return { ok: false, errorCode: 'unknown_tool', error: error.message };
           }
@@ -365,7 +372,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           toolName: tool,
           args,
           ...(requesterAccountId ? { requesterAccountId } : {}),
-        }, signal);
+        }, signal).catch(error => projectCatalogFailure(error, signal).failure);
         return outcome.ok
           ? { ok: true, result: outcome.result ?? null }
           : toScriptToolFailure(outcome);
