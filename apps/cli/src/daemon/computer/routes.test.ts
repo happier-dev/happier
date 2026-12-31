@@ -867,6 +867,33 @@ describe('native computer route authority', () => {
       expect(await look(await choose())).toMatchObject({ status: 'queried' });
     } finally { await routes.dispose(); }
   });
+  it('keeps the live picture going with a new driver after the old one died', async () => {
+    installBothDrivers();
+    const registry = createMachineLiveStreamCaptureRegistry();
+    const routes = createComputerRoutes({ machineId: 'machine', registry, executablePath: '/managed/cua-driver', defaultDisplayId: ':73' });
+    const frames = vi.fn();
+    const receipts = vi.fn();
+    try {
+      await routes.dispatch('computer.target.select', { machineId: 'machine', target: cuaTarget, access: 'use' },
+        { authority: 'present_user', defaultSessionId: 'session' });
+      const { sourceId, adapter } = registry.list()[0]!;
+      const viewer = await adapter.start({ streamId: 'viewer', streamFamily: 'screen',
+        sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+        startRequest: { v: 1, streamId: 'viewer', streamFamily: 'screen', sourceId, codecId: 'image.frame.v1',
+          routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+        startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+        offerFrame(frame) { if (frame.payloadKind === 'image_keyframe') frames(); return { ok: true }; },
+        applyControl: () => ({ ok: true }), emitReceipt: receipts });
+      if (!viewer.ok) throw new Error(viewer.reasonCode);
+      expect(frames).toHaveBeenCalledOnce();
+      native.instances.at(-1)!.onclose?.();
+      viewer.session.applySidebandControl?.({ v: 1, streamId: 'viewer', sourceId, eventId: 'next', kind: 'request_keyframe' });
+      await vi.waitFor(() => expect(frames.mock.calls.length + receipts.mock.calls.length).toBeGreaterThan(1));
+      expect(frames).toHaveBeenCalledTimes(2);
+      expect(receipts).not.toHaveBeenCalled();
+      await viewer.session.stop();
+    } finally { await routes.dispose(); }
+  });
   it('resolves the native route owner at dispatch without unrelated feature refresh', async () => {
     const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/cua-driver', registry: createMachineLiveStreamCaptureRegistry() });
     const execute = createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' }, resolveRouteOwners: () => ({ computer: routes }), resolveServerFeaturesSnapshot: () => undefined });

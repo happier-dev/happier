@@ -167,7 +167,9 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     // Stream startup and acknowledged demand join the same native frame read.
     framePending ??= (async () => {
       if (closed) throw new Error('capture_source_unavailable');
-      const frame = await readDriver(native => native.captureFrame(input.target));
+      const readFrame = () => readDriver(native => native.captureFrame(input.target));
+      // When the driver program ended by itself, the picture goes on with the new one.
+      const frame = await readFrame().catch(error => driver || closed ? Promise.reject(error) : readFrame());
       if (closed) throw new Error('capture_source_unavailable');
       publish(frame);
     })().finally(() => { framePending = null; });
