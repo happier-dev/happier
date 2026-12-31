@@ -101,9 +101,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     assertTarget(target);
     if (target.kind === 'window') {
       const window = (await windows(signal)).find(entry => entry.id === target.windowId && entry.pid === target.pid);
-      if (!window) throw new ComputerDriverError('target_not_found');
-      if (!window.bounds) throw new ComputerDriverError('capture_unavailable');
-      return window.bounds;
+      return window?.bounds;
     }
     const displays = displaysSchema.parse(await read(['list-displays'], signal));
     // Match the existing logical primary-desktop contract. Other physical displays
@@ -112,17 +110,20 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     if (!primary) throw new ComputerDriverError('capture_unavailable');
     return primary.bounds;
   };
-  const screenshotAtBounds = async (target: ComputerTargetV1, bounds: z.infer<typeof boundsSchema> | null | undefined,
-    maxImageDimension?: number, signal?: AbortSignal) => {
+  const readScreenshot = async (target: ComputerTargetV1, signal?: AbortSignal) => {
     assertTarget(target);
-    if (!bounds) throw new ComputerDriverError('capture_unavailable');
     const image = screenshotImageSchema.parse(
       await read(target.kind === 'window' ? ['screenshot', '--window-id', String(target.windowId)] : ['screenshot', '--screen', '0'], signal));
-    let png = Buffer.from(image.data, 'base64');
+    const png = Buffer.from(image.data, 'base64');
     if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)
       || png.readUInt32BE(16) !== image.width || png.readUInt32BE(20) !== image.height) throw new ComputerDriverError('driver_result_invalid');
-    let width = image.width;
-    let height = image.height;
+    return { png, width: image.width, height: image.height };
+  };
+  const screenshotAtBounds = async (target: ComputerTargetV1, bounds: z.infer<typeof boundsSchema> | null | undefined,
+    maxImageDimension?: number, signal?: AbortSignal) => {
+    // Capture can confirm loss even when the inventory supplied no geometry.
+    let { png, width, height } = await readScreenshot(target, signal);
+    if (!bounds) throw new ComputerDriverError('capture_unavailable');
     if (maxImageDimension && Math.max(width, height) > maxImageDimension) {
       const sharp = (await import('sharp')).default;
       const resized = await sharp(png).resize({ width: maxImageDimension, height: maxImageDimension, fit: 'inside', withoutEnlargement: true }).png().toBuffer({ resolveWithObject: true });
@@ -249,6 +250,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
       }
       if (operation.kind === 'move' || operation.kind === 'click' || operation.kind === 'drag' || operation.kind === 'wheel') {
         const current = await targetBounds(target);
+        if (!current) return { status: 'failed', code: 'capture_unavailable' };
         const geometry = observed!.geometry;
         if (current.x !== geometry.originX || current.y !== geometry.originY || current.width !== geometry.nativeWidth || current.height !== geometry.nativeHeight)
           return { status: 'failed', code: 'stale_capture' };
@@ -285,6 +287,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
         // This finite batch already owns the geometry. Native capture still refuses vanished windows;
         // active captures use screenshot above to read current geometry on every frame.
         const bounds = entry.target.kind === 'window' ? listedWindows[index]!.bounds : primary?.bounds;
+        if (!bounds) return entry;
         try { const frame = await screenshotAtBounds(entry.target, bounds, 256); return { ...entry, thumbnail: { mimeType: 'image/png' as const,
           base64: frame.png.toString('base64'), width: frame.geometry.captureWidth, height: frame.geometry.captureHeight } }; }
         catch (error) { if (error instanceof ComputerDriverError && error.code !== 'driver_unavailable' && error.code !== 'driver_result_invalid') return entry; throw error; }
@@ -299,6 +302,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     prepareCapture,
     bindCapture,
     captureFrame: (target, options) => screenshot(target, options?.maxImageDimension),
+    async probeWindow(target) { await readScreenshot(target); },
     input,
     async clipboard(target, operation, context) {
       try {

@@ -15,6 +15,10 @@ import type { ComputerSelectionHolder } from './requester';
 export const computerTargetKey = computerTargetKeyV1;
 
 export type ComputerCaptureSource = ReturnType<typeof createComputerCaptureSource>;
+export type ComputerTargetLossReason = 'target_not_found' | 'target_mismatch';
+export function isComputerTargetLossReason(code: string | undefined): code is ComputerTargetLossReason {
+  return code === 'target_not_found' || code === 'target_mismatch';
+}
 
 // Native refusal codes are open strings; publish only content-free capture causes.
 function captureFailureReason(error: unknown): string {
@@ -341,10 +345,23 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       // installed driver. Keep its proven selection and authoritative uncertain
       // status readable until admitted target selection retires the process.
       if (control.getStatus().uncertain) return { target: input.target, title, ...(appName ? { appName } : {}) };
-      const target = (await (await getDriver()).listTargets()).find(entry =>
+      const native = await getDriver();
+      const target = (await native.listTargets()).find(entry =>
         computerTargetKey(entry.target) === computerTargetKey(input.target));
-      if (target) { title = target.title ?? ''; appName = target.appName; }
-      return target;
+      if (target) {
+        title = target.title ?? '';
+        appName = target.appName;
+        return target;
+      }
+      if (input.target.kind !== 'window') return;
+      try {
+        await native.probeWindow(input.target);
+      } catch (error) {
+        const reason = readActionErrorCodeV1(error);
+        if (isComputerTargetLossReason(reason)) throw error;
+        return;
+      }
+      return { target: input.target, title, ...(appName ? { appName } : {}) };
     },
     consentGranted: () => consentGranted,
     grantConsent: () => { consentGranted = true; },
@@ -395,11 +412,11 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     },
     interrupt: () => control.takeOver(),
     handBack: () => control.handBack(),
-    async close() {
+    async close(reason?: ComputerTargetLossReason) {
       closed = true;
       if (timer) clearTimeout(timer);
       timer = null;
-      for (const viewer of viewers) viewer.fail('capture_stopped');
+      for (const viewer of viewers) viewer.fail(reason ?? 'capture_stopped');
       viewers.clear();
       const outcome = await control.close();
       // Failed initialization already closes its transport in the native boundary.

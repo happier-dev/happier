@@ -1,4 +1,4 @@
-import { ComputerActionResultV1Schema, ComputerCaptureResponseV1Schema, ComputerControlStatusResponseV1Schema, ComputerOpenSettingsResponseV1Schema, ComputerSelectedTargetResponseV1Schema, ComputerTargetsListResponseV1Schema, type ComputerActionResultV1, type ComputerAccessV1, type ComputerCaptureResponseV1, type ComputerControlStatusResponseV1, type ComputerSelectedTargetResponseV1, type ComputerTargetsListResponseV1, type ComputerTargetRequestV1, type ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
+import { ComputerActionResultV1Schema, ComputerCaptureResponseV1Schema, ComputerControlStatusResponseV1Schema, ComputerOpenSettingsResponseV1Schema, ComputerTargetRequestV1Schema, ComputerSelectedTargetResponseV1Schema, ComputerTargetsListResponseV1Schema, type ComputerActionResultV1, type ComputerAccessV1, type ComputerCaptureResponseV1, type ComputerControlStatusResponseV1, type ComputerSelectedTargetResponseV1, type ComputerTargetsListResponseV1, type ComputerTargetRequestV1, type ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computerSourceIdentityKeyV1, resolveComputerAccess, type ComputerSourceIdentityV1 } from '@happier-dev/protocol/computer/v1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -366,6 +366,10 @@ export function publishComputerStreamInputFailure(scope: ComputerScope, sourceId
     for (const projection of mountedProjections.get(computerScopeKey(scope)) ?? []) projection.applySourceFailure(sourceId, code);
 }
 
+function readComputerTargetLossReason(code: string): 'target_not_found' | 'target_mismatch' | undefined {
+    return code === 'target_not_found' || code === 'target_mismatch' ? code : undefined;
+}
+
 /** Transport loss can end the viewer alone. Release an admitted share only on definitive native source loss. */
 export function publishComputerStreamReceipt(
     scope: ComputerScope, sourceId: string, receipt: Pick<MachineLiveStreamReceiptV1, 'terminal' | 'reasonCode'>,
@@ -374,8 +378,9 @@ export function publishComputerStreamReceipt(
     if (!reasonCode) return;
     if (terminal === false) {
         publishComputerStreamInputFailure(scope, sourceId, reasonCode);
-    } else if (terminal === true && (reasonCode === 'capture_stopped' || reasonCode === 'target_not_found' || reasonCode === 'target_mismatch')) {
-        retireComputerSources(computerScopeKey(scope), selectedId => selectedId === sourceId, reasonCode);
+    } else if (terminal === true) {
+        const reason = reasonCode === 'capture_stopped' ? reasonCode : readComputerTargetLossReason(reasonCode);
+        if (reason) retireComputerSources(computerScopeKey(scope), selectedId => selectedId === sourceId, reason);
     }
 }
 
@@ -395,10 +400,21 @@ export function getComputerSessionProjection(scope: ComputerScope, execute: Comp
 }
 
 /** Publish source-owned Action facts to mounted readers; refresh only answers without a final selection fact. */
-export function publishComputerActionAnswer(scope: ComputerScope, actionId: string, answer: unknown): void {
+export function publishComputerActionAnswer(
+    scope: ComputerScope, actionId: string, answer: unknown, failure?: ActionExecuteFailure | null,
+): void {
     const key = computerScopeKey(scope);
     const projections = mountedProjections.get(key);
     if (!projections && !sourceRetirements.has(key)) return;
+    if (failure) {
+        const reason = readComputerTargetLossReason(failure.errorCode);
+        const details = failure.details;
+        if (reason && details && typeof details === 'object' && 'sourceId' in details) {
+            const sourceId = ComputerTargetRequestV1Schema.shape.sourceId.safeParse(details.sourceId);
+            if (sourceId.success && sourceId.data) retireComputerSources(key, selectedId => selectedId === sourceId.data, reason);
+        }
+        return;
+    }
     const mounted = projections ?? [];
     if (actionId === 'computer.targets.list') {
         const targets = ComputerTargetsListResponseV1Schema.safeParse(answer);
@@ -429,8 +445,9 @@ export function publishComputerActionAnswer(scope: ComputerScope, actionId: stri
             }
         } else if (capture.status === 'failed') {
             const cause = resolveComputerRecovery({ kind: 'failed', code: capture.code }, 'use')?.cause;
-            if (cause === 'source_lost' || cause === 'access_removed') {
-                retireComputerSources(key, sourceId => sourceId === capture.sourceId);
+            const reason = readComputerTargetLossReason(capture.code);
+            if (reason || cause === 'source_lost' || cause === 'access_removed') {
+                retireComputerSources(key, sourceId => sourceId === capture.sourceId, reason);
             }
             for (const projection of mounted) {
                 projection.applySourceFailure(capture.sourceId, capture.code);

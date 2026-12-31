@@ -284,14 +284,16 @@ describe('native computer route authority', () => {
     const selected = { pid: cuaTarget.pid, window_id: cuaTarget.windowId, title: targetLabel };
     const neighbour = { ...selected, window_id: 456 };
     const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
-    let selectedAvailable = true;
+    let selectedListed = true;
+    let directCaptureWorks = true;
     let captureNumber = 0;
     native.call.mockImplementation(async ({ name, arguments: args }) => {
       if (name === 'list_windows') {
-        return { structuredContent: { windows: selectedAvailable ? [neighbour, selected] : [neighbour] } };
+        return { structuredContent: { windows: selectedListed ? [neighbour, selected] : [neighbour] } };
       }
       if (name !== 'get_window_state') return { structuredContent: { x11: true, xsend_event: true } };
       if (args.window_id !== selected.window_id) throw new Error('Expected the exact selected window');
+      if (!directCaptureWorks) return { isError: true, content: [{ type: 'text', text: 'Capture unavailable' }] };
       return { content: [{ type: 'image', mimeType: 'image/png', data: image }],
         structuredContent: { ...captureResult().structuredContent, capture_id: `capture-${++captureNumber}`,
           screenshot_width: 1, screenshot_height: 1 } };
@@ -316,7 +318,12 @@ describe('native computer route authority', () => {
       }
       expect(requests).toHaveLength(0);
 
-      selectedAvailable = false;
+      selectedListed = false;
+      expect(await executor.execute('computer.capture', request, context))
+        .toMatchObject({ ok: true, result: { status: 'captured', target: cuaTarget, targetLabel } });
+      expect(requests).toHaveLength(0);
+
+      directCaptureWorks = false;
       expect(await executor.execute('computer.capture', request, context))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       expect(requests[0]).toMatchObject({ preview: { computerApprovalDisplay: { requiresTargetSelection: true } } });

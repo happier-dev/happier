@@ -5,7 +5,7 @@ import { createComputerRecording, type ComputerRecordingOptions, type ComputerRe
 import { ComputerInputRequestV1Schema, ComputerTargetRequestV1Schema, ComputerTargetsListRequestV1Schema, ComputerTargetSelectRequestV1Schema, ComputerOpenSettingsRequestV1Schema, computerSourceIdentityKeyV1, resolveComputerAccess } from '@happier-dev/protocol/computer/v1';
 import type { ComputerTargetV1, RuntimeActionExecute, RuntimeActionIdV1 } from '@happier-dev/protocol';
 import type { MachineLiveStreamCaptureRegistry, MachineLiveStreamRegisteredCaptureSource } from '../peer/mediation/stream/captureRegistry';
-import { computerTargetKey, createComputerCaptureSource } from './source';
+import { computerTargetKey, createComputerCaptureSource, isComputerTargetLossReason, type ComputerCaptureSource, type ComputerTargetLossReason } from './source';
 import { ComputerDriverError, createManagedComputerDriver, resolveComputerDisplayId } from './driver/managedComputerDriver';
 import { createSessionImageMediaWriter } from '@/session/media/createSessionImageMediaWriter';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
@@ -47,9 +47,9 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
   const writer = createSessionImageMediaWriter({ workingDirectory: configuration.happyHomeDir, storage: 'daemon',
     pathAllowanceRegistry: createTransferPathAllowanceRegistry() });
   const recording = createComputerRecording({ machineId: input.machineId, registry: input.registry, options: input.recording });
-  const closeSource = async (source: import('./source').ComputerCaptureSource) => {
+  const closeSource = async (source: ComputerCaptureSource, reason?: ComputerTargetLossReason) => {
     await recording.closeSource(source.sourceId);
-    return source.close();
+    return source.close(reason);
   };
   const failure = (code: string, message = code) => ({ ok: false, errorCode: code, error: message } as const);
   const findSelected = (sourceIdentity: ComputerSourceIdentityV1, provider: ComputerProviderIdV1, desktopKey?: string) => input.registry.list()
@@ -223,15 +223,32 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         if (!executablePath) throw new ComputerProviderUnavailableError(provider);
         return (await personalDesktop(scope)).createDriver({ executablePath, provider });
       };
+      const failSelectedSource = async (source: ComputerCaptureSource, error: unknown) => {
+        const nativeFailure = computerNativeFailure(error, actionId);
+        const reason = nativeFailure.errorCode;
+        if (!isComputerTargetLossReason(reason)) return nativeFailure;
+        try {
+          await closeSource(source, reason);
+          if (selected(provider) === source) input.registry.unregister(source.sourceId);
+        } catch (cleanupError) {
+          computerNativeFailure(cleanupError, actionId);
+        }
+        // Selection and status reads can be unbound. Name the source the daemon actually found unavailable.
+        return { ...nativeFailure, details: { sourceId: source.sourceId } };
+      };
       if (actionId === 'computer.target.get') {
         const source = selected(provider);
-        try {
-          if (source && !await source.resolveTarget()) {
+        if (!source) return selection(provider);
+        let target: Awaited<ReturnType<ComputerCaptureSource['resolveTarget']>>;
+        try { target = await source.resolveTarget(); }
+        catch (error) { return await failSelectedSource(source, error); }
+        if (!target) {
+          try {
             await closeSource(source);
             if (selected(provider) === source) input.registry.unregister(source.sourceId);
-          }
-          return selection(provider);
-        } catch (error) { return computerNativeFailure(error, actionId); }
+          } catch (error) { return computerNativeFailure(error, actionId); }
+        }
+        return selection(provider);
       }
       if (list) {
         const request = ComputerTargetsListRequestV1Schema.parse(parsed.data);
@@ -391,13 +408,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         }
         return failure('unsupported_action');
       } catch (error) {
-        const nativeFailure = computerNativeFailure(error, actionId);
-        const code = nativeFailure.errorCode;
-        if (code === 'target_not_found' || code === 'target_mismatch') {
-          await closeSource(source);
-          if (selected(provider) === source) input.registry.unregister(sourceId);
-        }
-        return nativeFailure;
+        return await failSelectedSource(source, error);
       }
     },
     closeSession,

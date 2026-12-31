@@ -31,6 +31,8 @@ export type ManagedComputerDriver = Readonly<{
     Promise<Readonly<{ capture: ComputerDriverCapture; binding: ComputerDriverCaptureBinding }>>;
   bindCapture(binding: ComputerDriverCaptureBinding): void;
   captureFrame(target: ComputerTargetV1, options?: Readonly<{ maxImageDimension: number }>): Promise<ComputerDriverFrame>;
+  /** Verify an exact selected window through its native observation path without returning pixels. */
+  probeWindow(target: WindowTarget): Promise<void>;
   /** Only host-admitted viewer keys/text omit capture grounding; pointer input always requires it. */
   input(target: ComputerTargetV1, captureId: string | null, operation: ComputerInputOperationV1, context?: Readonly<{ signal?: AbortSignal }>): Promise<ComputerDriverInputResult>;
   clipboard?(target: ComputerTargetV1, operation: ComputerClipboardOperationV1, context?: Readonly<{ signal?: AbortSignal }>): Promise<ComputerClipboardResultV1>;
@@ -159,7 +161,10 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
   };
   type NativeCapture = ComputerDriverCapture & Readonly<{ elementTokens: Record<string, string>; nativeScale?: number }>;
   const decodeCapture = (result: NativeToolResult, window: WindowTarget): NativeCapture => {
-    if (result.isError) throw new ComputerDriverError(nativeRefusalCode(result));
+    if (result.isError) {
+      const code = nativeRefusalCode(result);
+      throw new ComputerDriverError(code === 'window_not_found' || code === 'window_id_not_found' ? 'target_not_found' : code);
+    }
     const state = nativeStateSchema.safeParse(result.structuredContent);
     if (!state.success) throw new ComputerDriverError('driver_result_invalid');
     if (state.data.pid !== window.pid || state.data.window_id !== window.windowId) throw new ComputerDriverError('target_mismatch');
@@ -482,6 +487,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     prepareCapture,
     bindCapture,
     captureFrame,
+    async probeWindow(target) { await captureFrame(target); },
     input(target, captureId, operation, context) {
       return trackInput(performInput(target, captureId, operation, context));
     },

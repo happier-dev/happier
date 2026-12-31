@@ -1,5 +1,6 @@
 import { readComputerInstallHint } from '../targets';
-import { projectMachineActionRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { readMachineDaemonRpcFailureEnvelope } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { projectMachineActionRpcFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { COMPUTER_PRESENT_USER_ACTION_IDS } from '@happier-dev/protocol/computer/v1';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
@@ -75,13 +76,14 @@ export function createComputerRuntimeActionExecutor(input: Readonly<{
             input: args.input,
             ...(args.context.signal ? { signal: args.context.signal } : {}),
         });
-        const failure = projectMachineActionRpcFailure(machineResult);
+        const failure = readMachineDaemonRpcFailureEnvelope(machineResult);
         const installHint = readComputerInstallHint(machineResult);
         const result = failure
-            ? { ...failure, ...(installHint ? { details: { installHint } } : {}) } : machineResult;
+            ? { ...projectMachineActionRpcFailure(failure), ...(installHint ? { details: { installHint } } : {}) } : machineResult;
         if (!input.accountLifetime || input.accountLifetime.isCurrent()) {
             const sourceScope = sessionId ? { sessionId } : { source: { kind: 'machine-person' as const, personId: personId! } };
-            publishComputerActionAnswer({ ...sourceScope, machineId, serverId: args.context.serverId ?? null }, args.actionId, result);
+            publishComputerActionAnswer({ ...sourceScope, machineId, serverId: args.context.serverId ?? null },
+                args.actionId, result, failure);
         }
         return result;
     };
