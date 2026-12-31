@@ -1196,6 +1196,24 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('Phone: the page control in the Layers sheet lists the pages and opens the chosen one', async () => {
+    const editor = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null });
+    try {
+      await act(async () => editor.button('Layers')!.click());
+      const control = () => editor.container.querySelector<HTMLButtonElement>('.dce-sheet[aria-label=Layers] .dce-pagepick')!;
+      const before = control().textContent!;
+      await act(async () => control().click());
+      const rows = [...document.querySelectorAll<HTMLButtonElement>('[role=menuitemradio]')];
+      expect(rows.length).toBeGreaterThan(1);
+      expect(rows.filter(row => row.getAttribute('aria-checked') === 'true').map(row => row.textContent)).toEqual([before]);
+      const other = rows.find(row => row.textContent !== before)!;
+      const title = other.textContent;
+      await act(async () => other.click());
+      expect(document.querySelector('[role=menuitemradio]')).toBeNull();
+      expect(control().textContent).toBe(title);
+    } finally { await editor.unmount(); }
+  });
+
   it('Export shows the code scope with no layer selected, as Frame, and takes a selection once there is one', async () => {
     const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialSelection: null });
     const scopes = () => [...editor.container.querySelectorAll<HTMLButtonElement>('[aria-label="Code scope"] button')]
