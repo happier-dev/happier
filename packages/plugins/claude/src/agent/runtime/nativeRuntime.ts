@@ -1774,14 +1774,9 @@ export function createClaudeNativeRuntime(
         message: 'Installed Claude cannot apply file-based startup instructions on resume.',
       });
     }
-    if (installed && !options.resolveSupportsEffort && !options.resolveSupportsSystemPromptSnapshotOff) {
-      return {
-        supportsEffort: installed.supportsEffort,
-        supportsSystemPromptSnapshotOff: installed.supportsSystemPromptSnapshotOff,
-      };
-    }
     const [supportsEffort, supportsSystemPromptSnapshotOff] = await Promise.all([
-      options.resolveSupportsEffort?.(input) ?? installed?.supportsEffort ?? false,
+      // A failed probe leaves Claude itself to accept or refuse the chosen effort.
+      options.resolveSupportsEffort?.(input) ?? (installed?.supportsEffort !== false),
       options.resolveSupportsSystemPromptSnapshotOff?.(input) ?? installed?.supportsSystemPromptSnapshotOff ?? false,
     ]);
     return { supportsEffort, supportsSystemPromptSnapshotOff };

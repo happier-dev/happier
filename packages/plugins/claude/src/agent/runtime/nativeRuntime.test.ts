@@ -40,7 +40,7 @@ import type { ClaudeRuntimePromptSubmissionOutcome } from './providerOperations.
 import { createDeferred } from '../../../../../../apps/cli/src/testkit/async/deferred.js';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createSessionHooksFixture, createTerminalHostFixture } from './engine.testkit.js';
+import { createDetachedClaudeExec, createEventsFixture, createPluginContextFixture, createSdkExecFixture, createSessionHooksFixture, createTerminalHostFixture } from './engine.testkit.js';
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -295,6 +295,88 @@ describe('createClaudeNativeRuntime', () => {
         terminalImages: [{ mimeType: 'image/png', base64: 'cGl4ZWxz' }],
       }));
     } finally { await session.dispose(); }
+  });
+
+  it.each([
+    { help: 'advertises effort', effort: 'low', snapshot: 'off' },
+    { help: 'omits effort', effort: undefined, snapshot: undefined },
+    { help: 'times out', effort: 'low', snapshot: undefined },
+  ])('opens a Claude SDK Session when installed help $help', async ({ help, effort, snapshot }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-claude-help-'));
+    const executablePath = join(directory, 'claude');
+    await writeFile(executablePath, '');
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+
+    const sdk = createSdkExecFixture();
+    const processExec = createDetachedClaudeExec(sdk);
+    const spawn = vi.spyOn(processExec.clients, 'spawn');
+    const run: ExecService['run'] = async ({ args, timeoutMs }) => {
+      const isHelp = args?.[0] === '--help';
+      const timedOut = isHelp && help === 'times out';
+      if (timedOut) expect(timeoutMs).toBe(5_000);
+      const output = isHelp && help === 'advertises effort'
+        ? '--effort <level>\n--system-prompt-snapshot <on|off>' : 'Claude Code help';
+      return {
+        termination: timedOut
+          ? { observed: { kind: 'signal', signal: 'SIGTERM' }, requestedBy: { kind: 'timeout' } }
+          : { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+        stdout: new TextEncoder().encode(timedOut ? '' : output),
+        stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+      };
+    };
+    const terminal = createTerminalHostFixture();
+    const boundary = createPluginContextFixture(terminal.service, createEventsFixture().service);
+    const signal = new AbortController().signal;
+    const runtimeContext = {
+      ...context, signal,
+      services: { ...context.services,
+        exec: { ...processExec, run,
+          systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath }) },
+          agentCli: { checkReadiness: async () => ({ launchable: [{ agentId: 'claude', version: '2.1.358' }] }) },
+        },
+        settings: boundary.settings, logger: boundary.logger, storage: boundary.storage,
+      },
+      session: { services: { ...context.session.services,
+        startsRemote: true, features: boundary.features, terminalHost: terminal.service, sessionHooks: boundary.agentRuntime.sessionHooks,
+        transcripts: boundary.agentRuntime.transcripts, accountUsage: boundary.agentRuntime.accountUsage,
+        toolExecution: boundary.agentRuntime.toolExecution, workflowActivity: boundary.sessions.current.workflowActivity,
+      } },
+      workState: { publisher: () => ({ publish: async () => undefined }) },
+    } as unknown as AgentSessionRuntimeContext;
+    const runtime = createClaudeAgentRuntime({
+      plugin: { id: 'happier.agent.claude', version: '0.0.0' }, agent: { id: 'claude' }, signal,
+    });
+    const configuration = {
+      mode: { value: null, updatedAtMs: 1 },
+      model: { value: 'claude-opus-5-5', updatedAtMs: 1 },
+      permissionIntent: { value: 'default' as const, updatedAtMs: 1 },
+      options: { reasoning_effort: { value: 'low', updatedAtMs: 1 } },
+    };
+    const session = await runtime.sessions!.open({
+      kind: 'create', sessionId: 'claude-help', cwd: directory, configuration,
+    }, runtimeContext);
+    try {
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
+      const argv = spawn.mock.calls[0]?.[0].launch.args ?? [];
+      for (const [flag, value] of [['--effort', effort], ['--system-prompt-snapshot', snapshot]] as const) {
+        if (value === undefined) expect(argv).not.toContain(flag);
+        else expect(argv.slice(argv.indexOf(flag), argv.indexOf(flag) + 2)).toEqual([flag, value]);
+      }
+
+      const outcome = await session.updateConfiguration?.({
+        ...configuration, options: { reasoning_effort: { value: 'medium', updatedAtMs: 2 } },
+      });
+      if (help === 'omits effort') {
+        expect(outcome).toMatchObject({
+          status: 'unsupported', diagnostic: { code: 'claude_effort_unsupported_by_installed_cli' },
+        });
+      } else {
+        expect(outcome?.status).toBe('deferred');
+      }
+    } finally {
+      await sdk.resolveExit();
+      await session.dispose('session_closed');
+    }
   });
 
   it('resolves the installed binary once for the launch controls of a native fork', async () => {
