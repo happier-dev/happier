@@ -1582,7 +1582,7 @@ describe('deployment scoped read transport', () => {
         const beforeDetail = homes.requests.filter(request => request.path === '/v1/artifacts/read').length;
         expect(await transport.readEnvironment(scope, environmentHeader.id, options)).toEqual({ ok: true, value: {
             environment: environmentHeader, content: detail.content, targetLinks: targetLinks.map(targetLink => ({ targetLink })),
-            controller: controllerAvailability,
+            controller: controllerAvailability, contentStorageMode: mode,
         } });
         expect(homes.requests.filter(request => request.path === '/v1/artifacts/read').slice(beforeDetail).map(request => request.input))
             .toEqual([{ artifactIds: [environmentHeader.contentArtifactId] }]);
@@ -2164,6 +2164,7 @@ describe('deployment scoped read transport', () => {
             environment: detail.environment,
             content: detail.content,
             targetLinks: [],
+            contentStorageMode: 'plain',
         } });
         const isDeploymentOrArtifact = (request: Readonly<{ path: string }>) =>
             request.path.startsWith('/v1/deployments/') || request.path.startsWith('/v1/artifacts');
@@ -2185,6 +2186,7 @@ describe('deployment scoped read transport', () => {
             environment: detail.environment,
             content: detail.content,
             targetLinks: [],
+            contentStorageMode: 'plain',
         } });
         const fallbackRequests = homes.requests.slice(beforeFallback).filter(isDeploymentOrArtifact);
         expect(fallbackRequests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(1);
@@ -2235,6 +2237,7 @@ describe('deployment scoped read transport', () => {
             environment: detail.environment,
             content: detail.content,
             targetLinks: [],
+            contentStorageMode: 'plain',
         } });
         const retryRequests = homes.requests.slice(beforeRetry).filter(isDeploymentOrArtifact);
         const envGets = retryRequests.filter(request => request.path.startsWith(envPath));
