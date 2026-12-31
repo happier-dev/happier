@@ -1419,6 +1419,12 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
         'metadata_privacy_upgrade_required',
       );
     }
+    if (tupleSourceIsExact(current, next)) {
+      throw createTupleMutationError(
+        'Metadata tuple conflict refresh returned the same snapshot',
+        'metadata_tuple_conflict',
+      );
+    }
     current = next;
     params.assertCurrent?.();
   }

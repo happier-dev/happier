@@ -734,16 +734,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         !isRunning || requestEnded ? answerRequest : null);
     const retainedAnswer = terminalAnswer ?? (waitingAnswerState && waitingAnswerState !== 'loading'
         ? { state: 'waiting' as const, answer: waitingAnswerState } : null);
-    const waitingAnswer = retainedAnswer?.state === 'waiting' && isRunning ? retainedAnswer.answer : null;
+    const waitingAnswer = retainedAnswer?.state === 'waiting' && !approvedPermission ? retainedAnswer.answer : null;
     const sleepingComputer = source.useSleepingComputer?.(!containsSecret && eligible && executionRun === undefined && !waitingAnswerState) ?? null;
     const unsentAnswer = (requestEnded || !isRunning) && retainedAnswer?.state === 'notSent' ? retainedAnswer.answer : null;
     const computerAway = sleepingComputer !== null
         || (!containsSecret && eligible && executionRun === undefined && !waitingAnswerState && (sourceInteraction.machineOffline === true || answeredAfterResume));
-    // An answer given elsewhere may still be read: the question stands there, and its controls wait for that.
     const answersHeld = source.useAnswersHeld?.(eligible && executionRun === undefined && !waitingAnswerState) === true;
     const canInteract = eligible && !answersHeld && !waitingAnswerState && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
-    // While an answer given elsewhere may still be read, the card looks as it will, with its controls off.
-    const asks = canInteract || (answersHeld && canEdit && !submissionOutcome);
     const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId, pendingRequestOccurrenceFacts(formRequest ?? request));
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
     // Whoever a person gave the question to stands on its own strip below the choices.
@@ -805,7 +802,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         return asker ? { ...questionScope, ...asker, requestId: formRequest.id, ...pendingRequestOccurrenceFacts(formRequest) } : null;
     }, [formRequest, questionScope, runId, sessionId, showsQuestionHelp]);
     const questionHelp = useQuestionHelp({
-        scope: occurrence ? questionScope : null, occurrence, questions, editor: questionForm, canAnswer: asks, request: sessionId ? activeMatchingRequest : null,
+        scope: occurrence ? questionScope : null, occurrence, questions, editor: questionForm, canAnswer: canInteract, request: sessionId ? activeMatchingRequest : null,
     });
     const attachedTerminalSecondaryAction = declaredDialog?.terminalSecondaryAction;
     const canOpenAttachedTerminal = Boolean(
@@ -1062,9 +1059,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         }
     };
 
-    const answerOff = answersHeld || isSubmitting || answerUnconfirmed;
+    const answerOff = isSubmitting || answerUnconfirmed;
     // In a set the window has the one Send, and leaving a question out needs no button of its own.
-    const showActions = presentation !== 'set' && (asks || isSubmitting || answerUnconfirmed);
+    const showActions = presentation !== 'set' && (canInteract || isSubmitting || answerUnconfirmed);
     const dismissInBar = grouped && sendFooter.single && groupedQuestionId !== null;
     // Asking somebody, and dismissing once more, stand in the "…" of the card's head.
     // The head keeps the node it is given, so what the menu calls stays the same function from one render to the next.
@@ -1169,7 +1166,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     }
 
     // The asker withdrew it: the reason replaces the form; nothing is left to answer. An answer given before that stays below.
-    if (!submissionOutcome && !unsentAnswer && requestEnded) {
+    if (!submissionOutcome && !waitingAnswer && !unsentAnswer && requestEnded) {
         const reason = tool.permission?.status === 'canceled'
             ? tool.permission.canceledCause === 'run_ended' ? t('tools.askUserQuestion.withdrawnHelperEnded')
                 : tool.permission.canceledCause === 'run_turn_stopped' ? t('tools.askUserQuestion.withdrawnHelperStopped')
@@ -1213,7 +1210,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         );
     }
 
-    if (waitingAnswerState === 'loading' && !submissionOutcome) {
+    if ((answersHeld || waitingAnswerState === 'loading') && !submissionOutcome) {
         return (
             <ToolSectionView>
                 <View style={styles.submittedContainer}>
@@ -1545,14 +1542,14 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     </Text>
                 ) : null}
                 {computerAway ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="ask-user-question" /> : null}
-                {lead && (presentation !== 'set' || questionV1?.mode === 'continue') ? <AskUserQuestionLeadLine lead={lead} canAnswer={asks} /> : null}
+                {lead && (presentation !== 'set' || questionV1?.mode === 'continue') ? <AskUserQuestionLeadLine lead={lead} canAnswer={canInteract} /> : null}
                 {recommendation?.kind === 'note' ? (
                     <Text testID="ask-user-question.recommendation" style={styles.leadText}>
                         <Text style={styles.leadEmphasis}>{t('tools.askUserQuestion.suggested')}</Text>
                         {` · ${recommendation.text}`}
                     </Text>
                 ) : null}
-                {asks && !previousDraft.outcome && (previousDraft.freeformAnswers.size + previousDraft.notes.size > 0) ? (
+                {canInteract && !previousDraft.outcome && (previousDraft.freeformAnswers.size + previousDraft.notes.size > 0) ? (
                     <View testID="ask-user-question.previous-draft">
                         <Text style={styles.stateTitle}>{t('sessionWork.questions.previousDraft')}</Text>
                         {[...previousDraft.freeformAnswers.values(), ...previousDraft.notes.values()].map((text, index) => (
@@ -1584,7 +1581,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     renderPicture={(picture, role, testID) => (
                         <QuestionKeptPicture serverId={source.serverId ?? undefined} picture={picture} role={role} testID={testID} />
                     )}
-                    renderPage={(question, index) => question.page && sessionId && source.serverId && asks ? (
+                    renderPage={(question, index) => question.page && sessionId && source.serverId && canInteract ? (
                         <QuestionAnswerPage
                             key={`${groupedQuestionId ?? answerRequestKey}:${question.answerKey}`}
                             sessionId={sessionId}

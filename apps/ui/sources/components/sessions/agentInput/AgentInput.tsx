@@ -891,6 +891,8 @@ interface AgentInputProps {
     hasSendableChanges?: boolean;
     permissionRequests?: ReadonlyArray<PendingPermissionRequest>;
     questionRequests?: ReadonlyArray<PendingPermissionRequest>;
+    /** The Run composer shows these questions itself; their lead Session rows are on another surface. */
+    keepAnsweredQuestionsInComposer?: boolean;
     questionReplyEnabled?: boolean;
     approvalRequests?: ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
     canApprovePermissions?: boolean;
@@ -926,9 +928,9 @@ function ComposerCardNotice(props: React.PropsWithChildren<Readonly<{
 
 const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputAttentionRequestsWithLocations(
     allProps: Omit<AgentInputPermissionRequestsProps, 'permissionLocationsById' | 'approvalLocationsByArtifactId'>
-        & Readonly<{ capStyle: StyleProp<ViewStyle>; onCapHeight: (height: number) => void }>,
+        & Readonly<{ capStyle: StyleProp<ViewStyle>; onCapHeight: (height: number) => void; keepAnsweredQuestionsInComposer?: boolean }>,
 ) {
-    const { capStyle, onCapHeight, ...props } = allProps;
+    const { capStyle, onCapHeight, keepAnsweredQuestionsInComposer, ...props } = allProps;
     const source = useSessionTranscriptSource();
     const committedMessageIdsOldestFirst = source.useMessageIdsOldestFirst();
     const committedMessagesById = source.useMessagesById();
@@ -970,9 +972,10 @@ const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputA
             permissionRequests: withoutAnswered(props.permissionRequests, shownInRow(answeredPermissionIds)).filter((request) =>
                 resolvePermissionPromptSurface('composer', request.tool) === 'composer'
                 || (historyLoaded && permissionLocationsById.get(request.id)?.kind !== 'top')),
-            questionRequests: props.questionRequests && withoutAnswered(props.questionRequests, shownInRow(answeredQuestionIds)),
+            questionRequests: keepAnsweredQuestionsInComposer || !props.questionRequests
+                ? props.questionRequests : withoutAnswered(props.questionRequests, shownInRow(answeredQuestionIds)),
         };
-    }, [answeredPermissionIds, answeredQuestionIds, historyLoaded, permissionLocationsById, props.permissionRequests, props.questionRequests]);
+    }, [answeredPermissionIds, answeredQuestionIds, historyLoaded, keepAnsweredQuestionsInComposer, permissionLocationsById, props.permissionRequests, props.questionRequests]);
 
     const approvalLocationsByArtifactId = useRetainedToolCallLocations(React.useMemo(() => {
         const approvals = (props.approvalRequests ?? []).filter(isBuiltInOpenApprovalArtifactForSession).map((request) => ({
@@ -3141,7 +3144,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             },
             fadeVisibility: permissionRequestsFades.visibility,
         };
-        return <AgentInputAttentionRequestsWithLocations {...sharedProps} capStyle={attentionCapStyle} onCapHeight={updateComposerAttentionHeight} />;
+        return <AgentInputAttentionRequestsWithLocations {...sharedProps} capStyle={attentionCapStyle}
+            onCapHeight={updateComposerAttentionHeight} keepAnsweredQuestionsInComposer={props.keepAnsweredQuestionsInComposer} />;
     }, [
         attentionCapStyle,
         updateComposerAttentionHeight,
@@ -3158,6 +3162,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.metadata,
         props.permissionRequestMetadata,
         props.permissionDisabledReason,
+        props.keepAnsweredQuestionsInComposer,
         props.questionRequests,
         props.questionReplyEnabled,
         attentionRequestSessionId,

@@ -29,6 +29,7 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { resolveSessionComposerSuggestions } from '@/components/sessions/agentInput/sessionComposerSuggestions';
 import { ParticipantAgentInput } from './ParticipantAgentInput';
+import type { RunPendingPromptProjection } from './resolveRunPendingPromptProjection';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import {
@@ -211,6 +212,8 @@ type SessionParticipantComposerProps = Readonly<{
     recipientEnded?: boolean;
     /** On an Execution Run's own page: the Run whose requests wait in this composer, whoever the message goes to. */
     requestsOfRunId?: string;
+    /** Attached Run requests whose presentation is shared with this conversation. */
+    runPrompts?: RunPendingPromptProjection;
     executionRunRequestedAction?: PendingMessageRequestedActionV1;
     /** The draft was taken with this choice; a refused draft keeps it. */
     onExecutionRunRequestedActionSent?: (sent: PendingMessageRequestedActionV1) => void;
@@ -1207,7 +1210,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             ) : null}
             {unreachableRecipientNotice ? <ComposerAuxiliaryFrame>{unreachableRecipientNotice}</ComposerAuxiliaryFrame> : null}
             <ParticipantAgentInput
-                requestsOfRunId={props.sessionId === null ? undefined : props.requestsOfRunId}
+                runPrompts={props.runPrompts}
                 statusRegions={participantComposerPresentation.statusRegions}
                 composerRef={composerRef}
                 composerReferenceHost={props.sessionId === null ? null : participantComposerDropHost}

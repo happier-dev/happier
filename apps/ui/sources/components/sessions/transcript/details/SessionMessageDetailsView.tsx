@@ -9,6 +9,11 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { useSessionAgentInputRoutingControls } from '@/components/sessions/agentInput/routing/useSessionAgentInputRoutingControls';
 import { SessionParticipantComposer } from '@/components/sessions/participants/composer/SessionParticipantComposer';
+import {
+    resolveRunPendingPromptProjection,
+    withoutPresentedRunQuestionCalls,
+    type RunPendingPromptProjection,
+} from '@/components/sessions/participants/composer/resolveRunPendingPromptProjection';
 import { Deferred } from '@/components/ui/forms/Deferred';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionExternalSessionRuntime } from '@/components/sessions/model/useSessionExternalSessionRuntime';
@@ -142,6 +147,7 @@ function ToolCallDetailsView(props: Readonly<{
     session: Session;
     jumpChildId: string | null;
     showComposer: boolean | 'host';
+    presentedRunQuestionCallIds?: ReadonlySet<string>;
     bottomCleared: boolean;
     recipientOverride?: ParticipantRecipientV1;
     pendingRunTurnInFlight?: boolean;
@@ -272,48 +278,68 @@ function ToolCallDetailsView(props: Readonly<{
     );
     const targetPending = useSessionPendingMessages(props.sessionId, executionRunRecipient, accountScope);
 
-    const composer = shouldShowComposer ? (
-        <SessionParticipantComposer
-            sessionId={props.sessionId}
-            serverId={props.session.serverId}
-            canSendMessages={interaction.canSendMessages}
-            recipient={recipientState.recipient}
-            recipientUnreachable={recipientState.recipientUnreachable}
-            recipientEnded={recipientState.recipientEnded}
-            requestsOfRunId={executionRunRecipient?.runId}
-            executionRunRequestedAction={recipientState.executionRunRequestedAction}
-            onExecutionRunRequestedActionSent={recipientState.clearSentExecutionRunRequestedAction}
-            extraActionChips={extraActionChips}
-        />
-    ) : null;
-
-    return (
-        <SessionTranscriptAgentAttributionProvider value={agentAttributionIndex}>
-        <TranscriptRowSeqProvider value={props.message.seq ?? null}>
-        <ConversationDetailsFrame composer={composer} cleared={props.bottomCleared}>
-            <ToolFullView
-                tool={props.message.tool}
-                owningMessageId={props.message.id}
-                messages={[...visibleFocusedMessages]}
+    const renderConversation = (runPrompts?: RunPendingPromptProjection) => {
+        const presentedQuestionCallIds = runPrompts?.composerQuestionCallIds ?? props.presentedRunQuestionCallIds;
+        const composer = shouldShowComposer ? (
+            <SessionParticipantComposer
                 sessionId={props.sessionId}
                 serverId={props.session.serverId}
-                metadata={ownerMetadata}
-                interaction={interaction}
-                jumpChildId={props.jumpChildId}
-                forcePermissionFooterInTranscript={forcePermissionFooterInTranscript}
-                pendingMessages={executionRunRecipient ? targetPending.messages : null}
-                discardedMessages={executionRunRecipient ? targetPending.discarded : null}
-                pendingRecipient={executionRunRecipient}
-                pendingRunTurnInFlight={props.recipientOverride ? props.pendingRunTurnInFlight
-                    : runningExecutionRuns.find(run => run.runId === executionRunRecipient?.runId)?.turnInFlight ?? undefined}
-                transcriptActivity={props.transcriptActivity}
-                header={props.header}
-                declinedApproval={props.declinedApproval}
+                canSendMessages={interaction.canSendMessages}
+                recipient={recipientState.recipient}
+                recipientUnreachable={recipientState.recipientUnreachable}
+                recipientEnded={recipientState.recipientEnded}
+                runPrompts={runPrompts}
+                executionRunRequestedAction={recipientState.executionRunRequestedAction}
+                onExecutionRunRequestedActionSent={recipientState.clearSentExecutionRunRequestedAction}
+                extraActionChips={extraActionChips}
             />
-        </ConversationDetailsFrame>
-        </TranscriptRowSeqProvider>
-        </SessionTranscriptAgentAttributionProvider>
+        ) : null;
+
+        return (
+            <SessionTranscriptAgentAttributionProvider value={agentAttributionIndex}>
+            <TranscriptRowSeqProvider value={props.message.seq ?? null}>
+            <ConversationDetailsFrame composer={composer} cleared={props.bottomCleared}>
+                <ToolFullView
+                    tool={props.message.tool}
+                    owningMessageId={props.message.id}
+                    messages={withoutPresentedRunQuestionCalls([...visibleFocusedMessages], presentedQuestionCallIds)}
+                    sessionId={props.sessionId}
+                    serverId={props.session.serverId}
+                    metadata={ownerMetadata}
+                    interaction={interaction}
+                    jumpChildId={props.jumpChildId}
+                    forcePermissionFooterInTranscript={forcePermissionFooterInTranscript}
+                    pendingMessages={executionRunRecipient ? targetPending.messages : null}
+                    discardedMessages={executionRunRecipient ? targetPending.discarded : null}
+                    pendingRecipient={executionRunRecipient}
+                    pendingRunTurnInFlight={props.recipientOverride ? props.pendingRunTurnInFlight
+                        : runningExecutionRuns.find(run => run.runId === executionRunRecipient?.runId)?.turnInFlight ?? undefined}
+                    transcriptActivity={props.transcriptActivity}
+                    header={props.header}
+                    declinedApproval={props.declinedApproval}
+                />
+            </ConversationDetailsFrame>
+            </TranscriptRowSeqProvider>
+            </SessionTranscriptAgentAttributionProvider>
+        );
+    };
+    return shouldShowComposer && executionRunRecipient ? (
+        <RunPromptProjection runId={executionRunRecipient.runId}>{renderConversation}</RunPromptProjection>
+    ) : renderConversation();
+}
+
+function RunPromptProjection(props: Readonly<{
+    runId: string;
+    children: (projection: RunPendingPromptProjection) => React.ReactNode;
+}>) {
+    const source = useSessionTranscriptSource();
+    const pending = source.usePendingRequests();
+    const { permissionDisabledReason, processLost } = source.useInteraction();
+    const projection = React.useMemo(
+        () => resolveRunPendingPromptProjection(pending, props.runId, { permissionDisabledReason, processLost }),
+        [pending, permissionDisabledReason, processLost, props.runId],
     );
+    return props.children(projection);
 }
 
 export const SessionMessageDetailsView = React.memo((props: Readonly<{
@@ -323,6 +349,8 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
     jumpChildId?: string | null;
     /** `host`: the page around this one holds the conversation's composer, which carries its requests too. */
     showComposer?: boolean | 'host';
+    /** Native question calls whose scoped Session cards are already presented by the Run page. */
+    presentedRunQuestionCallIds?: ReadonlySet<string>;
     /** The page around this one already keeps the bottom clear. */
     bottomCleared?: boolean;
     recipientOverride?: ParticipantRecipientV1;
@@ -351,6 +379,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
                         session={props.session}
                         jumpChildId={props.jumpChildId ?? null}
                         showComposer={props.showComposer ?? true}
+                        presentedRunQuestionCallIds={props.presentedRunQuestionCallIds}
                         bottomCleared={props.bottomCleared === true}
                         recipientOverride={props.recipientOverride}
                         pendingRunTurnInFlight={props.pendingRunTurnInFlight}

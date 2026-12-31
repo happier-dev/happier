@@ -29,7 +29,7 @@ import type { Metadata } from '@happier-dev/session-core/state';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { isPendingRequestAnswerableHere, isQuestionAnsweredAfterResume, shouldShowSessionRuntimePrompts, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isPendingRequestAnswerableHere, shouldShowSessionRuntimePrompts, shouldShowSessionRuntimeQuestion, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { isLeftBehindWithoutCall } from '@/components/approvals/approvalLeftBehind';
@@ -172,8 +172,9 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
     const { processLost } = useSessionTranscriptSource().useInteraction();
     const questionRequests = React.useMemo(() => {
         const requests = props.questionRequests ?? NO_PENDING_REQUESTS;
-        return showRuntimePrompts ? requests : requests.filter(request => isQuestionAnsweredAfterResume({ processLost }, request));
-    }, [processLost, showRuntimePrompts, props.questionRequests]);
+        return showRuntimePrompts ? requests : requests.filter(request =>
+            shouldShowSessionRuntimeQuestion({ permissionDisabledReason: props.disabledReason, processLost }, request));
+    }, [processLost, showRuntimePrompts, props.disabledReason, props.questionRequests]);
     const approvalRequests = props.approvalRequests ?? NO_APPROVAL_REQUESTS;
     if (permissionRequests.length === 0 && questionRequests.length === 0 && approvalRequests.length === 0) {
         return null;
@@ -213,7 +214,8 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
             && !(item.kind === 'approval' && !('kind' in item.request.approval) && isLeftBehindWithoutCall(item.request.approval)
                 && readApprovalExecutionFailure(item.request.approval) === null)) };
     }, [attentionRequests]);
-    const interaction = useSessionTranscriptSource().useInteraction();
+    const source = useSessionTranscriptSource();
+    const interaction = source.useInteraction();
     // Shown for the requests now pending; a new request folds them again.
     const pendingKey = pendingRequests.map(getAttentionRequestKey).join('|');
     const [failuresShownFor, setFailuresShownFor] = React.useState<string | null>(null);
@@ -272,6 +274,8 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     // The set's one Send stands in the tray's fixed foot, where the pager is, so it never scrolls away from its questions.
     const questionSet = shownPending.find((item) => item.kind === 'questions');
     const questionSendGroup = useInlineQuestionSendGroup(questionSet !== undefined);
+    const answersHeld = source.useAnswersHeld?.(questionSet !== undefined) === true;
+    const questionSend = answersHeld ? null : questionSendGroup;
     // A set stays a set while its Send runs, as each accepted answer leaves the pending list. The one question left
     // after that is asked like any single one, so the message field answers it too.
     const questionsSending = useQuestionGroupSending(questionSendGroup);
@@ -295,7 +299,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         if (allSent) trayScrollRef.current?.scrollTo({ y: 0, animated: false });
         else trayScrollRef.current?.scrollToEnd({ animated: false });
     }, []);
-    const fixedRowsPx = foldRowPx + (questionSendGroup ? questionSendPx : 0);
+    const fixedRowsPx = foldRowPx + (questionSend ? questionSendPx : 0);
     // The requests share the tray: each card reports the height it wants, and the room is divided so every
     // card's decision is in view at once (the shortest keep their height; the rest split what is left).
     const [cardHeights, setCardHeights] = React.useState<ReadonlyMap<string, ApprovalPromptCardHeights>>(() => new Map());
@@ -540,9 +544,9 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                 ) : null}
                 </View>
                 {/* The set's Send and the pager sit at the tray foot, which stays put while the requests scroll and page above it. */}
-                {questionSendGroup ? (
+                {questionSend ? (
                     <View testID="agentInput.permissionRequests.questionSend" onLayout={onQuestionSendLayout}>
-                        <QuestionSendBar group={questionSendGroup} chrome="inline" questionCount={questionSet?.requests.length} single={!showsQuestionSet} composer={props.composerAnswer} />
+                        <QuestionSendBar group={questionSend} chrome="inline" questionCount={questionSet?.requests.length} single={!showsQuestionSet} composer={props.composerAnswer} />
                     </View>
                 ) : null}
                 {oneAtATime ? (

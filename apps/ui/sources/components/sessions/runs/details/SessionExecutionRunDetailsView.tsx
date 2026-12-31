@@ -115,7 +115,10 @@ import { ExecutionRunPromptSource } from '@/components/tools/shell/permissions/E
 import { ExecutionRunPromptCard, toExecutionRunQuestionPrompt } from '@/components/tools/shell/permissions/ExecutionRunPromptCard';
 import type { ExecutionRunPromptResponse, ExecutionRunPromptResponseTarget } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
-import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
+import {
+    resolveRunPendingPromptProjection,
+    withoutPresentedRunQuestionCalls,
+} from '@/components/sessions/participants/composer/resolveRunPendingPromptProjection';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
@@ -314,15 +317,6 @@ export const SessionExecutionRunDetailsView = React.memo(React.forwardRef<Sessio
     </AppSessionTranscriptSourceProvider>;
 }));
 
-/** What the Run asks, where no composer holds it: the Session's own request cards and decision. */
-const RunPendingPrompts = React.memo(function RunPendingPrompts(props: Readonly<{ sessionId: string; serverId: string; runId: string }>) {
-    const { session, prompts } = useSessionPendingPrompts(props, props.runId);
-    return session && prompts ? (
-        <SessionPendingPromptCards testID="session-run-details-prompts" chrome="card" sessionId={props.sessionId} serverId={props.serverId}
-            session={session} permissions={prompts.permissions} userActions={prompts.userActions} />
-    ) : null;
-});
-
 const DetachedRunPendingPrompts = React.memo(function DetachedRunPendingPrompts(props: Readonly<{
     executionRun: ExecutionRunPromptResponseTarget;
     serverId?: string;
@@ -359,6 +353,7 @@ const DetachedRunPendingPrompts = React.memo(function DetachedRunPendingPrompts(
 
 const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDetailsViewHandle, SessionExecutionRunDetailsViewProps>((props, ref) => {
     const source = useOptionalSessionTranscriptSource();
+    const pending = source?.usePendingRequests();
     const { theme } = useUnistyles();
     const deviceType = useDeviceType();
     const router = useRouter();
@@ -783,6 +778,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const { snapshot: acpCatalog } = useAcpCatalog(pendingOutboxScope);
     const acpCatalogSnapshot = acpCatalog?.catalog.status === 'ready' && !acpCatalog.stale ? acpCatalog.catalog : undefined;
     const interaction = source ? source.useInteraction() : deriveTranscriptInteraction({ kind: 'public' });
+    const { permissionDisabledReason, processLost } = interaction;
+    const runPrompts = React.useMemo(
+        () => pending && resolveRunPendingPromptProjection(pending, props.runId, { permissionDisabledReason, processLost }),
+        [pending, permissionDisabledReason, processLost, props.runId],
+    );
     const resolvedTranscriptMessageId = useResolvedSessionMessageRouteId(props.sessionId ?? '', transcriptToolRouteId ?? '');
     const transcriptMessageFromStore = useMessage(props.sessionId ?? '', resolvedTranscriptMessageId ?? transcriptToolRouteId ?? '');
     const transcriptMessage = transcriptMessageFromStore ?? transcriptFallback?.message ?? null;
@@ -1008,6 +1008,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const keptDraftRunFinished = state.status === 'loaded' && keepSendDraft && isExecutionRunTerminalStatus(state.run.status);
     const keptDraftClosed = keptDraftRunFinished;
     const composerShown = canShowSendComposer && (!structuredCard || keptDraftClosed || composingResumeInput);
+    const promptCardsShown = state.status === 'loaded' && !composerShown && session !== null && Boolean(pendingScopeServerId)
+        && runPrompts !== undefined && runPrompts.permissions.length + runPrompts.userActions.length > 0;
+    const presentedQuestionCallIds = composerShown ? runPrompts?.composerQuestionCallIds
+        : promptCardsShown ? runPrompts.cardQuestionCallIds : undefined;
+    const presentedTranscriptMessages = React.useMemo(
+        () => withoutPresentedRunQuestionCalls(runTranscriptMessages, presentedQuestionCallIds),
+        [presentedQuestionCallIds, runTranscriptMessages],
+    );
     const composerSendDisabled = !canSend || keptDraftClosed;
     const runRecipientSelected = executionRunRecipientState.recipient?.kind === 'execution_run'
         && executionRunRecipientState.recipient.runId === props.runId;
@@ -1474,7 +1482,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         ? busyRun ? resolveExecutionRunRequestedActionLabel(requestedRunAction) : t('common.send')
                         : undefined}
                     recipient={props.sessionId === null ? null : executionRunRecipientState.recipient}
-                    requestsOfRunId={props.runId}
+                    requestsOfRunId={props.sessionId === null ? props.runId : undefined}
+                    runPrompts={runPrompts}
                     submitPreparedMessage={props.sessionId === null || runRecipientSelected ? submitRunMessage : undefined}
                     expressionAttachmentDelivery={expressionAttachmentDelivery}
                     initialText={props.initialText}
@@ -1511,8 +1520,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     executionRun={detachedPromptTarget} attention={state.run.attention}
                     permissionOffers={state.permissionOffers} questionOffers={state.questionOffers} />
             ) : null}
-            {props.sessionId !== null && pendingScopeServerId && !composerShown ? (
-                <RunPendingPrompts sessionId={props.sessionId} serverId={pendingScopeServerId} runId={props.runId} />
+            {promptCardsShown && props.sessionId !== null && pendingScopeServerId && session && runPrompts ? (
+                <SessionPendingPromptCards testID="session-run-details-prompts" chrome="card" sessionId={props.sessionId}
+                    serverId={pendingScopeServerId} session={session} permissions={runPrompts.permissions} userActions={runPrompts.userActions} />
             ) : null}
         </View>
     );
@@ -1522,7 +1532,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             sessionId={props.sessionId ?? props.runId}
             serverId={pendingScopeServerId ?? null}
             datasetKey={props.sessionId === null ? runAddressKey : runTranscriptDatasetKey}
-            messages={runTranscriptMessages}
+            messages={presentedTranscriptMessages}
             metadata={session?.metadata ?? null}
             interaction={deriveReadOnlyTranscriptInteraction(interaction, state.status === 'error')}
             isInitialLoadInFlight={isRunSidechainHydrating}
@@ -1876,6 +1886,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     session={session}
                     message={transcriptMessage}
                     showComposer={composerShown && !keptDraftClosed ? 'host' : false}
+                    presentedRunQuestionCallIds={presentedQuestionCallIds}
                     bottomCleared
                     header={notifyScrolls ? notifyChoice : null}
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
