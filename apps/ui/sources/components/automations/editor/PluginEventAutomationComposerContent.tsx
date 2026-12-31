@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { HappierFieldBoxTrigger, HappierPressable, resolveHappierFieldBoxLabel } from '@happier-dev/plugin-ui/presentation';
-import { useRouter } from 'expo-router';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Switch } from '@/components/ui/forms/Switch';
 import { useUnistyles } from 'react-native-unistyles';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -501,7 +501,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                         display="secondary"
                                         title={remedy.title}
                                         trailing={<Icon name="caret-right" size={12} color={theme.colors.text.secondary} />}
-                                        onPress={() => router.push(remedy.path as never)}
+                                        onPress={() => router.pushRetainingCurrent(remedy.path as never)}
                                     />
                                 ))}
                             </View>
@@ -543,7 +543,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                     display="secondary"
                                     title={t('automations.form.trigger.addFromStore')}
                                     trailing={<Icon name="caret-right" size={12} color={theme.colors.text.secondary} />}
-                                    onPress={() => router.push(buildPluginsHomeRoute('app', {
+                                    onPress={() => router.pushRetainingCurrent(buildPluginsHomeRoute('app', {
                                         machine: props.model.catalogMachineId && props.model.catalogServerId
                                             ? { serverId: props.model.catalogServerId, machineId: props.model.catalogMachineId } : null,
                                     }) as never)}
@@ -676,7 +676,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                         <HappierPressable
                                             testID="automation-event-source-open-settings"
                                             accessibilityRole="button"
-                                            onPress={() => router.push(sourceSettingsPath as never)}
+                                            onPress={() => router.pushRetainingCurrent(sourceSettingsPath as never)}
                                             style={({ pressed }) => [
                                                 styles.sourceRemediation,
                                                 pressed ? styles.pressed : null,
@@ -800,7 +800,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                                         style={styles.labelledTaskQueueLink}
                                                         onPress={() => {
                                                             const href = props.model.labelledTaskQueue?.matches?.href;
-                                                            if (href) router.push(href as never);
+                                                            if (href) router.pushRetainingCurrent(href as never);
                                                         }}
                                                     >
                                                         <Text style={styles.labelledTaskQueueLinkText}>{t('settingsPlugins.eventAutomationComposer.openMatchingTasks')}</Text>

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Pressable } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema,
@@ -54,6 +55,25 @@ const SERVER_URL = 'https://webhook-composer.test';
 const SERVER_IDENTITY_ID = 'srv_account_a';
 const WATCHER_MACHINE_ID = 'watcher-machine';
 const MATERIALIZATION_ID = 'github-materialization-a';
+
+// Expo publishes external URL entries to the real workspace.
+const expoUrl = vi.hoisted(() => ({ current: '/', resetParams: () => {} }));
+function enterExpoUrl(href: string) {
+    expoUrl.current = href;
+    expoUrl.resetParams();
+}
+
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    const boundary = createExpoRouterMock({
+        pathname: () => expoUrl.current.split('?')[0]!,
+        params: () => Object.fromEntries(new URLSearchParams(expoUrl.current.split('?')[1])),
+        segments: () => expoUrl.current.split('?')[0]!.split('/').filter(Boolean),
+        router: { push: href => enterExpoUrl(String(href)) },
+    });
+    expoUrl.resetParams = boundary.resetParams;
+    return boundary.module;
+});
 
 // The dialog painter is a platform boundary; setup, selection and composer remain real.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -1326,8 +1346,9 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         } finally { dispose(); }
     });
 
-    it('keeps unsaved labelled Task Event settings when the inspector resizes', async () => {
+    it('keeps unsaved labelled Task Event settings through resize and after opening Tasks and going Back', async () => {
         const { LABELLED_TASK_EVENT_SEED_V1 } = await import('@happier-dev/protocol/workflows/builtins/taskWorkExamples');
+        const { buildTriageLabelledTaskQueuePageV1 } = await import('@happier-dev/triage-protocol/v1');
         const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
         const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
         const { PLUGIN_MANIFEST, TRIAGE_PLUGIN } = await import('../../../../../../packages/plugins/triage/src/manifest');
@@ -1373,7 +1394,9 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                     await kit.invokeAction(setupRef.localId, { v: 1, serverId: scope.serverId }));
             } finally { await kit.dispose(); }
         })();
+        const editedLabel = 'ready-for-review';
         const tasks = [
+            { id: 'ready', title: 'Ready for review', labels: [editedLabel], blockedBy: [] },
             { id: 'blocked', title: 'Blocked task', labels: [label], blockedBy: ['blocker'] },
             { id: 'blocker', title: 'Blocker', labels: [], blockedBy: [] },
         ];
@@ -1390,6 +1413,11 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         };
         try {
             const { WorkflowTriggerInspector } = await import('@/components/workflows/triggers/WorkflowTriggerSentenceLines');
+            const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+            const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+            const { useRouter } = await import('@/components/appShell/workspace/destinationRoute');
+            const { hrefForDestinationRef, resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+            const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
             const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
             const { Switch } = await import('@/components/ui/forms/Switch');
             const completed = vi.fn();
@@ -1401,14 +1429,45 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 return <InlinePluginEventEditor model={model} presentation="inFlow"
                     onComplete={completed} onCancel={() => {}} />;
             }
-            const screen = await renderScreen(<WorkflowTriggerInspector testID="task-trigger" title="Labelled Task"
-                glyph="lightning" compact={false} anchorRef={{ current: null }} onClose={() => {}}
-                renderRows={() => <TaskEventForm />} readInputSchema={() => event.event.payloadSchema ?? null} />);
-            const overlay = 'task-trigger-step-io';
-            const measure = (width: number) => act(async () => {
-                screen.findAll(node => node.props.testID === overlay && typeof node.props.onLayout === 'function')[0]!
-                    .props.onLayout({ nativeEvent: { layout: { width } } });
+            const workflowHref = '/workflows/new';
+            const tasksHref = buildPluginAppPageRoutePath(buildTriageLabelledTaskQueuePageV1(editedLabel));
+            const catalog = resolveCompactAppDestinations({
+                pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false },
             });
+            function TasksBack() {
+                const router = useRouter();
+                return <Pressable testID="tasks-back" onPress={router.back} />;
+            }
+            function Workspace() {
+                return <WorkspaceProvider enabled catalog={catalog}>{navigation => {
+                    const { state } = navigation;
+                    const activeTab = state.groups[state.focusedGroupId].activeTabId;
+                    return Object.values(state.tabs).map(tab => {
+                        const href = hrefForDestinationRef(catalog, tab.target);
+                        if (href !== workflowHref && href !== tasksHref) return null;
+                        const focused = tab.id === activeTab;
+                        return <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target}
+                            pathname={href.split('?')[0]!} focused={focused} visible={focused}
+                            navigation={navigation.navigationForTab(tab.id)}>
+                            {href === workflowHref ? <WorkflowTriggerInspector testID="task-trigger" title="Labelled Task"
+                                glyph="lightning" compact={false} anchorRef={{ current: null }} onClose={() => {}}
+                                renderRows={() => <TaskEventForm />} readInputSchema={() => event.event.payloadSchema ?? null} />
+                                : focused ? <TasksBack /> : null}
+                        </DestinationInstanceHost>;
+                    });
+                }}</WorkspaceProvider>;
+            }
+            enterExpoUrl(workflowHref);
+            const screen = await renderScreen(<Workspace />);
+            const overlay = 'task-trigger-step-io';
+            const measure = async (width: number) => {
+                const frame = await waitForHomeGovernance(() => {
+                    const frame = screen.findAllByTestId(overlay).find(node => typeof node.props.onLayout === 'function');
+                    expect(frame, 'Workflow trigger inspector frame').toBeDefined();
+                    return frame!;
+                });
+                await act(async () => frame.props.onLayout({ nativeEvent: { layout: { width } } }));
+            };
             await measure(1440);
             expect(screen.findByTestId(`${overlay}-centre`)).not.toBeNull();
             const done = () => screen.findByTestId('automation-plugin-event-done');
@@ -1422,30 +1481,41 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             expect(screen.findByTestId('automation-event-open-matching-tasks')).toBeNull();
             expect(toggle()?.props.value).toBe(false);
             expect(readFilter()).toBe(label);
-            await act(async () => screen.changeTextByTestId(filter, 'ready-for-review'));
+            await act(async () => screen.changeTextByTestId(filter, editedLabel));
             await act(async () => toggle()!.props.onValueChange(true));
-            expect({ filter: readFilter(), includeExisting: toggle()?.props.value, doneDisabled: done()?.props.disabled })
-                .toEqual({ filter: 'ready-for-review', includeExisting: true, doneDisabled: false });
-
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('automation-event-open-matching-tasks')).not.toBeNull();
+            });
             await measure(390);
             expect(screen.findByTestId(`${overlay}-tabs:settings`)).not.toBeNull();
-            await waitForHomeGovernance(() => expect(done()?.props.disabled).toBe(false));
             expect({ filter: readFilter(), includeExisting: toggle()?.props.value })
-                .toEqual({ filter: 'ready-for-review', includeExisting: true });
-
+                .toEqual({ filter: editedLabel, includeExisting: true });
             await measure(1440);
             expect(screen.findByTestId(`${overlay}-centre`)).not.toBeNull();
+            await screen.pressByTestIdAsync('automation-event-open-matching-tasks');
+            // Give the workspace the URL written by an Expo caller, just as on a platform route change.
+            await screen.update(<Workspace />);
+            await screen.pressByTestIdAsync('tasks-back');
+            enterExpoUrl(workflowHref);
+            await screen.update(<Workspace />);
+            await waitForHomeGovernance(() => {
+                expect({ filter: readFilter(), includeExisting: toggle()?.props.value, doneDisabled: done()?.props.disabled })
+                    .toEqual({ filter: editedLabel, includeExisting: true, doneDisabled: false });
+            });
             await screen.pressByTestIdAsync('automation-plugin-event-done');
             await waitForHomeGovernance(() => expect(completed).toHaveBeenCalledWith(
                 expect.objectContaining({
                     eventRef, sourceInstanceId: source.sourceInstanceId,
                     sourceConfig: expect.objectContaining({ v: 1, serverId: scope.serverId,
                         observingSince: expect.any(Number), includeExisting: true }),
-                    filter: { v: 1, all: [{ op: 'contains', field: '/labels', value: 'ready-for-review' }] },
+                    filter: { v: 1, all: [{ op: 'contains', field: '/labels', value: editedLabel }] },
                 }),
                 expect.anything(),
             ));
-        } finally { dispose(); }
+        } finally {
+            enterExpoUrl('/');
+            dispose();
+        }
     });
 
     it('shows shared and offline computers in Folder Watch even when only the online owned computer publishes the plugin', async () => {
