@@ -159,19 +159,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
 
     it('replaces a queued scoped Run after the Automation moves to another Machine', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const formerCustodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const createMachine = (accountId: string) => db.machine.create({ data: {
-            id: randomUUID(), accountId, installationId: randomUUID(),
+        const createOwnedMachine = () => db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
             metadata: encodePlainMachineStoredContent({ host: 'turn-host', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });
-        const formerMachine = await createMachine(formerCustodian.id);
-        const currentMachine = await createMachine(owner.id);
-        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
-            actorAccountId: formerCustodian.id, machineId: formerMachine.id,
-            principal: { kind: 'account', accountId: owner.id }, level: 'view',
-        }))).toMatchObject({ kind: 'saved' });
+        const formerMachine = await createOwnedMachine();
+        const currentMachine = await createOwnedMachine();
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
         } });

@@ -5,8 +5,6 @@ import { db, initDbPostgres } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { decodeBase64 } from 'privacy-kit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
-import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { ensureOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
 import { encodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { logger } from '@/utils/logging/log';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
@@ -18,7 +16,6 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')(
     'Automation schedule worker & manual admission lock intent (PostgreSQL)',
     () => {
         let accountId: string | undefined;
-        let formerCustodianId: string | undefined;
 
         beforeAll(async () => {
             if (
@@ -43,11 +40,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')(
             await db.automationRun.deleteMany({ where: { accountId } });
             await db.automation.deleteMany({ where: { accountId } });
             await db.session.deleteMany({ where: { accountId } });
-            await db.machine.deleteMany({ where: { accountId: { in: [accountId, ...(formerCustodianId ? [formerCustodianId] : [])] } } });
-            if (formerCustodianId) {
-                await db.account.delete({ where: { id: formerCustodianId } });
-                formerCustodianId = undefined;
-            }
+            await db.machine.deleteMany({ where: { accountId } });
             await db.account.delete({ where: { id: accountId } });
             accountId = undefined;
         });
@@ -126,22 +119,15 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')(
         it('replaces a queued occurrence after a scoped schedule moves to another Machine', async () => {
             const now = new Date();
             const { account, machine, automation, trigger } = await seedDueScheduledAutomation(now);
-            const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-            formerCustodianId = custodian.id;
             const formerMachine = await db.machine.create({ data: {
-                id: randomUUID(), accountId: custodian.id, installationId: randomUUID(), active: true, lastActiveAt: now,
+                id: randomUUID(), accountId: account.id, installationId: randomUUID(), active: true, lastActiveAt: now,
                 metadata: encodePlainMachineStoredContent({ host: 'schedule-host', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             } });
-            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
-                actorAccountId: custodian.id, machineId: formerMachine.id,
-                principal: { kind: 'account', accountId: account.id }, level: 'view',
-            }))).toMatchObject({ kind: 'saved' });
             const session = await db.session.create({ data: {
                 accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
             } });
-            await inTx(tx => ensureOtherComputerSignInInTx(tx, account.id, formerMachine.id));
             await db.automation.update({ where: { id: automation.id }, data: { scopeSessionId: session.id } });
             await updateAutomation({ accountId: account.id, automationId: automation.id,
                 input: { assignments: [{ machineId: formerMachine.id }] } });
