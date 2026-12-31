@@ -40,6 +40,10 @@ export async function promoteConnectedAccountCredentialSecrets(input: Readonly<{
 }>): Promise<PromotionResult> {
   const accountId = readAccountIdFromToken(input.credentials.token);
   if (!accountId) return { status: 'unavailable' };
+  const context = input.operationContext;
+  if (context && context.credentials.token !== input.credentials.token) return { status: 'unavailable' };
+  const expectedScopeKey = context ? context.readSnapshot()?.scopeKey : resolveAccountSettingsScopeKey(input.credentials);
+  if (!expectedScopeKey) return { status: 'unavailable' };
   const secrets = nameNewSavedSecretsV1(input.secrets, await readSavedSecretNames({ token: input.credentials.token,
     serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl, signal: input.signal }));
   const [first, ...additional] = await Promise.all(secrets.map(secret => prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials,
@@ -47,7 +51,7 @@ export async function promoteConnectedAccountCredentialSecrets(input: Readonly<{
     value: secret.value, serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl, signal: input.signal })));
   if (!first) return { status: 'invalid' };
   const result = await promoteSavedSecretResourceForOperation({
-    expectedScopeKey: resolveAccountSettingsScopeKey(input.credentials),
+    expectedScopeKey,
     ...(input.operationContext ? { operationContext: input.operationContext } : {}),
     ...(input.signal ? { signal: input.signal } : {}),
     ...(input.authorizeRequest ? { authorizeRequest: input.authorizeRequest } : {}),

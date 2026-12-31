@@ -755,7 +755,9 @@ export async function promoteSavedSecretResourceForOperation(input: Readonly<{
     // A linked, tombstoned or divergent existing identity is never overwritten.
     if (refreshed.savedSecretResources?.some(resource => newResourceIds.has(resource.resourceId))) return { status: 'conflict' };
     const credentials = context?.credentials ?? await readStoredCredentials();
-    if (!credentials || resolveAccountSettingsScopeKey(credentials) !== input.expectedScopeKey || !await isCurrent()) {
+    const credentialScopeKey = context ? context.readSnapshot()?.scopeKey
+      : credentials && resolveAccountSettingsScopeKey(credentials);
+    if (!credentials || credentialScopeKey !== input.expectedScopeKey || !await isCurrent()) {
       return { status: 'unavailable' };
     }
     token = credentials.token;

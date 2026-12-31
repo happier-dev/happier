@@ -105,12 +105,16 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
 }>): Promise<HydratedSavedSecretCatalog> {
   input.signal?.throwIfAborted();
   const context = input.operationContext;
-  const scopedCredentials = context?.credentials ?? (input.credentials?.token === input.token ? input.credentials : { token: input.token });
-  const scopeKey = resolveAccountSettingsScopeKey(scopedCredentials);
   if (context && (context.credentials.token !== input.token || !await context.isCurrent(input.signal))) {
     throw new Error('saved_secret_account_lifetime_changed');
   }
   const snapshot = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
+  if (!snapshot || (!context && snapshot.scopeKey !== resolveAccountSettingsScopeKey(
+    input.credentials?.token === input.token ? input.credentials : { token: input.token },
+  ))) {
+    throw new Error('saved_secret_account_snapshot_unavailable');
+  }
+  const { scopeKey } = snapshot;
   const lifetimeToken = context ? null : getActiveAccountSettingsSnapshotLifetimeToken();
   const selected = input.resourceIds;
   const ownerRepair = input.ownerRepair;
@@ -136,7 +140,6 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   };
   // The Home's resource owner authorizes personal and granted material.
   // Teams availability controls Team audiences, not private resource access.
-  if (!snapshot || snapshot.scopeKey !== scopeKey) throw new Error('saved_secret_account_snapshot_unavailable');
   // The Home's answer decides, not the question: rows other operations were admitted
   // with stay usable until the Home answers that they changed, are gone or are no longer allowed.
   const serverBaseUrl = context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
@@ -437,7 +440,18 @@ async function readSavedSecretCatalogAdmission(input: SavedSecretCatalogRefreshI
   input.signal?.throwIfAborted();
   const requestedReferences = readRequestedSavedSecretOperationReferences(input);
   const context = input.operationContext;
-  if (context && !await context.isCurrent(input.signal)) throw new Error('saved_secret_account_lifetime_changed');
+  if (context) {
+    let admittedScopeKey: string | undefined;
+    try {
+      admittedScopeKey = context.readSnapshot()?.scopeKey;
+    } catch {
+      // Lazy Settings can throw before loading. Currentness and the read below settle admission.
+    }
+    if (admittedScopeKey !== undefined && admittedScopeKey !== input.expectedScopeKey) {
+      throw new Error('saved_secret_account_snapshot_unavailable');
+    }
+    if (!await context.isCurrent(input.signal)) throw new Error('saved_secret_account_lifetime_changed');
+  }
   const current = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
   if (!current || current.scopeKey !== input.expectedScopeKey) throw new Error('saved_secret_account_snapshot_unavailable');
   const sharedReferences = sharedOperationReferences(current, requestedReferences);
@@ -445,10 +459,9 @@ async function readSavedSecretCatalogAdmission(input: SavedSecretCatalogRefreshI
 
   const credentials = context?.credentials ?? await readStoredCredentials().catch(() => null);
   input.signal?.throwIfAborted();
-  if (
-    !credentials
-    || resolveAccountSettingsScopeKey(credentials) !== input.expectedScopeKey
-  ) {
+  const credentialScopeKey = context ? context.readSnapshot()?.scopeKey
+    : credentials && resolveAccountSettingsScopeKey(credentials);
+  if (!credentials || credentialScopeKey !== input.expectedScopeKey) {
     throw new Error('saved_secret_account_credentials_unavailable');
   }
   // Only a full refresh needs the entire catalog. A reference census can

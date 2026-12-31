@@ -17,6 +17,7 @@ import {
   subscribeActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalog';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { hydrateSavedSecretCatalog, readSavedSecretMaterializerForOperation } from "@/settings/secrets/savedSecretCatalogRead";
@@ -387,6 +388,40 @@ describe('Saved Secret catalog hydration', () => {
     expect(persistenceMocks.readStoredCredentials).not.toHaveBeenCalled();
   });
 
+  it('reports the ended lifetime when saved-secret catalog admission follows retirement of lazy settings', async () => {
+    const token = 'bob-token';
+    const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null },
+      snapshot: null, serverHttpBaseUrl: 'https://bob-home.example', isCurrent: async () => false,
+      loadSettingsSnapshot: async () => ({ source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: expectedScopeKey }) });
+    await operationContext.prepareSettings!();
+    expect(await operationContext.isCurrent()).toBe(false);
+
+    await expect(refreshSavedSecretCatalogForOperation({ expectedScopeKey, refreshCatalog: true, operationContext }))
+      .rejects.toThrow('saved_secret_account_lifetime_changed');
+    expect(persistenceMocks.readStoredCredentials).not.toHaveBeenCalled();
+    expect(axios.get).not.toHaveBeenCalled();
+  });
+
+  it('uses lazy settings that finish loading while catalog admission awaits currentness', async () => {
+    const token = 'bob-token';
+    const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: expectedScopeKey };
+    let settingsPrepared: Promise<void>;
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null },
+      snapshot: null, serverHttpBaseUrl: 'https://bob-home.example', loadSettingsSnapshot: async () => snapshot,
+      isCurrent: async () => { await settingsPrepared; return true; } });
+    settingsPrepared = operationContext.prepareSettings!();
+
+    await expect(refreshSavedSecretCatalogForOperation({ expectedScopeKey, operationContext })).resolves.toMatchObject({
+      scopeKey: expectedScopeKey, settingsVersion: 1,
+    });
+    expect(persistenceMocks.readStoredCredentials).not.toHaveBeenCalled();
+    expect(axios.get).not.toHaveBeenCalled();
+  });
+
   it('commits one fully prepared source CAS and row census, preserving outcome uncertainty without replay', async () => {
     const promote = 'promoteSavedSecretResourceForOperation' in savedSecretOperationOwner
       ? savedSecretOperationOwner.promoteSavedSecretResourceForOperation : undefined;
@@ -424,15 +459,18 @@ describe('Saved Secret catalog hydration', () => {
 
   it('dispatches the composite through its admitted invocation Home without reading or replacing the ambient Account', async () => {
     const token = 'invocation-token';
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const home = { serverId: 'invocation-home', serverApiUrl: 'https://invocation-home.example' };
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 8,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('ambient-token') });
     const ambient = getActiveAccountSettingsSnapshot();
     let current = true;
-    const context = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null },
+    const context = runWithServerHttpBaseUrl(home, () => createInvocationSavedSecretOperationContextV1({
+      credentials: { token, encryption: null }, serverHttpBaseUrl: home.serverApiUrl,
       snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 4,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey }, serverHttpBaseUrl: 'https://invocation-home.example',
-      isCurrent: async () => current });
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+      isCurrent: async () => current,
+    }));
+    const scopeKey = context.readSnapshot()!.scopeKey;
     const input = SharedSavedSecretPromoteInputV1Schema.parse({ resourceId: 'isolated-import', displayName: 'Imported', kind: 'token',
       encryptionMode: 'plain', storedContent: { t: 'plain', v: { v: 1, name: 'Imported', kind: 'token', value: 'private-fixture' } },
       expectedSettingsVersion: 4, nextSettings: { t: 'plain', v: {} },
@@ -451,6 +489,34 @@ describe('Saved Secret catalog hydration', () => {
     await expect(savedSecretOperationOwner.promoteSavedSecretResourceForOperation(operation)).resolves.toEqual({ status: 'unavailable' });
     expect(axios.post).toHaveBeenCalledTimes(1);
     expect(getActiveAccountSettingsSnapshot()).toBe(ambient);
+  });
+
+  it('refuses another Home scope before reading or writing saved secrets', async () => {
+    const token = 'invocation-token';
+    const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const home = { serverId: 'invocation-home', serverApiUrl: 'https://invocation-home.example' };
+    const isCurrent = vi.fn(async () => true);
+    const operationContext = runWithServerHttpBaseUrl(home, () => createInvocationSavedSecretOperationContextV1({
+      credentials: { token, encryption: null }, serverHttpBaseUrl: home.serverApiUrl, isCurrent,
+      snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 4,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+    }));
+    expect(operationContext.readSnapshot()?.scopeKey).not.toBe(expectedScopeKey);
+    const input = SharedSavedSecretPromoteInputV1Schema.parse({ resourceId: 'isolated-import', displayName: 'Imported', kind: 'token',
+      encryptionMode: 'plain', storedContent: { t: 'plain', v: { v: 1, name: 'Imported', kind: 'token', value: 'private-fixture' } },
+      expectedSettingsVersion: 4, nextSettings: { t: 'plain', v: {} },
+      referenceCensus: { accountMode: 'plain', profileTransferRevision: 'absent',
+        profiles: { referenceGuardRevision: 3, rows: [] } }, profileMutations: [] });
+    const scoped = { expectedScopeKey, operationContext };
+
+    await expect(savedSecretOperationOwner.promoteSavedSecretResourceForOperation({ ...scoped, input }))
+      .resolves.toEqual({ status: 'unavailable' });
+    await expect(refreshSavedSecretCatalogForOperation({ ...scoped, refreshCatalog: true }))
+      .rejects.toThrow('saved_secret_account_snapshot_unavailable');
+    expect(isCurrent).not.toHaveBeenCalled();
+    expect(persistenceMocks.readStoredCredentials).not.toHaveBeenCalled();
+    expect(axios.get).not.toHaveBeenCalled();
+    expect(axios.post).not.toHaveBeenCalled();
   });
 
   it('refuses a value-free Broker Saved Secret in the CLI snapshot', () => {
