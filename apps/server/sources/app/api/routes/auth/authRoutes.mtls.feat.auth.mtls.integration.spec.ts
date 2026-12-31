@@ -1417,7 +1417,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         const signing = tweetnacl.sign.keyPair();
         const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
         const accountKeys = {
-            publicKey: privacyKit.encodeHex(signing.publicKey),
+            publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey,
             contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
                 accountSigningSecretKey: signing.secretKey, contentPublicKey,
@@ -1425,7 +1425,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             encryptionMode: "e2ee" as const,
         };
         const account = await db.account.create({ data: accountKeys });
-        const stranger = await db.account.create({ data: { publicKey: privacyKit.encodeHex(tweetnacl.sign.keyPair().publicKey), encryptionMode: "e2ee" } });
+        const stranger = await db.account.create({ data: { publicKey: privacyKit.encodeHex(new Uint8Array(tweetnacl.sign.keyPair().publicKey)), encryptionMode: "e2ee" } });
         const certificatePolicy = {
             v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "mtls" }],
         };

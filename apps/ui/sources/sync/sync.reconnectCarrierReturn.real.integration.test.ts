@@ -448,7 +448,7 @@ it.each(['ordinary', 'held changes', 'held GET', 'first subscription', 'cold han
         if (socketGate) {
             const reconnected = vi.fn();
             const stopReconnect = apiSocket.onReconnected(reconnected);
-            cleanup.push(async () => stopReconnect());
+            cleanup.push(async () => { stopReconnect(); });
             expect(storage.getState().socketStatus).not.toBe('connected');
             let retired: Awaited<ReturnType<typeof native.holdChanges>> | undefined;
             void native.holdChanges().then(value => { retired = value; });

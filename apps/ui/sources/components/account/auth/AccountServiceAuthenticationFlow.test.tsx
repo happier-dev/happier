@@ -220,7 +220,7 @@ describe('AccountServiceAuthenticationFlow', () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: desktop.invoke });
         vi.stubGlobal('window', { location: { assign: host.sameTab } });
         const authenticationActions = directoryActions([
-            { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home' },
+            { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'Certificate' } },
         ]);
         const navigate = vi.fn<(href: string) => void>();
         const stop = installDesktopDeepLinks(navigate);
