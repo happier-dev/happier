@@ -3862,13 +3862,14 @@ describe('DiscussionDetailsView selection', () => {
       },
     };
     draftState.text = 'Refused opener';
-    const screen = await renderScreen(
+    const renderNewDiscussion = () => (
       <DiscussionDetailsView
         target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' },
           ...(inSession ? { anchor: { kind: 'session', sessionId: 'session-a' } } : {}) }}
         active
-      />,
+      />
     );
+    const screen = await renderScreen(renderNewDiscussion());
 
     expect(composerProps.current?.disabled).toBe(false);
     expect(
@@ -3886,10 +3887,25 @@ describe('DiscussionDetailsView selection', () => {
       : inSession ? 'You can no longer post in this Session.' : 'Permission denied');
     expect(screen.findByTestId('session-discussion-mutation-retry')).toBeNull();
 
+    repositoryDismiss.mockImplementationOnce(() => {
+      snapshot.mutations = {};
+      return true;
+    });
     await press(screen, 'session-discussion-mutation-dismiss');
-    expect(draftState.releaseSubmittedAttempt).toHaveBeenCalledTimes(1);
-    expect(repositoryDismiss).toHaveBeenCalledWith('create-local-failed');
+    await screen.update(renderNewDiscussion());
+
     expect(composerProps.current?.value).toMatchObject({ text: 'Refused opener' });
+    expect(screen.findByTestId('session-discussion-create-failure')).toBeNull();
+    const content = { v: 1, parts: [{ t: 'text', text: 'Refused opener' }] };
+    await act(async () => {
+      (composerProps.current?.onSend as (content: unknown) => void)(content);
+    });
+    expect(repositoryCreate).toHaveBeenCalledTimes(1);
+    expect(repositoryCreate).toHaveBeenCalledWith(expect.objectContaining({
+      creationLocalId: expect.not.stringMatching(/^create-local-failed$/),
+      messageLocalId: expect.not.stringMatching(/^create-message-failed$/),
+      content: mode ? { kind: 'doc_passage_comment', passage: draftState.passage, content } : content,
+    }));
   });
 
   it.each([

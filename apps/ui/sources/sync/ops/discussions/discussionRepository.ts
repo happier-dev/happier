@@ -152,7 +152,7 @@ export type DiscussionRepositoryMutation = Readonly<{
     errorCode?: string;
     failureCause?: ActionFailureCauseV1;
     recovery?: DiscussionMutationRecovery;
-    /** A dismissed waiting reply may return to the box, so only explicit dismissal can replace this row. */
+    /** The submitted words are still held beside the editable draft. */
     heldComposer?: true;
     /** The people this refused message names who are not in the Discussion. */
     missingAccountIds?: readonly string[];
@@ -1465,7 +1465,10 @@ export function createDiscussionRepository(options: Readonly<{
         const localId = mutationLocalId(intent);
         intents.set(localId, intent);
         const submission = intent.draftSubmission;
-        const attempt = detail?.recovery === 'dismiss' && intent.kind === 'post' && submission
+        const showsHeldComposer = intent.kind === 'create'
+            ? status === 'failed' || status === 'outcome_unknown' || status === 'approval_pending'
+            : detail?.recovery === 'dismiss';
+        const attempt = showsHeldComposer && submission
             ? getSessionDraftSnapshot(submission.scope, submission.address)?.localSupplement.discussionMutationAttempt : undefined;
         updateMutation(localId, {
             kind: intent.kind, localId,
@@ -1477,7 +1480,8 @@ export function createDiscussionRepository(options: Readonly<{
             ...(intent.mentionedAccountIds ? { mentionedAccountIds: intent.mentionedAccountIds } : {}),
             ...(intent.mentionedSessionIds ? { mentionedSessionIds: intent.mentionedSessionIds } : {}),
             draftSubmission: intent.draftSubmission,
-            ...(attempt?.kind === 'post' && attempt.localId === localId && attempt.heldComposer ? { heldComposer: true } : {}),
+            ...(attempt?.heldComposer && (attempt.kind === 'create' ? attempt.creationLocalId : attempt.localId) === localId
+                ? { heldComposer: true } : {}),
             ...detail,
         });
     };
@@ -1658,14 +1662,16 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
 
+    const restoreHeldComposer = (intent: MutationIntent) => {
+        const { scope, address } = intent.draftSubmission;
+        releaseDiscussionDraftSubmission({ scope, address, localId: mutationLocalId(intent), keepAttempt: true });
+    };
+
     const recordUnknownOutcome = (intent: MutationIntent, errorCode: string, failureCause: ActionFailureCauseV1 | undefined,
         signal?: AbortSignal, retryOnReconnect = true) => {
         const waitForReconnect = retryOnReconnect && (isDiscussionHomeOffline(errorCode) || isInterruptedDiscussionRequest(failureCause)) && !signal?.aborted;
-        if (intent.kind === 'post') {
-            const { scope, address, keepComposerOnReconnect } = intent.draftSubmission;
-            if (keepComposerOnReconnect || !waitForReconnect) {
-                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
-            }
+        if (intent.kind === 'create' || intent.draftSubmission.keepComposerOnReconnect || !waitForReconnect) {
+            restoreHeldComposer(intent);
         }
         if (waitForReconnect) {
             retainReconnectAttempt(intent, true);
@@ -1679,10 +1685,36 @@ export function createDiscussionRepository(options: Readonly<{
         return reconcileRecordedIntent(intent, signal);
     };
 
+    const holdComposerForSend = (intent: MutationIntent, isCurrent: () => boolean) => {
+        const { scope, address } = intent.draftSubmission;
+        const localId = mutationLocalId(intent);
+        const attempt = getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt;
+        if (!attempt || (attempt.kind === 'create' ? attempt.creationLocalId : attempt.localId) !== localId) return null;
+        const reviewedAudience = intent.kind === 'post' ? intent.reviewedAudience : undefined;
+        setDiscussionDraftReconnect({ scope, address, localId, holdComposer: true,
+            retryOnReconnect: reviewedAudience === undefined && attempt.retryOnReconnect === true, reviewedAudience });
+        // The held submission, including its identity, is durable before Home can accept it.
+        return saveSessionDraftsForSend({ scope }).then(() => null, (error: unknown) =>
+            projectActionFailureCauseV1(error, 'discussion.draft_persist')).then(persistenceFailure => {
+            if (!isCurrent()) return { kind: 'failed', errorCode: 'discussion_read_denied' } as const;
+            if (snapshot.mutations[localId]?.status !== 'sending') return { kind: 'checking' } as const;
+            if (!persistenceFailure) return null;
+            restoreHeldComposer(intent);
+            const failure = { kind: 'failed', errorCode: 'session_draft_unavailable', failureCause: persistenceFailure } as const;
+            recordMutation(intent, 'failed', { errorCode: failure.errorCode, failureCause: failure.failureCause, recovery: 'retry' });
+            return failure;
+        });
+    };
+
     const executeCreate = async (initialIntent: CreateIntent, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1>> => {
         let intent = initialIntent;
         const operationEpoch = accessLossEpoch;
         recordMutation(intent, 'sending');
+        const holding = holdComposerForSend(intent, () => operationEpoch === accessLossEpoch);
+        if (holding) {
+            const failure = await holding;
+            if (failure) return failure;
+        }
         const { settleAttachments: _settleAttachments, ...input } = intent;
         const outcome = await client.create({ ...input, onResolvedParticipants: participants => {
             // The front door owns resolution. Retain its concrete choice in the
@@ -1706,6 +1738,7 @@ export function createDiscussionRepository(options: Readonly<{
             return { kind: 'checking' };
         }
         retainReconnectAttempt(intent, false);
+        restoreHeldComposer(intent);
         // This proposed resource/participant set can be refused without losing
         // Account-wide access. Home retirement belongs to the lifetime owner.
         recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode) });
@@ -1733,21 +1766,10 @@ export function createDiscussionRepository(options: Readonly<{
         recordMutation(intent, 'sending');
         const { scope, address } = intent.draftSubmission;
         const attempt = getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt;
-        if (attempt?.kind === 'post' && attempt.localId === intent.localId) {
-            setDiscussionDraftReconnect({ scope, address, localId: intent.localId, holdComposer: true,
-                retryOnReconnect: intent.reviewedAudience === undefined && attempt.retryOnReconnect === true,
-                reviewedAudience: intent.reviewedAudience });
-            // The held submission, including its identity, is durable before Home can accept it.
-            const persistenceFailure = await saveSessionDraftsForSend({ scope }).then(() => null, (error: unknown) =>
-                projectActionFailureCauseV1(error, 'discussion.draft_persist'));
-            if (!isCurrentOperation(operationEpoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
-            if (snapshot.mutations[intent.localId]?.status !== 'sending') return { kind: 'checking' };
-            if (persistenceFailure) {
-                const failure = { kind: 'failed', errorCode: 'session_draft_unavailable', failureCause: persistenceFailure } as const;
-                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
-                recordMutation(intent, 'failed', { errorCode: failure.errorCode, failureCause: failure.failureCause, recovery: 'retry' });
-                return failure;
-            }
+        const holding = holdComposerForSend(intent, () => isCurrentOperation(operationEpoch));
+        if (holding) {
+            const failure = await holding;
+            if (failure) return failure;
         }
         const context = readMutationKeyContext(intent.discussionId);
         // The link is read when sending, so a retry follows what the link allows now.
@@ -1792,7 +1814,7 @@ export function createDiscussionRepository(options: Readonly<{
         else {
             if (!refusedDestination) invalidateMutationKeyContext(intent.discussionId, context, outcome.errorCode);
             if (attempt?.retryOnReconnect !== true) {
-                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
+                restoreHeldComposer(intent);
             }
             recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode),
                 ...(outcome.missingAccountIds ? { missingAccountIds: outcome.missingAccountIds } : {}) });
@@ -2583,12 +2605,13 @@ export function createDiscussionRepository(options: Readonly<{
             return true;
         },
         /**
-         * Drops a settled failure together with its retry identity. The V2
-         * draft owner still holds the text, so the next send is a fresh
-         * attempt under a new local id rather than a repeat of the refused one.
+         * Drops a settled failure together with its retry identity. The draft
+         * owner restores the refused text if the editor is still empty.
          */
         dismissFailure(localId: string) {
-            if (snapshot.mutations[localId]?.status !== 'failed') return false;
+            const mutation = snapshot.mutations[localId];
+            if (mutation?.status !== 'failed') return false;
+            if (mutation.kind === 'create') releaseDiscussionDraftSubmission({ ...mutation.draftSubmission, localId });
             updateMutation(localId, null);
             intents.delete(localId);
             return true;

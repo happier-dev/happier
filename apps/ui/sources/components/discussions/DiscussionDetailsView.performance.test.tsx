@@ -2056,8 +2056,8 @@ it('accepts a first message on the New Discussion page after saving its title go
 
         expect(fixture.stored()).toBeNull();
         expect(screen.getTextContent()).toContain(firstMessage);
-        expect(getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt)
-            .toMatchObject({ kind: 'create', retryOnReconnect: true });
+        await vi.waitFor(() => expect(getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt)
+            .toMatchObject({ kind: 'create', retryOnReconnect: true }));
     } finally {
         await screen.unmount();
     }
@@ -2213,15 +2213,23 @@ it.each([false, true])('opens the confirmed thread once and reports a device per
     await vi.waitFor(() => expect(screen.root.findByType(DiscussionComposer).props.disabled).toBe(false));
     expect(getSessionDraftSnapshot(scope, address)?.document).toMatchObject({ composer: { text: { value: 'A first question' } } });
     const originalPut = IDBObjectStore.prototype.put;
+    const originalDelete = IDBObjectStore.prototype.delete;
     let refused = false;
-    // IndexedDB is the real device persistence boundary; every draft and creation owner stays real.
-    const put = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function(this: IDBObjectStore, value, key) {
-        if (failClear && fixture.stored() && typeof key === 'string' && key.startsWith('session-drafts-repository-v1:')
-            && typeof value === 'string' && value.includes(address.draftId) && !value.includes('discussionMutationAttempt')) {
+    // Fail writes of the cleared draft and deletion of that draft at the IndexedDB boundary.
+    const refuseClear = (key: unknown) => {
+        if (failClear && fixture.stored() && typeof key === 'string'
+            && key.startsWith('session-drafts-repository-v1:') && key.includes(address.draftId)) {
             refused = true;
-            throw new DOMException('Device storage is full', 'QuotaExceededError');
+            throw new DOMException('Device storage is unavailable', 'UnknownError');
         }
+    };
+    const put = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function(this: IDBObjectStore, value, key) {
+        if (typeof value === 'string' && !value.includes('discussionMutationAttempt')) refuseClear(key);
         return originalPut.call(this, value, key);
+    });
+    const remove = vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function(this: IDBObjectStore, key) {
+        refuseClear(key);
+        return originalDelete.call(this, key);
     });
     try {
         await act(async () => screen.root.findByType(DiscussionComposer).props.onSend({ v: 1, parts: [{ t: 'text', text: 'A first question' }] }));
@@ -2246,6 +2254,7 @@ it.each([false, true])('opens the confirmed thread once and reports a device per
         }
     } finally {
         put.mockRestore();
+        remove.mockRestore();
         await flushSessionDraftLocally({ scope });
     }
 });

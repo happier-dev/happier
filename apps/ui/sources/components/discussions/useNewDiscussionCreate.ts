@@ -303,7 +303,6 @@ export function useNewDiscussionCreate(
   ]);
   const dismissRefusal = React.useCallback(() => {
     if (mutation?.status !== 'failed') return;
-    draft.releaseSubmittedAttempt();
     repository.dismissFailure(mutation.localId);
     createdNotified.current = false;
     // A refused identity is never reused: the retained draft goes out as a fresh attempt.
@@ -311,7 +310,7 @@ export function useNewDiscussionCreate(
       creationLocalId: randomUUID(),
       messageLocalId: randomUUID(),
     };
-  }, [draft, mutation, repository]);
+  }, [mutation, repository]);
   const serverId = params.scope.serverId;
   const submit = React.useCallback(
     async (

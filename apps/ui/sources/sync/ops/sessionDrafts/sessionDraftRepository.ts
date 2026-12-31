@@ -127,7 +127,10 @@ export function discussionSubmittedDraftFields(address: SessionDraftAddressV2): 
     return address.kind === 'newDiscussion' ? NEW_DISCUSSION_SUBMITTED_FIELDS : DISCUSSION_SUBMITTED_FIELDS;
 }
 
-export type SessionDiscussionDraftMutationAttempt = Readonly<{ retryOnReconnect?: true } & (
+export type SessionDiscussionDraftMutationAttempt = Readonly<{
+    retryOnReconnect?: true;
+    heldComposer?: z.infer<typeof heldDiscussionComposerSchema>;
+} & (
     | {
         kind: 'create';
         creationLocalId: string;
@@ -144,7 +147,6 @@ export type SessionDiscussionDraftMutationAttempt = Readonly<{ retryOnReconnect?
         localId: string;
         replyTarget?: DiscussionReplyTargetV1;
         currentness: SessionDraftCurrentness;
-        heldComposer?: z.infer<typeof heldDiscussionComposerSchema>;
         /** Device-local receipt, or null when the Home refused this review. */
         reviewedAudience?: string | null;
     }
@@ -1217,6 +1219,8 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         const currentnessValue = value.currentness;
         if (currentnessValue && typeof currentnessValue === 'object' && !Array.isArray(currentnessValue)) {
             const currentness = readCapturedDraftCurrentness(currentnessValue, expectedAddress);
+            const readHeldComposer = () => value.heldComposer === undefined ? {}
+                : { heldComposer: createStoredReadSchema(heldDiscussionComposerSchema).parse(value.heldComposer) };
             if (currentness && kind === 'create'
                 && expectedAddress.kind === 'newDiscussion'
                 && typeof value.creationLocalId === 'string' && value.creationLocalId.trim()
@@ -1225,6 +1229,7 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
                     kind,
                     creationLocalId: value.creationLocalId.trim(),
                     messageLocalId: value.messageLocalId.trim(),
+                    ...readHeldComposer(),
                     ...(value.anchor === undefined ? {} : { anchor: createStoredReadSchema(DiscussionAnchorV1Schema).parse(value.anchor) }),
                     ...(value.expectedItemEncryptionMode === undefined ? {} : {
                         expectedItemEncryptionMode: DiscussionCommentItemModeV1Schema.parse(value.expectedItemEncryptionMode),
@@ -1242,7 +1247,7 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
                     kind,
                     discussionId: expectedAddress.discussionId,
                     localId: value.localId.trim(),
-                    ...(value.heldComposer === undefined ? {} : { heldComposer: createStoredReadSchema(heldDiscussionComposerSchema).parse(value.heldComposer) }),
+                    ...readHeldComposer(),
                     ...(value.reviewedAudience === undefined ? {} : {
                         reviewedAudience: DiscussionReviewedAudienceV1Schema.safeParse(value.reviewedAudience).data ?? null,
                     }),
@@ -2450,8 +2455,8 @@ export class SessionDraftRepository {
         if (!replica || !attempt || (attempt.kind === 'create' ? attempt.creationLocalId : attempt.localId) !== params.localId) return false;
         const reviewedAudienceChanged = attempt.kind === 'post' && params.reviewedAudience !== undefined
             && attempt.reviewedAudience !== params.reviewedAudience;
-        const holdComposer = attempt.kind === 'post' && !attempt.heldComposer
-            && (params.holdComposer || (params.retryOnReconnect && !params.keepComposerOnReconnect));
+        const holdComposer = !attempt.heldComposer
+            && (params.holdComposer || (attempt.kind === 'post' && params.retryOnReconnect && !params.keepComposerOnReconnect));
         const reconnectChanged = (attempt.retryOnReconnect === true) !== params.retryOnReconnect;
         if (!reviewedAudienceChanged && !reconnectChanged && !holdComposer) return false;
         const { retryOnReconnect: _previous, ...submitted } = attempt;
@@ -2463,7 +2468,7 @@ export class SessionDraftRepository {
             ...(params.retryOnReconnect ? { retryOnReconnect: true } : {}),
         };
         const next = { ...replica, localSupplement: { ...replica.localSupplement, discussionMutationAttempt: nextAttempt } };
-        if (holdComposer && nextAttempt.kind === 'post') {
+        if (holdComposer) {
             const parsed = DiscussionDraftDocumentV2Schema.safeParse(replica.localRawDocument);
             if (parsed.success && parsed.data.composer.text.mutationId === attempt.currentness.mutationIds['composer.text']) {
                 const { composer, recipients, passage } = parsed.data;
@@ -2492,19 +2497,22 @@ export class SessionDraftRepository {
         scope: SessionDraftRepositoryScope;
         address: Extract<SessionDraftAddressV2, { kind: 'discussion' | 'newDiscussion' }>;
         localId?: string;
-        /** Restore to an empty editor while keeping the original post available for retry. */
+        /** Restore to an empty editor while keeping the original submission available for retry. */
         keepAttempt?: true;
     }>): void {
         const replica = this.readReplica(params.scope, params.address);
         const attempt = replica?.localSupplement.discussionMutationAttempt;
-        if (params.localId !== undefined && (attempt?.kind !== 'post' || attempt.localId !== params.localId)) return;
-        const held = attempt?.kind === 'post' ? attempt.heldComposer : undefined;
+        if (params.localId !== undefined && (attempt?.kind === 'create' ? attempt.creationLocalId : attempt?.localId) !== params.localId) return;
+        const held = attempt?.heldComposer;
         const document = replica?.localRawDocument ?? null;
         const text = getField(document, { kind: 'composer', field: 'text' })?.value;
         const attachments = getField(document, { kind: 'composer', field: 'attachments' })?.value;
+        const passage = getField(document, { kind: 'passage' })?.value;
         const restore = held && !text && !isNonEmptyArray(attachments)
-            && !getField(document, { kind: 'replyTarget' })?.value && !getField(document, { kind: 'passage' })?.value;
-        if (params.keepAttempt && (!restore || attempt?.kind !== 'post')) return;
+            && !getField(document, { kind: 'replyTarget' })?.value && !passage;
+        if (params.keepAttempt && !restore) return;
+        // The next comment still belongs to the passage the person selected.
+        const restorePassage = !passage && (restore || attempt?.kind === 'create') ? held?.passage : undefined;
         this.withAtomicScopeMutation(params.scope, () => {
             this.writeDiscussionSessionDraft({ ...params, patch: {
                 ...(params.keepAttempt ? {} : { submission: null }),
@@ -2512,10 +2520,10 @@ export class SessionDraftRepository {
                     text: held.text, mentions: held.mentions, recipients: held.recipients,
                     replyTarget: attempt?.replyTarget ?? null,
                     ...(held.attachments ? { attachments: held.attachments } : {}),
-                    ...(held.passage !== undefined ? { passage: held.passage } : {}),
                 } : {}),
+                ...(restorePassage !== undefined ? { passage: restorePassage } : {}),
             } });
-            if (params.keepAttempt && attempt?.kind === 'post') {
+            if (params.keepAttempt && attempt) {
                 const { heldComposer: _restored, ...retained } = attempt;
                 const currentness = this.captureSessionDraftCurrentness({ ...params, fieldIds: Object.keys(attempt.currentness.mutationIds) });
                 this.writeSessionDraftLocalSupplement({ ...params, patch: { discussionMutationAttempt: { ...retained, currentness } } });
@@ -2545,8 +2553,15 @@ export class SessionDraftRepository {
         const current = this.captureSessionDraftCurrentness(params);
         const composerIsCurrent = DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS.every(field => currentness.mutationIds[field] !== undefined
             && currentness.mutationIds[field] === current.mutationIds[field]);
-        // The editor still has to move the next question to the created Discussion, found by this attempt.
-        if (params.localId !== undefined && params.address.kind === 'newDiscussion' && !composerIsCurrent) return false;
+        if (params.localId !== undefined && params.address.kind === 'newDiscussion') {
+            const text = getField(replica.localRawDocument, { kind: 'composer', field: 'text' })?.value;
+            const attachments = getField(replica.localRawDocument, { kind: 'composer', field: 'attachments' });
+            const hasNextText = !composerIsCurrent && typeof text === 'string' && text.trim().length > 0;
+            const hasNextAttachments = attachments?.mutationId !== currentness.mutationIds['composer.attachments']
+                && isNonEmptyArray(attachments?.value);
+            // Keep the accepted attempt available until the editor moves its next draft to the thread.
+            if (hasNextText || hasNextAttachments) return false;
+        }
         const fieldIds = discussionSubmittedDraftFields(params.address).filter(field => composerIsCurrent
             || !DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS.some(composerField => composerField === field));
         // Retire the accepted identity even if newer edits kept every captured field.
