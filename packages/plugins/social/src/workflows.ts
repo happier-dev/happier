@@ -12,6 +12,7 @@ import { asObject, refusal } from './providers/contract.js';
 import { draftInput } from './postDraft.js';
 import { requireMediaDigest } from './media.js';
 import { assertScheduledProject } from './scheduled.js';
+import { describeScheduledPosts } from './scheduleAuthoring.js';
 import { previewPublication, readMachinePostSiteVisits, type SiteVisits } from './posting.js';
 
 const minute = 60_000;
@@ -93,7 +94,7 @@ export async function scheduleAutoPlug(request: ReturnType<typeof autoPlugInput.
     const workflow = plugReply(accountInput);
     const added = await services.actions.execute('workflow.trigger.add', {
         target: { kind: 'inline', definition: workflow.definition },
-        display: { name: plugReplyTitle, description: 'Send a follow-up reply through the usual Social approval policy.' },
+        display: { name: plugReplyTitle, description: describeScheduledPosts([{ parts: [request.part] }]) },
         project: request.project, inputs: { [accountInput]: value.account, postId: post.id, part: request.part },
         trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt } },
     }, { signal });

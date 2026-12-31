@@ -2923,6 +2923,7 @@ describe('Social v2 Actions', () => {
             await expect(host.invokeAction(SOCIAL_ACTIONS.autoPlug, { scheduledPostId: first.scheduledPostId, part, project }, fixture.context(2001)))
                 .resolves.toMatchObject({ scheduledAt: 1_802_000 });
             expect(fixture.trigger).toHaveBeenLastCalledWith('workflow.trigger.add', expect.objectContaining({
+                display: { name: 'Reply to the published post', description: 'See the guide growth.example' },
                 inputs: { account, postId: '1', part },
                 target: { kind: 'inline', definition: expect.objectContaining({
                     blocks: [expect.objectContaining({ actionId: 'happier.social/actions/post-reply' })],

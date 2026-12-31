@@ -56,13 +56,16 @@ export function scheduledWorkflow(accountInput: 'account' | 'contributedAccount'
 }
 const publishScheduledTitle = 'Publish scheduled social post';
 export const publishScheduled = { title: { key: 'plugin.social.workflows.publishScheduled.title', fallback: publishScheduledTitle }, definition: scheduledWorkflow('account') };
-/** What the schedule sends, for the person asked about it: each post's words and the names of its files, told once. */
-function scheduledDisplay(posts: readonly Pick<SavedPostValue, 'parts'>[]) {
+/** What a schedule sends, for the person asked about it: each post's words and the names of its files, told once. */
+export function describeScheduledPosts(posts: readonly Pick<SavedPostValue, 'parts'>[]) {
     const words = new Set(posts.map(({ parts }) => parts.map(({ text, article, media }) =>
         [article?.title, readableLinks(text), ...(media ?? []).map(({ path }) => path.split(/[\\/]/u).pop())].filter(Boolean).join('\n')).join('\n\n')));
     const description = [...words].join('\n\n');
     // The display holds 2,000 characters; the whole post stays in Social.
-    return { name: publishScheduledTitle, description: description.length > 2_000 ? `${description.slice(0, 1_998).replace(/[\uD800-\uDBFF]$/, '')}\u2026` : description };
+    return description.length > 2_000 ? `${description.slice(0, 1_998).replace(/[\uD800-\uDBFF]$/, '')}\u2026` : description;
+}
+function scheduledDisplay(posts: readonly Pick<SavedPostValue, 'parts'>[]) {
+    return { name: publishScheduledTitle, description: describeScheduledPosts(posts) };
 }
 function scheduledComposeWorkflow(): PluginWorkflowContributionV1['definition'] {
     return {
