@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { SCM_OPERATION_ERROR_CODES } from '../../scm/operationError.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING } from '../../machines/machineAccessV1.js';
@@ -161,6 +162,12 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
   }
   if (code === 'checkout_failed' || code === 'checkout_unavailable') {
     const cause = failureEvidence.failureCause;
+    if (code === 'checkout_failed' && cause && !('kind' in cause) && cause.phase === 'session.target_preparation'
+      && cause.errorCode === SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE) {
+      return { type: 'error', code: 'spawn_failed', retryable: false, ...failureEvidence,
+        launchError: { kind: 'launch_error', code: cause.errorCode,
+          message: 'The selected worktree branch or folder is already in use' } };
+    }
     if (code === 'checkout_failed' && cause && !('kind' in cause)
       && cause.phase === 'session.target_preparation' && cause.errorCode === 'ENOSPC') {
       return { type: 'error', code: 'spawn_failed', retryable: true, ...failureEvidence,

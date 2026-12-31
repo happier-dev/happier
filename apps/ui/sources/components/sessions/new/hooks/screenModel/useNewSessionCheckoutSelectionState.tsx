@@ -73,10 +73,8 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
     const savedChoiceFits = params.repoScmSnapshot === null || Boolean(params.repoScmSnapshot.branch.headOid);
     const createsWorktree = decided?.value === 'create_worktree' && folderHasGit !== false && (Boolean(checkoutChoice) || savedChoiceFits);
     const checkoutCreationDraft = React.useMemo<NewSessionCheckoutCreationDraft | null>(() => !createsWorktree ? null
-        : checkoutChoice ?? { kind: 'git_worktree', displayName: generatedName, baseRef: null, branchMode: 'new',
-            // The Machine then finds out: without Git the Session starts in the folder itself.
-            ...(folderHasGit === null ? { automatic: true as const } : {}) },
-    [checkoutChoice, createsWorktree, folderHasGit, generatedName]);
+        : checkoutChoice ?? { kind: 'git_worktree', displayName: generatedName, baseRef: null, branchMode: 'new', automatic: true },
+    [checkoutChoice, createsWorktree, generatedName]);
 
     const checkoutChipModel = React.useMemo(() => {
         return resolveNewSessionCheckoutChipModel({

@@ -385,6 +385,8 @@ export type WorkspaceCheckoutCreationRequest = Readonly<{
     branchMode: 'new' | 'existing';
     /** For a new checkout at its default path, first try this name if its branch and folder are free. */
     preferredDisplayName?: string;
+    /** A named new checkout must keep its displayName and may reopen only for this start. */
+    namedStartKey?: string;
 }>;
 
 export type WorkspaceCheckoutCreationResult = Readonly<{

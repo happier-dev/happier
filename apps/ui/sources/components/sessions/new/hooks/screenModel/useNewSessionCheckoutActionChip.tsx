@@ -220,11 +220,10 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         pendingGitWorktreeSourceKindRef.current = selection.sourceKind;
         setCheckoutCreationDraft((current) => buildGitWorktreeCheckoutCreationDraft({
             existingDraft: current,
-            // The name is user-chosen (or the accepted suggestion) and already
-            // git-sanitized, so it is authoritative — never silently keep a
-            // previously generated name.
+            // The current selection replaces any earlier suggestion.
             displayName: selection.name,
             fallbackDisplayName: selection.name,
+            automatic: selection.automatic,
             // A worktree on an existing branch starts from nothing else.
             baseRef: selection.branchMode === 'existing' ? null : selection.baseRef,
             branchMode: selection.branchMode ?? 'new',
@@ -243,7 +242,7 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         ? params.repoScmSnapshot.branch.head : null;
     React.useEffect(() => {
         const quickCreate = quickBaseRef
-            ? () => createWorktree({ baseRef: quickBaseRef, sourceKind: 'local', name: generateWorktreeName() })
+            ? () => createWorktree({ baseRef: quickBaseRef, sourceKind: 'local', name: generateWorktreeName(), automatic: true })
             : null;
         if (params.quickCreateWorktreeRef) params.quickCreateWorktreeRef.current = quickCreate;
         return () => { if (params.quickCreateWorktreeRef?.current === quickCreate) params.quickCreateWorktreeRef.current = null; };

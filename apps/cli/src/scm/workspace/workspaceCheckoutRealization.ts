@@ -18,12 +18,14 @@ export function createScmWorkspaceIntegrationWorkspaceCheckoutRealizationRequest
         baseRef?: string | null;
         branchMode: 'new' | 'existing';
         preferredDisplayName?: string;
+        namedStartKey?: string;
     }>;
 }>): ScmWorkspaceIntegrationWorkspaceCheckoutRealizationRequest {
     return {
         kind: input.checkoutCreation.kind,
         sourcePath: input.sourcePath,
         displayName: input.checkoutCreation.displayName,
+        ...(input.checkoutCreation.namedStartKey === undefined ? {} : { namedStartKey: input.checkoutCreation.namedStartKey }),
         baseRef: input.checkoutCreation.baseRef ?? null,
         branchMode: input.checkoutCreation.branchMode,
         ...(input.checkoutCreation.preferredDisplayName === undefined ? {} : {
@@ -44,6 +46,7 @@ export function createScmWorkspaceIntegrationWorkspaceCheckoutCreationRequestFro
             baseRef: input.baseRef,
             branchMode: input.branchMode,
             preferredDisplayName: input.preferredDisplayName,
+            namedStartKey: input.namedStartKey,
         },
     });
 }

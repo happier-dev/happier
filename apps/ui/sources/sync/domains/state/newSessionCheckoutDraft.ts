@@ -20,12 +20,14 @@ export function parseCheckoutCreationDraft(value: unknown): NewSessionCheckoutCr
 
     const displayName = normalizeNullableString((value as { displayName?: unknown }).displayName);
     if (!displayName) return null;
+    const automatic = (value as { automatic?: unknown }).automatic === true;
 
     return {
         kind: 'git_worktree',
         displayName,
         baseRef: normalizeNullableString((value as { baseRef?: unknown }).baseRef),
         branchMode: normalizeBranchMode((value as { branchMode?: unknown }).branchMode),
+        ...(automatic ? { automatic: true as const } : {}),
     };
 }
 

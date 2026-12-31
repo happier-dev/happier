@@ -23,7 +23,7 @@ type CreateSessionCheckout = (input: Readonly<{
   displayName: string;
   baseRef: string | null;
   branchMode: 'new' | 'existing';
-  preferredDisplayName?: string;
+  namedStartKey?: string;
   signal?: AbortSignal;
 }>) => Promise<SessionCheckoutCreationResult>;
 
@@ -35,7 +35,7 @@ async function createSessionCheckoutWithScm(input: Parameters<CreateSessionCheck
       displayName: input.displayName,
       baseRef: input.baseRef,
       branchMode: input.branchMode,
-      preferredDisplayName: input.preferredDisplayName,
+      namedStartKey: input.namedStartKey,
     },
   });
   const result = resolved
@@ -139,17 +139,17 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   if (folderItself && (!folderItself.ok || folderItself.directoryCreationRequired)) return folderItself;
 
   input.signal?.throwIfAborted();
-  // The plain name is available only to a new checkout. SCM can reopen the
-  // suffixed name for this Start if it has already prepared it.
   const startsNewWorktree = draft.branchMode !== 'existing';
+  const startKey = startsNewWorktree
+    ? createHash('sha256').update(request.sessionCreationTag ?? randomUUID()).digest('hex')
+    : undefined;
   let checkoutResult: SessionCheckoutCreationResult;
   try {
     const createCheckout = input.createCheckout ?? (request => createSessionCheckoutWithScm(request, input.scmRegistry));
     checkoutResult = await createCheckout({
       sourceDirectory: canonicalSource.path,
-      displayName: startsNewWorktree ? `${draft.displayName}-${createHash('sha256')
-        .update(request.sessionCreationTag ?? randomUUID()).digest('hex').slice(0, 8)}` : draft.displayName,
-      ...(startsNewWorktree && !draft.automatic ? { preferredDisplayName: draft.displayName } : {}),
+      displayName: draft.automatic && startKey ? `${draft.displayName}-${startKey.slice(0, 8)}` : draft.displayName,
+      ...(!draft.automatic && startKey ? { namedStartKey: startKey } : {}),
       baseRef: draft.baseRef ?? null,
       branchMode: draft.branchMode ?? 'new',
       signal: input.signal,
@@ -159,6 +159,12 @@ export async function prepareSessionCreationTarget(input: Readonly<{
     // Refused before anything was made: a repository without a commit has nothing a worktree could start from.
     const refUnavailable = error instanceof Error && 'code' in error && error.code === 'ref_unavailable';
     if (folderItself && refUnavailable) return folderItself;
+    if (error instanceof Error && 'errorCode' in error && error.errorCode === SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE) {
+      throw createRpcCallError({ error: 'checkout_failed', errorCode: 'checkout_failed',
+        effectAttempted: 'effectAttempted' in error ? error.effectAttempted : undefined,
+        failureCause: readActionFailureCauseV1({ phase: 'session.target_preparation',
+          errorClass: 'Error', errorCode: error.errorCode, httpStatus: null }) });
+    }
     throw createRpcCallError({ error: 'checkout_failed', errorCode: 'checkout_failed',
       failureCause: projectActionFailureCauseV1(error, 'session.target_preparation', { allowUnknownErrorCode: refUnavailable }) });
   }

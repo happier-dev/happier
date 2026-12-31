@@ -7119,7 +7119,7 @@ describe('multi-Home Session creation composition', () => {
         const directory = '/workspace/project';
         const otherWorktree = '/workspace/project/.dev/worktree/other';
         async function openWorktreeComposer(options: Readonly<{ git: boolean | 'unknown' | 'no commit'; presetCheckout?: 'create_worktree' | 'reuse_workspace';
-            accountDefault?: boolean; checkoutCreationDraft?: null; listUnread?: true; useProjectCheckout?: true }>) {
+            accountDefault?: boolean; checkoutCreationDraft?: SessionAuthoringCheckoutCreationDraftV1 | null; listUnread?: true; useProjectCheckout?: true }>) {
             const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
             const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
             const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
@@ -7156,7 +7156,7 @@ describe('multi-Home Session creation composition', () => {
                 input: 'Work on it.', selectedMachineId: 'machine-b', selectedPath: directory, targetServerId: scope.serverId,
                 selectedProfileId: preset ? preset.id : null, selectedSecretId: null, agentType: 'codex', permissionMode: 'default',
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                ...(options.checkoutCreationDraft === null ? { checkoutCreationDraft: null } : {}),
+                ...(options.checkoutCreationDraft !== undefined ? { checkoutCreationDraft: options.checkoutCreationDraft } : {}),
                 acpSessionModeId: null, updatedAt: 1, entryIntent: 'session',
             } });
             const open = () => renderProductionCreateCaller({
@@ -7172,23 +7172,25 @@ describe('multi-Home Session creation composition', () => {
             if (options.git !== 'unknown') await vi.waitFor(() => expect(read).toHaveBeenCalled());
             if (preset && !options.listUnread) await act(async () => refreshProfileCatalog(scope));
             await flushHookEffects();
-            const start = async (from: typeof hook) => {
-                socketBoundary.result = { type: 'success', disposition: 'created', sessionId: 'created-in-worktree',
+            const start = async (from: typeof hook, result?: SessionSpawnNewResultV1) => {
+                const priorStarts = sessionSpawnCalls().length;
+                socketBoundary.result = result ?? { type: 'success', disposition: 'created', sessionId: `created-in-worktree-${priorStarts}`,
                     executionTarget: { serverId: scope.serverId, machineId: 'machine-b' }, organizationPlacement: { folderId: null, tagIds: [] },
                     initialInput: { status: 'accepted', localId: 'original-composer-input' } };
                 const submit = options.useProjectCheckout ? from.getCurrent().checkoutSubmission?.submit : readProductionCreateAction(from.getCurrent());
                 if (!submit) throw new Error('Expected the composer to admit Send in the Project checkout');
                 await act(async () => { await submit({}); });
-                await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
-                return SessionSpawnNewInputV2Schema.parse(sessionSpawnCalls()[0]?.input).checkoutCreationDraft ?? null;
+                await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(priorStarts + 1));
+                const calls = sessionSpawnCalls();
+                return SessionSpawnNewInputV2Schema.parse(calls.at(-1)?.input);
             };
             return { hook, open, start, readDraft: () => readNewSessionDraftFromRepository({ scope, draftId }) };
         }
 
         it.each([
-            ['a Preset that says New worktree', { git: true, presetCheckout: 'create_worktree' }, 'new'],
+            ['a Preset that says New worktree', { git: true, presetCheckout: 'create_worktree' }, 'automatic'],
             ['a Preset sent before the App has read it', { git: true, presetCheckout: 'create_worktree', listUnread: true }, 'automatic'],
-            ['the Account default', { git: true, accountDefault: true }, 'new'],
+            ['the Account default', { git: true, accountDefault: true }, 'automatic'],
             ['the exact Project checkout over the Account default', { git: true, accountDefault: true, useProjectCheckout: true }, 'folder'],
             ['a Preset that keeps the folder, over the Account default', { git: true, accountDefault: true, presetCheckout: 'reuse_workspace' }, 'folder'],
             ['the same folder chosen for this start, over the Account default', { git: true, accountDefault: true, checkoutCreationDraft: null }, 'folder'],
@@ -7199,10 +7201,49 @@ describe('multi-Home Session creation composition', () => {
         ] as const)('follows %s', async (_label, options, expected) => {
             const composer = await openWorktreeComposer(options);
             try {
-                const draft = await composer.start(composer.hook);
+                const { checkoutCreationDraft: draft = null } = await composer.start(composer.hook);
                 if (expected === 'folder') expect(draft).toBeNull();
                 else expect(draft).toMatchObject({ kind: 'git_worktree', baseRef: null, branchMode: 'new' });
                 expect(draft?.automatic).toBe(expected === 'automatic' ? true : undefined);
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it('sends two distinct New Session starts from the same composer with one untouched worktree suggestion', async () => {
+            const composer = await openWorktreeComposer({ git: true, accountDefault: true });
+            try {
+                const first = await composer.start(composer.hook);
+                await act(async () => {
+                    const model = composer.hook.getCurrent();
+                    const panel = model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
+                    panel.setSessionPrompt('A second task in its own worktree.');
+                });
+                const second = await composer.start(composer.hook);
+                expect(first.checkoutCreationDraft).toMatchObject({ automatic: true });
+                expect(second.checkoutCreationDraft).toEqual(first.checkoutCreationDraft);
+                expect(first.creationKey).toBeTruthy();
+                expect(second.creationKey).toBeTruthy();
+                expect(first.creationKey).not.toBe(second.creationKey);
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it('explains a worktree name collision above the draft and keeps the chosen name', async () => {
+            const { readSessionCreationTargetPreparationResultV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1');
+            const checkoutCreationDraft = { kind: 'git_worktree', displayName: 'fix-login', baseRef: 'main', branchMode: 'new' } as const;
+            const composer = await openWorktreeComposer({ git: true, checkoutCreationDraft });
+            try {
+                const collision = readSessionCreationTargetPreparationResultV1({
+                    rpcErrorCode: 'checkout_failed', effectAttempted: false,
+                    failureCause: { phase: 'session.target_preparation', errorClass: 'Error', httpStatus: null, errorCode: 'CONFLICTING_WORKTREE' },
+                });
+                if (collision.ok) throw new Error('Expected a worktree collision at the Machine boundary');
+                expect((await composer.start(composer.hook, collision.result)).checkoutCreationDraft).toEqual(checkoutCreationDraft);
+                await vi.waitFor(() => expect(readStartFailure(composer.hook.getCurrent())?.text)
+                    .toBe('The selected worktree branch or folder is already in use'));
+                const model = composer.hook.getCurrent();
+                if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                expect(model.simpleProps.promptStore.getPrompt()).toBe('Work on it.');
+                expect(model.simpleProps.checkoutCreationDraft).toEqual(checkoutCreationDraft);
+                expect(composer.readDraft()?.checkoutCreationDraft).toEqual(checkoutCreationDraft);
             } finally { await composer.hook.unmount(); }
         });
 
@@ -7222,7 +7263,7 @@ describe('multi-Home Session creation composition', () => {
                     await flushHookEffects();
                 }
                 await vi.waitFor(() => expect(composer.readDraft()?.selectedPath).toBe(expected));
-                expect(await composer.start(composer.hook)).toBeNull();
+                expect((await composer.start(composer.hook)).checkoutCreationDraft ?? null).toBeNull();
             } finally { await composer.hook.unmount(); }
         });
 
@@ -7238,7 +7279,7 @@ describe('multi-Home Session creation composition', () => {
                 expect(composer.readDraft()?.checkoutCreationDraft).toBeNull();
                 reopened = await composer.open();
                 await flushHookEffects();
-                expect(await composer.start(reopened)).toBeNull();
+                expect((await composer.start(reopened)).checkoutCreationDraft ?? null).toBeNull();
             } finally { await reopened?.unmount(); }
         });
     });

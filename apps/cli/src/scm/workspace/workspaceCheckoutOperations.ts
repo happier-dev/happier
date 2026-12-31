@@ -18,7 +18,7 @@ async function realizeWorkspaceCheckoutWithResolvedScmSelection(input: Readonly<
     targetPath?: string;
     checkoutCreation: Pick<
         ScmWorkspaceIntegrationWorkspaceCheckoutCreationInput['workspaceCheckoutCreation'],
-        'kind' | 'displayName' | 'baseRef' | 'branchMode' | 'preferredDisplayName'
+        'kind' | 'displayName' | 'baseRef' | 'branchMode' | 'preferredDisplayName' | 'namedStartKey'
     >;
     context: ScmBackendContext;
     selection: ScmBackendSelection;
@@ -78,7 +78,7 @@ export async function realizeWorkspaceCheckoutWithScmWorkspace(input: Readonly<{
     targetPath?: string;
     checkoutCreation: Pick<
         ScmWorkspaceIntegrationWorkspaceCheckoutCreationInput['workspaceCheckoutCreation'],
-        'kind' | 'displayName' | 'baseRef' | 'branchMode' | 'preferredDisplayName'
+        'kind' | 'displayName' | 'baseRef' | 'branchMode' | 'preferredDisplayName' | 'namedStartKey'
     >;
     registry?: ScmBackendRegistry;
 }>): Promise<ScmWorkspaceIntegrationWorkspaceCheckoutRealizationResult | null> {
@@ -96,7 +96,7 @@ export async function realizeWorkspaceCheckoutWithScmWorkspaceSource(input: Read
     targetPath?: string;
     checkoutCreation: Pick<
         ScmWorkspaceIntegrationWorkspaceCheckoutCreationInput['workspaceCheckoutCreation'],
-        'kind' | 'displayName' | 'baseRef' | 'branchMode' | 'preferredDisplayName'
+        'kind' | 'displayName' | 'baseRef' | 'branchMode' | 'preferredDisplayName' | 'namedStartKey'
     >;
     registry?: ScmBackendRegistry;
 }>): Promise<Readonly<{

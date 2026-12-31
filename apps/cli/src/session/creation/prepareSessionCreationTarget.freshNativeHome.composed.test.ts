@@ -1,7 +1,7 @@
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
-import { SessionCreationTargetPreparationResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { readSessionCreationTargetPreparationResultV1, SessionCreationTargetPreparationResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegistry';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { prepareSessionCreationTarget } from './prepareSessionCreationTarget';
@@ -207,7 +207,7 @@ describe('fresh native Session directory preflight', () => {
 });
 
 describe('repeated Session worktree starts', () => {
-  it.each(['named draft', 'saved Preset', 'named draft with a saved Preset'] as const)('starts %s twice and finds its suffixed checkout after daemon replacement', async source => {
+  it.each(['named draft', 'saved Preset', 'named draft with a saved Preset'] as const)('keeps the checkout selected by %s across independent starts and replacement', async source => {
     const root = await mkdtemp(join(tmpdir(), 'happier-repeat-worktree-'));
     const git = (...args: string[]) => runScmExecutable(root, 'git', args);
     const openMachine = () => {
@@ -264,34 +264,42 @@ describe('repeated Session worktree starts', () => {
       await fs.writeFile(edits, 'first start edits\n');
 
       const secondRequest = admit('second-start');
-      const second = await prepare(openMachine(), secondRequest);
-      expect(second.created).toBe(true);
-      expect(second.branchName).toMatch(automatic ? /-[a-f0-9]{8}$/ : /^fix-login-[a-f0-9]{8}$/);
-      expect(second.finalDirectory).toBe(join(root, '.dev', 'worktree', second.branchName!));
-      expect(second.finalDirectory).not.toBe(first.finalDirectory);
-
-      // Losing the second response also loses the in-memory daemon and registry.
       const reopenedMachine = openMachine();
-      const retry = await prepare(reopenedMachine, secondRequest);
-      expect(retry).toMatchObject({ finalDirectory: second.finalDirectory, branchName: second.branchName, created: false });
-      expect(await fs.readFile(join(second.finalDirectory, 'tracked.txt'), 'utf8')).toBe('original\n');
+      if (automatic) {
+        const second = await prepare(openMachine(), secondRequest);
+        expect(second.created).toBe(true);
+        expect(second.branchName).toMatch(/-[a-f0-9]{8}$/);
+        expect(second.finalDirectory).not.toBe(first.finalDirectory);
+        expect(await prepare(reopenedMachine, secondRequest)).toMatchObject({
+          finalDirectory: second.finalDirectory, branchName: second.branchName, created: false,
+        });
+        expect(await fs.readFile(join(second.finalDirectory, 'tracked.txt'), 'utf8')).toBe('original\n');
+      } else {
+        const conflict = await reopenedMachine.invokeLocal(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, secondRequest)
+          .catch((error: unknown) => error);
+        expect(conflict).toMatchObject({ rpcErrorCode: 'checkout_failed', effectAttempted: false,
+          failureCause: { errorCode: 'CONFLICTING_WORKTREE' } });
+        expect(readSessionCreationTargetPreparationResultV1(conflict)).toMatchObject({ ok: false,
+          result: { code: 'spawn_failed', effectAttempted: false, launchError: { code: 'CONFLICTING_WORKTREE' } } });
+        expect(await prepare(reopenedMachine, firstRequest)).toMatchObject({
+          finalDirectory: first.finalDirectory, branchName: first.branchName, created: false,
+        });
+        git('branch', 'taken-branch', 'main');
+        await fs.mkdir(join(root, '.dev', 'worktree', 'taken-folder'));
+        for (const displayName of ['taken-branch', 'taken-folder']) {
+          await expect(reopenedMachine.invokeLocal(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, {
+            ...secondRequest, checkoutCreationDraft: { ...draft, displayName },
+          })).rejects.toMatchObject({ rpcErrorCode: 'checkout_failed', effectAttempted: false,
+            failureCause: { errorCode: 'CONFLICTING_WORKTREE' } });
+        }
+      }
       expect(await fs.readFile(edits, 'utf8')).toBe('first start edits\n');
       expect(await fs.readFile(join(root, 'tracked.txt'), 'utf8')).toBe('original\n');
-      expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(3);
+      expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(automatic ? 3 : 2);
       if (!first.branchName) throw new Error('Missing first branch');
       const existing = await prepare(reopenedMachine, { ...admit('open-existing'),
         checkoutCreationDraft: { ...draft, displayName: first.branchName, branchMode: 'existing' } });
       expect(existing).toMatchObject({ finalDirectory: first.finalDirectory, created: false });
-      if (source === 'named draft') {
-        // The first reply can be lost before the caller retains the plain path.
-        const firstReplay = await prepare(openMachine(), firstRequest);
-        expect(firstReplay.branchName).toMatch(/^fix-login-[a-f0-9]{8}$/);
-        expect(firstReplay.finalDirectory).not.toBe(second.finalDirectory);
-        expect(await prepare(openMachine(), firstRequest)).toMatchObject({
-          finalDirectory: firstReplay.finalDirectory, created: false,
-        });
-        expect(git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(4);
-      }
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

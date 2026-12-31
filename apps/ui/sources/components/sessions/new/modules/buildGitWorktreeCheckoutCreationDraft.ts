@@ -12,6 +12,7 @@ export function buildGitWorktreeCheckoutCreationDraft(params: Readonly<{
     fallbackDisplayName: string;
     baseRef?: string | null;
     branchMode?: 'new' | 'existing';
+    automatic?: true;
 }>): NewSessionCheckoutCreationDraft {
     const branchMode = params.branchMode ?? 'new';
 
@@ -22,6 +23,7 @@ export function buildGitWorktreeCheckoutCreationDraft(params: Readonly<{
             displayName: explicitDisplayName,
             baseRef: params.baseRef ?? null,
             branchMode,
+            ...(params.automatic ? { automatic: params.automatic } : {}),
         };
     }
 

@@ -225,7 +225,7 @@ describe('useNewSessionCheckoutActionChip', () => {
         await act(async () => quickCreateWorktreeRef.current?.());
         expect(setCheckoutCreationDraft).toHaveBeenCalledOnce();
         const update = setCheckoutCreationDraft.mock.calls[0]?.[0] as (current: null) => unknown;
-        expect(update(null)).toMatchObject({ kind: 'git_worktree', baseRef: 'main', branchMode: 'new' });
+        expect(update(null)).toMatchObject({ kind: 'git_worktree', baseRef: 'main', branchMode: 'new', automatic: true });
     });
 
     it('emits a SelectionList collapsedOptionsPopover routing the worktree picker through presentation: list', async () => {

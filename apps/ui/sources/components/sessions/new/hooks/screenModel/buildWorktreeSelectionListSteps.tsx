@@ -70,6 +70,7 @@ export type WorktreeCreateSelection = Readonly<{
     sourceKind: WorktreeBranchSourceKind;
     name: string;
     branchMode?: 'existing';
+    automatic?: true;
 }>;
 
 export type WorktreeSelectionListBuilderParams = Readonly<{
@@ -290,6 +291,7 @@ export function buildWorktreeNameStep(params: Readonly<{
 }>): SelectionListStep {
     const { baseRef, sourceKind, worktreeNameSuggestion, rowIconColor, onCreateWorktreeWithName } = params;
     const create = (name: string) => onCreateWorktreeWithName({ baseRef, sourceKind, name });
+    const createSuggested = () => onCreateWorktreeWithName({ baseRef, sourceKind, name: worktreeNameSuggestion, automatic: true });
     const openBranch = () => onCreateWorktreeWithName({ baseRef, sourceKind, name: baseRef, branchMode: 'existing' });
     const namesBranch = (input: string) => params.canOpenBranch === true && input.trim() === baseRef;
     const useBranchRow = {
@@ -314,7 +316,11 @@ export function buildWorktreeNameStep(params: Readonly<{
         // created), then the live "Create …" row once the user types.
         resolveDefaultFocusedOptionId: (input) =>
             (input.trim().length > 0 ? 'worktree-name-create' : 'worktree-name-suggested'),
-        onCommitInputValue: (raw) => (namesBranch(raw) ? openBranch() : create(resolveWorktreeNameForCommit(raw, worktreeNameSuggestion))),
+        onCommitInputValue: (raw) => {
+            if (namesBranch(raw)) return openBranch();
+            if (raw.trim().length === 0) return createSuggested();
+            return create(resolveWorktreeNameForCommit(raw, worktreeNameSuggestion));
+        },
         // The custom-name row is ALWAYS present (the first synthesized input row).
         // While the field is empty it is a PROMPT, not a commit: activating it
         // (tap / Enter) sets `requiresInputValue`, so SelectionList focuses +
@@ -352,7 +358,7 @@ export function buildWorktreeNameStep(params: Readonly<{
                         id: 'worktree-name-suggested',
                         label: t('newSession.worktree.nameStep.useSuggested', { name: worktreeNameSuggestion }),
                         icon: <Icon name="sparkle" size={WORKTREE_ROW_ICON_SIZE} color={rowIconColor} />,
-                        onSelect: () => create(worktreeNameSuggestion),
+                        onSelect: createSuggested,
                     },
                     ...(params.canOpenBranch ? [{ id: 'worktree-use-branch', ...useBranchRow }] : []),
                 ],

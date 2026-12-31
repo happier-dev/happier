@@ -6604,12 +6604,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineName: simplePanelProps.machineName ?? undefined,
     }), [wizardFooterProps, simplePanelProps.machineName]);
 
+    const checkoutFolderWasRead = repoScmSnapshot !== null;
     const worktree = React.useMemo(() => {
-        if (checkoutCreationDraft && !checkoutCreationDraft.automatic) return { kind: 'new' as const, name: checkoutCreationDraft.displayName };
+        if (checkoutCreationDraft && (checkoutFolderWasRead || !checkoutCreationDraft.automatic)) {
+            return { kind: 'new' as const, name: checkoutCreationDraft.displayName };
+        }
         const checkout = checkoutChipModel.options.find(option => option.id === checkoutChipModel.selectedOptionId);
         return checkout?.kind === 'linked_checkout' && checkout.checkoutKind === 'git_worktree'
             ? { kind: 'existing' as const, name: formatPathRelativeToHome(checkout.path, displayedMachineHomeDir ?? undefined) } : undefined;
-    }, [checkoutCreationDraft, checkoutChipModel, displayedMachineHomeDir]);
+    }, [checkoutCreationDraft, checkoutChipModel, checkoutFolderWasRead, displayedMachineHomeDir]);
 
     const taskInputPlaceholder = typeof embeddedHost?.pageOwned === 'object' && embeddedHost.pageOwned.placeholder !== undefined
         ? embeddedHost.pageOwned.placeholder : taskComposer ? t('newSession.taskInputPlaceholder', { agent: agentLabel }) : undefined;
