@@ -902,7 +902,8 @@ export async function openSession(
     const localId = admittedLocalId ?? `input-${seq}`;
     const admittedPermission = session.getMetadataSnapshot()?.permissionMode ?? permissionMode;
     const receipt: SessionInputAdmissionReceiptV1 | undefined = teamBinding || senderMetadata || engine.nativePendingPresentOwner ? {
-      v: 1, issuer: 'authenticatedAccount', actorAccountId: readAccountIdFromToken(credentials.token), sessionRelationship: 'owner',
+      // Both the Home fixture and the synthetic engine token carry the fixture Account as their subject.
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: readAccountIdFromToken(credentials.token)!, sessionRelationship: 'owner',
       ...(engine.nativePendingPresentOwner ? { verifiedPresentUser: true } : {}),
       ...(engine.callerInputConstraints ? { callerInputConstraints: engine.callerInputConstraints } : {}),
     } : undefined;
@@ -980,7 +981,7 @@ export async function openSession(
       });
       return NativeSubagentControlResultV1Schema.parse(result);
     },
-    async reopen(message, launch) {
+    async reopen(message: string | null, launch?: Partial<Pick<SimulatedEngine, 'cwd' | 'env'>>) {
       await close();
       const metadata = session.getMetadataSnapshot() as Metadata;
       return await openSession({ ...engine, ...launch }, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written], structuredClone(readState()), providerHandoff, teamBinding);

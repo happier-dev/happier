@@ -2,7 +2,8 @@ import { expect, it, vi } from 'vitest';
 import { readAccountChangeRefusalV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionInputAdmissionReceiptV1Schema, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { nativePendingVerifiedPresentWriter, type UserMessage } from '@/api/types';
+import type { SessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { nativePendingVerifiedPresentWriter, type Metadata, type UserMessage } from '@/api/types';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import type { StoredSender } from '@/session/services/transcript/typedSender';
@@ -19,8 +20,16 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
   opened: Readonly<{ goal?: string; grants?: readonly object[] }> = {}) {
   let receive: ((message: UserMessage) => unknown) | undefined;
   const stored = vi.fn(readLastTypedSender);
-  const session = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createTestMetadata(opened.goal ? { sessionWorkStateV1: {
-    v: 1, backendId: 'codex', updatedAt: 1, items: [{ id: 'goal', kind: 'goal', origin: 'vendor', status: 'active', title: opened.goal, updatedAt: 1 }] } } : {}),
+  const metadata = {
+    ...createTestMetadata(),
+    ...(opened.goal ? {
+      sessionWorkStateV1: {
+        v: 1, backendId: 'codex', updatedAt: 1,
+        items: [{ id: 'goal', kind: 'goal', origin: 'vendor', status: 'active', title: opened.goal, updatedAt: 1 }],
+      } satisfies SessionWorkStateV1,
+    } : {}),
+  };
+  const session = createMutableApiSessionClientFixture<Metadata>({ sessionId: 'session-1', metadata,
     overrides: { ...(opened.grants ? { readSessionAccessGrants: async () => ({ visibility: 'complete', owner: { accountId: 'owner' }, grants: opened.grants }) as never } : {}), onUserMessage: handler => { receive = handler; }, readLastTypedSender: stored, didOthersWrite, createdHere, ownAccountId: 'owner', getServerIdentityId } });
   const state = createPermissionModeQueueState({ session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default' });
   const send = (localId: string, message: Partial<UserMessage>) => receive!({ role: 'user', localId, content: { type: 'text', text: localId }, ...message } as UserMessage);
