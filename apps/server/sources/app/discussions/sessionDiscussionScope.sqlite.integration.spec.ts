@@ -101,7 +101,7 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
         const installationId = randomUUID();
         const signIn = await db.accountSignIn.create({ data: { accountId, kind: 'terminal' } });
         await db.machine.create({ data: { id: machineId, accountId, signInId: signIn.id, accessClass: 'full', active: true,
-            installationId, installationPublicKey: keys.publicKey,
+            installationId, installationPublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),

@@ -313,7 +313,7 @@ function readUiManagedAccountRequestEnvelopeDigest(params: Omit<UiManagedAccount
     const envelope = params.context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({
         v: 1, requestId: params.requestId, input,
     });
-    if (envelope.input !== null && typeof envelope.input === 'object' && 'oneOffSetupContent' in envelope.input) {
+    if (envelope.v === 1 && envelope.input !== null && typeof envelope.input === 'object' && 'oneOffSetupContent' in envelope.input) {
         // Home compares setup presence and retains the original sealed recipe.
         const { oneOffSetupContent: _ciphertext, ...publicInput } = envelope.input;
         return computeExternalActionRequestEnvelopeDigestV1({ ...envelope, input: publicInput });

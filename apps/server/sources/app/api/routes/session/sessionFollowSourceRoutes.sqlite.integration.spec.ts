@@ -66,7 +66,7 @@ async function createPublishedMachine(accountId: string) {
         }), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
 }
 
-async function buildApp(accountId: string, forwardRpcForUser?: AppFastify['forwardRpcForUser'], custodianAccountId?: string, runtime?: RestrictedMachineSessionPlacement) {
+async function buildApp(accountId: string, forwardRpcForUser?: AppFastify['forwardRpcForUser'], custodianAccountId?: string, runtime?: RestrictedMachineSessionPlacement & Readonly<{ sessionId: string }>) {
     const app = createAuthenticatedTestApp();
     if (forwardRpcForUser) app.decorate('forwardRpcForUser', forwardRpcForUser);
     app.addHook('onRequest', async (request: FastifyRequest) => { request.headers['x-test-user-id'] = accountId;
@@ -1342,7 +1342,7 @@ describe('Session Follow source routes', () => {
         const stepApp = await buildApp(owner.id, undefined, custodian.id);
         const runtimeApp = await buildApp(owner.id, undefined, custodian.id, {
             accountId: owner.id, homeId, machineId: machine.id, installationId: recipient.installationId,
-            start: { id: destination.id },
+            sessionId: destination.id, start: { id: destination.id },
         });
         const path = `/v2/sessions/${destination.id}/follows/${source.id}/guest-source-key`;
         const url = relation === 'manager' ? `${path}?relation=manager` : path;
