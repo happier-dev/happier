@@ -1316,7 +1316,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES: readonly string[] = Objec
 ]);
 
 /** First-party manifest presentation only; no installation or execution authority. */
-export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Readonly<{ displayName: PluginLocalizedStringV2; description?: PluginLocalizedStringV2 }>>> = Object.freeze({
+export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Readonly<{ displayName: PluginLocalizedStringV2; description?: PluginLocalizedStringV2; assignmentEvents?: Readonly<Record<string, PluginLocalizedStringV2>> }>>> = Object.freeze({
   "happier.analytics-views": Object.freeze({
   "description": {
     "fallback": "Read saved queries and place results on existing work boards.",
@@ -1663,6 +1663,12 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
   }
 }),
   "happier.linear": Object.freeze({
+  "assignmentEvents": {
+    "automation/issue-assigned-v1": {
+      "fallback": "Linear issue assigned",
+      "key": "plugins.linear.text.linearIssueAssigned"
+    }
+  },
   "description": {
     "fallback": "Live Linear team issues in PRs, Issues & Tasks.",
     "key": "plugin.linear.description"
@@ -2066,6 +2072,12 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
   }
 }),
   "happier.scm.forge.github": Object.freeze({
+  "assignmentEvents": {
+    "automation/issue-assigned-v1": {
+      "fallback": "GitHub issue assigned",
+      "key": "plugins.scmGithub.text.githubIssueAssigned"
+    }
+  },
   "description": {
     "fallback": "Detects GitHub remotes and provides GitHub repository operations.",
     "key": "plugin.scmGithub.description"

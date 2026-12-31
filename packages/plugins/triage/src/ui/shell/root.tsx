@@ -2754,11 +2754,16 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           }] : []),
           { id: 'configure-actions', label: text('plugins.triage.surface.actions.configure', 'Configure actions') },
           { id: 'manage-sources', label: text('plugins.triage.surface.sources.manage', 'Manage sources') },
+          ...(hostApi.openAssignmentStart === undefined ? [] : [{
+            id: 'start-by-itself', label: text('plugins.triage.surface.actions.startByItself', 'Start by itself…'),
+            subtitle: text('plugins.triage.surface.actions.startByItselfWhen', 'When an issue is given to you'),
+          }]),
         ],
         onSelect: (id) => {
           if (id === 'organize-list') executeMountedOperation({ kind: 'setOrganizing', organizing: true });
           else if (id === 'configure-actions') editAction();
           else if (id === 'manage-sources') executeMountedOperation({ kind: 'setSourceManagementOpen', open: true });
+          else if (id === 'start-by-itself') void hostApi.openAssignmentStart?.().catch(() => {});
         },
       }}
       {...(nothingToArrange ? {} : { views: {

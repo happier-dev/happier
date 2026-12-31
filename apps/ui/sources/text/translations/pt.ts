@@ -52,6 +52,7 @@ import { workflowLocatorRepair } from './features/workflowLocatorRepair.pt';
 import { recordFromHere } from './features/recordFromHere.pt';
 import { reviewTests } from './features/reviewTests.pt';
 import { viewChecks } from './features/viewChecks.pt';
+import { assignmentStartTranslations } from './assignmentStartTranslations';
 import { repeatResult } from './features/repeatResult.pt';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
@@ -24003,6 +24004,7 @@ settingsSession: {
    ...recordFromHere,
    ...reviewTests,
   ...viewChecks,
+  assignmentStart: assignmentStartTranslations.pt,
   ...repeatResult,
   ...waysToHelpTranslations('pt'),
   ...morningBriefTranslations('pt'),

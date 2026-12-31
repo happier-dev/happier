@@ -87,6 +87,11 @@ export const TriageReadSessionHandoffChoicesInputV1Schema = defineProtocolObject
     subject: TriageActionSubjectV1Schema.optional(),
     /** An issue Watch uses its admitted source's subjects for automatic delivery. */
     source: PluginContributionIdentityV1Schema.optional(),
+    /** An open Assignment window reads Fix placement for source-selected repositories. */
+    assignmentRepositories: defineProtocolArray(defineProtocolObject({
+        sourceId: TriageSourceInstanceIdV1Schema,
+        repository: ScmHostingRepositoryIdentityV1ProtocolSchema,
+    }, closed)).optional(),
 }, closed);
 export type TriageReadSessionHandoffChoicesInputV1 = ReturnType<typeof TriageReadSessionHandoffChoicesInputV1Schema.parse>;
 
@@ -103,6 +108,17 @@ export const TriageSessionHandoffChoicesV1Schema = defineProtocolUnion([
             forSubject: defineProtocolLiteral(true).optional(),
         }, closed)),
         defaultActionId: TriageActionIdV1Schema.nullable(),
+        assignment: defineProtocolObject({
+            placements: defineProtocolArray(defineProtocolObject({
+                sourceId: TriageSourceInstanceIdV1Schema, serverId: text, machineId: text, directory: text,
+                checkout: defineProtocolUnion([
+                    defineProtocolLiteral('newWorktree'), defineProtocolLiteral('folder'), defineProtocolLiteral('ask'),
+                ]).optional(),
+                checkoutUnavailable: defineProtocolLiteral(true).optional(),
+            }, closed)),
+            responders: defineProtocolArray(defineProtocolObject({ id: AgentTargetKeyV2Schema, name: text, agentId: text.optional() }, closed)),
+            defaultResponderId: AgentTargetKeyV2Schema.optional(),
+        }, closed).optional(),
     }, closed),
     defineProtocolObject({ v: defineProtocolLiteral(1), kind: defineProtocolLiteral('unavailable'),
         reason: defineProtocolUnion([defineProtocolLiteral('catalogUnavailable'), defineProtocolLiteral('sourceUnavailable')]),

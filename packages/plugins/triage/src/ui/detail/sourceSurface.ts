@@ -331,3 +331,13 @@ export function readTriageSourceGetOperationV1(
     role: TRIAGE_GET_SOURCE_ENTRY_ROLE_V1,
   });
 }
+
+/** Assignment is offered for issue rows from a source that declares the Event. */
+export function sourceDeclaresAssignment(
+    { entryRef }: Readonly<{ entryRef: TriageEntryRefV1 }>,
+    readSourceDescriptor: TriageSourceDescriptorReaderV1,
+): boolean {
+    const descriptor = readSourceDescriptor(entryRef.source);
+    return descriptor?.assignmentEventId !== undefined
+        && projectTriageSourceWorkflowSubjectV1(descriptor, entryRef.kindId) === 'issue';
+}

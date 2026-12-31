@@ -1702,6 +1702,8 @@
   "plugins.triage.failure.jira/transitionUnavailable": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
   "plugins.triage.surface.actions.linkTask": "Mit einer Aufgabe verknüpfen…",
   "plugins.triage.surface.actions.workOnOwn": "Selbst daran arbeiten…",
+  "plugins.triage.surface.actions.startByItself": "Von selbst starten…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Wenn dir ein Issue zugewiesen wird",
   "plugins.triage.surface.detail.linkedTasks.many": "Aufgaben",
   "plugins.triage.surface.detail.linkedTasks.choose": "Aufgabe auswählen",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Die verknüpften Aufgaben konnten nicht gelesen werden.",

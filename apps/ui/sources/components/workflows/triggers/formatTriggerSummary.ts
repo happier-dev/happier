@@ -36,7 +36,7 @@ import { joinList } from '@/utils/text/joinList';
 import { resolveActionTitle } from '@/text/actionTitles';
 
 import { lowerTriggerSentenceStart } from './lowerTriggerSentenceStart';
-import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
+import { readBundledAssignmentEventName, readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import type { ScheduleHoldPresentation } from './scheduleHoldPresentation';
 import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, isEndedOnceSchedule, isExpiredOnceSchedule, parseCalendarSchedule, parseSimpleSchedule, presentSpentOnceSchedule,
     MONTHLY_ORDINALS, SIMPLE_SCHEDULE_WEEKDAYS, type MonthlyOrdinal, type OnceScheduleSource } from './triggerSchedule';
@@ -389,7 +389,10 @@ function readDeclaredEventTitle(
     const projection = context?.projection ?? (cached && cached.kind !== 'unsupported' ? cached.inputs : null);
     const event = projection?.automationEligibleEvents?.find((entry) =>
         arePluginContributionIdentitiesEqual(entry.event.identity, trigger.eventRef));
-    if (!event) return null;
+    if (!event) {
+        const title = readBundledAssignmentEventName(trigger.eventRef);
+        return title === null ? null : { title, sentenceTitle: title };
+    }
     const pluginUiProjection = projection?.pluginUiProjection ?? null;
     const localize = context?.localize ?? createPluginLocalizedTextResolver({
         projection: pluginUiProjection, runtime: readCurrentAppShellPluginUiTranslationRuntime(pluginUiProjection),

@@ -447,6 +447,49 @@ function durablePushSetupParams(
 }
 
 describe('Plugin Event Automation setup orchestration', () => {
+    it('uses a sole linked account for the native connection and asks for a choice otherwise', async () => {
+        const { TriageConfiguredSourceInstanceV1Schema } = await import('@happier-dev/triage-protocol/v1');
+        const { buildAssignmentStartSource, readAssignmentSourcePresentation, resolveAssignmentSourceAccount } = await import('../assignment/assignmentStartSource');
+        const base = eligibleEvent();
+        const nativeService = GITHUB_CONNECTED_ACCOUNT_SERVICE;
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...base,
+            event: { ...base.event, automation: { ...base.event.automation, source: {
+                ...base.event.automation.source, assignment: { connectedAccountInputPath: 'credentialRef',
+                    assignee: { kind: 'filter', field: '/eventId', viewer: 'providerAccountId' } },
+            } } },
+            setupAction: { ...base.setupAction, inputHints: { fields: [{
+                path: 'credentialRef', title: 'GitHub account', widget: 'select', required: true, connectedAccountOptions: true,
+            }] } },
+        });
+        const instance = TriageConfiguredSourceInstanceV1Schema.parse({
+            v: 1, instance: { source: { pluginId: PLUGIN_ID, localId: 'triage' }, sourceInstanceId: '00000000-0000-4000-8000-000000000428' },
+            localInstanceKey: 'repository:42', configuration: { v: 1, token: 'provider-owned' },
+            binding: { source: 'native', purpose: 'github-use', service: nativeService },
+        });
+        const viewer = { ref: { service: nativeService, accountId: 'viewer' }, displayName: 'Octavia',
+            providerIdentity: { accountId: 'github-viewer' } };
+        const other = { ...viewer, ref: { ...viewer.ref, accountId: 'other' } };
+        const differentService = { ...other, ref: { ...other.ref, service: { ...nativeService, localId: 'different' } } };
+        const read = (profiles: readonly (typeof viewer)[]) => buildAssignmentStartSource({
+            instance, sourceName: 'GitHub', selectedScope: { kind: 'repository', repository: 'acme/widgets', label: 'acme/widgets' },
+            account: resolveAssignmentSourceAccount(instance, profiles), editor: durablePushSetupParams(event),
+        });
+        expect(readAssignmentSourcePresentation(read([differentService]))).toMatchObject({
+            you: null, unavailable: { failure: { kind: 'connectedAccountRequired' },
+                remediation: { kind: 'selectAccount', service: nativeService }, remediationLabel: expect.any(String) },
+        });
+        const linked = read([viewer, differentService]);
+        expect(linked).toMatchObject({ kind: 'eligible', setup: {
+            profile: viewer,
+            initialSetupSeed: { connectedAccount: viewer.ref, setupInput: { repository: 'acme/widgets' } },
+        } });
+        expect(readAssignmentSourcePresentation(linked)).toMatchObject({ you: 'Octavia', computerLogin: true, unavailable: null });
+        expect(readAssignmentSourcePresentation(read([viewer, other]))).toMatchObject({
+            you: null, unavailable: { failure: { kind: 'connectedAccountRequired' } },
+        });
+    });
+
     it('collects source details without offering a field from an unavailable setup context', async () => {
         const base = durablePushEligibleEvent();
         const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
@@ -1194,6 +1237,193 @@ describe('Plugin Event Automation setup orchestration', () => {
             routingPolicy: { kind: 'linearActorAllowListV1', allowedSenderIds: [allowed] },
         } })]);
     });
+    it('preserves the Home refusal for an assignment with complete bound setup', async () => {
+        const { createPluginWebhookEndpointHttpActionExecutor } = await import('@/sync/api/plugins/webhooks/endpointActions');
+        const { configureAssignmentSource } = await import('./assignmentAutomationActions');
+        const base = durablePushEligibleEvent();
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...base,
+            event: { ...base.event, automation: { ...base.event.automation, source: {
+                ...base.event.automation.source,
+                assignment: { connectedAccountInputPath: 'credentialRef',
+                    assignee: { kind: 'filter', field: '/eventId', viewer: 'providerAccountId' } },
+            } } },
+        });
+        const executeAction = createPluginWebhookEndpointHttpActionExecutor({
+            request: async () => Response.json({ error: 'route_unavailable' }, { status: 404 }),
+        });
+        const present: Parameters<typeof configureAssignmentSource>[0]['present'] = ({ form }) => form.cancel();
+        const result = await configureAssignmentSource({
+            ...durablePushSetupParams(event),
+            observationTransport: 'durablePush',
+            initialSetupSeed: { eventRef: event.event.identity, setupInput: { repository: 'acme/widgets' }, connectedAccount: ACCOUNT },
+            profile: { ref: ACCOUNT, displayName: 'Viewer', providerIdentity: { accountId: 'external-viewer' } },
+            present,
+            ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input, executeAction }),
+        });
+        expect(result).toMatchObject({
+            kind: 'editor', viewer: { id: 'external-viewer' },
+            outcome: {
+                kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: 'route_unavailable',
+                failureCause: { errorCode: 'route_unavailable', httpStatus: 404 },
+            },
+        });
+    });
+
+    it('saves GitHub when the same Apply cannot set up Linear, and retries only Linear', async () => {
+        const { renderHook, standardCleanup } = await import('@/dev/testkit');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { MachineAccessGrantsListResponseV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
+            await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const { createPluginWebhookEndpointHttpActionExecutor } = await import('@/sync/api/plugins/webhooks/endpointActions');
+        const { useAssignmentStart } = await import('../assignment/useAssignmentStart');
+        const { buildAssignmentStartSource, resolveAssignmentSourceAccount } = await import('../assignment/assignmentStartSource');
+        const { TriageConfiguredSourceInstanceV1Schema } = await import('@happier-dev/triage-protocol/v1');
+        const { readOrCreateAssignmentWorkflow } = await import('./readOrCreateAssignmentWorkflow');
+        const { loadAssignmentAutomation } = await import('./assignmentAutomationActions');
+
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        const previous = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        onTestFinished(async () => {
+            await standardCleanup();
+            await home.reset();
+            publishAppliedActiveServerSnapshot(previous, previousAvailable);
+        });
+        const serverUrl = 'https://assignment-setup.test';
+        const accountId = ACCOUNT.accountId;
+        const serverId = await home.addHome({ name: 'Assignment setup', serverUrl, accountId });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        storage.setState({ profileScope: { serverId, accountId }, settingsScope: { serverId, accountId } });
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the signed-in Account');
+        const machine = createMachineFixture({ id: MACHINE_ID, accessClass: 'full', active: true, activeAt: Date.now() });
+        const row = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
+        home.answer(serverId, `GET /v1/machines/${machine.id}`, { body: { machine: row } });
+        home.answer(serverId, `GET /v1/machines/${machine.id}/access`, { body: MachineAccessGrantsListResponseV1Schema.parse({
+            machineId: machine.id, custodian: row.access.custodian, access: row.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+        }) });
+        await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
+        const automation = createWorkflowAutomationHttpBoundary();
+        const answerAutomation = (route: string) => home.answer(serverId, route, { select: async (_input, request) => {
+            const response = await automation.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('Expected an Automation HTTP request');
+            if (route === 'POST /v3/automations' && response.ok) {
+                for (const id of automation.rows.keys()) {
+                    answerAutomation(`GET /v3/automations/${id}`);
+                    answerAutomation(`PUT /v3/automations/${id}`);
+                }
+            }
+            return { status: response.status, body: await response.json() };
+        } });
+        for (const route of ['POST /v3/automations/query', 'GET /v3/automations', 'POST /v3/automations']) answerAutomation(route);
+
+        const webhookRequest = vi.fn(async () => Response.json({ error: 'route_unavailable' }, { status: 404 }));
+        const executeAction = createPluginWebhookEndpointHttpActionExecutor({ request: webhookRequest });
+        const source = (id: string, sourceName: string, place: string, push: boolean) => {
+            const base = push ? durablePushEligibleEvent() : eligibleEvent();
+            const pluginId = push ? 'acme.linear' : PLUGIN_ID;
+            const eventRef = { ...base.event.identity, pluginId };
+            const actionRef = { ...base.setupAction.identity, pluginId };
+            const actionId = `${pluginId}/${actionRef.localId}`;
+            const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                ...base,
+                event: { ...base.event, id: `${pluginId}/${eventRef.localId}`, identity: eventRef,
+                    automation: { ...base.event.automation, source: { ...base.event.automation.source, setupActionRef: actionRef,
+                        ...(push ? { webhookContributionRef: { pluginId, localId: WEBHOOK_LOCAL_ID } } : {}),
+                        assignment: { connectedAccountInputPath: 'credentialRef',
+                            assignee: { kind: 'filter', field: '/eventId', viewer: 'providerAccountId' } },
+                    } } },
+                setupAction: {
+                    ...base.setupAction, id: actionId, identity: actionRef,
+                    ...(push ? {
+                        inputSchema: { ...base.setupAction.inputSchema, properties: {
+                            credentialRef: base.setupAction.inputSchema?.properties?.credentialRef,
+                            teamId: { type: 'string' }, allowedActorIds: { type: 'array', items: { type: 'string' } },
+                        }, required: ['credentialRef', 'teamId', 'allowedActorIds'] },
+                        inputHints: { fields: [
+                            { path: 'credentialRef', title: 'Account', widget: 'select', required: true, connectedAccountOptions: true },
+                            { path: 'teamId', title: 'Team', widget: 'text', required: true },
+                        ] },
+                    } : {}),
+                },
+            });
+            setupSchemas.set(actionId, event.setupAction.inputSchema);
+            const params = durablePushSetupParams(event);
+            const origin = executionOrigin(MATERIALIZATION_ID, pluginId);
+            const instance = TriageConfiguredSourceInstanceV1Schema.parse({
+                v: 1, instance: { source: { pluginId, localId: 'triage' }, sourceInstanceId: id },
+                localInstanceKey: `${sourceName}:42`, configuration: { v: 1, token: 'provider-owned' },
+                binding: { purpose: 'issues', account: ACCOUNT },
+            });
+            const dispatch = vi.fn<PluginContributedActionDispatch>(async () => ({ ok: true, result: {
+                v: 1, sourceInstanceId: 'repository:42', sourceContractVersion: 3,
+                sourceConfig: { repositoryId: '42' }, displayLabel: place,
+                ...(push ? { webhookDelivery: 'required' } : {}),
+            } }));
+            return { row: buildAssignmentStartSource({
+                instance, sourceName,
+                selectedScope: push ? { kind: 'team', teamId: 'team-42', allowedActorIds: ['viewer'], label: place }
+                    : { kind: 'repository', repository: place, label: place },
+                account: resolveAssignmentSourceAccount(instance, [{ ref: ACCOUNT, displayName: 'Viewer',
+                    providerIdentity: { accountId: 'external-viewer' } }]),
+                editor: {
+                    ...params, dispatch,
+                    resolveExecutionOrigin: () => ({ ...origin, machineTarget: { ...origin.machineTarget, serverId,
+                        profile: { ...origin.machineTarget.profile, id: serverId, serverUrl } } }),
+                    present: ({ form }) => form.cancel(),
+                    ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input, executeAction }),
+                },
+            }), dispatch };
+        };
+        const githubId = '00000000-0000-4000-8000-000000000428';
+        const linearId = '00000000-0000-4000-8000-000000000429';
+        const github = source(githubId, 'GitHub', 'acme/widgets', false);
+        const linear = source(linearId, 'Linear', 'Engineering', true);
+        const workflowTitle = 'Review assignments';
+        const open = () => renderHook(() => useAssignmentStart({
+            accountLifetime, workflowTitle, sources: [github.row, linear.row],
+            computer: { machineId: machine.id, name: 'Watcher' },
+            project: { machineId: machine.id, directory: '/repo/project' },
+            responders: [{ id: 'agent:happier.agent.codex/codex', name: 'Codex' }], defaultAtOnce: 1,
+        }));
+        const window = await open();
+        await waitForHomeGovernance(() => expect(window.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: false }));
+        expect(await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle })).toBeNull();
+        const choices = { on: true, atOnce: 2, responderId: 'agent:happier.agent.codex/codex', sources: { [githubId]: true, [linearId]: true } };
+        const partial = await window.getCurrent().apply(choices);
+        expect(partial).toMatchObject({ kind: 'partly', set: { enabled: true, maxActiveRuns: 2 },
+            failures: [{ id: linearId, failure: { reason: 'route_unavailable' } }],
+            sources: [{ id: githubId, on: true }, { id: linearId, on: false }] });
+        await window.unmount();
+
+        const reopened = await open();
+        await waitForHomeGovernance(() => expect(reopened.getCurrent()).toMatchObject({
+            state: { status: 'ready' }, on: true, atOnce: 2, responderId: choices.responderId,
+            sources: [{ id: githubId, on: true }, { id: linearId, on: false }],
+        }));
+        expect(await reopened.getCurrent().apply(choices)).toMatchObject({ kind: 'partly',
+            failures: [{ id: linearId, failure: { reason: 'route_unavailable' } }] });
+        expect(github.dispatch).toHaveBeenCalledTimes(1);
+        expect(linear.dispatch).toHaveBeenCalledTimes(2);
+        expect(webhookRequest).toHaveBeenCalledTimes(2);
+        const starter = await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle });
+        if (!starter) throw new Error('Expected the Workflow created by Apply');
+        expect(await loadAssignmentAutomation(starter.workflow, { accountLifetime })).toMatchObject({
+            set: { maxActiveRuns: 2, triggers: [{ eventRef: { pluginId: PLUGIN_ID }, enabled: true }] },
+        });
+        expect(automation.rows.size).toBe(1);
+        await reopened.unmount();
+    });
+
     it('leaves an unsupported webhook setup unavailable without invoking endpoint creation', async () => {
         const event = { ...durablePushEligibleEvent(), webhookEndpointSetup: undefined };
         const executeAction = vi.fn(async () => ({ webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: 1,

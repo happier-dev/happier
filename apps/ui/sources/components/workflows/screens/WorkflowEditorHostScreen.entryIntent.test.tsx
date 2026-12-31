@@ -9,7 +9,7 @@ import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHa
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { authoringMemoryDefaults } from '@/sync/store/domains/authoringMemory';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 import { type WorkflowDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -35,7 +35,7 @@ let previousAppliedSnapshot = getAppliedActiveServerSnapshot();
 let previousRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
 
 const routerMock = vi.hoisted(() => ({ value: null as { spies: { push: ReturnType<typeof vi.fn> } } | null }));
-const machineRpc = vi.hoisted(() => vi.fn(async (_request: Readonly<{ method: string; payload?: unknown }>) => {
+const machineRpc = vi.hoisted(() => vi.fn(async (_request: Readonly<{ method: string; payload?: unknown }>): Promise<unknown> => {
     throw new Error('Machine capability RPC unavailable in this fixture');
 }));
 
@@ -63,7 +63,7 @@ vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).
 // The DOM menu SDK is outside the native renderer; Modal state stays real.
 vi.mock('@/utils/web/radixCjs', async () =>
     (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
-// Leave detached-support decisions real; only its machine RPC is unavailable.
+// Keep machine read decisions real. Individual tests can answer at RPC.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
     machineRpcWithServerScope: machineRpc,
@@ -1556,6 +1556,146 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
     });
 });
 
+it.each([
+    { title: 'updates the native GitHub row when the Account links without reading the sources again', placed: false },
+    { title: 'reports whether the work computer is held awake while the window is open', placed: true },
+])('$title', async ({ placed }) => {
+    const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+    const { GITHUB_CONNECTED_ACCOUNT_SERVICE } = await import('@happier-dev/plugins-scm-github/connected-account-service');
+    const { PLUGIN_MANIFEST: linear } = await import('@happier-dev/plugins-linear/manifest');
+    const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
+    const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+    const { TRIAGE_LIST_ENTRIES_ACTION_REF_V1, TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
+        TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1, TriageReadSessionHandoffChoicesInputV1Schema } =
+        await import('@happier-dev/triage-protocol/v1');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { useAssignmentStartWindow } = await import('@/components/automations/assignment/useAssignmentStartWindow');
+    const executor = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the signed-in Account');
+    const { scope } = accountLifetime;
+    const machine = createMachineFixture({
+        id: 'awake-work-machine', active: true, activeAt: Date.now(), accessClass: 'full', presenceProtocolVersion: 1,
+    });
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    let updateGuard: ((keepAwake: 'on' | 'off') => Promise<void>) | undefined;
+    if (placed) {
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+        const { createMachineGuardViewFixture } = await import('@/sync/domains/machines/guard/guardViewFixtures');
+        const { machineGuardStore } = await import('@/sync/domains/machines/guard/machineGuardStore');
+        const row = createPlainMachineRowFixture({ id: machine.id, accountId: scope.accountId, machine });
+        home.answer(serverId, `GET /v1/machines/${machine.id}`, { body: { machine: row } });
+        home.answer(serverId, `GET /v1/machines/${machine.id}/access`, { body: MachineAccessGrantsListResponseV1Schema.parse({
+            machineId: machine.id, custodian: row.access.custodian, access: row.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+        }) });
+        await publishMachineInventoryForTest(scope, [machine]);
+        const baseGuard = createMachineGuardViewFixture();
+        let guard = createMachineGuardViewFixture({ policy: { ...baseGuard.policy, keepAwake: 'on' } });
+        machineRpc.mockImplementation(async ({ method, payload }) => {
+            if (method !== RPC_METHODS.DAEMON_GUARD_WATCH) throw new Error('RPC unavailable in this fixture');
+            if (typeof payload === 'object' && payload !== null && 'since' in payload) return new Promise(() => {});
+            return { changed: true, since: 0, view: guard };
+        });
+        onTestFinished(() => machineRpc.mockReset());
+        const key = { machineId: machine.id, serverId: scope.serverId, expectedAccountId: scope.accountId };
+        let metadataVersion = machine.metadataVersion;
+        updateGuard = async keepAwake => {
+            const updated = createMachineFixture({
+                ...machine, metadataVersion: ++metadataVersion,
+                metadata: createMachineMetadataFixture({
+                    ...machine.metadata,
+                    resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { keepAwake } }),
+                }),
+            });
+            await act(async () => publishMachineInventoryForTest(scope, [updated]));
+            if (guard.keepAwake.holding) return;
+            guard = createMachineGuardViewFixture({
+                policy: guard.policy,
+                state: { ...baseGuard.state, keepAwakeHolding: true },
+                keepAwake: { holding: true, workingSessions: 0 },
+            });
+            await act(async () => machineGuardStore.retryView(key));
+        };
+    }
+    storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: scope.accountId, connectedAccountsV4: [] });
+    const github = GITHUB_CONNECTED_ACCOUNT_SERVICE;
+    const sourceId = '00000000-0000-4000-8000-000000000428';
+    const githubSource = { pluginId: github.pluginId, localId: 'triage' };
+    const repository = 'acme/widgets';
+    const READ = TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1.localId;
+    const LIST = TRIAGE_LIST_ENTRIES_ACTION_REF_V1.localId;
+    const FIX = TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1.localId;
+    const ordinary = executor.scopedHomeActionExecutor(scope);
+    const execute = vi.fn(async (...args: Parameters<typeof ordinary>) => {
+        if (args[0] !== ACTION_INVOKE_ACTION_ID_V1) return ordinary(...args);
+        const { action, input } = ActionInvokeInputSchema.parse(args[1]);
+        if (action.localId === READ) return { ok: true as const, result: { kind: 'read', status: 'complete', instances: [
+            { v: 1, lifecycle: 'active', configured: { v: 1, instance: { source: githubSource, sourceInstanceId: sourceId },
+                localInstanceKey: repository, configuration: { v: 1, token: 'provider-owned' },
+                binding: { source: 'native', purpose: 'github-use', service: github } } },
+            { v: 1, lifecycle: 'active', configured: { v: 1, instance: {
+                source: { pluginId: linear.id, localId: 'triage' }, sourceInstanceId: '00000000-0000-4000-8000-000000000429' },
+                localInstanceKey: 'Tools', configuration: { v: 1, token: 'provider-owned' },
+                binding: { purpose: 'triage-source', account: { service: { pluginId: linear.id, localId: 'accounts' }, accountId: 'employee' } } } },
+        ] } };
+        if (action.localId === LIST) return { ok: true as const, result: { v: 1, configuredSources: [{
+            sourceInstanceId: sourceId, configurationRowId: 'configured-github', source: githubSource, available: true,
+            scope: { unit: { singularLabel: 'Repository', pluralLabel: 'Repositories' },
+                projection: { kind: 'page', status: 'complete', selection: { kind: 'selected', unitIds: [repository] },
+                    units: [{ id: repository, label: repository }] } },
+        }] } };
+        if (action.localId === FIX) {
+            const { assignmentRepositories } = TriageReadSessionHandoffChoicesInputV1Schema.parse(input);
+            return { ok: true as const, result: { v: 1, kind: 'choices', actions: [], defaultActionId: null,
+                ...(assignmentRepositories?.length ? { assignment: {
+                    placements: placed ? [{ sourceId, serverId: scope.serverId, machineId: machine.id, directory: '/repo/widgets' }] : [],
+                    responders: [],
+                } } : {}) } };
+        }
+        throw new Error('Unexpected contributed Action: ' + action.localId);
+    });
+    const transport = vi.spyOn(executor, 'scopedHomeActionExecutor')
+        .mockReturnValue(Object.assign(execute, { confirmed: ordinary.confirmed, prepare: ordinary.prepare }));
+    onTestFinished(() => { transport.mockRestore(); });
+
+    const window = await renderHook(() => useAssignmentStartWindow(accountLifetime));
+    const present = (you: string | null, kind: string) => expect(window.getCurrent()).toMatchObject({
+        status: 'ready', sources: expect.arrayContaining([expect.objectContaining({ id: sourceId, you,
+            unavailable: expect.objectContaining({ failure: expect.objectContaining({ kind }) }) })]),
+    });
+    await waitForHomeGovernance(() => present(null, 'connectedAccountRequired'));
+    const readCount = execute.mock.calls.length;
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: { service: github, accountId: 'viewer' }, displayName: 'Octavia', status: 'connected',
+        authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz',
+        configurationReady: true, configurationRevision: null, scopes: [], providerIdentity: { accountId: 'viewer' },
+    });
+    await act(async () => storage.getState().applyProfileForScope(scope, { ...storage.getState().profile, connectedAccountsV4: [profile] }));
+    if (!updateGuard) {
+        await waitForHomeGovernance(() => present('Octavia', 'placeUnclear'));
+        expect(window.getCurrent()).toMatchObject({ sources: [expect.objectContaining({ id: sourceId })] });
+        expect(execute.mock.calls).toHaveLength(readCount);
+    } else {
+        const facts = (computerStaysAwake: boolean) => expect(window.getCurrent()).toMatchObject({
+            status: 'ready', project: { machineId: machine.id }, computerStaysAwake,
+        });
+        await waitForHomeGovernance(() => expect(window.getCurrent()).toMatchObject({ status: 'ready', project: { machineId: machine.id } }));
+        facts(false);
+        await updateGuard('on');
+        await waitForHomeGovernance(() => facts(true));
+        await updateGuard('off');
+        await waitForHomeGovernance(() => facts(false));
+        await updateGuard('on');
+        await waitForHomeGovernance(() => facts(true));
+        await act(async () => publishMachineInventoryForTest(scope, [{ ...machine, active: false, activeAt: machine.activeAt + 1 }]));
+        await waitForHomeGovernance(() => facts(false));
+    }
+    await window.unmount();
+});
+
 it('reopens one assignment Automation with both sources and the editor’s saved changes', async () => {
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
@@ -1565,14 +1705,27 @@ it('reopens one assignment Automation with both sources and the editor’s saved
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime) throw new Error('Expected the signed-in Account');
 
-    const workflow = '00000000-0000-4000-8000-000000000397';
-    await createWorkflowDefinition({ definitionId: workflow, metadata: { title: 'Review assignments' },
-        definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review', document: {
-            text: 'Review the issue', references: [], attachments: [],
-        } }] }) });
+    const { applyAssignmentStart, assignmentStartTriggerId } = await import('@/components/automations/assignment/assignmentStartActions');
+    const { readOrCreateAssignmentWorkflow } = await import('@/components/automations/editor/readOrCreateAssignmentWorkflow');
+    const { useAssignmentStart } = await import('@/components/automations/assignment/useAssignmentStart');
+    const { ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
+    const { buildAgentTargetKeyV2 } = await import('@happier-dev/plugin-sdk/agents');
+    const { AutomationEventSourceStatusV1Schema } = await import('@happier-dev/protocol/automations/automationEventSourceStatusV1');
+    const { GITHUB_CONNECTED_ACCOUNT_SERVICE } = await import('@happier-dev/plugins-scm-github/connected-account-service');
+    const { WorkflowRoleOverridesV1Schema } = await import('@happier-dev/protocol/workflows/workflowRoleOverridesV1');
+    const responderId = buildAgentTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+    const roleOverrides = WorkflowRoleOverridesV1Schema.parse([{ roleId: ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1, engine: { agentTargetKey: responderId } }]);
+    const workflowTitle = 'Review assignments';
+    const options = { accountLifetime, title: workflowTitle };
+    expect(await readOrCreateAssignmentWorkflow(options)).toBeNull();
+    const starter = await readOrCreateAssignmentWorkflow({ ...options, create: true });
+    if (!starter) throw new Error('Expected the assignment Workflow');
+    const { workflow } = starter;
     const project = { machineId: 'machine-1', directory: '/repo/project' };
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
-    const machine = createMachineFixture({ id: project.machineId, accessClass: 'full', active: true, activeAt: Date.now() });
+    const machine = createMachineFixture({
+        id: project.machineId, accessClass: 'full', active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
+    });
     const row = createPlainMachineRowFixture({ id: machine.id, accountId: accountLifetime.scope.accountId, machine });
     home.answer(serverId, `GET /v1/machines/${machine.id}`, { body: { machine: row } });
     home.answer(serverId, `GET /v1/machines/${machine.id}/access`, { body: MachineAccessGrantsListResponseV1Schema.parse({
@@ -1597,7 +1750,7 @@ it('reopens one assignment Automation with both sources and the editor’s saved
 
     const editorOptions = { accountLifetime, context: { surface: 'ui', interactivePresentation: 'unavailable' } } as const;
     const source = (id: string, pluginId: string) => {
-        const triggerId = AutomationTriggerIdSchema.parse(id);
+        const triggerId = assignmentStartTriggerId(workflow, id);
         const eventRef = { pluginId, localId: 'assignment' };
         const materialization = { pluginId, machineId: project.machineId, materializationId: 'local-assignment-plugin' };
         const trigger = {
@@ -1608,20 +1761,88 @@ it('reopens one assignment Automation with both sources and the editor’s saved
         } as const;
         return { triggerId, trigger };
     };
-    const github = source('00000000-0000-4000-8000-000000000398', 'example.github');
-    const tracker = source('00000000-0000-4000-8000-000000000399', 'example.tracker');
+    const github = source('github', GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId);
+    const tracker = source('tracker', 'example.tracker');
     const initial = await loadAssignmentAutomation(workflow, editorOptions);
     expect(initial.set).toBeNull();
 
     const saved = await saveAssignmentAutomation({
         workflow, previousSet: initial.set, enabled: true, project,
-        maxActiveRuns: 2, roleOverrides: [],
+        maxActiveRuns: 2, roleOverrides,
         sources: [github, tracker].map(({ triggerId, trigger }) => ({ kind: 'add', triggerId, trigger })),
     }, editorOptions);
     expect(saved.kind, JSON.stringify(saved)).toBe('saved');
     if (saved.kind !== 'saved' || !saved.set) throw new Error('Expected the saved Automation');
     expect(automation.rows.size).toBe(1);
     expect(automation.rows.get(saved.set.automationId)?.maxConcurrentRuns).toBe(2);
+
+    const choices = { workflow, project, roleOverrides, accountLifetime };
+    const windowSources: Parameters<typeof useAssignmentStart>[0]['sources'] = [
+        { id: 'github', sourceName: 'GitHub', place: 'Tools', kind: 'unavailable', pluginId: GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId,
+            failure: { kind: 'assignmentUnavailable' } },
+        { id: 'tracker', sourceName: 'Tracker', place: 'Tools', kind: 'unavailable', pluginId: 'example.tracker',
+            failure: { kind: 'assignmentUnavailable' } },
+    ];
+    const open = () => renderHook(() => useAssignmentStart({
+        accountLifetime, workflowTitle, sources: windowSources, computer: { machineId: machine.id, name: 'Watcher' },
+        project: null, responders: [], defaultAtOnce: 1,
+    }));
+    const beforeEdit = await open();
+    await waitForHomeGovernance(() => expect(beforeEdit.getCurrent()).toMatchObject({
+        state: { status: 'ready' }, on: true, atOnce: 2, responderId,
+        sources: [{ id: 'github', on: true }, { id: 'tracker', on: true }],
+    }));
+    expect.soft(beforeEdit.getCurrent()).toMatchObject({ problem: null });
+    await act(async () => {
+        await publishMachineInventoryForTest(accountLifetime.scope, [{
+            ...machine, active: false, activeAt: machine.activeAt + 1,
+        }]);
+    });
+    expect.soft(beforeEdit.getCurrent()).toMatchObject({
+        on: true, problem: { kind: 'machine_offline', sentence: expect.any(String) },
+    });
+    await act(async () => {
+        await publishMachineInventoryForTest(accountLifetime.scope, [{
+            ...machine, revokedAt: machine.activeAt + 2, active: false, activeAt: machine.activeAt + 2,
+        }]);
+    });
+    expect.soft(beforeEdit.getCurrent()).toMatchObject({
+        on: true, problem: { kind: 'machine_unavailable', sentence: expect.any(String) },
+    });
+    await act(async () => {
+        await publishMachineInventoryForTest(accountLifetime.scope, [{ ...machine, activeAt: machine.activeAt + 3 }]);
+    });
+    expect.soft(beforeEdit.getCurrent()).toMatchObject({ problem: null });
+
+    const savedAutomation = automation.rows.get(saved.set.automationId);
+    const savedTrigger = savedAutomation?.triggers.find(row => row.id === github.triggerId);
+    if (!savedAutomation || savedTrigger?.kind !== 'pluginEvent') throw new Error('Expected the saved GitHub trigger');
+    const sourceStatus = AutomationEventSourceStatusV1Schema.parse({
+        automationId: saved.set.automationId, triggerId: savedTrigger.id, triggerRevision: savedTrigger.revision,
+        eventRef: savedTrigger.eventRef, sourceSelectorId: savedTrigger.sourceSelectorId,
+        reporterMaterializationRef: github.trigger.observationTransport.watcherMaterializationRef,
+        reporterSourceCustody: { kind: 'development', registeredRootId: 'assignment-plugin' },
+        state: 'attention', code: 'credentialRevoked', revision: 1,
+        observedCount: 0, admittedCount: 0, skippedCount: 0, lastObservedAt: null, lastDispositionAt: null, nextRetryAt: null,
+    });
+    const { createAutomationDefinitionFromDetail } = await import('@/sync/domains/automations/automationDefinitionProjection');
+    const { storage } = await import('@/sync/domains/state/storage');
+    // Publish the saved observer status to the same catalog the Automation list reads.
+    await act(async () => {
+        storage.getState().applyAutomations([createAutomationDefinitionFromDetail({
+            ...savedAutomation, triggers: savedAutomation.triggers.map(row =>
+                row.id === savedTrigger.id ? { ...savedTrigger, sourceStatus } : row),
+        })], null);
+    });
+    expect(beforeEdit.getCurrent()).toMatchObject({
+        on: true, problem: { kind: 'credentialRevoked', sentence: expect.any(String),
+            remediation: { kind: 'selectAccount', service: GITHUB_CONNECTED_ACCOUNT_SERVICE }, remediationLabel: expect.any(String) },
+    });
+    await act(async () => {
+        storage.getState().applyAutomations([createAutomationDefinitionFromDetail(savedAutomation)], null);
+    });
+    expect(beforeEdit.getCurrent()).toMatchObject({ on: true, problem: null });
+    await beforeEdit.unmount();
 
     const edited = await updateWorkflowTrigger({
         automationId: saved.set.automationId, triggerId: github.triggerId, expectedRevision: saved.set.revision,
@@ -1635,6 +1856,73 @@ it('reopens one assignment Automation with both sources and the editor’s saved
             { id: tracker.triggerId, enabled: true, eventRef: tracker.trigger.eventRef },
         ],
     });
+    const first = await open();
+    await waitForHomeGovernance(() => expect(first.getCurrent()).toMatchObject({
+        state: { status: 'ready' }, workflowRoute: starter.workflowRoute, on: true, atOnce: 4,
+        sources: [{ id: 'github', on: false }, { id: 'tracker', on: true }],
+    }));
+    const off = await first.getCurrent().apply({ on: false, atOnce: 1, responderId: null, sources: {} });
+    expect(off).toMatchObject({ kind: 'saved', set: { automationId: saved.set.automationId, enabled: false, maxActiveRuns: 4 } });
+    await first.unmount();
+    const second = await open();
+    await waitForHomeGovernance(() => expect(second.getCurrent()).toMatchObject({
+        state: { status: 'ready' }, on: false, atOnce: 4, responderId,
+        sources: [{ id: 'github', on: false }, { id: 'tracker', on: true }],
+    }));
+    const on = await second.getCurrent().apply({ on: true, atOnce: 4, responderId, sources: {} });
+    expect(on).toMatchObject({ kind: 'saved', set: { automationId: saved.set.automationId, enabled: true, maxActiveRuns: 4, context: { roleOverrides },
+        triggers: [{ id: github.triggerId, enabled: false }, { id: tracker.triggerId, enabled: true }] } });
+    const partialOn = await second.getCurrent().apply({ on: true, atOnce: 4, responderId, sources: { github: true } });
+    expect(partialOn).toMatchObject({ kind: 'partly', failures: [{ id: 'github', sentence: expect.any(String), remediation: null }] });
+    await second.unmount();
+
+    if (on.kind !== 'saved' || !on.set) throw new Error('Expected the same Automation to resume');
+    const retryMissing = (set: NonNullable<typeof on.set>) => applyAssignmentStart({
+        ...choices, set, input: { on: true, atOnce: 4, responderId: null, sources: { tracker: true, linear: true } },
+        sources: [
+            { id: 'tracker', sourceName: 'Tracker', place: 'Tools', kind: 'unavailable', pluginId: 'example.tracker',
+                failure: { kind: 'assignmentUnavailable' } },
+            { id: 'linear', sourceName: 'Linear', place: 'Engineering', kind: 'unavailable', pluginId: 'example.linear',
+                failure: { kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: 'route_unavailable' } },
+        ],
+    });
+    const partial = await retryMissing(on.set);
+    expect(partial).toMatchObject({ kind: 'partly', set: { revision: on.set.revision },
+        failures: [{ id: 'linear', failure: { reason: 'route_unavailable' } }] });
+    if (partial.kind !== 'partly' || !partial.set) throw new Error('Expected the working source to stay saved');
+    expect(await retryMissing(partial.set)).toEqual(partial);
+
     const retained = await loadAssignmentSource(saved.set.automationId, tracker.triggerId, editorOptions);
     expect(retained?.definition).toMatchObject({ sourceInstanceId: tracker.trigger.sourceInstanceId });
+});
+
+
+it('collects only open issues assigned to the viewer from the visible connections', async () => {
+    const { collectAssignmentExamples } = await import('@/components/automations/assignment/assignmentWindowSources');
+    const github = { pluginId: 'happier.scm.forge.github', localId: 'issues' };
+    const linear = { pluginId: 'happier.linear', localId: 'issues' };
+    const row = (id: string, kindId: string, sourceInstanceId: string, assigned: boolean) => ({
+        entryRef: { source: sourceInstanceId === 'linear' ? linear : github, kindId, collisionScope: 'repo', entryId: id },
+        lane: '1-open' as const,
+        observation: { sourceInstanceId, outcome: {
+            kind: 'present' as const,
+            locator: { displayPath: sourceInstanceId === 'linear' ? 'SHOP-' + id : 'octo/shop#' + id },
+            snapshot: { title: 'Issue ' + id }, viewer: { involvement: assigned ? ['assignee'] : [] },
+        } },
+        otherObservations: [],
+    });
+    const sourceIds = new Set(['github', 'linear']);
+    expect(collectAssignmentExamples([
+        row('25', 'pull-request', 'github', true), row('23', 'issue', 'other', true),
+        row('22', 'issue', 'github', false), row('26', 'issue', 'github', true),
+        { ...row('27', 'issue', 'github', true), lane: '2-done' },
+        row('18', 'issue', 'linear', true), row('19', 'issue', 'linear', true),
+        row('20', 'issue', 'linear', true), row('21', 'issue', 'linear', true),
+    ], sourceIds)).toEqual([
+        { id: expect.any(String), sourceId: 'github', label: '#26', title: 'Issue 26' },
+        { id: expect.any(String), sourceId: 'linear', label: 'SHOP-18', title: 'Issue 18' },
+        { id: expect.any(String), sourceId: 'linear', label: 'SHOP-19', title: 'Issue 19' },
+        { id: expect.any(String), sourceId: 'linear', label: 'SHOP-20', title: 'Issue 20' },
+    ]);
+    expect(collectAssignmentExamples([], sourceIds)).toEqual([]);
 });

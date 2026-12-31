@@ -1,8 +1,4 @@
 import * as React from 'react';
-import { DATABASE_FINDING_EVENT_REF } from '@happier-dev/database-protocol';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -78,8 +74,6 @@ export function TriggerPluginEventRows(props: Readonly<{
     renderEntry?: (entry: Readonly<{ detail: string | undefined; configured: boolean; onPress: () => void }>) => React.ReactNode;
 }>) {
     const router = useRouter();
-    const activeLifetime = useActiveServerAccountScopeLifetime(props.accountLifetime === undefined);
-    const account = usePluginSurfaceAccountEncryptionMode({ accountLifetime: props.accountLifetime ?? activeLifetime });
     const [inlineEditing, setInlineEditing] = React.useState(false);
     const editing = props.editing ?? inlineEditing;
     const setEditing = (next: boolean) => {
@@ -113,7 +107,8 @@ export function TriggerPluginEventRows(props: Readonly<{
     const removal = formatAutomationSourceRemoval(props.when.sourceStatus);
     const sourceLabel = formatAutomationSourceSetupWarning(props.when.sourceSetupRequired)
         ?? removal?.label ?? props.when.value?.displayLabel
-        ?? (props.initialEventEditSeed ?? matchingSeedRead?.seed)?.source.displayLabel;
+        ?? (props.initialEventEditSeed ?? matchingSeedRead?.seed)?.source.displayLabel
+        ?? props.when.displayLabel;
     const eventRef = props.when.value?.eventRef ?? props.when.eventRef;
     const source = props.when.value;
     const watcherMachineId = source === null ? props.when.watcherMachineId ?? null
@@ -160,9 +155,6 @@ export function TriggerPluginEventRows(props: Readonly<{
                 detail={sourceLabel} onPress={open} />}
         {!editing && eventRef && readMachineServicesEventRoleId(eventRef) !== null ? <MachineWatchOffNotice testID={`${props.testID}-role-off`}
             serverId={props.accountLifetime?.scope.serverId ?? props.serverId} machineId={watcherMachineId} watches="events" /> : null}
-        {!editing && configured && account.status === 'ready' && account.mode === 'e2ee'
-            && eventRef && arePluginContributionIdentitiesEqual(eventRef, DATABASE_FINDING_EVENT_REF)
-            ? <SurfaceStateCard kind="empty" size="line" title={t('workflows.problem.databaseFindingRestartForTrigger')} /> : null}
         {/* The saved source is what gets checked, so an edited one offers this again once it is saved. */}
         {!editing && props.eventEdit && props.when.value === null && eventRef && isGithubChecksEventV1(eventRef)
             ? <TriggerCheckNowRow key={`${props.eventEdit.automationId}:${props.eventEdit.triggerId}`} testID={`${props.testID}-check-now`}

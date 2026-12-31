@@ -1238,6 +1238,9 @@ export function resolvePluginEventSourceFailureCopy(failure: Readonly<{
     details?: unknown;
 }> | null): string | null {
     if (!failure) return null;
+    if (failure.code === 'webhook_endpoint_unavailable' && failure.reason === 'route_unavailable') {
+        return t('localServices.publicPreview.disabledReason.publicBaseUrlUnavailable');
+    }
     return resolveMachineAvailabilityReasonCopy(failure.reason)
         ?? (failure.code === 'target_unavailable' ? resolveMachineTargetUnavailableReasonCopy(failure.details) : null)
         ?? (Object.hasOwn(PLUGIN_RUNTIME_KEYS, failure.reason) ? resolveKnownMessage('pluginRuntime', failure.reason) : null);

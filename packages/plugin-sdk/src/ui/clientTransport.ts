@@ -480,6 +480,11 @@ export async function createPluginUiHostApiClientFromTransport(
             if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Side Chat request is invalid.');
             await request('openSideChat', projectNativeJsonValueForTransport(payload.data), requestOptions?.signal);
         },
+        ...(advertises('openAssignmentStart') ? {
+            openAssignmentStart: async (requestOptions?: Parameters<NonNullable<PluginUiHostApi['openAssignmentStart']>>[0]) => {
+                await request('openAssignmentStart', undefined, requestOptions?.signal);
+            },
+        } : {}),
         openAutomationEvent: async (openRequest, requestOptions) => {
             const payload = PluginUiOpenAutomationEventRequestV1Schema.safeParse(openRequest);
             if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Automation Event seed is invalid.');

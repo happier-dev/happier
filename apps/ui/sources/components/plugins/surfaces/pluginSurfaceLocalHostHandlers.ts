@@ -24,6 +24,7 @@ import {
     type PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
 
+import { openAssignmentStart } from '@/components/automations/assignment/assignmentStartPresentation';
 import { isApprovalHref } from '@/components/approvals/approvalNavigation';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 import { requestOpenResource, type OpenResourceContext } from '@/utils/url/openResource';
@@ -106,9 +107,18 @@ export function createPluginSurfaceLocalHostHandlers(
     input: LocalHostHandlerInput,
 ): Pick<
     PluginSurfaceHostApiHandlers,
-    'deviceState' | 'diagnostic' | 'readClipboard' | 'writeClipboard' | 'openExternalLink' | 'openResource'
+    'deviceState' | 'diagnostic' | 'readClipboard' | 'writeClipboard' | 'openExternalLink' | 'openResource' | 'openAssignmentStart'
 > {
     return Object.freeze({
+        ...(input.surfaceContext.placement === 'appSurface' && input.accountLifetime ? {
+            openAssignmentStart: (request: PluginUiHostApiRequestEnvelopeV1, options?: PluginSurfaceHostApiRequestOptions): PluginUiJsonValueV1 => {
+                if (request.payload !== undefined) return invalidPayload('assignment_start_payload_invalid');
+                const refusal = preflight(input, options, 'assignment_start_open_cancelled');
+                if (refusal) return refusal;
+                return input.accountLifetime && openAssignmentStart(input.accountLifetime)
+                    ? null : unavailable('assignment_start_open_unavailable');
+            },
+        } : {}),
         deviceState: (request: PluginUiHostApiRequestEnvelopeV1): PluginUiJsonValueV1 => {
             const parsed = PluginUiDeviceStateRequestV1Schema.safeParse(request.payload);
             if (!parsed.success) return invalidPayload('plugin_device_state_invalid');

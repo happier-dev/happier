@@ -45,6 +45,16 @@ describe('formatTriggerSummary', () => {
         expect(formatTriggerSummary(folder, { projection: null, form: 'name' })).toBe('workflows.triggers.summary.folderFileArrivedName');
     });
 
+    it.each([
+        ['happier.scm.forge.github', 'GitHub issue assigned', 'octo-org/example-app'],
+        ['happier.linear', 'Linear issue assigned', 'ENG · Engineering'],
+    ])('names the assignment and saved place for %s without a Machine catalog', (pluginId, title, displayLabel) => {
+        const summary = formatTriggerSummary({
+            kind: 'pluginEvent', eventRef: { pluginId, localId: 'automation/issue-assigned-v1' }, displayLabel,
+        }, { projection: null, form: 'name' });
+        expect(summary).toBe(`${title} · ${displayLabel}`);
+    });
+
     it('names a check the Home runs, which no computer watches', () => {
         const homeViewCheck = { automationId: 'check', triggerId: AutomationTriggerIdSchema.parse('trigger'), viewId: 'view', viewRevision: 1 };
         expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,

@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type {
     WorkflowTriggerAddRequestV1,
@@ -24,9 +25,10 @@ type SavedWorkflow = NonNullable<AddRequest['workflow']>;
 type WriteOptions = Parameters<typeof updateWorkflowTrigger>[1];
 
 export async function configureAssignmentSource({
-    initialSetupSeed, profile, ...editor
+    initialSetupSeed, profile, scopeInputPaths, ...editor
 }: Omit<EditorSetup, 'initialSetupSeed' | 'filter' | 'boundSetupInputPaths'> & Readonly<{
     initialSetupSeed: PluginEventAutomationSetupSeed;
+    scopeInputPaths?: readonly string[];
     profile: Parameters<typeof prepareAssignmentAutomationSeed>[2];
 }>) {
     const assignment = editor.eligibleEvent.event.automation.source.assignment;
@@ -40,6 +42,7 @@ export async function configureAssignmentSource({
         filter: prepared.seed.initialFilter ?? null,
         boundSetupInputPaths: [
             assignment.connectedAccountInputPath,
+            ...(scopeInputPaths ?? []),
             ...(assignment.assignee.kind === 'setupInput' ? [assignment.assignee.path] : []),
         ],
     });
@@ -59,8 +62,9 @@ export async function loadAssignmentAutomation(workflow: SavedWorkflow, options?
 }
 
 export function useAssignmentAutomation(workflow: SavedWorkflow | null, accountLifetime: ServerAccountScopeLifetime) {
-    const { sets, status, failure, retry } = useWorkflowTriggerSets(workflow ? { workflow } : null, accountLifetime);
-    return { ...readAssignmentAutomation(sets, workflow), status, failure, retry };
+    const { sets, status, failure, retry, readCurrentSets } = useWorkflowTriggerSets(workflow ? { workflow } : null, accountLifetime);
+    return { ...readAssignmentAutomation(sets, workflow), status, failure, retry,
+        readCurrent: () => readAssignmentAutomation(readCurrentSets(), workflow) };
 }
 
 /** Open the retained trigger definition when restoring a source's editor input. */
@@ -95,7 +99,8 @@ export async function saveAssignmentAutomation(input: AssignmentAutomationSave, 
     const appliedTriggerIds: AutomationTriggerId[] = [];
     let pending = input.sources;
     try {
-        if (set) {
+        if (set && (set.enabled !== input.enabled || set.maxActiveRuns !== input.maxActiveRuns
+            || !sameStrictJsonValue(set.context?.roleOverrides ?? [], input.roleOverrides, { omitUndefinedObjectMembers: true }))) {
             const receipt = await updateWorkflowTrigger({
                 automationId: set.automationId, expectedRevision: set.revision,
                 patch: { enabled: input.enabled, ...choices },

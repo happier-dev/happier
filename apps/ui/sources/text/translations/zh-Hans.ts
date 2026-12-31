@@ -52,6 +52,7 @@ import { workflowLocatorRepair } from './features/workflowLocatorRepair.zh-Hans'
 import { recordFromHere } from './features/recordFromHere.zh-Hans';
 import { reviewTests } from './features/reviewTests.zh-Hans';
 import { viewChecks } from './features/viewChecks.zh-Hans';
+import { assignmentStartTranslations } from './assignmentStartTranslations';
 import { repeatResult } from './features/repeatResult.zh-Hans';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
@@ -23534,6 +23535,7 @@ settingsSession: {
    ...recordFromHere,
    ...reviewTests,
   ...viewChecks,
+  assignmentStart: assignmentStartTranslations['zh-Hans'],
   ...repeatResult,
   ...waysToHelpTranslations('zh-Hans'),
   ...morningBriefTranslations('zh-Hans'),

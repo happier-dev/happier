@@ -48,7 +48,7 @@ export type PluginEventAutomationWebhookEndpointResult =
         connected?: NonNullable<PluginEventAutomationSetupResultV1['webhookEndpoint']>;
     }>
     /** `failureCause`: why the Home or its Action refused, when it said so. */
-    | Readonly<{ kind: 'unavailable'; failureCause?: ActionFailureCauseV1; reason?: 'telegram_webhook_chat_unavailable' }>;
+    | Readonly<{ kind: 'unavailable'; failureCause?: ActionFailureCauseV1; reason?: 'telegram_webhook_chat_unavailable' | 'route_unavailable' }>;
 
 /**
  * Folds a reread of the same endpoint into the value the composer is already
@@ -194,12 +194,14 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
         );
     } catch (error) {
         const failureCause = error instanceof HappyError ? error.failureCause : undefined;
+        if (failureCause?.errorCode === 'route_unavailable') return { kind: 'unavailable', reason: 'route_unavailable', failureCause };
         return failureCause ? { kind: 'unavailable', failureCause } : { kind: 'unavailable' };
     }
     if (aborted() || !params.accountLifetime.isCurrent()) {
         return { kind: 'unavailable' };
     }
-    if (result.readiness === 'targetUnavailable' || result.readiness === 'routeUnavailable') {
+    if (result.readiness === 'routeUnavailable') return { kind: 'unavailable', reason: 'route_unavailable' };
+    if (result.readiness === 'targetUnavailable') {
         return { kind: 'unavailable' };
     }
     return {

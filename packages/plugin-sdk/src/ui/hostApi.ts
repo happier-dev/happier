@@ -680,6 +680,8 @@ export interface PluginUiHostApi {
     pageBack?(options?: PluginCancellationOptions): Promise<void>;
     /** Open Event authoring or the requested source setup form. The person still submits any change. */
     openAutomationEvent(request: OpenAutomationEventRequest, options?: PluginCancellationOptions): Promise<void>;
+    /** Open the Account's assignment switch. Opening does not create or start anything. */
+    openAssignmentStart?(options?: PluginCancellationOptions): Promise<void>;
     /** Settle this exact ephemeral mount once with strict input or cancellation. */
     settleEphemeralInput(
         settlement: PluginUiEphemeralInputSettlementV1,

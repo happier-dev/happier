@@ -183,13 +183,13 @@ export async function readWorkflowDefinitionRevision(params: Readonly<{
  */
 /** Reserve the identity when the caller must keep it through a save retry. */
 export async function allocateWorkflowDefinitionId(
-    lifetime: ServerAccountScopeLifetime, owner?: WorkflowDefinitionCreateRequestV1['owner'], signal?: AbortSignal,
+    lifetime: ServerAccountScopeLifetime, owner?: WorkflowDefinitionCreateRequestV1['owner'], signal?: AbortSignal, source?: string,
 ): Promise<string> {
     if (owner?.kind === 'team') return randomUUID();
     const { scope } = lifetime;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
-    return account.allocateLibraryArtifactId(undefined, signal).finally(() => account.dispose());
+    return account.allocateLibraryArtifactId(source, signal).finally(() => account.dispose());
 }
 
 export async function createWorkflowDefinition(params: Readonly<{

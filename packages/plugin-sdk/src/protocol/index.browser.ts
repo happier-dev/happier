@@ -394,6 +394,7 @@ export { readOwnedNoticeArtifactV1 } from './accountNotice.js';
 export { readPaddedBase64DecodedLength } from './encoding.js';
 export { readProjectLocalCheckoutChoiceV1 } from './launchProfilePreferences.js';
 export { readSessionStartCheckoutChoiceV1 } from './launchProfilePreferences.js';
+export { UNATTENDED_FIX_DEFAULT_CHECKOUT_V1 } from './launchProfilePreferences.js';
 export { readTodoClaimedSessionIdV1 } from './taskClaims.js';
 export { readTodoOutsideTakeWorkBlockV1 } from './taskClaims.js';
 export { readTodoReturnAcceptanceV1 } from './taskClaims.js';

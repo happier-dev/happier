@@ -33,6 +33,8 @@ export type AgentActionButtonProps = Readonly<{
   onPress?: () => void;
   /** Opens this action's record where it is edited. Without it the chevron offers no Edit row. */
   onEdit?: () => void;
+  /** Rows about this action that follow Edit in its own group (what starts it by itself). */
+  editDestinations?: readonly MenuItem[];
   /** Where else this same action can go (a running Session), as rows right after its two launches. */
   destinations?: readonly MenuItem[];
   /** Other work the menu also offers, each group parted from this action's own choices. */
@@ -109,9 +111,12 @@ export function AgentActionButton(
   ];
   const editLabel = text('happier.plugin-ui.agentAction.edit', 'Edit action…');
   const groups: readonly MenuGroup[] = [
-    ...(props.onEdit === undefined
+    ...(props.onEdit === undefined && !props.editDestinations?.length
       ? []
-      : [{ id: EDIT_ID, accessibilityLabel: editLabel, showLabel: false, items: [{ id: EDIT_ID, icon: 'settings' as const, label: editLabel }] }]),
+      : [{ id: EDIT_ID, accessibilityLabel: editLabel, showLabel: false, items: [
+          ...(props.onEdit === undefined ? [] : [{ id: EDIT_ID, icon: 'settings' as const, label: editLabel }]),
+          ...(props.editDestinations ?? []),
+        ] }]),
     ...(props.groups ?? []),
   ];
   const select = (id: string) => {

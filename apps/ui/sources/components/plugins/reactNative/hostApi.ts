@@ -1034,6 +1034,11 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         return parsed.data;
     };
 
+    const openAssignmentStart: NonNullable<PluginUiHostApi['openAssignmentStart']> = async (options) => {
+        assertActive(options?.signal);
+        assertInstalled('openAssignmentStart');
+        await transport.request('openAssignmentStart', undefined, options?.signal ? { signal: options.signal } : undefined);
+    };
     // Subscription addresses, like request ids, are opaque wire correlation.
     // Mount/artifact/target identity stays in the admitted surface envelope;
     // embedding it here can exceed the daemon's existing subscription-id bound.
@@ -1315,6 +1320,9 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const wirePayload = PluginUiJsonValueV1Schema.safeParse(payload.data);
             if (!wirePayload.success) throwHostApiError('invalid_payload');
             await transport.request('openSideChat', wirePayload.data, options?.signal ? { signal: options.signal } : undefined);
+        },
+        get openAssignmentStart() {
+            return resolveNegotiatedMethods().includes('openAssignmentStart') ? openAssignmentStart : undefined;
         },
         openAutomationEvent: async (openRequest, options) => {
             assertActive(options?.signal);

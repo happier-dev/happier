@@ -11,6 +11,7 @@ import {
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 import {
     createTriageListResultSchemasV1,
+    TRIAGE_LIST_ENTRIES_ACTION_REF_V1, TriageListConfiguredScopeProjectionV1Schema,
     MAX_TRIAGE_COLLISION_SCOPE_UTF8_BYTES_V1,
     MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
     MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
@@ -27,8 +28,6 @@ import {
     TriageScanContinuationV1Schema, TriageScanPageV1Schema,
     TriageSourceScanEvidenceV1Schema,
     TriageSourceViewerFactsV1Schema,
-    TriageSourceScopeUnitDescriptorV1Schema,
-    TriageListScopeUnitsResultV1Schema,
     TriageSourceScopeUnitIdV1Schema,
     TriageListSortV1Schema,
     TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1,
@@ -247,10 +246,7 @@ const { TriageLaneContinuationV1Schema, TriageProjectedObservationV1Schema, Tria
         TriageListInvocationErrorV1Schema, TriageScanContinuationV1Schema, TriageScanPageV1Schema,
         TriageSourceScanEvidenceV1Schema, TriageSourceViewerFactsV1Schema,
     },
-    defineProtocolObject({
-        unit: TriageSourceScopeUnitDescriptorV1Schema,
-        projection: TriageListScopeUnitsResultV1Schema,
-    }, { policy: 'closed' }),
+    TriageListConfiguredScopeProjectionV1Schema,
     InternalTaskListProjectionSchema,
 );
 export { TriageProjectedObservationV1Schema, TriageListEntriesResultV1Schema };
@@ -356,4 +352,4 @@ export type TriageProjectedObservationV1 = ReturnType<
 export type TriageListEntriesResultV1 = ReturnType<typeof TriageListEntriesResultV1Schema.parse>;
 
 /** The one aggregate list Action's plugin-local contribution id. */
-export const TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1 = 'entries/list-v1';
+export const TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1 = TRIAGE_LIST_ENTRIES_ACTION_REF_V1.localId;

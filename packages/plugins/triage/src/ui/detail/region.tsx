@@ -139,6 +139,7 @@ import {
   readTriageSourceDescriptorV1,
   readTriageSourcePrepareReviewWorkspaceOperationV1,
   readTriageSourceGetOperationV1,
+  sourceDeclaresAssignment,
 } from './sourceSurface.js';
 import { isMachineUnreachable, readTriageMachineUnreachableNoticeV1 } from '../shell/windowState.js';
 import { useTriageEntryDetail } from './useTriageEntryDetail.js';
@@ -545,6 +546,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   onTaskUndone: TriageDetailRefresh;
   /** Starts choosing a Happier Task to link; absent where the entry takes none. */
   onLinkTask?: () => void;
+  onStartByItself?: () => void;
   /** Opens the page's actions editor on one action (the start chevron's "Edit action…"). */
   onEditAction?: (actionId: string) => void;
   /** Place the controls without moving the selected entry's pending action owner. */
@@ -980,6 +982,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
         {...(props.workflowSubject === 'issue' ? { onLinkOnly: linkOnly.link } : {})}
         {...(props.onLinkTask === undefined ? {} : { onLinkTask: props.onLinkTask })}
+        {...(props.onStartByItself === undefined ? {} : { onStartByItself: props.onStartByItself })}
         {...(ownWork === null || ownWorkRef === null ? {} : {
           onWorkOnOwn: () => { ownWork.open({ taskRef: ownWorkRef, title: props.presentation.label,
             ...(props.taskNotes ? { notes: props.taskNotes } : {}),
@@ -2520,6 +2523,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           compact={pinned}
           {...(headActionEnabled ? { headActionPlace: props.headActionPlace } : {})}
           withoutRepository={isTask && repository === undefined}
+          {...(hostApi.openAssignmentStart === undefined || !sourceDeclaresAssignment(row, () => sourceDescriptor) ? {} : {
+            onStartByItself: () => { void hostApi.openAssignmentStart?.().catch(() => {}); },
+          })}
           {...(ordinaryTask ? { investigate: true as const } : {})}
           editTask={isTask && composition.kind === 'whole' && !ordinaryTask ? null : task.edit}
           {...(pause === undefined

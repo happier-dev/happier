@@ -636,6 +636,7 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         signal: AbortSignal;
     }>) => ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['resolveExpression']>>;
     openSideChat?: (input: Readonly<{ request: import('../ui/hostApi.js').OpenSideChatRequest; signal: AbortSignal }>) => void | Promise<void>;
+    openAssignmentStart?: (input: Readonly<{ signal: AbortSignal }>) => void | Promise<void>;
     openAutomationEvent?: (input: Readonly<{ request: import('../ui/hostApi.js').OpenAutomationEventRequest; signal: AbortSignal }>) => void | Promise<void>;
     revealSessionInput?: (input: Readonly<{ request: import('../ui/hostApi.js').RevealSessionInputRequest; signal: AbortSignal }>) => void | Promise<void>;
     openConnectedAccounts?: (
@@ -800,6 +801,7 @@ const hostMethodPolicies = {
     suggestExpressions: 'suggestExpressions',
     quickReactions: 'quickReactions',
     openSideChat: 'openSideChat',
+    openAssignmentStart: 'openAssignmentStart',
     openAutomationEvent: 'openAutomationEvent',
     settleEphemeralInput: 'settleEphemeralInput',
     activeComposer: 'activeComposer',
@@ -1584,6 +1586,12 @@ async function createPluginUiTestkitInternal<TSurface>(
                 const payload = PluginUiOpenSideChatRequestV1Schema.safeParse(message.payload);
                 if (!payload.success) throw fixtureError('invalid_payload', 'Side Chat request is invalid.');
                 await handlers.openSideChat({ request: payload.data, signal });
+                return null;
+            }
+            case 'openAssignmentStart': {
+                if (!handlers.openAssignmentStart) throw fixtureError('unsupported_method', 'openAssignmentStart is not installed.');
+                if (message.payload !== undefined) throw fixtureError('invalid_payload', 'openAssignmentStart does not accept a payload.');
+                await handlers.openAssignmentStart({ signal });
                 return null;
             }
             case 'openAutomationEvent': {

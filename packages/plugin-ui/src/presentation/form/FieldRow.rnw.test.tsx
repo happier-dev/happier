@@ -92,4 +92,20 @@ describe('field row', () => {
     );
     expect(Number(getComputedStyle(start!).flexGrow)).toBeGreaterThan(0);
   });
+
+  it('gives a wide first field twice the room of the second, on one line at every width', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierFieldRow testID="pair" proportion="wideStart" stack="narrow">
+        <HappierField label="At once" theme={theme} />
+        <HappierField label="With" theme={theme} />
+      </HappierFieldRow>,
+    );
+    onTestFinished(() => view.unmount());
+    const [start, end] = cells(view.container);
+    // Zero bases share any width, also where the row was asked to stack.
+    expect(sharedLineWidthPx(view.container)).toBe(HAPPIER_FIELD_ROW_METRICS.columnGapPx);
+    expect(Number(getComputedStyle(start!).flexGrow)).toBe(
+      Number(getComputedStyle(end!).flexGrow) * 2,
+    );
+  });
 });

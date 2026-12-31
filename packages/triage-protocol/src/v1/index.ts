@@ -498,7 +498,8 @@ export type { TriageReadSourceSessionLinksInputV1, TriageSourceSessionLinksLaneV
 export { TriageListInvocationErrorV1Schema } from './diagnostics.js';
 export type { TriageListInvocationErrorV1 } from './diagnostics.js';
 
-export { createTriageListResultSchemasV1, type TriageListResultSchemasV1 } from './listResultSchemas.js';
+export { createTriageListResultSchemasV1, createTriageListSourceDirectoryReaderV1, TRIAGE_LIST_ENTRIES_ACTION_REF_V1,
+    TriageListConfiguredScopeProjectionV1Schema, type TriageListResultSchemasV1 } from './listResultSchemas.js';
 
 export { admitSourceFacts } from './listSourceSchemas.js';
 

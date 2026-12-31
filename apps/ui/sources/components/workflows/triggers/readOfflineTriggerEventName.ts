@@ -1,7 +1,14 @@
 import { readOfflineAutomationEventName, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 
+import { BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION } from '@/agents/registry/generatedBundledPluginEntries';
+import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
 import { getPreferredLanguage, t } from '@/text';
+
+export function readBundledAssignmentEventName({ pluginId, localId }: AutomationPluginEventDefinitionTrigger['eventRef']): string | null {
+    const title = BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[pluginId]?.assignmentEvents?.[localId];
+    return title === undefined ? null : resolvePluginLocalizedText({ projection: null, pluginId, value: title });
+}
 
 /**
  * An Event's name while its Machine's declaration is not loaded: a built-in event by its own name (the Folder event
@@ -11,5 +18,5 @@ import { getPreferredLanguage, t } from '@/text';
 export function readOfflineTriggerEventName(event: AutomationPluginEventDefinitionTrigger['eventRef']): string | null {
     return isFolderFileArrivedEventRefV1(event)
         ? t('workflows.triggers.summary.folderFileArrivedName')
-        : readOfflineAutomationEventName(event, getPreferredLanguage());
+        : readBundledAssignmentEventName(event) ?? readOfflineAutomationEventName(event, getPreferredLanguage());
 }

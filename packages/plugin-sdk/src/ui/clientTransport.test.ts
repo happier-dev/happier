@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1, PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1, PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1, PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
+import { PLUGIN_UI_HOST_API_ASSIGNMENT_START_RANGE_V1, PLUGIN_UI_HOST_API_ASSIGNMENT_START_VERSION_V1, PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1, PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1, PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1, PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
 
-import { PLUGIN_UI_HOST_METHODS_V1, PluginUiExecuteActionRequestV1Schema, PluginUiHostApiSurfaceContextV1Schema, PluginUiSelectActionInputResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { isPluginUiHostMethodSupportedInVersionV1, PLUGIN_UI_HOST_METHODS_V1, PluginUiExecuteActionRequestV1Schema, PluginUiHostApiSurfaceContextV1Schema, PluginUiSelectActionInputResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { getActionSpec } from '@happier-dev/protocol';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import {
@@ -20,6 +20,9 @@ import { createSurfaceContextFixture } from './surfaceContext.fixture.js';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 
 const surface: SurfaceContext = createSurfaceContextFixture();
+
+const defaultVersionMethods = PLUGIN_UI_HOST_METHODS_V1.filter(method =>
+    isPluginUiHostMethodSupportedInVersionV1(method, PLUGIN_UI_HOST_API_VERSION_V1));
 
 const identity = { instanceId: 'mount-1', mountNonce: 'nonce-1' } as const;
 
@@ -176,7 +179,7 @@ describe('qualified Machine display name', () => {
             subscribe(listener) { receive = listener; return { dispose() {} }; },
             send(message) {
                 if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: PLUGIN_UI_HOST_METHODS_V1 });
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: defaultVersionMethods });
                 if (message.kind === 'request') { requests.push(message); receive?.({ wireVersion: 1, kind: 'result', identity,
                     requestId: message.requestId, method: message.method, result }); }
             },
@@ -208,6 +211,34 @@ describe('qualified Machine display name', () => {
         await expect(api.readMachineDisplayName({ serverId: 'home', machineId: 'machine' }))
             .rejects.toMatchObject({ code: 'unsupported_method' });
         expect(requests).toEqual([]);
+    });
+});
+
+describe('assignment start handoff', () => {
+    it.each([true, false])('opens without a payload only when advertised (advertised=%s)', async advertised => {
+        let receive: ((message: unknown) => void) | undefined;
+        const requests: PluginUiHostApiWireEnvelopeV1[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, apiRange: PLUGIN_UI_HOST_API_ASSIGNMENT_START_RANGE_V1, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: advertised ? PLUGIN_UI_HOST_API_ASSIGNMENT_START_VERSION_V1 : '1.13.0', methods: advertised ? ['openAssignmentStart'] : ['context'] });
+                if (message.kind === 'request') {
+                    requests.push(message);
+                    receive?.({ wireVersion: 1, kind: 'result', identity,
+                        requestId: message.requestId, method: message.method, result: null });
+                }
+            },
+        } });
+        if (advertised) {
+            if (!api.openAssignmentStart) throw new Error('Expected the advertised method');
+            await expect(api.openAssignmentStart()).resolves.toBeUndefined();
+            expect(requests).toEqual([expect.objectContaining({ method: 'openAssignmentStart' })]);
+            expect(requests[0]).not.toHaveProperty('payload');
+        } else {
+            expect(api.openAssignmentStart).toBeUndefined();
+            expect(requests).toEqual([]);
+        }
     });
 });
 
@@ -269,7 +300,7 @@ describe('exact Session Action addressing', () => {
             subscribe(listener) { receive = listener; return { dispose() {} }; },
             send(message) {
                 if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: PLUGIN_UI_HOST_METHODS_V1 });
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: defaultVersionMethods });
                 if (message.kind === 'request') { sent.push(message); receive?.({ wireVersion: 1, kind: 'result', identity,
                     requestId: message.requestId, method: message.method, result: { status: 'accepted' } }); }
             },
@@ -292,7 +323,7 @@ describe('host-owned contributed file download', () => {
             subscribe(listener) { receive = listener; return { dispose() {} }; },
             send(message) {
                 if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: PLUGIN_UI_HOST_METHODS_V1 });
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: defaultVersionMethods });
                 if (message.kind === 'request') { sent.push(message); receive?.({ wireVersion: 1, kind: 'result', identity,
                     requestId: message.requestId, method: message.method, result }); }
             },
@@ -319,7 +350,7 @@ describe('exact Session input reveal', () => {
             subscribe(listener) { receive = listener; return { dispose() {} }; },
             send(message) {
                 if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: supported ? PLUGIN_UI_HOST_METHODS_V1 : ['context'] });
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: supported ? defaultVersionMethods : ['context'] });
                 if (message.kind === 'request') { requests.push(message); receive?.({ wireVersion: 1,
                     kind: 'result', identity, requestId: message.requestId, method: message.method, result: null }); }
             },
@@ -380,7 +411,7 @@ describe('Automation Event authoring navigation', () => {
             subscribe(listener) { receive = listener; return { dispose() {} }; },
             send(message) {
                 if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: PLUGIN_UI_HOST_METHODS_V1 });
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: defaultVersionMethods });
                 if (message.kind === 'request') {
                     requests.push(message);
                     receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId,

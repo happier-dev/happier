@@ -9,7 +9,7 @@ import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/
 import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 export { SETTINGS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 export { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-export { readAccountLocalCheckoutChoiceV1, readProjectLocalCheckoutChoiceV1, readSessionStartCheckoutChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
+export { readAccountLocalCheckoutChoiceV1, readProjectLocalCheckoutChoiceV1, readSessionStartCheckoutChoiceV1, UNATTENDED_FIX_DEFAULT_CHECKOUT_V1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import type { PluginActionInputById, PluginActionResultById } from '../actions/actionTypeMap.generated.js';
 import type { ProtocolComposableSchema } from './protocolFacade.js';
 

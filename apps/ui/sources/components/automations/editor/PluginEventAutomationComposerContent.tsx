@@ -17,11 +17,10 @@ import { machineAdministrationTargetKey } from '@/sync/domains/machines/administ
 import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExecutionOriginProjectionTargets } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { EventSourceApprovalProfile } from './EventSourceApprovalProfile';
 import type { GithubHomeAppApproval } from './githubHomeAppDelivery';
-import { EVENT_WATCHER_NOT_OWNED, type PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
+import type { PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import { isGithubDeploymentWatchSetup } from './pluginEventAutomationDraft';
 import { resolvePluginExecutionOriginReasonDetail as originReasonDetail } from '@/sync/domains/surfaces/copy';
-import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
-import { resolveActionExecutionFailureMessage, resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolvePluginEventSetupFailureCopy } from './resolvePluginEventSetupFailureCopy';
 import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -387,16 +386,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
     const sourceSettingsPath = props.model.sourceFailure?.remediation?.kind === 'openSettings'
         ? props.model.sourceFailure.remediation.path
         : null;
-    const pluginFailureCopy = props.model.sourceFailure && selectedEvent
-        ? resolvePluginOwnFailureText(props.model.sourceFailure, selectedEvent.event.identity.pluginId)?.reason ?? null : null;
-    // What the Home said comes before the plugin's sentence, which only knows that a webhook is missing.
-    const sourceFailureCopy = resolvePluginEventSourceFailureCopy(props.model.sourceFailure)
-        ?? (props.model.sourceFailure?.code === 'webhook_endpoint_unavailable' && props.model.sourceFailure.failureCause
-            ? resolveActionExecutionFailureMessage({ ok: false, errorCode: props.model.sourceFailure.failureCause.errorCode,
-                failureCause: props.model.sourceFailure.failureCause }, pluginFailureCopy ?? t('automations.form.trigger.sourceUnavailable')) : null)
-        ?? (props.model.sourceFailure?.code === EVENT_WATCHER_NOT_OWNED.code && props.model.sourceFailure.reason === EVENT_WATCHER_NOT_OWNED.reason
-            ? watcherFailureDetail(EVENT_WATCHER_NOT_OWNED) : null)
-        ?? pluginFailureCopy;
+    const sourceFailureCopy = resolvePluginEventSetupFailureCopy(props.model.sourceFailure, selectedEvent?.event.identity.pluginId);
     const sourceUnavailableCopy = sourceUnavailable
         ? sourceFailureCopy ?? (selectedWatcherFailure
             ? watcherFailureDetail(selectedWatcherFailure)

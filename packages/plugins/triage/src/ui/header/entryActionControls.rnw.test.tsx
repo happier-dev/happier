@@ -714,6 +714,7 @@ describe('the mounted configured entry action controls', () => {
   it('keeps the agent start destinations on the primary\'s own caret, not in the row\'s ⋯', async () => {
     const requests: TriageEntryActionRequestV1[] = [];
     const edited: string[] = [];
+    const startByItself = vi.fn();
     const surface = defineUiSurface(() => (
       <TriageEntryActionControls
         target={{
@@ -728,6 +729,7 @@ describe('the mounted configured entry action controls', () => {
         reviewPreparation="unsupported"
         withoutRepository
         onAction={(request) => { requests.push(request); }}
+        onStartByItself={startByItself}
         onEditAction={(actionId) => { edited.push(actionId); }}
       />
     ));
@@ -754,6 +756,11 @@ describe('the mounted configured entry action controls', () => {
     await fixture.press(await fixture.getByRole('menuitem', { name: 'Edit action…' }));
     expect(edited).toHaveLength(1);
     expect(TRIAGE_DEFAULT_ACTIONS_V1.some((action) => action.actionId === edited[0])).toBe(true);
+    expect(requests).toHaveLength(2);
+    // The switch that starts Fix by itself follows Edit and starts nothing on this entry.
+    await fixture.press(await fixture.getByRole('button', { name: 'Start options' }));
+    await fixture.press(await fixture.getByRole('menuitem', { name: 'Start by itself… · When an issue is given to you' }));
+    expect(startByItself).toHaveBeenCalledOnce();
     expect(requests).toHaveLength(2);
     // The chooser it replaces is gone: the composer's own agent and where chips are that choice.
     await fixture.press(await fixture.getByRole('button', { name: 'Start options' }));

@@ -25,22 +25,45 @@ export function isMachineGuardOn(policy: MachineGuardPolicyV1): boolean {
     return policy.memoryGuard.enabled || policy.idleSessions.enabled || policy.idleTerminals.enabled || policy.leftBehind.mode !== 'off';
 }
 
-/** The machine's Guard view, live while shown (one parked watch shared by every surface showing it). */
-export function useMachineGuardView(input: MachineDaemonReadTargetInput): MachineGuardViewHookResult {
-    const { key, enabled, offline } = useMachineDaemonReadTarget({ ...input, observeDaemonStateVersion: false });
-    const settings = useMachineResourcesPolicy({ serverId: key.serverId, machineId: key.machineId });
+function useMachineGuardViewRead(input: MachineDaemonReadTargetInput) {
+    const target = useMachineDaemonReadTarget({ ...input, observeDaemonStateVersion: false });
+    const { key, enabled } = target;
     const subscribe = React.useCallback((listener: () => void) => machineGuardStore.observeView(key, listener), [key]);
-    const getSnapshot = React.useCallback(() => machineGuardStore.getView(key), [key]);
-    const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     React.useEffect(() => {
         if (!enabled) return;
         return machineGuardStore.demandView(key);
     }, [enabled, key]);
+    return { key, enabled, offline: target.offline, subscribe };
+}
+
+function guardSettingsPolicy(policy: MachineResourcesPolicyState['policy'], view: MachineGuardViewState['view']) {
+    return policy?.guard ?? view?.policy ?? null;
+}
+
+/** Whether this machine is set to stay awake and its live Guard view reports a hold. */
+export function useMachineStaysAwake(input: MachineDaemonReadTargetInput): boolean {
+    const { key, enabled, subscribe } = useMachineGuardViewRead(input);
+    const { policy } = useMachineResourcesPolicy({ serverId: key.serverId, machineId: key.machineId });
+    const getSnapshot = React.useCallback(() => {
+        if (!enabled) return false;
+        const state = machineGuardStore.getView(key);
+        return state.status === 'ready' && state.view?.keepAwake?.holding === true
+            && guardSettingsPolicy(policy, state.view)?.keepAwake === 'on';
+    }, [enabled, key, policy]);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** The machine's Guard view, live while shown (one parked watch shared by every surface showing it). */
+export function useMachineGuardView(input: MachineDaemonReadTargetInput): MachineGuardViewHookResult {
+    const { key, enabled, offline, subscribe } = useMachineGuardViewRead(input);
+    const settings = useMachineResourcesPolicy({ serverId: key.serverId, machineId: key.machineId });
+    const getSnapshot = React.useCallback(() => machineGuardStore.getView(key), [key]);
+    const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const retry = React.useCallback(() => machineGuardStore.retryView(key), [key]);
     const refresh = React.useCallback(() => machineGuardStore.refreshMachine(key), [key]);
     const names = useGuardSessionNames(key.serverId, guardViewSessionIds(state.view));
     const view = React.useMemo(() => (state.view ? nameGuardView(state.view, names) : null), [state.view, names]);
-    return React.useMemo(() => ({ ...state, view, settings, settingsPolicy: settings.policy?.guard ?? state.view?.policy ?? null,
+    return React.useMemo(() => ({ ...state, view, settings, settingsPolicy: guardSettingsPolicy(settings.policy, state.view),
         on: state.view ? isMachineGuardOn(state.view.policy) : null,
         pending: enabled && state.pending, offline, retry, refresh }), [state, view, settings, enabled, offline, retry, refresh]);
 }

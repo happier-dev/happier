@@ -1,0 +1,163 @@
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
+import { useRouter } from 'expo-router';
+import * as React from 'react';
+import { View } from 'react-native';
+
+import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Modal } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import type { CustomModalInjectedProps } from '@/modal/types';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { joinList } from '@/utils/text/joinList';
+
+import { AssignmentStartForm, OnlyYours, type AssignmentStartSource, type AssignmentStartValue } from './AssignmentStartForm';
+import { isGithubAssignmentSource } from './assignmentWindowSources';
+import { useAssignmentStartWindow } from './useAssignmentStartWindow';
+
+export type Ready = Extract<ReturnType<typeof useAssignmentStartWindow>, { status: 'ready' }>;
+type Unavailable = NonNullable<Ready['sources'][number]['unavailable']>;
+type WindowProps = Readonly<{ accountLifetime: ServerAccountScopeLifetime }> & CustomModalInjectedProps;
+
+/** Where the owner's repair is another sign-in, its own button opens the one connect sheet. */
+function connectAccount({ remediation, remediationLabel }: Pick<Unavailable, 'remediation' | 'remediationLabel'>) {
+    return remediation?.kind === 'selectAccount' && remediationLabel
+        ? { label: remediationLabel, onPress: () => fireAndForget(presentConnectSheet({ intent: 'link', service: remediation.service }), { tag: 'AssignmentStartWindow.connect' }) }
+        : undefined;
+}
+
+/** What this window knows better than the setup owner's sentence. */
+function sentenceOf({ failure, sentence }: Unavailable) {
+    switch (failure.kind) {
+        case 'placeUnclear': return t('assignmentStart.placeUnclear');
+        case 'checkoutChoiceRequired': return t('profiles.launchCheckout.askRefused');
+        case 'checkoutChoiceUnavailable': return t('profiles.launchCheckout.unreadable');
+        default: return sentence;
+    }
+}
+
+/** How many the lab starts with; the Workflow editor's own number stands once there is one. */
+const FIRST_AT_ONCE = 2;
+
+/** Lab story 10: one switch. Off it offers how many, with whom and from where; on it is the picture alone, and the way out. */
+function AssignmentStartWindow(props: WindowProps) {
+    const data = useAssignmentStartWindow(props.accountLifetime);
+    return data.status === 'ready' ? <AssignmentStartReady {...props} data={data} />
+        : <AssignmentStartWaiting {...props} retry={data.status === 'failed' ? data.retry : null} />;
+}
+
+function AssignmentStartWaiting({ retry, setChrome, onClose }: WindowProps & Readonly<{ retry: (() => void) | null }>) {
+    const gutter = useFlowSheetGutterPx();
+    React.useEffect(() => {
+        setChrome?.({ kind: 'card', header: 'question', screenKey: 'assignment', title: t('assignmentStart.title'), subtitle: t('assignmentStart.subtitle'),
+            footer: <ModalCardFooterActions cancel={{ onPress: onClose }}>
+                {retry ? <RoundButton testID="assignment-start.retry" title={t('common.retry')} onPress={retry} /> : null}
+            </ModalCardFooterActions> });
+    }, [onClose, retry, setChrome]);
+    return <View style={{ paddingHorizontal: gutter }}>
+        <SurfaceStateCard testID="assignment-start.state" kind={retry ? 'error' : 'loading'} size="line"
+            title={retry ? t('assignmentStart.loadFailed') : t('common.loading')} />
+    </View>;
+}
+
+/** The settled window, drawn from what the Account has saved. */
+export function AssignmentStartReady({ data, setChrome, onClose }: Omit<WindowProps, 'accountLifetime'> & Readonly<{ data: Ready }>) {
+    const router = useRouter();
+    const gutter = useFlowSheetGutterPx();
+    const [choices, setChoices] = React.useState<Partial<AssignmentStartValue>>({});
+    const [chosenSources, setChosenSources] = React.useState<Readonly<Record<string, boolean>>>({});
+    const [saving, setSaving] = React.useState(false);
+    const [refusal, setRefusal] = React.useState<string | null>(null);
+    // What the last press couldn't turn on, by source, until the person changes that source.
+    const [failures, setFailures] = React.useState<Readonly<Record<string, Unavailable>>>({});
+
+    // Nothing was ever chosen: every source that can say it takes part, as the lab opens.
+    const first = !data.sources.some(source => source.on);
+    const atOnce = choices.atOnce !== undefined ? choices.atOnce : first && data.atOnce === null ? FIRST_AT_ONCE : data.atOnce;
+    const responderId = choices.responderId ?? data.responderId;
+    const isOn = (source: Ready['sources'][number]) => chosenSources[source.id] ?? (first ? source.unavailable === null : source.on);
+    const goTo = (href: Parameters<typeof router.push>[0]) => { onClose(); router.push(href); };
+    const repairOf = (unavailable: Unavailable) => {
+        if (unavailable.failure.kind === 'placeUnclear') return { label: t('assignmentStart.openProjects'), onPress: () => goTo('/projects') };
+        if (unavailable.failure.kind === 'checkoutChoiceRequired') return { label: t('profiles.title'), onPress: () => goTo('/settings/profiles') };
+        return connectAccount(unavailable);
+    };
+    const { problem, workflowRoute } = data;
+    const openWorkflow = workflowRoute ? { label: t('boards.digest.openWorkflow'), onPress: () => goTo(workflowRoute) } : undefined;
+    const sources = data.sources.map((source): AssignmentStartSource => {
+        // One that was turned on stands as saved, also while its computer can't be asked.
+        const unavailable = failures[source.id] ?? (source.on ? null : source.unavailable);
+        return {
+            id: source.id, name: source.sourceName, place: source.place, you: source.you, computerLogin: source.computerLogin, on: isOn(source),
+            mark: size => <ConnectedServiceMark legacyServiceId={null} pluginId={source.pluginId} size={size}
+                service={isGithubAssignmentSource(source.pluginId) ? GITHUB_CONNECTED_ACCOUNT_SERVICE : null} />,
+            ...(unavailable ? { unavailable: {
+                sentence: sentenceOf(unavailable),
+                repair: repairOf(unavailable),
+            } } : {}),
+        };
+    });
+    const place = data.sources.find(source => isOn(source) && source.checkout)?.checkout;
+    const usedNames = [...new Set(sources.filter(source => source.on && !source.unavailable).map(source => source.name))];
+    // Nobody is there to choose later, so without an Agent there is nothing to turn on.
+    const canStart = (responderId ?? data.defaultResponderId) !== null && sources.some(source => source.on && !source.unavailable);
+
+    const apply = async (on: boolean) => {
+        setSaving(true);
+        setRefusal(null);
+        const result = await data.apply({
+            on, atOnce, responderId,
+            sources: Object.fromEntries(data.sources.map(source => [source.id, isOn(source) && (source.unavailable === null || source.on)])),
+        });
+        setSaving(false);
+        if (result.kind === 'refused') { setRefusal(result.sentence); return; }
+        setChoices({});
+        setChosenSources({});
+        setFailures(result.kind === 'partly' ? Object.fromEntries(result.failures.map(failure => [failure.id, failure])) : {});
+        if (!on) onClose();
+    };
+    const applyLatest = React.useRef(apply);
+    React.useLayoutEffect(() => { applyLatest.current = apply; });
+
+    const subtitle = !data.on ? t('assignmentStart.subtitle')
+        : [atOnce !== null && usedNames.length > 1 ? t('assignmentStart.together', { amount: atOnce, names: joinList(usedNames) }) : null,
+            t('assignmentStart.nothingAlone')].filter(Boolean).join(' ');
+    React.useEffect(() => {
+        setChrome?.({ kind: 'card', header: 'question', screenKey: data.on ? 'on' : 'assignment', title: data.on ? t('assignmentStart.titleOn') : t('assignmentStart.title'), subtitle,
+            footer: <ModalCardFooterActions lead={data.on || refusal ? undefined : <OnlyYours />} cancel={data.on ? undefined : { onPress: onClose }}
+                status={refusal} statusTone={refusal ? 'danger' : undefined}>
+                {data.on ? <RoundButton testID="assignment-start.off" display="secondary" title={t('assignmentStart.turnOff')} disabled={saving}
+                    onPress={() => { void applyLatest.current(false); }} /> : null}
+                {data.on ? <RoundButton testID="assignment-start.done" title={t('assignmentStart.good')} onPress={onClose} />
+                    : <RoundButton testID="assignment-start.apply" title={t('assignmentStart.turnOn')} loading={saving}
+                        disabled={saving || !canStart} onPress={() => { void applyLatest.current(true); }} />}
+            </ModalCardFooterActions> });
+    }, [canStart, data.on, onClose, refusal, saving, setChrome, subtitle]);
+
+    return <View style={{ paddingHorizontal: gutter }}>
+        <AssignmentStartForm key={data.on ? 'on' : 'off'} on={data.on} sources={sources} examples={data.examples} disabled={saving}
+            problem={problem ? { sentence: problem.sentence, repair: 'remediation' in problem ? connectAccount(problem) : openWorkflow } : null}
+            value={{ atOnce, responderId: responderId ?? data.defaultResponderId }} computer={data.computer?.name ?? null}
+            checkout={place === 'ask' ? undefined : place} staysOn={data.computerStaysAwake}
+            responders={data.responders.map(({ id, name, mark }) => ({ id, name, mark: mark ? <AgentIcon agentId={mark} size={ICON_SIZE.sm} /> : null }))}
+            onChange={change => setChoices(current => ({ ...current, ...change }))}
+            onSource={(id, on) => {
+                setChosenSources(current => ({ ...current, [id]: on }));
+                setFailures(({ [id]: _settled, ...rest }) => rest);
+            }}
+            {...(openWorkflow ? { onOpenWorkflow: openWorkflow.onPress } : {})} />
+    </View>;
+}
+
+/** The App’s one window behind "Start by itself…". */
+export function showAssignmentStartWindow(accountLifetime: ServerAccountScopeLifetime): void {
+    Modal.show({ component: AssignmentStartWindow, webPlacement: 'top', props: { accountLifetime },
+        chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' }, testID: 'assignment-start' } });
+}

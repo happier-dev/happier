@@ -85,6 +85,7 @@ export type TriggerWhenValue =
     | AutomationActionTrigger
     | Readonly<{ kind: 'pluginEvent'; value: PluginEventTriggerInput | null; eventRef?: Readonly<{ pluginId: string; localId: string }>;
         observationOnly?: Readonly<{ kind: 'observationOnly' }>; payloadSchema?: PluginJsonSchemaV2 | null;
+        displayLabel?: string;
         sourceSetupRequired?: SavedPluginEventTrigger['sourceSetupRequired'];
         sourceStatus?: SavedPluginEventTrigger['sourceStatus'];
         /** The Machine a saved source is watched from; a new one names its own in `value`. */
@@ -590,6 +591,7 @@ export function readTriggerWhen(
     observationOnly?: Readonly<{ kind: 'observationOnly' }>,
 ): TriggerWhenValue | null {
     if (trigger.kind === 'pluginEvent') return { kind: 'pluginEvent', value: null, eventRef: trigger.eventRef,
+        ...('displayLabel' in trigger && trigger.displayLabel ? { displayLabel: trigger.displayLabel } : {}),
         ...('sourceSetupRequired' in trigger && trigger.sourceSetupRequired ? { sourceSetupRequired: trigger.sourceSetupRequired } : {}),
         ...('sourceStatus' in trigger && trigger.sourceStatus ? { sourceStatus: trigger.sourceStatus } : {}),
         ...('observation' in trigger && trigger.observation.kind !== 'durablePush' && trigger.observation.watcher

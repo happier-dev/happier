@@ -248,6 +248,8 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   onLinkTask?: () => void;
   /** Opens the person's own private composer, with nothing of it on the Task. Absent where the Task isn't a colleague's. */
   onWorkOnOwn?: () => void;
+  /** Opens the switch that starts Fix by itself on issues given to the reader. Absent where the source can't say an issue was given to someone. */
+  onStartByItself?: () => void;
   /** Opens the one actions editor on this action (the chevron's "Edit action…"); absent where no editor is mounted. */
   onEditAction?: (actionId: string) => void;
   /**
@@ -310,6 +312,7 @@ const EXISTING_SESSION_ITEM_ID = 'triage-start:existing-session';
 const LINK_ONLY_ITEM_ID = 'triage-start:link-only';
 const LINK_TASK_ITEM_ID = 'triage-start:link-task';
 const WORK_ON_OWN_ITEM_ID = 'triage-start:own';
+const START_BY_ITSELF_ITEM_ID = 'triage-start:by-itself';
 const FIX_WITH_ANOTHER_ITEM_ID = 'triage-start:fix-with-another';
 const EXTRA_ITEM_PREFIX = 'triage-more:';
 const NO_PREPARATION_COPY =
@@ -834,8 +837,14 @@ export function TriageEntryActionControls(
             if (id === LINK_ONLY_ITEM_ID) props.onLinkOnly?.();
             if (id === LINK_TASK_ITEM_ID) props.onLinkTask?.();
             if (id === WORK_ON_OWN_ITEM_ID) props.onWorkOnOwn?.();
+            if (id === START_BY_ITSELF_ITEM_ID) props.onStartByItself?.();
           }}
           {...(props.onEditAction === undefined ? {} : { onEdit: () => { props.onEditAction?.(primary.actionId); } })}
+          {...(props.onStartByItself === undefined || primary.actionId !== TRIAGE_DEFAULT_FIX_ACTION_ID_V1 ? {} : { editDestinations: [{
+            id: START_BY_ITSELF_ITEM_ID, icon: 'robot' as const,
+            label: text('plugins.triage.surface.actions.startByItself', 'Start by itself…'),
+            subtitle: text('plugins.triage.surface.actions.startByItselfWhen', 'When an issue is given to you'),
+          }] })}
         />
       )}
     </>

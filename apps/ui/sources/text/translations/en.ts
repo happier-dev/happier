@@ -100,6 +100,7 @@ import { workflowLocatorRepair } from './features/workflowLocatorRepair.en';
 import { recordFromHere } from './features/recordFromHere.en';
 import { reviewTests } from './features/reviewTests.en';
 import { viewChecks } from './features/viewChecks.en';
+import { assignmentStartTranslations } from './assignmentStartTranslations';
 import { repeatResult } from './features/repeatResult.en';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
@@ -28261,6 +28262,7 @@ export const en: TranslationStructure = {
   ...recordFromHere,
   ...reviewTests,
   ...viewChecks,
+  assignmentStart: assignmentStartTranslations.en,
   ...repeatResult,
   ...waysToHelpTranslations('en'),
   ...morningBriefTranslations('en'),
@@ -29407,6 +29409,7 @@ type EnglishNamespaces32 = TranslationOverlay<
 type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent & typeof bundledContentEn & typeof reviewImprove>;
 
 export type TranslationsEn = EnglishNamespaces33 & Readonly<{
+  assignmentStart: typeof assignmentStartTranslations.en;
   alwaysOnLookAfter: typeof alwaysOnLookAfterTranslations.en;
   experiments: typeof experiments;
   experimentVisitors: typeof experimentVisitors;

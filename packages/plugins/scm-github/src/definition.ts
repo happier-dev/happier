@@ -1195,7 +1195,11 @@ function createGithubPlugin(): GithubPlugin {
     [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]: {
       [TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1]: {
         [GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1]: sources.contribute({
-          descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
+          descriptor: {
+            ...GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
+            assignmentEventId: Object.entries(automationEvents).find(([, event]) =>
+              event.declaration.automation?.source?.assignment !== undefined)?.[0],
+          },
           operations: {
             create: sources.operations.create.bind(GITHUB_TRIAGE_ACTION_IDS_V1.create),
             edit: sources.operations.edit.bind(GITHUB_TRIAGE_ACTION_IDS_V1.edit),

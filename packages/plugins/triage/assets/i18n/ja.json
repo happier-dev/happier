@@ -1702,6 +1702,8 @@
   "plugins.triage.failure.jira/transitionUnavailable": "このタスクではこの変更を利用できません。",
   "plugins.triage.surface.actions.linkTask": "タスクにリンク…",
   "plugins.triage.surface.actions.workOnOwn": "自分で進める…",
+  "plugins.triage.surface.actions.startByItself": "自動で開始…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Issue が自分に割り当てられたとき",
   "plugins.triage.surface.detail.linkedTasks.many": "タスク",
   "plugins.triage.surface.detail.linkedTasks.choose": "タスクを選択",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "リンクされたタスクを読み取れませんでした。",
