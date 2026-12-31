@@ -35,7 +35,7 @@ import { WorkflowProgressEnvelopeV1Schema, type WorkflowInvocationDetailV1 } fro
 import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionV1Schema, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import type { WorkflowTriggerEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { findWorkflowBlock, removeWorkflowBlock, setWorkflowStepText } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -457,7 +457,7 @@ describe('editor workflow composer', () => {
         workspaceLayoutsState.set(scopeKey, serializeWorkspaceLayout(createWorkspaceState(pinned)));
         getStorage().setState({ isDataReady: admission === 'shell' });
         let workspace: WorkspaceNavigationContextValue | undefined;
-        let tabSyncStatus: ReturnType<typeof useWorkspaceTabSyncStatus>;
+        let tabSyncStatus: ReturnType<typeof useWorkspaceTabSyncStatus> | undefined;
         function ObserveTabSyncStatus() {
             tabSyncStatus = useWorkspaceTabSyncStatus();
             return null;
@@ -2160,7 +2160,7 @@ describe('editor workflow composer', () => {
                     expect(request.source.testStep).toHaveProperty('eventSourceRunId', recorded.run.id);
                     expect(request.source.testStep).not.toHaveProperty('seed');
                 }
-                expect(findWorkflowBlock(request.source.definition, 'check')).toMatchObject({ kind: 'code', input: references });
+                expect(findWorkflowBlock(WorkflowDefinitionV1Schema.parse(request.source.definition), 'check')).toMatchObject({ kind: 'code', input: references });
             };
             const input = await openTest();
             await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'reviewed-branch'));
