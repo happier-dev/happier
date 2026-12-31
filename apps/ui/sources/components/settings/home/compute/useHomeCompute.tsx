@@ -25,8 +25,8 @@ import {
 } from '@/sync/ops/home/homeComputeOperations';
 import type { HomeGovernanceValueMutationOutcome } from '@/sync/ops/home/homeGovernanceOperations';
 import {
-  brokerComputeUnavailable, prepareComputeProviderConnect, prepareComputeProviderReplace, prepareHomeComputeBrokerAbandonment,
-  prepareHomeComputeBrokerWithdrawal, previewHomeComputeBrokerRemoval,
+  brokerComputeUnavailable, prepareComputeProviderConnect, prepareComputeProviderRemoval, prepareComputeProviderReplace,
+  previewHomeComputeBrokerRemoval,
 } from '@/sync/ops/home/homeComputeBroker';
 import { t } from '@/text';
 
@@ -106,25 +106,9 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
         };
       },
       remove: (providerId, confirmation) => write(async (read) => {
-        const { revision, providers } = read;
-        const request = { scope, expectedRevision: confirmation?.revision ?? revision, providerId };
-        const entry = providers.find(({ entry }) => entry.id === providerId)?.entry.broker;
-        if (!confirmation && !entry) return settle(removeHomeComputeProvider({ ...request, ...asksComputePolicy(read) }));
-        if (entry && confirmation) {
-          const brokerRequest = { ...request, ...asksComputePolicy(read), includeProviderPolicy: true } as const;
-          const { removal } = confirmation;
-          if (removal.kind === 'homeOnly') {
-            return settle(removeHomeComputeProvider({ ...brokerRequest, removeWithoutBrokerWithdrawal: true }));
-          }
-          if (removal.kind === 'withdrawal') {
-            const withdrawal = await prepareHomeComputeBrokerWithdrawal(scope, entry).catch(() => null);
-            if (withdrawal) return settle(removeHomeComputeProvider({ ...brokerRequest, withdrawal }));
-          } else {
-            const abandonment = await prepareHomeComputeBrokerAbandonment(scope, entry, removal.managedIds).catch(() => null);
-            if (abandonment) return settle(removeHomeComputeProvider({ ...brokerRequest, abandonment }));
-          }
-        }
-        return settle(Promise.resolve(brokerComputeUnavailable));
+        const prepared = await prepareComputeProviderRemoval(scope, read, providerId, confirmation);
+        return settle('kind' in prepared ? Promise.resolve(prepared)
+          : removeHomeComputeProvider({ scope, ...asksComputePolicy(read), ...prepared }));
       }),
       subscribeMachineChanges,
       listMachines: (cursor) => listHomeComputeMachines({ scope, cursor }),

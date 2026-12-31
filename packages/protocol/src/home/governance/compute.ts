@@ -173,7 +173,7 @@ export const TeamComputeProviderKeyReplaceInputV1Schema = lazyZodSchema(() => z.
   z.strictObject({ ...replaceKeyFields(), ...teamProviderPolicyRead(), brokerJob: BrokerJobV1Schema, ...teamScope() }),
 ]));
 export const TeamComputeProviderRemoveInputV1Schema = lazyZodSchema(() => z.extend(z.omit(HomeComputeProviderRemoveInputV1Schema, {
-  withdrawal: true, abandonment: true,
+  abandonment: true,
 }), { ...teamScope(), ...teamProviderPolicyRead() }));
 export type TeamComputeProviderRemoveInputV1 = z.infer<typeof TeamComputeProviderRemoveInputV1Schema>;
 export const INVALID_COMPUTE_PROVIDER_ENTRY = 'invalid_compute_provider_entry';

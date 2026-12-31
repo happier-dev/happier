@@ -33,7 +33,7 @@ import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
 import { brokerRentalOperandContext } from './privateBrokerRentalWire';
 
-it.each(['Home', 'Team'])('saves and replaces a signed provider through %s administration', async scope => {
+it.each(['Home', 'Team'])('saves, replaces and withdraws a signed provider through %s administration', async scope => {
     const origin = 'https://broker.example.test';
     const submitToken = randomBytes(32).toString('base64url');
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-rental-owner-',
@@ -228,6 +228,33 @@ it.each(['Home', 'Team'])('saves and replaces a signed provider through %s admin
             const retainedAtBroker = await storage.database.query<{ withdrawn: boolean }>(
                 'SELECT withdrawn FROM broker_credential_binding WHERE entry_digest = $1', [second.entryDigest]);
             expect(retainedAtBroker.rows).toEqual([{ withdrawn: false }]);
+
+            const withdrawal = await prepareInstalledBrokerWithdrawal(admin.authority, { brokerId, proofLifetimeMs, wrappingKey, entry: newEntry });
+            if (!withdrawal) throw new Error('App signer did not prepare a Broker withdrawal');
+            const withdraw = { expectedRevision: TeamComputeReadV1Schema.parse(removed.json()).revision, providerId: newId, withdrawal };
+            const beforeWithdrawal = relay.mock.calls.length;
+            const deniedWithdrawal = await post('providers/remove', withdraw, otherAccounts[1]!.token);
+            expect(deniedWithdrawal.statusCode, deniedWithdrawal.body).toBe(403);
+            expect(deniedWithdrawal.json()).toEqual({ error: 'team_forbidden' });
+            const staleWithdrawal = await post('providers/remove', { ...withdraw, expectedRevision: withdraw.expectedRevision - 1 }, admin.token);
+            expect(staleWithdrawal.statusCode, staleWithdrawal.body).toBe(409);
+            expect(staleWithdrawal.json()).toEqual({ error: 'home_settings_revision_conflict' });
+            expect(relay.mock.calls).toHaveLength(beforeWithdrawal);
+
+            const withdrew = await post('providers/remove', withdraw, admin.token);
+            expect(withdrew.statusCode, withdrew.body).toBe(200);
+            const withdrawnProvider = { entry: { id: newId, state: 'draining', broker: { withdrawn: true, entryDigest: newEntry.entryDigest } }, hasKey: false };
+            expect(TeamComputeReadV1Schema.parse(withdrew.json()).providers).toMatchObject([withdrawnProvider]);
+            expect(TeamComputeReadV1Schema.parse((await post('get', {}, admin.token)).json()).providers).toMatchObject([withdrawnProvider]);
+            const withdrawnAtBroker = await storage.database.query<{ withdrawn: boolean }>(
+                'SELECT withdrawn FROM broker_credential_binding WHERE entry_digest = $1', [newEntry.entryDigest]);
+            expect(withdrawnAtBroker.rows).toEqual([{ withdrawn: true }]);
+            const removedAfterWithdrawal = await post('providers/remove', {
+                expectedRevision: TeamComputeReadV1Schema.parse(withdrew.json()).revision, providerId: newId, removeWithoutBrokerWithdrawal: true,
+            }, admin.token);
+            expect(removedAfterWithdrawal.statusCode, removedAfterWithdrawal.body).toBe(200);
+            expect(TeamComputeReadV1Schema.parse(removedAfterWithdrawal.json()).providers).toEqual([]);
+            expect(keysUsed).toEqual(['Bearer key-of-boat', 'Bearer key-of-next-boat', 'Bearer key-of-other-admin']);
             expect(JSON.stringify(posted)).not.toMatch(/key-of-(?:boat|next-boat|other-admin|refused-actor)/);
             return;
         }

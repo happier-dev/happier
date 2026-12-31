@@ -609,8 +609,8 @@ export async function enrollTeamComputeStartPermissions(input: TeamStartPermissi
 
 async function removeBrokerComputeProvider<Scope extends ComputeScope>(input: BrokerWrite<Scope> & HomeComputeProviderRemoveInputV1,
     previous: HomeComputeProviderV1 & Readonly<{ broker: NonNullable<HomeComputeProviderV1['broker']> }>) {
-    if (input.revision !== input.expectedRevision) return refuse('home_settings_revision_conflict');
-    if (isHomeComputeDeploymentLocked(process.env)) return refuse('home_compute_deployment_locked');
+    if (!input.teamId && input.revision !== input.expectedRevision) return refuse('home_settings_revision_conflict');
+    if (!input.teamId && isHomeComputeDeploymentLocked(process.env)) return refuse('home_compute_deployment_locked');
     const { withdrawal, abandonment, actorAccountId, providerId } = input;
     const { broker } = previous;
     if (broker.withdrawn ? !!withdrawal || !abandonment : !withdrawal || !!abandonment) return refuse('invalid_home_input');
@@ -634,19 +634,22 @@ async function removeBrokerComputeProvider<Scope extends ComputeScope>(input: Br
             ? [{ ...entry, state: 'draining', broker: { ...broker, withdrawn: true } }] : []),
     }), settleInTx: withdrawal ? async tx => {
         afterTx(tx, () => emitHostedPresetWake({ kind: 'lifecycle' }));
-    } : undefined }, providerId, previous);
+    } : undefined }, providerId, previous, Boolean(input.teamId));
 }
 
 export async function removeHomeComputeProvider<Scope extends ComputeScope = undefined>(input: Write<HomeComputeProviderRemoveInputV1 & Readonly<{ signal?: AbortSignal }>, Scope>) {
     const localOnly = input.removeWithoutBrokerWithdrawal === true;
-    if (!input.teamId) {
-        const denied = await authorizeComputeAdministration(input);
-        if (denied) return refuse(denied);
-        if (!localOnly) {
-            const entry = await inReadSnapshot(async tx => (await readSlotsInTx(tx, input)).find(slot => slot.id === input.providerId)?.entry);
-            if (entry?.broker && input.signal) return await removeBrokerComputeProvider({ ...input, signal: input.signal }, { ...entry, broker: entry.broker });
-            if (entry?.broker) return refuse('invalid_home_input');
-        }
+    if (!input.teamId || input.withdrawal) {
+        const entry = await inReadSnapshot(async tx => {
+            const denied = await authorizeComputeAdministrationInTx(tx, input);
+            if (denied || localOnly) return denied;
+            const slots = await readSlotsInTx(tx, input);
+            if (input.teamId && readTeamRevision(slots) !== input.expectedRevision) return 'home_settings_revision_conflict' as const;
+            return slots.find(slot => slot.id === input.providerId)?.entry;
+        });
+        if (typeof entry === 'string') return refuse(entry);
+        if (entry?.broker && input.signal) return await removeBrokerComputeProvider({ ...input, signal: input.signal }, { ...entry, broker: entry.broker });
+        if (entry?.broker) return refuse('invalid_home_input');
     }
     if (input.withdrawal || input.abandonment) return refuse('invalid_home_input');
     return await saveCompute({ ...input, prepareInTx: async (tx, slots) => {

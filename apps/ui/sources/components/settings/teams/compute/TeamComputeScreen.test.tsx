@@ -7,7 +7,7 @@ import {
   TeamComputeStartPermissionsInputV1Schema, type HomeComputeSizeV1,
 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { BrokerJobV1Schema, computeBrokerEntryDigestV1, HOME_BROKER_JOBS_PATH_V1, verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerJobV1Schema, SignedBrokerWithdrawalV1Schema, computeBrokerEntryDigestV1, HOME_BROKER_JOBS_PATH_V1, verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { createBrokerPermissionSigningInputV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -327,9 +327,11 @@ describe('Team › Cloud computers', () => {
     }
   });
 
-  it('requires the external-revocation confirmation to remove a Team provider whose signer is unavailable', async () => {
+  it.each([false, true])('takes out a Team provider when the signer is available: %s', async (hasSigner) => {
     const homeId = 'srv_team_compute_removal';
-    const accountId = 'account-lee';
+    const accountId = hasSigner ? 'account-nora' : 'account-lee';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+      secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url') };
     const brokerId = 'test-compute-broker';
     const row = provider('9b6b16cc-3eaa-4ac7-a3fd-877a2c865498', boat);
     const wrappingKey = { keyId: 'test-key',
@@ -337,8 +339,7 @@ describe('Team › Cloud computers', () => {
     const { prepareInstalledBrokerEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
     const old = await prepareInstalledBrokerEntry({
       homeId, accountId, encryptionMode: 'e2ee', isCurrent: () => true,
-      credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
-        secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url') },
+      credentials,
     }, { brokerId, wrappingKey, secret: 'boat-key',
       entry: { entryId: row.entry.id, entryVersion: 1, authenticationModeId: 'token', destination: null,
         ref: { service: boat.service, accountId: row.entry.id },
@@ -350,21 +351,31 @@ describe('Team › Cloud computers', () => {
       callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
     } });
     try {
-      const team = await openTeam({ identity: homeId, read: { brokerRequired: true, providers: [{
-        ...row, entry: { ...row.entry, broker: { signedEntry: old.signedEntry, entryDigest: old.entryDigest } },
-      }] } });
+      const team = await openTeam({ identity: homeId, ...(hasSigner ? { encryptedCredentials: credentials } : {}),
+        read: { brokerRequired: true, providers: [{
+          ...row, entry: { ...row.entry, broker: { signedEntry: old.signedEntry, entryDigest: old.entryDigest } },
+        }] } });
       const screen = await renderScreen(<TeamComputeProviderScreen serverId={team.serverId} teamId="team-1" providerId={row.entry.id} />);
       await appears(screen, 'team-compute-remove');
       modal.spies.confirm.mockResolvedValueOnce(false);
       await screen.pressByTestIdAsync('team-compute-remove');
       await waitForHomeGovernance(() => expect(modal.spies.confirm).toHaveBeenCalledWith(
-        expect.any(String), t('homeGovernance.compute.removeWithoutBrokerWithdrawalBody'),
-        { confirmText: t('common.remove'), destructive: true }));
+        expect.any(String), t(hasSigner ? 'homeGovernance.compute.takeOutBody' : 'homeGovernance.compute.removeWithoutBrokerWithdrawalBody'),
+        { confirmText: t(hasSigner ? 'homeGovernance.compute.takeOut' : 'common.remove'), destructive: true }));
       expect(sent('providers/remove')).toEqual([]);
+      modal.spies.confirm.mockResolvedValueOnce(true);
       await screen.pressByTestIdAsync('team-compute-remove');
-      await waitForHomeGovernance(() => expect(sent('providers/remove')).toEqual([{
-        teamId: 'team-1', expectedRevision: 3, includeProviderPolicy: true, providerId: row.entry.id, removeWithoutBrokerWithdrawal: true,
-      }]));
+      await waitForHomeGovernance(() => expect(sent('providers/remove')).toHaveLength(1));
+      const [request] = sent('providers/remove');
+      const basis = { teamId: 'team-1', expectedRevision: 3, includeProviderPolicy: true, providerId: row.entry.id };
+      if (hasSigner) {
+        expect(request).toMatchObject(basis);
+        expect(request).not.toHaveProperty('removeWithoutBrokerWithdrawal');
+        expect(SignedBrokerWithdrawalV1Schema.parse((request as Record<string, unknown>).withdrawal).request)
+          .toMatchObject({ accountId, entryDigest: old.entryDigest, homeId, brokerId });
+      } else {
+        expect(request).toEqual({ ...basis, removeWithoutBrokerWithdrawal: true });
+      }
       expect(harness.requestsFor(HOME_BROKER_JOBS_PATH_V1)).toEqual([]);
     } finally {
       pin.mockRestore();

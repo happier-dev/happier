@@ -7,7 +7,7 @@ import { asksComputePolicy } from '@/components/settings/compute/computePresenta
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
-import { brokerComputeUnavailable, offerInstalledTeamComputeStart, prepareComputeProviderConnect, prepareComputeProviderReplace,
+import { brokerComputeUnavailable, offerInstalledTeamComputeStart, prepareComputeProviderConnect, prepareComputeProviderRemoval, prepareComputeProviderReplace,
   previewHomeComputeBrokerRemoval } from '@/sync/ops/home/homeComputeBroker';
 import {
   connectTeamComputeProvider,
@@ -117,19 +117,15 @@ export function useTeamComputeOwner(context: TeamSectionContext): TeamComputeOwn
           : replaceTeamComputeProviderKey(target, { ...asksTeamComputePolicy(read), ...prepared }));
       }),
       previewRemoval: async (entry) => {
-        const result = entry.broker ? await previewHomeComputeBrokerRemoval(scope, entry.broker, { localOnly: true }) : brokerComputeUnavailable;
+        const result = entry.broker ? await previewHomeComputeBrokerRemoval(scope, entry.broker, { allowAbandonment: false }) : brokerComputeUnavailable;
         return result.kind === 'succeeded' ? result : {
           kind: 'failed', failure: describeFailure(result.failure), isOutdated: isComputeOutdated(result.failure),
         };
       },
-      remove: (providerId, confirmation) => write((read) => {
-        const request = { expectedRevision: confirmation?.revision ?? read.revision, ...asksTeamComputePolicy(read), providerId };
-        const entry = read.providers.find(({ entry }) => entry.id === providerId)?.entry;
-        if (!confirmation && !entry?.broker) return settle(removeTeamComputeProvider(target, request));
-        if (entry?.broker && confirmation?.removal.kind === 'homeOnly') {
-          return settle(removeTeamComputeProvider(target, { ...request, includeProviderPolicy: true, removeWithoutBrokerWithdrawal: true }));
-        }
-        return settle(Promise.resolve(brokerComputeUnavailable));
+      remove: (providerId, confirmation) => write(async read => {
+        const prepared = await prepareComputeProviderRemoval(scope, read, providerId, confirmation);
+        return settle('kind' in prepared ? Promise.resolve(prepared)
+          : removeTeamComputeProvider(target, { ...asksTeamComputePolicy(read), ...prepared }));
       }),
       listMachines: (cursor) => listTeamComputeMachines(target, { cursor }),
       stopMachine: (managedId) => settle(stopTeamComputeMachine(target, managedId)),

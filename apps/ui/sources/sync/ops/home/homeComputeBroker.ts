@@ -6,7 +6,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
     HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1,
-    type HomeComputeProviderConnectInputV1, type HomeComputeProviderKeyReplaceInputV1, type HomeComputeReadV1,
+    type HomeComputeProviderConnectInputV1, type HomeComputeProviderKeyReplaceInputV1, type HomeComputeProviderRemoveInputV1, type HomeComputeReadV1,
 } from '@happier-dev/protocol/home/governance';
 import { HomeComputeProviderV1Schema, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { z } from 'zod/mini';
@@ -144,7 +144,7 @@ export async function prepareComputeProviderReplace({ scope, read, teamId }: Com
     }
 }
 
-export async function prepareHomeComputeBrokerWithdrawal(scope: ServerAccountScope, entry: BrokerEntry) {
+async function prepareHomeComputeBrokerWithdrawal(scope: ServerAccountScope, entry: BrokerEntry) {
     const bound = await bindAccount(scope);
     if (!bound) return null;
     const { brokerId, proofLifetimeMs, wrappingKey } = bound.pin;
@@ -166,10 +166,12 @@ const brokerOperationUnavailable = {
 } as const;
 
 export async function previewHomeComputeBrokerRemoval(scope: ServerAccountScope, entry: BrokerEntry,
-    options?: Readonly<{ localOnly: true }>) {
+    options?: Readonly<{ allowAbandonment: false }>) {
+    const succeed = (value: HomeComputeBrokerRemoval) => ({ kind: 'succeeded' as const, value });
+    // Team removal keeps the provider row while it still owns any standing leases.
+    if (entry.withdrawn && options?.allowAbandonment === false) return succeed({ kind: 'homeOnly' });
     const bound = await bindAccount(scope);
     if (!bound) return brokerOperationUnavailable;
-    const succeed = (value: HomeComputeBrokerRemoval) => ({ kind: 'succeeded' as const, value });
     try {
         const authority = await bound.authority();
         const { accountId, homeId } = entry.signedEntry.entry;
@@ -182,7 +184,6 @@ export async function previewHomeComputeBrokerRemoval(scope: ServerAccountScope,
             encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'));
         if (!authority.isCurrent()) return brokerOperationUnavailable;
         if (accountId !== authority.accountId || signingKey !== ownerKey) return succeed({ kind: 'homeOnly' });
-        if (options?.localOnly) return brokerOperationUnavailable;
         if (!entry.withdrawn) return succeed({ kind: 'withdrawal' });
         const job = await prepareAbandonment(bound, authority, entry);
         if (!job) return brokerComputeUnavailable;
@@ -196,7 +197,28 @@ export async function previewHomeComputeBrokerRemoval(scope: ServerAccountScope,
     return brokerOperationUnavailable;
 }
 
-export async function prepareHomeComputeBrokerAbandonment(scope: ServerAccountScope, entry: BrokerEntry, managedIds: readonly string[]) {
-    const bound = await bindAccount(scope);
-    return bound ? prepareAbandonment(bound, await bound.authority(), entry, managedIds) : null;
+export async function prepareComputeProviderRemoval(scope: ServerAccountScope, read: Pick<HomeComputeReadV1, 'revision' | 'providers'>,
+    providerId: string, confirmation?: Readonly<{ revision: number; removal: HomeComputeBrokerRemoval }>,
+): Promise<HomeComputeProviderRemoveInputV1 | typeof brokerComputeUnavailable> {
+    const request = { expectedRevision: confirmation?.revision ?? read.revision, providerId };
+    const entry = read.providers.find(({ entry }) => entry.id === providerId)?.entry.broker;
+    if (!confirmation && !entry) return request;
+    if (!entry || !confirmation) return brokerComputeUnavailable;
+
+    const brokerRequest = { ...request, includeProviderPolicy: true } as const;
+    const { removal } = confirmation;
+    if (removal.kind === 'homeOnly') return { ...brokerRequest, removeWithoutBrokerWithdrawal: true };
+    try {
+        if (removal.kind === 'withdrawal') {
+            const withdrawal = await prepareHomeComputeBrokerWithdrawal(scope, entry);
+            if (withdrawal) return { ...brokerRequest, withdrawal };
+        } else {
+            const bound = await bindAccount(scope);
+            const abandonment = bound ? await prepareAbandonment(bound, await bound.authority(), entry, removal.managedIds) : null;
+            if (abandonment) return { ...brokerRequest, abandonment };
+        }
+    } catch {
+        return brokerComputeUnavailable;
+    }
+    return brokerComputeUnavailable;
 }
