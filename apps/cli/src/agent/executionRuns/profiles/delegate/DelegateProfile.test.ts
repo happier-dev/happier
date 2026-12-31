@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { DelegateDeliverableV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 
+import type { ExecutionRunProfileStartParams } from '../ExecutionRunIntentProfile';
 import { DelegateProfile } from './DelegateProfile';
 
 describe('DelegateProfile', () => {
@@ -119,7 +120,7 @@ describe('DelegateProfile', () => {
       ioMode: 'request_response',
       startedAtMs: 1,
       resultContract: { kind: 'json', schema: { type: 'object', properties: { repository: { type: 'string' } }, required: ['repository'] } },
-    } as const;
+    } satisfies ExecutionRunProfileStartParams;
 
     const res = DelegateProfile.onBoundedComplete({
       start,
