@@ -500,7 +500,7 @@ describe('WorkBoard widgets', () => {
         const input = { serverId: 'home-a', environmentId: 'prod', since: 0, until: 3_600_000 };
         const view = (id: string, query: Extract<Parameters<typeof encodeAnalyticsViewArtifact>[0]['source'], { kind: 'product-analytics' }>['query']) => ({
             ...encodeAnalyticsViewArtifact({ title: id, source: { kind: 'product-analytics', query }, presentation: { kind: 'chart', measure: 'events' } }),
-            id, ownerAccountId: 'account-a', access: 'owner' as const, publicAudience: 'none' as const,
+            id, title: id, ownerAccountId: 'account-a', access: 'owner' as const, publicAudience: 'none' as const,
             isDecrypted: true as const, seq: 1, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1,
         });
         seedAdmittedArtifactRows([
