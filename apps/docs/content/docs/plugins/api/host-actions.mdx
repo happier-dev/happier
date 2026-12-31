@@ -9612,7 +9612,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `execution.run.action`
 
-**Apply execution run action** — Apply an action to one execution run in the selected scope. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session.
+**Apply execution run action** — Apply an action to one execution run in the selected scope. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session. Send a Run's result to another Session of the same person: actionId execution.run.handover, input recipientSessionId and expectedRecipientSessionId (at first the Session that started the Run).
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -26275,6 +26275,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `initialInput.text` (textarea): Initial message
 - `initialInput.attachments` (json): Initial attachments
 - `agentSessionStartupInstructionsV1` (json): Startup instructions
+- `startSettings` (json): Start settings
 - `placementOrigin` (json): Placement origin
 - `projectContext` (json): Project context
 - `roleId` (json): Role id
@@ -33581,6 +33582,23 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sourceArtifactIds` (json): Saved definition sources — Choose saved-definition summaries with recent, or triggered Workflow summaries with automationIds. These are separate strict input alternatives.
 - `automationIds` (json): Triggered Workflow sources — Use this alternative alone for triggered Workflow occurrence summaries; do not combine it with sourceArtifactIds or recent.
 - `recent` (integer, required): Recent
+
+## `workflow.run.update`
+
+**Change steps in this Run** — Change steps in this Run through the canonical workflow Action owner.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+**Input guidance**
+
+- `runId` (text, required): Run id
+- `requestId` (text, required): Request id
+- `expectedRevision` (integer, required): Expected revision
+- `definition` (json, required): Definition
 
 ## `workflow.run.view.get`
 
