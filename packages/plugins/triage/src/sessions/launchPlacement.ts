@@ -1,6 +1,6 @@
 import type { QualifiedProjectKeyV1 } from '@happier-dev/plugin-sdk/actions';
 import type { TriageEntryRepositoryRefV1, TriageSelectedWorkspaceScopeV1 } from '@happier-dev/triage-protocol/v1';
-import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
+import { buildWorktreeRelativePath, sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import type { ProjectKeyV1 } from '@happier-dev/plugin-sdk/sessions';
 
 /**
@@ -229,6 +229,13 @@ export function resolveTriageLaunchCandidatesV1(input: Readonly<{
         .sort(byReachableThenRootPath);
 }
 
+/** A worktree Happier made inside a matched checkout is that checkout, not a second place to choose. */
+function isWorktreeOfAnother(candidate: TriageLaunchCandidateV1, matched: readonly TriageLaunchCandidateV1[]): boolean {
+    const rootPath = candidate.rootPath.replaceAll('\\', '/');
+    return matched.some((checkout) => checkout.serverId === candidate.serverId && checkout.machineId === candidate.machineId
+        && rootPath.startsWith(`${checkout.rootPath.replaceAll('\\', '/').replace(/\/+$/, '')}/${buildWorktreeRelativePath('')}/`));
+}
+
 function prefill(
     reason: TriageLaunchPlacementPrefillReasonV1,
     candidates: readonly TriageLaunchCandidateV1[],
@@ -267,7 +274,7 @@ export function resolveTriageLaunchPlacementV1(input: Readonly<{
 
     const matched = resolveTriageLaunchCandidatesV1(input);
 
-    const reachable = matched.filter((candidate) => candidate.reachable);
+    const reachable = matched.filter((candidate) => candidate.reachable && !isWorktreeOfAnother(candidate, matched));
     // Two reachable checkouts are two choices no matter how many rows went
     // unread, so this is the one verdict a partial read still supports.
     if (reachable.length > 1) return prefill('ambiguous', matched);

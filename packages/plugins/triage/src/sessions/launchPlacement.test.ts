@@ -334,6 +334,33 @@ describe('launch placement', () => {
         expect(placement.candidates.map((candidate) => candidate.projectKey)).toEqual([{ id: 'a' }, { id: 'b' }]);
     });
 
+    it.each([
+        ['/repos/a', '/repos/a/.dev/worktree/session-1', '/repos/a/.dev/worktree/fix/login'],
+        ['C:\\repos\\a', 'C:\\repos\\a\\.dev\\worktree\\session-1', 'C:/repos/a/.dev/worktree/fix/login'],
+    ])('launches in the checkout %s when the other matches are its own worktrees', (checkout, ...worktrees) => {
+        const placement = resolveTriageLaunchPlacementV1({
+            forge: GITHUB,
+            projects: [
+                ...worktrees.map((rootPath, index) => project({ projectId: `worktree-${index}`, rootPath })),
+                project({ projectId: 'a', rootPath: checkout }),
+            ],
+        });
+
+        expect(placement.kind === 'launch' ? placement.candidate.rootPath : placement.kind).toBe(checkout);
+    });
+
+    it('still asks when a worktree belongs to a checkout on another machine', () => {
+        const placement = resolveTriageLaunchPlacementV1({
+            forge: GITHUB,
+            projects: [
+                project({ projectId: 'a', rootPath: '/repos/a' }),
+                project({ projectId: 'b', rootPath: '/repos/a/.dev/worktree/session-1', machineId: 'machine-2' }),
+            ],
+        });
+
+        expect(placement.kind === 'prefill' && placement.reason).toBe('ambiguous');
+    });
+
     /**
      * "The checkout is on the laptop that is asleep" is the useful answer, so
      * the candidate is still listed. It is not launched: reaching a machine is
