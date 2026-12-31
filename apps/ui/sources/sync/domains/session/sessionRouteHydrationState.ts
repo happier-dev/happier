@@ -105,7 +105,7 @@ export function readTerminalSessionRouteMissingCause(errorCode: string): Session
 }
 
 export function readRetryableSessionRouteCause(errorCode: string): SessionRouteHydrationRetryCause {
-    if (errorCode === 'server_unavailable' || errorCode === 'network_error') return 'server_unavailable';
+    if (errorCode === 'server_unavailable' || errorCode === 'server_unreachable' || errorCode === 'network_error') return 'server_unavailable';
     return errorCode === 'session_encryption_not_found' ? 'decrypting' : 'unknown';
 }
 

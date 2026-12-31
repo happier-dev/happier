@@ -31,7 +31,7 @@ import {
   isAuthenticationResponseStatus,
   isTerminalAuthError,
 } from '@/sync/runtime/connectivity/authErrors';
-import { isTransientConnectivityError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isTransientConnectivityError, readServerUnreachableFetchCode, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 
 import {
@@ -601,7 +601,9 @@ async function fetchAndApplySessionByIdWithHistory(
       return { ok: false, session: null, errorCode: 'invalid_response' };
     }
     params.log.log(`[sessionById] Failed to fetch session ${sessionId}: ${err instanceof Error ? err.message : 'unknown error'}`);
-    return { ok: false, session: null, errorCode: isTransientConnectivityError(err) ? 'network_error' : 'request_failed' };
+    const errorCode = readServerUnreachableFetchCode(err)
+      ?? (isTransientConnectivityError(err) ? 'network_error' : 'request_failed');
+    return { ok: false, session: null, errorCode };
   }
   await ensureAccountCurrentness();
   if (!isCurrent()) return staleResult();

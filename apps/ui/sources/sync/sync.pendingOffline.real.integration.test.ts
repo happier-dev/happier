@@ -59,6 +59,8 @@ type HomeFixtureOptions = Readonly<{
     stoppedByPerson?: boolean;
     machineActive?: boolean;
     sleepingCloudMachine?: boolean;
+    directSendMachine?: boolean;
+    omitMachineInventory?: boolean;
 }>;
 type ComposerSendFixtureOptions = Pick<SubmitSessionUserMessageOptions, 'localId' | 'metaOverrides' | 'requestedAction' | 'homePictureSubmission'>;
 
@@ -98,20 +100,20 @@ async function openHome(options: HomeFixtureOptions = {}) {
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
         observation: { observedAt: Date.now(), availability: 'present', power: 'stopped', storage: 'retained' },
     } }) : null;
-    const metadata = createTestMetadata({ machineId: machine.id, path: tmpdir(),
-        ...(options.stoppedByPerson ? { sessionExplicitStopV1: {
-            v: 1, cause: 'explicit_stop', requestId: randomUUID(), requestedAtMs: Date.now() - 1_000,
-        } } : {}),
-    });
+    const explicitStop = options.stoppedByPerson ? { sessionExplicitStopV1: {
+        v: 1, cause: 'explicit_stop', requestId: randomUUID(), requestedAtMs: Date.now() - 1_000,
+    } as const } : {};
+    const metadata = createTestMetadata({ machineId: machine.id, path: tmpdir(), ...explicitStop });
     const sessionId = randomUUID();
-    const stored = buildSessionMetadataEnvelopeCreateFields({
+    const storedInput = {
         preparedFinalSessionId: sessionId,
         writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         credentials: { token: 'unused', encryption: secret ? { type: 'legacy', secret } : null },
-        accountEncryptionMode: mode, storedContentMode: mode,
-        ...(sessionKey ? { encryptionKey: sessionKey, encryptionVariant: 'dataKey' as const } : {}),
-        metadata, agentState: null,
-    });
+        accountEncryptionMode: mode, metadata, agentState: null,
+    } satisfies Omit<Parameters<typeof buildSessionMetadataEnvelopeCreateFields>[0], 'storedContentMode'>;
+    const stored = buildSessionMetadataEnvelopeCreateFields(sessionKey
+        ? { ...storedInput, storedContentMode: 'e2ee', encryptionKey: sessionKey, encryptionVariant: 'dataKey' }
+        : { ...storedInput, storedContentMode: 'plain' });
     const row = await db.session.create({ data: {
         accountId: owner.id, id: sessionId, tag: randomUUID(), active: options.session?.active ?? true, lastActiveAt: new Date(), encryptionMode: mode,
         metadataLayoutVersion: stored.metadataLayoutVersion, metadata: stored.sharedMetadata.ciphertext,
@@ -131,7 +133,8 @@ async function openHome(options: HomeFixtureOptions = {}) {
     const pendingPath = `${sessionPath}/pending`;
     const transcriptLookupPath = `${sessionPath}/messages/by-local-id/`;
     const snapshot = createSessionFixture({ id: sessionId, ownerAccountId: owner.id,
-        metadata, active: true, activeAt: row.lastActiveAt.getTime(),
+        metadata: { path: metadata.path, host: metadata.host, homeDir: metadata.homeDir, machineId: machine.id, ...explicitStop },
+        active: true, activeAt: row.lastActiveAt.getTime(),
         pendingVersion: 0, pendingCount: 0, encryptionMode: mode,
         ...(options.encryption === 'without_session_key' ? { encryptedContentAvailability: 'encrypted_access_pending' } : {}),
         ...(options.guest ? { access: createSessionAccessFixture(options.guest) } : {}),
@@ -157,6 +160,8 @@ async function openHome(options: HomeFixtureOptions = {}) {
     onTestFinished(socketBoundary.dispose);
     let link: 'up' | 'down' | 'lose_ack' = 'up';
     let originalHomeAway = false;
+    let homeFetchFailure = 'Failed to fetch';
+    let cutLinkOnPath: string | undefined;
     const awayRequests: { path: string; method: string }[] = [];
     let pendingPostFailure: number | null = null;
     let pendingReadsAvailable = false;
@@ -267,9 +272,16 @@ async function openHome(options: HomeFixtureOptions = {}) {
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     setRuntimeFetch((input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
-        if (originalHomeAway && url.origin === homes.homes.original!.serverUrl) {
-            awayRequests.push({ path: url.pathname, method: init?.method ?? (input instanceof Request ? input.method : 'GET') });
-            return Promise.reject(new TypeError('Failed to fetch'));
+        if (url.origin === homes.homes.original!.serverUrl) {
+            const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+            if (url.pathname === cutLinkOnPath) {
+                cutLinkOnPath = undefined;
+                originalHomeAway = true;
+            }
+            if (originalHomeAway) {
+                awayRequests.push({ path: url.pathname, method });
+                return Promise.reject(new TypeError(homeFetchFailure));
+            }
         }
         return homes.fetch(input, init);
     });
@@ -291,7 +303,7 @@ async function openHome(options: HomeFixtureOptions = {}) {
         await sync.encryption.initializeSessions(new Map([[sessionId, sessionKey]]), scope);
     }
     storage.getState().applySessions([{ ...snapshot, serverId: scope.serverId }]);
-    await publishMachineInventoryForTest(scope, [createMachineFixture({
+    await publishMachineInventoryForTest(scope, options.omitMachineInventory ? [] : [createMachineFixture({
         id: machine.id, active: machine.active, activeAt: Date.now(), installationId, metadata: machineMetadata,
         ...(options.machineActive !== undefined ? { presenceProtocolVersion: 1 } : {}),
         ...(managedMachine ? {
@@ -300,7 +312,8 @@ async function openHome(options: HomeFixtureOptions = {}) {
         } : {}),
         storageMode: mode, dataEncryptionKey: machineDataKey.toString('base64'),
         access: { custodian: { accountId: owner.id, displayName: 'Machine owner' }, role: 'manage',
-            resourceMode: mode, accessState: 'ready', effectiveAccessClass: 'restricted', sessionStart: 'scoped' },
+            resourceMode: mode, accessState: 'ready', effectiveAccessClass: 'restricted',
+            ...(options.directSendMachine ? {} : { sessionStart: 'scoped' as const }) },
     })]);
     const localId = randomUUID();
     const uploadedFileMeta: SubmitSessionUserMessageOptions['metaOverrides'] = {
@@ -345,6 +358,10 @@ async function openHome(options: HomeFixtureOptions = {}) {
         watchSocketReconnect: (listener: () => void) => apiSocket.onReconnected(listener),
         captureActiveServerAccountScopeLifetime,
         awayRequests,
+        cutLinkAt(path: string, errorMessage: string) {
+            homeFetchFailure = errorMessage;
+            cutLinkOnPath = path;
+        },
         async sendFromComposer(text: string, onOutboundHandoff?: SubmitSessionUserMessageOptions['onOutboundHandoff'],
             overrides: ComposerSendFixtureOptions = {}): Promise<Awaited<ReturnType<typeof submitAppSessionComposerMessage>>> {
             const accountLifetime = captureActiveServerAccountScopeLifetime();
@@ -561,6 +578,41 @@ it('keeps the composer send when the Home is already known away and delivers it 
     await home.settleAtHome();
     await drainReconnectReads();
 });
+
+it.each([
+    { targetRead: 'Machine', path: '/v1/machines/read-batch', transportError: 'Network request failed' },
+    { targetRead: 'Session', path: '/v2/sessions/read-batch', transportError: 'Network request failed' },
+    { targetRead: 'Session', path: '/v2/sessions/read-batch', transportError: 'Failed to fetch' },
+])(
+    'keeps a direct Send when the $targetRead read loses Home after the press ($transportError)',
+    async ({ targetRead, path, transportError }) => {
+        const home = await openHome({
+            encryption: 'with_session_key', machineActive: true, directSendMachine: true, omitMachineInventory: targetRead === 'Session',
+        });
+        if (targetRead === 'Machine') expect(home.machineIsReachable()).toBe(true);
+        const { isHomeKnownUnreachable } = await import('@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext');
+        expect(isHomeKnownUnreachable(home.scope.serverId)).toBe(false);
+        home.cutLinkAt(path, transportError);
+        const text = 'typed before flight mode';
+        const handoff = vi.fn();
+
+        const result = await home.sendFromComposer(text, handoff);
+        expect(home.awayRequests).toContainEqual({ method: 'POST', path });
+        expect(result).toMatchObject({ persistence: 'pending', localId: home.localId });
+        expect(handoff).toHaveBeenCalledExactlyOnceWith({ persistence: 'pending', localId: home.localId });
+        expect(await home.outbox()).toEqual([expect.objectContaining({ localId: home.localId, text })]);
+        expect(home.writes()).toHaveLength(0);
+        expect(await home.rows()).toEqual([]);
+
+        await home.returnEndpointOnline();
+        await vi.waitFor(async () => expect(await home.outbox()).toEqual([]));
+        expect(home.acceptedBodies).toEqual([expect.objectContaining({
+            localId: home.localId, ciphertext: expect.any(String),
+        })]);
+        await home.settleAtHome();
+        await drainReconnectReads();
+    },
+);
 
 it('records Remove through the composer Action while Home is known away and never delivers the message', async () => {
     const home = await openHome();
@@ -963,7 +1015,8 @@ it('wakes known-away work on real HTTP recovery without a socket reconnect', asy
     home.disconnect();
     await home.markHomeAway();
     const reconnect = vi.fn();
-    onTestFinished(home.watchSocketReconnect(reconnect));
+    const stopReconnectWatch = home.watchSocketReconnect(reconnect);
+    onTestFinished(() => { stopReconnectWatch(); });
     await expect(home.sendFromComposer('recover over HTTP')).resolves.toMatchObject({ persistence: 'pending' });
     home.setHttpReachable();
     await home.recheckHome();
@@ -1090,7 +1143,8 @@ it('retries known-away work when Home’s online status is published after the w
     await vi.advanceTimersByTimeAsync(0);
     expect(home.writes()).toHaveLength(0);
     const socketReconnect = vi.fn();
-    onTestFinished(home.watchSocketReconnect(socketReconnect));
+    const stopSocketReconnectWatch = home.watchSocketReconnect(socketReconnect);
+    onTestFinished(() => { stopSocketReconnectWatch(); });
     home.setHttpReachable();
     await home.recheckHome();
     // Settle before the first transport backoff could release either row on its own.

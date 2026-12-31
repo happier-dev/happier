@@ -5698,7 +5698,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             syncForHydration.credentials = { token: 'active-token' };
             syncForHydration.encryption = testEncryption;
 
-            await expect(sync[entryPoint](sessionId, 'Must not be sent')).rejects.toThrow('network_error');
+            await expect(sync[entryPoint](sessionId, 'Must not be sent')).rejects.toThrow('server_unreachable');
             expect(storage.getState().sessions[sessionId]).toBeUndefined();
         },
     );
@@ -5734,7 +5734,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         {
             failure: 'transport failure',
             request: () => Promise.reject(new TypeError('Network request failed')),
-            errorCode: 'network_error',
+            errorCode: 'server_unreachable',
         },
         {
             failure: 'server rejection',
