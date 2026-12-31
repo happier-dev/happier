@@ -16,12 +16,18 @@ import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_
 import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
 import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, transitionInternalTask, type TaskList } from '../../../internalTasks/source.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
-import { TriageTaskStory } from '../taskStory.js';
+import { TriageTaskStory, TriageTaskTopScope } from '../taskStory.js';
 import { TriageJobNoticeSeat } from './JobNotice.js';
 import { useTriageJob, type TriageJobRead } from './useTriageJob.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { readTriageJobYes } from './jobYes.js';
 import { useTriageTaskInventory } from './useTriageTaskInventory.js';
+
+/** The story under its page, which decides what the Task opens with. */
+function TaskStoryPage(props: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'>) {
+  return <TriageTaskTopScope task={props.task} review={props.review ?? null} own={false} unstarted={false} readyForReview={false} agentName={undefined}
+    agentMark={null} acceptedBy={undefined} mergeFailure={null} narrow={props.narrow === true}>{top => <TriageTaskStory {...props} top={top} />}</TriageTaskTopScope>;
+}
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -144,7 +150,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
     const prepareOwnAccept: OwnAccept = React.useRef(undefined);
-    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
+    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TaskStoryPage narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: () => <Text value="Task blockers" /> }, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null

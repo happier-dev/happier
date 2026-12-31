@@ -662,6 +662,7 @@
   "plugins.triage.tasks.returned.acceptedBy": "{name} aceitou.",
   "plugins.triage.tasks.returned.acceptedYou": "Você aceitou.",
   "plugins.triage.tasks.returned.by": "{agent} devolveu o trabalho.",
+  "plugins.triage.tasks.returned.from": "de {agent}",
   "plugins.triage.tasks.returned.changed": "Mudou enquanto você lia. Veja de novo primeiro.",
   "plugins.triage.tasks.returned.last": "É a última de {phase}.",
   "plugins.triage.tasks.returned.merged": "Já foi mesclado e ainda espera que você aceite.",

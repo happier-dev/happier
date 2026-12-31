@@ -72,6 +72,7 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
   if (!detail) return <Text variant="reading" tone="muted" value={text('plugins.triage.internal.loading', 'Reading task…')} />;
   const access = detail.access;
   const failed = admittedDetail === null && currentRead?.failed === true;
+  const notes = detailData?.quotesAtTop === true ? readDiscussionTaskBody(detail.notes ?? '').notes : detail.notes;
   return <Stack gap="medium">
     {/* A recipient learns it is someone else's task and whether their edits land; the owner sees nothing extra. */}
     {access === 'view' ? <Text variant="meta" value={text('plugins.triage.internal.sharedViewOnly', 'Shared with you · View only')} />
@@ -79,8 +80,8 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
         ? <Text variant="meta" value={text('plugins.triage.internal.sharedCanEdit', 'Shared with you · You can edit')} /> : null}
     {/* The last good read stays; a failed refresh over it is one quiet line, not an error card above the notes. */}
     {failed ? <Status tone="warning" label={text('plugins.triage.internal.unavailable', 'This task could not be read')} /> : null}
-    {detail.notes?.trim()
-      ? <InternalTaskNotes notes={detail.notes} discussionQuoteAuthors={detailData?.discussionQuoteAuthors} />
+    {notes?.trim()
+      ? <InternalTaskNotes notes={notes} discussionQuoteAuthors={detailData?.discussionQuoteAuthors} />
       // No notes yet: one quiet line where they will go (the Notes pencil writes them), never an empty chapter. A
       // View-only reader cannot add any, so for them the chapter simply holds nothing.
       : access === 'view' ? null

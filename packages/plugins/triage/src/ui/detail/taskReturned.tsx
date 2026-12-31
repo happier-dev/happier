@@ -89,6 +89,32 @@ export function TriageTaskCompletion({ complete, acceptance, inJob, narrow }: Re
 /** Enough to judge a short result; a long one opens in place. */
 const REPORT_LINES = 8;
 
+/** What came back to a Task on its own, as the card its page opens with (lab 11-5): the agent's words, then the step. */
+function TaskCameBackCard({ agentName, agentMark, said, children, actions, form }: Readonly<{
+  agentName: string | undefined;
+  agentMark: React.ReactNode;
+  said: string;
+  children: React.ReactNode;
+  actions: React.ReactNode;
+  form: React.ReactNode;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  return (
+    <Card padding="large">
+      <Stack gap="medium" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
+        <Row gap="small" align="center">
+          {agentMark}
+          <Text variant="label" emphasis="semiBold" value={text('plugins.triage.tasks.handover.cameBack', 'What came back')} />
+          {agentName === undefined ? null : <Text variant="meta" tone="secondary" value={text('plugins.triage.tasks.returned.from', 'from {agent}', { agent: agentName })} />}
+        </Row>
+        {children}
+        {said === '' ? null : <Text variant="meta" tone="secondary" value={said} />}
+        {form ?? (actions === null ? null : <Row gap="small" align="center" wrap>{actions}</Row>)}
+      </Stack>
+    </Card>
+  );
+}
+
 /**
  * Work that came back (lab 13-8): what it is, who waits for it, the result itself, then the person's step. It is what
  * the page is about now, so it stands above everything else. A report can stand here even when there is no step to take.
@@ -108,10 +134,14 @@ export function TriageTaskReturned(props: Readonly<{
   ask?: TriageAskForChangeV1;
   /** The detail is a phone's column. */
   narrow?: boolean;
+  /** The Task stands on its own: what came back is the card its page opens with, under the Agent's mark. */
+  own?: Readonly<{ agentMark: React.ReactNode }> | undefined;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const theme = usePluginTheme();
+  // A Run's own report comes as a card, so nothing frames it a second time.
+  const own = props.review?.runLink === undefined ? props.own : undefined;
   const complete = props.complete ?? null;
   const { ask } = props;
   const sending = ask?.sending ?? null;
@@ -119,15 +149,16 @@ export function TriageTaskReturned(props: Readonly<{
   const earlierResult = props.review?.earlierResult;
   const acceptance = props.review?.acceptance;
   const report = earlierResult?.report?.trim();
-  const answered = runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : !report ? null : (
-    <Card padding="medium">
-      <ContentPreview lines={REPORT_LINES}
-        showMoreLabel={text('happier.plugin-ui.returnedAnswer.showMore', 'Show more')}
-        showLessLabel={text('happier.plugin-ui.returnedAnswer.showLess', 'Show less')}>
-        <Markdown value={report} />
-      </ContentPreview>
-    </Card>
+  const words = !report ? null : (
+    <ContentPreview lines={REPORT_LINES}
+      showMoreLabel={text('happier.plugin-ui.returnedAnswer.showMore', 'Show more')}
+      showLessLabel={text('happier.plugin-ui.returnedAnswer.showLess', 'Show less')}>
+      <Markdown value={report} />
+    </ContentPreview>
   );
+  const answered = runLink !== undefined ? <WorkerUpdateCard run={runLink} />
+    : own !== undefined ? words ?? <Text variant="reading" value={text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />
+      : words === null ? null : <Card padding="medium">{words}</Card>;
   const result = props.showResult === false ? null : answered;
   const changesUrl = earlierResult?.pullRequestUrl;
   // The yes stands for the edition it was given to; one that waits for its own says so instead.
@@ -146,12 +177,24 @@ export function TriageTaskReturned(props: Readonly<{
       </Row>
     </Row>
   );
-  const returnedBy = props.agentName === undefined ? undefined
+  const pullRequestStep = changesUrl === undefined || accepted !== null ? null : (
+    <Button variant="secondary" title={text('plugins.triage.tasks.earlier.pullRequest', 'Open pull request')}
+      onPress={() => { void host.openExternalLink(changesUrl); }} />
+  );
+  // Its own card names the Agent beside its heading.
+  const returnedBy = props.agentName === undefined || own !== undefined ? undefined
     : text('plugins.triage.tasks.returned.by', '{agent} brought it back.', { agent: props.agentName });
   if (complete === null && sending === null) {
     const notSent = ask == null || ask.answer === null || ask.answer === 'changed' ? null : <Status tone="warning"
       label={text('plugins.triage.tasks.returned.notSentGone', 'It wasn’t sent, and the task no longer waits for your answer. Set it back to “{status}” to try again.',
         { status: text('plugins.triage.status.readyForReview', 'Ready for review') })} />;
+    if (own !== undefined && result !== null) return (
+      <Stack gap="small">
+        {notSent}
+        <TaskCameBackCard agentName={props.agentName} agentMark={own.agentMark} said="" form={undefined}
+          actions={accepted ?? pullRequestStep}>{result}</TaskCameBackCard>
+      </Stack>
+    );
     // The link leads to the result; without one, this is the only place to read it.
     const shown = accepted !== null && changesUrl !== undefined ? null : result;
     return shown === null && accepted === null && notSent === null ? null : (
@@ -177,16 +220,16 @@ export function TriageTaskReturned(props: Readonly<{
   ].filter(part => part !== undefined).join(' ');
   const asking = ask !== undefined && (sending !== null || (ask.offered && accepted === null)) ? ask : null;
   const shown = sending ?? { waits: props.place?.waits, said, result };
-  return (
-    <TriageReturnedCard waits={shown.waits} said={shown.said}
-      form={asking?.open !== true ? undefined
-        : <TriageAskForChange ask={asking} agentName={props.agentName} narrow={props.narrow} onSend={() => { void asking.send(shown); }} />}
-      actions={accepted ?? (complete === null ? null : <>
+  const form = asking?.open !== true ? undefined
+    : <TriageAskForChange ask={asking} agentName={props.agentName} narrow={props.narrow} onSend={() => { void asking.send(shown); }} />;
+  const actions = accepted ?? (complete === null ? null : <>
         <TriageTaskCompletion complete={complete} acceptance={acceptance} inJob={props.place != null} narrow={asking !== null && props.narrow === true} />
         {asking === null ? null : <TriageReturnedStep narrow={props.narrow}>
           <Button variant="secondary" title={text('plugins.triage.tasks.returned.askChange', 'Ask for a change')} disabled={complete.disabled}
             onPress={asking.start} />
         </TriageReturnedStep>}
-      </>)}>{shown.result}</TriageReturnedCard>
-  );
+        {own === undefined || pullRequestStep === null ? null : <TriageReturnedStep narrow={props.narrow}>{pullRequestStep}</TriageReturnedStep>}
+      </>);
+  if (own !== undefined) return <TaskCameBackCard agentName={props.agentName} agentMark={own.agentMark} said={shown.said} form={form} actions={actions}>{shown.result}</TaskCameBackCard>;
+  return <TriageReturnedCard waits={shown.waits} said={shown.said} form={form} actions={actions}>{shown.result}</TriageReturnedCard>;
 }

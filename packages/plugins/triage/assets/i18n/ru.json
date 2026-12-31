@@ -664,6 +664,7 @@
   "plugins.triage.tasks.returned.acceptedBy": "Принято: {name}.",
   "plugins.triage.tasks.returned.acceptedYou": "Вы это приняли.",
   "plugins.triage.tasks.returned.by": "{agent} возвращает готовую работу.",
+  "plugins.triage.tasks.returned.from": "от {agent}",
   "plugins.triage.tasks.returned.changed": "Пока вы читали, всё изменилось. Сначала посмотрите ещё раз.",
   "plugins.triage.tasks.returned.last": "Это последняя задача в {phase}.",
   "plugins.triage.tasks.returned.merged": "Всё слито и ждёт только вашего принятия.",

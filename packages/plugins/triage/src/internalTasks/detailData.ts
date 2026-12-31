@@ -66,6 +66,8 @@ export function readInternalTaskAskV1(task: object): ReturnType<typeof askSchema
 export type InternalTaskDetailDataV1 = Readonly<{
   /** Added for this viewer's mounted Notes surface from the admitted Discussion read. */
   discussionQuoteAuthors?: ReturnType<typeof discussionQuoteAuthorsSchema.parse>;
+  /** The page shows the messages its notes begin with at its top, so the mounted Notes surface leaves them out. */
+  quotesAtTop?: true;
   state?: string;
   savedJobLeadSessionId?: string;
   /** A worker returned it or handed it over. */
@@ -160,6 +162,7 @@ export function readInternalTaskDetailDataV1(
     ...(pauseAccess.success ? { pauseAccess: pauseAccess.data } : {}),
     ...(access.success ? { access: access.data } : {}),
     ...(discussionQuoteAuthors.success ? { discussionQuoteAuthors: discussionQuoteAuthors.data } : {}),
+    ...(record.quotesAtTop === true ? { quotesAtTop: true } : {}),
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),
     ...(ask === undefined ? {} : { ask }),
@@ -187,6 +190,12 @@ export function withInternalTaskDiscussionQuoteAuthors(
     return accountId === undefined ? [] : [{ name, accountId }];
   });
   return discussionQuoteAuthors.length === 0 ? input : { ...input, detailData: { ...data, discussionQuoteAuthors } };
+}
+
+/** The page's top shows the messages the notes begin with: the mounted Notes surface keeps to the person's own words. */
+export function withInternalTaskQuotesAtTop(input: TriageDetailSurfaceInputV1): TriageDetailSurfaceInputV1 {
+  const data = input.detailData;
+  return data === null || typeof data !== 'object' || Array.isArray(data) ? input : { ...input, detailData: { ...data, quotesAtTop: true } };
 }
 
 export function projectInternalTaskExactListEntryV1(

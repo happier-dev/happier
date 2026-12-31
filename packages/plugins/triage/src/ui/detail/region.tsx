@@ -55,7 +55,7 @@ import type {
   TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 import { isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } from '@happier-dev/triage-protocol/v1';
-import { readInternalTaskDetailDataV1, withInternalTaskDiscussionQuoteAuthors } from '../../internalTasks/detailData.js';
+import { readInternalTaskDetailDataV1, withInternalTaskDiscussionQuoteAuthors, withInternalTaskQuotesAtTop } from '../../internalTasks/detailData.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
 import { INTERNAL_TASK_STATES_V1 } from '../../internalTasks/source.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
@@ -152,7 +152,7 @@ import { TRIAGE_DETAIL_ACTIONS_PANEL_V1, describeTriageSourceFailureV1, formatTr
 import { TriageEditTaskScope, type TriageEditTaskPlacementV1 } from './taskFields.js';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { readTaskSteps } from './taskSteps.js';
-import { TriageTaskStory } from './taskStory.js';
+import { TriageTaskStory, TriageTaskTopScope, type TriageTaskTopV1 } from './taskStory.js';
 import { createTriageTaskPersonTake } from './taskPersonTake.js';
 import type { TriageJobMenuItem } from './job/useJobStory.js';
 import { TriageTaskPauseBanner, TriageTaskPauseShareHint } from './taskPause.js';
@@ -1965,6 +1965,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const [agentEntry, setAgentEntry] = React.useState<TriageAgentEntryV1 | null>(null);
   // The action row's manual Review start, lent to the source's Overview for a pull request whose Review was skipped.
   const [manualReviewStart, setManualReviewStart] = React.useState<Readonly<{ start(): void }> | null>(null);
+  const taskAcceptedBy = acceptedBy === undefined ? undefined : { you: acceptedBy.kind === 'person' && acceptedPersonId === undefined,
+    ...(acceptedByName == null ? {} : { name: acceptedByName }) };
+  const returnedAgent = linkedSessionStates.get(taskReview?.earlierResult?.by.sessionId ?? '')?.state?.agent;
   // Action-local state (including prompt typing) must not rerender the source's detail body: the body is built here,
   // under the task's edit owner, and handed to the action region's placement as an already-made element.
   const personTaskRef = readTriageTaskShareRefV1(row.entryRef, context.accountScope);
@@ -1987,17 +1990,22 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       ? undefined
       : createTriageTaskPersonTake({ entryRef: row.entryRef, sourceInstanceId, display, title: attachmentTitle }, taskTitle)
   ), [hasAsk, row.entryRef, sourceInstanceId, display, taskTitle, attachmentTitle]);
-  const renderDetailBody = (task: TriageEditTaskPlacementV1) => {
+  // Beside a list, a Task's own card stands between its title and its properties; the page then scrolls as one, however
+  // long the card is, as a pushed detail's title and facts already do.
+  const topLeadsPage = (top: TriageTaskTopV1) => props.pushed !== true && top.card !== null && top.kind !== null && tabSelection.value === 'overview';
+  const renderDetailBody = (task: TriageEditTaskPlacementV1, top: TriageTaskTopV1) => {
+    const headInStory = props.pushed === true || topLeadsPage(top);
     // A task's whole-body source detail becomes the story's Notes chapter; any other source keeps its whole detail.
     // The story scrolls in the room the facts and the pinned actions leave, however tall those are: a source that keeps
     // its whole detail scrolls itself, but a task's chapters are Triage's own.
     const wrapWholeSurface = (notes: React.ReactElement) => !isTask ? <>{notes}{subjectRuns}</> : (
       <ScrollArea clipContentOverflow style={DETAIL_TASK_SCROLL_STYLE_V1} contentContainerStyle={footed ? DETAIL_TASK_SCROLL_FOOTED_CONTENT_STYLE_V1 : DETAIL_TASK_SCROLL_CONTENT_STYLE_V1}
         testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
-      <Stack gap={job.model === null ? 'xlarge' : 'medium'} style={job.model === null && props.pushed !== true ? DETAIL_TASK_AIR_STYLE_V1 : undefined}>
-      {props.pushed === true ? <Tabs.Lead /> : null}
+      <Stack gap={job.model === null ? 'xlarge' : 'medium'} style={job.model === null && !headInStory ? DETAIL_TASK_AIR_STYLE_V1 : undefined}>
+      {headInStory ? <Tabs.Lead /> : null}
       <TriageTaskStory
         task={task}
+        top={top}
         notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{notes}</Stack>}
         entryRef={row.entryRef}
         {...(selected === null ? {} : { sourceInstanceId: selected.sourceInstanceId })}
@@ -2016,7 +2024,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           personName: id => task.assigneeNames?.get(id) ?? pauseNames?.get(id),
           agentName: id => linkedSessionStates.get(id)?.state?.agent?.displayName,
         })}
-        startedTaskReadyForReview={startedTaskGroup === 'ready_for_review'}
         mergeFailure={ownMerge === undefined ? null : mergeFailure}
         phaseMergeFailure={ownMerge === undefined ? mergeFailure : null}
         {...(pauseContent === undefined ? {} : { pause: pauseContent })}
@@ -2033,9 +2040,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           linkedSessionIds,
           ...(takeAndDeliver === undefined ? {} : { takeAndDeliver }),
         } })}
-        {...(acceptedBy === undefined ? {} : { acceptedBy: { you: acceptedBy.kind === 'person' && acceptedPersonId === undefined,
-          ...(acceptedByName == null ? {} : { name: acceptedByName }) } })}
-        returnedBy={linkedSessionStates.get(taskReview?.earlierResult?.by.sessionId ?? '')?.state?.agent?.displayName}
+        acceptedBy={taskAcceptedBy}
+        returnedBy={returnedAgent?.displayName}
         // The agent section holds a place only for work to show or an agent entry to offer, so the story draws no
         // hairline over an empty section.
         renderAgentStep={() => header.linkedSessions.length === 0 && storyAgentEntry === null ? null : (
@@ -2220,9 +2226,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           <TriageEvidenceDisclosureProvider disclosure={evidenceDisclosure}>
             <TargetedSurface
               surface={lookup.surface}
-              input={isInternalTaskReferenceV1(row.entryRef)
-                ? withInternalTaskDiscussionQuoteAuthors(detail.input, task.linkedDiscussion?.read?.quoteAuthorAccounts)
-                : detail.input}
+              input={!isInternalTaskReferenceV1(row.entryRef) ? detail.input
+                : top.kind === 'quotes' ? withInternalTaskQuotesAtTop(detail.input)
+                  : withInternalTaskDiscussionQuoteAuthors(detail.input, task.linkedDiscussion?.read?.quoteAuthorAccounts)}
               // A task's source detail is its Notes chapter: one reading line while it loads (delta check 38).
               {...(isTask ? { size: 'line' as const } : {})}
             // Remounts on entry and on connection, and on nothing else: a refresh
@@ -2254,7 +2260,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       )}
       </Stack>;
   };
-  const renderDetail = (actionRegion: React.ReactElement | null, task: TriageEditTaskPlacementV1, detailBody: React.ReactElement) => {
+  const renderDetail = (actionRegion: React.ReactElement | null, task: TriageEditTaskPlacementV1, detailBody: React.ReactElement, top: TriageTaskTopV1) => {
   // One open task takes the story's place: the task editor, or the source's own changes opened from the action row's ⋯
   // (publishing or changing at the source is one task, not a form stacked over the PR's tabs). A task's own story
   // holds its editor in the Notes chapter instead.
@@ -2273,7 +2279,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     ) : null;
   // Pushed, the title and facts ride at the top of the story that scrolls: a tabbed detail's and a Task's. A source that
   // keeps its whole detail scrolls itself, so there, and beside the list, they keep their band.
-  const headerInStory = props.pushed === true && (composition.kind === 'tabs' || isTask) && entryMount !== null && openTask === null;
+  const headerInStory = (props.pushed === true || topLeadsPage(top)) && (composition.kind === 'tabs' || isTask) && entryMount !== null && openTask === null;
   // On a phone an open task has the page: the title and facts scroll away with it instead of squeezing it.
   const headerInTask = props.pushed === true && openTask !== null;
   // While the Publish step is open its bar holds the page's actions.
@@ -2301,6 +2307,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onLoadMoreLinkedSessions: sessionSelection.onLoadMore,
         } : {})}
       />
+      {props.pushed === true ? null : top.card}
       {pinned || publishTask ? null : actionRegion}
       {/* Without an action row (no workflow subject yet) the task's Status still leads its facts. */}
       {/* The task's Status keeps its own width at the start of the facts (lab t1 phone), never a bar. */}
@@ -2384,16 +2391,21 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
       taskInventory={props.taskInventory} readParentKeys={job.readParentKeys} parentNamed={job.path.length > 0} prepareAccept={prepareAccept}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
-      const detailBody = renderDetailBody(task);
+      // A Task by itself, not a job or a part of one: its menu is the one the page's own head draws.
+      const ordinaryTask = isTask && job.model === null && (!isInternalTaskReferenceV1(row.entryRef) || task.relations.subTasks === null);
+      return <TriageTaskTopScope task={task} review={taskReview} own={ordinaryTask && job.path.length === 0 && isInternalTaskReferenceV1(row.entryRef) && !hasAsk}
+        unstarted={taskStart === 'first' && (taskReview?.state === 'unstarted' || taskReview?.state === 'backlog') && taskReview.hasEarlierWork !== true && linkedSessionIds.length === 0}
+        readyForReview={startedTaskGroup === 'ready_for_review'} narrow={props.pushed === true}
+        agentName={returnedAgent?.displayName} acceptedBy={taskAcceptedBy} mergeFailure={ownMerge === undefined ? null : mergeFailure}
+        agentMark={returnedAgent?.brand === undefined ? null : <BrandMark pluginId={returnedAgent.brand.pluginId} size="small" externallyLabelled />}>{(top) => {
+      const detailBody = renderDetailBody(task, top);
       const inJobStart = (page: React.ReactNode) => (
         <TriageJobStartScope model={job.shown.model} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && task.edit !== null}
           disabledReason={startDisabledReason} configuredActions={props.actions}
           settleDeletion={() => settleJobDeletion.current?.(undefined, { keepUnrelatedNotice: true })}
           refreshStartModel={job.refreshStartModel}>{page}</TriageJobStartScope>
       );
-      // A Task by itself, not a job or a part of one: its menu is the one the page's own head draws.
-      const ordinaryTask = isTask && job.model === null && (!isInternalTaskReferenceV1(row.entryRef) || task.relations.subTasks === null);
-      if (display === null || actionPresentation === null || selected === null) return inJobStart(renderDetail(null, task, detailBody));
+      if (display === null || actionPresentation === null || selected === null) return inJobStart(renderDetail(null, task, detailBody, top));
       const actionKey = deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId);
       // Custody belongs to the selected entry, not the header/footer where its controls happen to be placed.
       // A key cannot retain a component moved between those parents during a resize.
@@ -2470,8 +2482,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onAgentEntry={setAgentEntry}
           onReviewEntry={setManualReviewStart}
           {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
-        >{(actionRegion) => renderDetail(actionRegion, task, detailBody)}</TriageEntryScopedActionRegion>
+        >{(actionRegion) => renderDetail(actionRegion, task, detailBody, top)}</TriageEntryScopedActionRegion>
       );
+      }}</TriageTaskTopScope>;
     }}</TriageEditTaskScope>
   );
 }

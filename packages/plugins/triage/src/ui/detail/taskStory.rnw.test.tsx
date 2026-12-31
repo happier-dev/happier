@@ -16,7 +16,7 @@ import type { TriageTaskChangeRequestControlV1 } from './taskChangeRequest.js';
 import type { TriageEditTaskPlacementV1 } from './taskFields.js';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './taskActionControl.test-support.js';
 import { TriageTaskReturned } from './taskReturned.js';
-import { TriageTaskStory } from './taskStory.js';
+import { TriageTaskStory, TriageTaskTopScope } from './taskStory.js';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 
 (
@@ -52,8 +52,16 @@ afterEach(async () => {
   await Promise.all(mounted.splice(0).map((fixture) => fixture.dispose()));
 });
 
-async function mountStory(entryRef: TriageEntryRefV1, editable: boolean, extra: Partial<React.ComponentProps<typeof TriageTaskStory>> = {}, task = placement(editable)) {
-  return await mountNode(<TriageTaskStory task={task} entryRef={entryRef} notes={null} renderAgentStep={() => null} {...extra} />, `${entryRef.entryId}-${editable}`);
+/** The page around the story: beside a list its head draws the top's card, on a phone the story does. */
+function TaskPage({ own = false, unstarted = false, ...props }: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'> & Readonly<{ own?: boolean; unstarted?: boolean }>) {
+  return <TriageTaskTopScope task={props.task} review={props.review ?? null} own={own} unstarted={unstarted} readyForReview={false}
+    agentName={props.returnedBy} agentMark={<Text value="Agent mark" />} acceptedBy={props.acceptedBy} mergeFailure={null} narrow={props.narrow === true}>
+    {top => <>{props.narrow === true ? null : top.card}<Text value="Properties" /><TriageTaskStory {...props} top={top} /></>}
+  </TriageTaskTopScope>;
+}
+
+async function mountStory(entryRef: TriageEntryRefV1, editable: boolean, extra: Partial<React.ComponentProps<typeof TaskPage>> = {}, task = placement(editable)) {
+  return await mountNode(<TaskPage task={task} entryRef={entryRef} notes={null} renderAgentStep={() => null} {...extra} />, `${entryRef.entryId}-${editable}`);
 }
 
 async function mountNode(node: React.ReactElement, mountNonce: string,
@@ -157,6 +165,47 @@ it('shows the returned report, and who brought it back above the notes', async (
   expect(await fixture.getByRole('button', { name: 'Mark as done' })).toBeTruthy();
 });
 
+const QUOTED = '> **Sam**\n>\n> It is delivery.\n\nLook at March first.';
+const inOrder = (...words: string[]) => {
+  const shown = document.body.textContent ?? '';
+  for (const word of words) expect(shown.split(word), word).toHaveLength(2);
+  expect([...words].sort((left, right) => shown.indexOf(left) - shown.indexOf(right))).toEqual(words);
+};
+
+it.each([
+  ['beside a list, over its properties', false, ['What came back', 'from Codex', 'Both emails are written.', 'Properties', 'Notes']],
+  ['on a phone, under them', true, ['Properties', 'What came back', 'from Codex', 'Both emails are written.', 'Notes']],
+] as const)('opens a Task on its own with what came back, also once it is done: %s', async (_case, narrow, order) => {
+  const earlierResult = { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.', pullRequestUrl: 'https://example.test/pull/61' };
+  const returned = await mountStory(HAPPIER_TASK, true, { own: true, narrow, returnedBy: 'Codex', review: { state: 'ready_for_review', earlierResult } },
+    { ...placement(true), complete: COMPLETE });
+  inOrder(...order);
+  expect(await returned.getByRole('button', { name: 'Mark as done' })).toBeTruthy();
+  expect(await returned.getByRole('button', { name: 'Open pull request' })).toBeTruthy();
+  await returned.dispose();
+  mounted.splice(mounted.indexOf(returned), 1);
+  const done = await mountStory(HAPPIER_TASK, true, { own: true, narrow, returnedBy: 'Codex', acceptedBy: { you: true },
+    review: { state: 'completed', earlierResult, acceptance: { returnVersion: 3, by: { kind: 'person', accountId: 'me' } } } });
+  inOrder(...order);
+  expect(await done.queryByRole('button', { name: 'Mark as done' })).toBeUndefined();
+  expect(document.body.textContent).toContain('You accepted it.');
+  expect(await done.getByRole('link', { name: 'See the changes' })).toBeTruthy();
+});
+
+it('opens a Task made from messages with them until somebody starts it, and only a Task on its own', async () => {
+  const review = { state: 'unstarted', notes: QUOTED };
+  const waiting = await mountStory(HAPPIER_TASK, true, { own: true, unstarted: true, review });
+  inOrder('It is delivery.', 'Properties', 'Notes');
+  await waiting.dispose();
+  mounted.splice(mounted.indexOf(waiting), 1);
+  for (const page of [{ own: true, unstarted: false }, { own: false, unstarted: true }]) {
+    const fixture = await mountStory(HAPPIER_TASK, true, { ...page, review });
+    expect(document.body.textContent).not.toContain('It is delivery.');
+    await fixture.dispose();
+    mounted.splice(mounted.indexOf(fixture), 1);
+  }
+});
+
 it('leads with Accept in a job, where other work waits for the yes', async () => {
   const fixture = await mountNode(<TriageTaskReturned review={{ state: 'ready_for_review' }} complete={COMPLETE}
     place={{ waits: '1 waits for it', lastOf: 'Build' }} />, 'returned-in-job');
@@ -173,7 +222,7 @@ function AskedTask({ outcome, sent, comesBack = true, newer, answered }: Readonl
   const [edition, setEdition] = React.useState('first');
   if (newer) newer.bring = () => setEdition('second');
   const [taken, setTaken] = React.useState(false);
-  return <TriageTaskStory entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} returnedBy="Claude"
+  return <TaskPage own entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} returnedBy="Claude"
     review={{ state: taken ? 'in_progress' : 'ready_for_review', earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.' } }}
     task={{ ...placement(true), complete: taken ? null : COMPLETE, askForChange: taken ? { offered: false } : { offered: true, edition, async send(words) {
       sent.push(words);
@@ -274,7 +323,7 @@ it.each([
     earlierResult: { by: { sessionId: 'lead', runId: 'run-7' }, version: 3, report: 'Agent report' } };
   const person = { taskRef: { taskId: 'task-7', ownerAccountId: 'owner', scope: { serverId: 'home', accountId: 'owner' } },
     title: 'Check the draft', done: false, version: 3, ask: review.ask, hasAgentClaim: false, canEdit: true, onFoot: () => {} };
-  const fixture = await mountNode(<PersonHost returned={returned}><TriageTaskStory task={task} entryRef={HAPPIER_TASK} notes={null}
+  const fixture = await mountNode(<PersonHost returned={returned}><TaskPage task={task} entryRef={HAPPIER_TASK} notes={null}
     renderAgentStep={() => null} review={review} person={person} /></PersonHost>, `person-${returned}`);
   for (const words of shown) expect(document.body.textContent).toContain(words);
   for (const words of absent) expect(document.body.textContent).not.toContain(words);
@@ -376,7 +425,7 @@ it('shows the earlier worker’s returned result alongside the current worker af
   expect(await reopened.getByRole('button', { name: 'Open pull request' })).toBeTruthy();
 });
 
-it('shows a returned report once above the notes while it awaits review, and in the story after completion without a Run link', async () => {
+it('shows a returned report once and above the notes, while it awaits review and after completion', async () => {
   const report = 'The migration is ready.';
   const earlierResult = { by: { sessionId: 'worker' }, version: 3, report };
   for (const state of ['ready_for_review', 'completed'] as const) {
@@ -385,11 +434,7 @@ it('shows a returned report once above the notes while it awaits review, and in 
     expect(await fixture.getByText(report)).toBeTruthy();
     const content = document.body.textContent ?? '';
     expect(content.split(report)).toHaveLength(2);
-    if (state === 'ready_for_review') {
-      expect(content.indexOf(report)).toBeLessThan(content.indexOf('Notes'));
-    } else {
-      expect(content.indexOf(report)).toBeGreaterThan(content.indexOf('Notes'));
-    }
+    expect(content.indexOf(report)).toBeLessThan(content.indexOf('Notes'));
     await fixture.dispose();
     mounted.splice(mounted.indexOf(fixture), 1);
   }

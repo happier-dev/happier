@@ -662,6 +662,7 @@
   "plugins.triage.tasks.returned.acceptedBy": "{name} ho ha acceptat.",
   "plugins.triage.tasks.returned.acceptedYou": "Ho has acceptat.",
   "plugins.triage.tasks.returned.by": "{agent} ho ha retornat.",
+  "plugins.triage.tasks.returned.from": "de {agent}",
   "plugins.triage.tasks.returned.changed": "Ha canviat mentre llegies. Primer torna-ho a mirar.",
   "plugins.triage.tasks.returned.last": "És l’última de {phase}.",
   "plugins.triage.tasks.returned.merged": "S’ha fusionat i encara espera que ho acceptis.",

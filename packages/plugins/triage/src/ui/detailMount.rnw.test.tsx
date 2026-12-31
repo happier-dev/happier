@@ -4621,7 +4621,7 @@ describe('opening a row into the source detail', () => {
 
         const editor = await open(true);
         await vi.waitFor(() => editor.getByText('Implemented the first pass'));
-        expect(await editor.queryByText('What came back')).toBeUndefined();
+        await expect(editor.getByText('What came back')).resolves.toBeDefined();
         expect(findingsRead).not.toHaveBeenCalled();
         const handover = await editor.findByRole('button', { name: 'Hand over…' });
         await act(async () => { await editor.press(handover); });
@@ -6136,7 +6136,7 @@ it('credits the saved result after the successor settles a turn', async () => {
         await expect(page.findByRole('button', { name: 'Change status, Ready for review' })).resolves.toBeDefined();
         await vi.waitFor(() => {
             const result = document.querySelector('[data-testid="triage-task-review"]');
-            expect(result?.textContent).toContain('Codex brought it back.');
+            expect(result?.textContent).toContain('from CodexSaved report from the earlier attempt');
         });
     } finally { await graph.kit.dispose(); }
 });

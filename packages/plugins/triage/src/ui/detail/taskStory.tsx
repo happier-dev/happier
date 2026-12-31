@@ -27,7 +27,9 @@ import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageJobStory } from './job/useJobStory.js';
 import { TriageJobPath } from './job/JobPath.js';
 import type { TriageJobRead } from './job/useTriageJob.js';
-import { useAskForChange } from './taskAskChange.js';
+import { useAskForChange, type TriageAskForChangeV1 } from './taskAskChange.js';
+import { TriageDiscussionQuotesCard } from './discussionQuotes.js';
+import { readDiscussionTaskBody } from './formatDiscussionTaskBody.js';
 import { TriageTaskCompletion, TriageTaskReturned } from './taskReturned.js';
 import type { TaskStep } from './taskSteps.js';
 import { TaskSteps } from './taskStepsView.js';
@@ -39,6 +41,47 @@ import type {
 const NO_REFRESH: TriageDetailRefresh = async () => {};
 export const TRIAGE_TASK_STORY_TEST_ID_V1 = 'triage-task-story';
 export const TRIAGE_TASK_ACTIVITY_TEST_ID_V1 = 'triage-task-activity';
+
+/** What the page of a Task opens with: the messages it was made from until somebody starts it, then what came back. */
+export type TriageTaskTopV1 = Readonly<{
+  kind: 'quotes' | 'returned' | null;
+  /** The card of a Task on its own. A part of a job and a Task given to a person draw theirs inside their story. */
+  card: React.ReactNode;
+  ask: TriageAskForChangeV1;
+}>;
+
+/**
+ * The one decision about a Task's top. Beside a list the card stands over the Task's properties, on a phone under them,
+ * so the page's head and its story both draw from this.
+ */
+export function TriageTaskTopScope({ task, review, own, unstarted, readyForReview, agentName, agentMark, acceptedBy, mergeFailure, narrow, children }: Readonly<{
+  task: TriageEditTaskPlacementV1;
+  review: InternalTaskDetailDataV1 | null;
+  /** Neither a job, nor a part of one, nor given to a person. */
+  own: boolean;
+  /** Nobody has worked on it yet. */
+  unstarted: boolean;
+  readyForReview: boolean;
+  agentName: string | undefined;
+  agentMark: React.ReactNode;
+  acceptedBy: React.ComponentProps<typeof TriageTaskReturned>['acceptedBy'];
+  mergeFailure: React.ComponentProps<typeof TriageTaskReturned>['mergeFailure'];
+  narrow: boolean;
+  children(top: TriageTaskTopV1): React.ReactElement;
+}>): React.ReactElement {
+  const ask = useAskForChange(task.askForChange);
+  const notes = review?.notes;
+  const quotes = React.useMemo(() => readDiscussionTaskBody(notes ?? '').quotes, [notes]);
+  // Its Session takes the Task while the person's words are on their way: the card keeps the result until they arrived.
+  const kind = ask.sending !== null || readyForReview || review?.state === 'ready_for_review'
+    || (review?.state === 'completed' && (review.runLink !== undefined || review.earlierResult !== undefined)) ? 'returned'
+    : own && unstarted && quotes.length > 0 ? 'quotes' : null;
+  const card = !own ? null : kind === 'quotes' ? <TriageDiscussionQuotesCard quotes={quotes} accounts={task.linkedDiscussion?.read?.quoteAuthorAccounts} />
+    // Without a result to show, a yes or a message that wasn't sent still has its line.
+    : <TriageTaskReturned review={review} showResult={kind === 'returned'} complete={task.complete} agentName={agentName} acceptedBy={acceptedBy}
+      mergeFailure={mergeFailure ?? null} ask={ask} narrow={narrow} own={{ agentMark }} />;
+  return children({ kind, card, ask });
+}
 
 /**
  * A task's Overview as calm typographic sections (work-loop R3 `detail:A`): Notes, Blocked by, Sub-tasks, Activity, then
@@ -58,8 +101,7 @@ export function TriageTaskStory(
     /** A Happier Task's own read (its state and the Run that last worked on it), from its exact-read `detailData`. */
     review?: InternalTaskDetailDataV1 | null;
     steps?: readonly TaskStep[] | undefined;
-    /** The current worker's Session has settled into the Task page's ready-for-review state. */
-    startedTaskReadyForReview?: boolean;
+    top: TriageTaskTopV1;
     mergeFailure?: React.ComponentProps<typeof TriageTaskReturned>['mergeFailure'];
     phaseMergeFailure?: React.ComponentProps<typeof TriageJobStory>['mergeFailure'];
     /** The positive fact that released this Task's claim (its Run ended or its Machine went offline); `null` while held. */
@@ -155,15 +197,12 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   );
   // The returned card above owns a result somebody still answers. Afterwards it stays readable here, also while the next worker is on it.
   const earlier = props.review?.earlierResult;
-  const readyForReview = props.review?.state === 'ready_for_review' || props.startedTaskReadyForReview === true;
-  const current = readyForReview || props.review?.state === 'completed';
   const runLink = props.review?.runLink;
-  const ask = useAskForChange(task.askForChange);
-  // Its Session takes the Task while the person's words are on their way: the card keeps the result until they arrived.
-  const shownAbove = ask.sending !== null || readyForReview || (current && runLink !== undefined);
-  const storyResult = shownAbove ? null : earlier !== undefined ? <TaskEarlierResult earlier={earlier} current={current} />
+  const { ask } = props.top;
+  const shownAbove = props.top.kind === 'returned';
+  const storyResult = shownAbove ? null : earlier !== undefined ? <TaskEarlierResult earlier={earlier} />
     : runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : null;
-  const returned = <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place}
+  const returned = props.top.card !== null ? (props.narrow === true ? props.top.card : null) : <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place}
     mergeFailure={props.mergeFailure ?? null} ask={ask} narrow={props.narrow === true} />;
   const tested = task.tested ?? null;
   const sections: Array<readonly [string, React.ReactNode]> = [
@@ -261,7 +300,6 @@ const ORDER_COLUMN = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 240,
 /** One returned result: its report, then where its work is. */
 function TaskEarlierResult(props: Readonly<{
   earlier: NonNullable<InternalTaskDetailDataV1['earlierResult']>;
-  current: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
@@ -269,7 +307,7 @@ function TaskEarlierResult(props: Readonly<{
   const { by, report, branch, pullRequestUrl } = props.earlier;
   return (
     <Step testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:earlier`}
-      title={props.current ? text('plugins.triage.tasks.handover.cameBack', 'What came back') : text('plugins.triage.tasks.earlier.title', 'Earlier result')}
+      title={text('plugins.triage.tasks.earlier.title', 'Earlier result')}
       {...(branch === undefined ? {} : { trailing: <Text variant="micro" tone="secondary" value={branch} numberOfLines={1} /> })}>
       <Stack gap="small">
         <Text variant="reading" value={report?.trim() || text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />

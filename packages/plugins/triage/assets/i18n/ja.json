@@ -662,6 +662,7 @@
   "plugins.triage.tasks.returned.acceptedBy": "{name} が承認しました。",
   "plugins.triage.tasks.returned.acceptedYou": "あなたが承認しました。",
   "plugins.triage.tasks.returned.by": "{agent} が結果を返しました。",
+  "plugins.triage.tasks.returned.from": "{agent}から",
   "plugins.triage.tasks.returned.changed": "読んでいる間に変わりました。先にもう一度確認してください。",
   "plugins.triage.tasks.returned.last": "{phase} の最後のタスクです。",
   "plugins.triage.tasks.returned.merged": "マージ済みで、あとはあなたの承認を待っています。",

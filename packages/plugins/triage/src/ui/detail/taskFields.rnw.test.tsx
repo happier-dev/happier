@@ -32,7 +32,7 @@ import { createTriageTaskDraftCrumbSlotV1, TriageTaskDraftCrumbSlotContext } fro
 import { TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1, TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1, TRIAGE_TASK_PROPERTIES_TEST_ID_V1, TriageCreateTaskFields, TriageEditTaskScope, TriageTaskControlsPlacementContext, TriageTaskRowStatusControl, useTriageTaskCommit } from './taskFields.js';
 import { TriageDetailStory } from '@happier-dev/triage-sources/ui';
 import { TriageEntryActionControls } from '../header/entryActionControls.js';
-import { TriageTaskStory } from './taskStory.js';
+import { TriageTaskStory, TriageTaskTopScope } from './taskStory.js';
 import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
 import { internalTaskRef, internalTaskStateV1 } from '../../internalTasks/source.js';
 import { InternalTaskDetail } from '../../internalTasks/detail.js';
@@ -48,6 +48,12 @@ import { toTriageWireObservation } from '../../projection/listWindowWire.js';
 import type { TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
 
 import { commitTaskWriteForTest, createTaskActionControlTestkit as createPluginUiTestkit } from './taskActionControl.test-support.js';
+
+/** The story under its page, which decides what the Task opens with. */
+function TaskStoryPage(props: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'>) {
+  return <TriageTaskTopScope task={props.task} review={props.review ?? null} own={false} unstarted={false} readyForReview={false} agentName={undefined}
+    agentMark={null} acceptedBy={undefined} mergeFailure={null} narrow={props.narrow === true}>{top => <TriageTaskStory {...props} top={top} />}</TriageTaskTopScope>;
+}
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -1252,7 +1258,7 @@ it('keeps message context and an optional Session link through create, and shows
         const [linkedSessionIds, setLinkedSessionIds] = React.useState<readonly string[]>([]);
         confirmLink = setLinkedSessionIds;
         return created ? <TriageEditTaskScope row={row} instance={source.configuredInstance} disabled={false} linkedSessionIds={linkedSessionIds} onApplied={async () => {}}>
-          {placement => <>{placement.lead?.()}{placement.controls}<TriageTaskStory task={placement} notes={null} renderAgentStep={() => null} /></>}
+          {placement => <>{placement.lead?.()}{placement.controls}<TaskStoryPage task={placement} notes={null} renderAgentStep={() => null} /></>}
         </TriageEditTaskScope> : <TriageCreateTaskFields sources={[{ sourceInstanceId: observation.sourceInstanceId,
           configured: source.configuredInstance, displayLabel: 'Engineering' }]} sourcesLoaded sourcesUnavailableReason={null}
           draft={{ title: 'Investigate reconnect', body: 'Explicit notes', origin: { sessionId: 'session-a', serverId: 'home-a',
@@ -1514,7 +1520,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
               sourceInstanceId: observation.sourceInstanceId }} actions={[]} workflowSubject="issue" viewerIsAuthor={false}
               reviewPreparation="unsupported" leading={(verbs) => task.lead?.(verbs) ?? verbs} onAction={() => undefined} />
             {options.reading ? null : <TriageDetailStory kind="report"><Text value="The checkout stays disabled." /></TriageDetailStory>}
-          </> : <>{task.lead?.()}{task.controls}<TriageTaskStory task={task}
+          </> : <>{task.lead?.()}{task.controls}<TaskStoryPage task={task}
             {...(options.jobStory ? { entryRef, sourceInstanceId: observation.sourceInstanceId, jobRead } : {})}
             notes={typeof detail.exactRead?.taskFields?.body === 'string' ? <Text value={detail.exactRead.taskFields.body} /> : null}
             renderAgentStep={() => null} /></>}

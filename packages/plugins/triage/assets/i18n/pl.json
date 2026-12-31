@@ -664,6 +664,7 @@
   "plugins.triage.tasks.returned.acceptedBy": "Zaakceptowano przez: {name}.",
   "plugins.triage.tasks.returned.acceptedYou": "Zaakceptowano przez Ciebie.",
   "plugins.triage.tasks.returned.by": "{agent} zwraca gotową pracę.",
+  "plugins.triage.tasks.returned.from": "od: {agent}",
   "plugins.triage.tasks.returned.changed": "Coś się zmieniło podczas czytania. Najpierw zobacz to jeszcze raz.",
   "plugins.triage.tasks.returned.last": "To ostatnie zadanie w {phase}.",
   "plugins.triage.tasks.returned.merged": "Jest scalone i czeka jeszcze na Twoją akceptację.",

@@ -662,6 +662,7 @@
   "plugins.triage.tasks.returned.acceptedBy": "{name} l’ha accettato.",
   "plugins.triage.tasks.returned.acceptedYou": "L’hai accettato.",
   "plugins.triage.tasks.returned.by": "{agent} l’ha riportato.",
+  "plugins.triage.tasks.returned.from": "da {agent}",
   "plugins.triage.tasks.returned.changed": "È cambiato mentre leggevi. Prima guardalo di nuovo.",
   "plugins.triage.tasks.returned.last": "È l’ultima di {phase}.",
   "plugins.triage.tasks.returned.merged": "È stata unita e aspetta ancora che tu accetti.",
