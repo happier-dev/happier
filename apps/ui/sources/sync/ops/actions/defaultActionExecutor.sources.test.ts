@@ -44,6 +44,7 @@ import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretListOutputV1Sche
     SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
+import { DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { DeploymentBindingsSetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
@@ -109,6 +110,13 @@ function answerMoveDefaults(serverId: string, sourceId: string, sourceRevision: 
             sourceRevision, revision: 0, content: null }) });
 }
 
+function answerNoSavedDeploymentVersions(serverId: string, projectSourceId: string) {
+    homes.answer(serverId, `POST ${DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1}`, { select: raw => {
+        expect(DeploymentVersionListInputV1Schema.parse(raw).projectSourceId).toBe(projectSourceId);
+        return { body: DeploymentVersionListResultV1Schema.parse({ items: [] }) };
+    } });
+}
+
 function answerMoveMachine(serverId: string, machineId: string) {
     homes.answer(serverId, `GET /v1/machines/${machineId}/access`, { body: MachineAccessGrantsListResponseV1Schema.parse({
         machineId, custodian: { accountId: 'account-owner', displayName: 'Owner' },
@@ -158,6 +166,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
         environmentId: detail.environment.id, targetLinkId: detail.targetLinks[0]!.targetLink.id,
     } }) : null;
     if (receipt) detail.targetLinks[0]!.targetLink.activeDeploymentId = receipt.deployment.id;
+    answerNoSavedDeploymentVersions(serverId, source.id);
     const effects: string[] = [];
     const preparedArtifactIds = new Set<string>();
     const preparedSecretIds = new Set<string>();
@@ -1115,6 +1124,7 @@ describe('Source admission through the default Account Action host', () => {
             createdByAccountId: 'account-owner', owner: { kind: 'account', accountId: 'account-owner' }, audience: [] });
         answerMoveDefaults(serverId, source.id, source.revision);
         await requireMoveReview(serverId);
+        answerNoSavedDeploymentVersions(serverId, source.id);
         homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true } }) });
         homes.answer(serverId, 'PATCH /v1/projects/sources/source-app', { select: raw => {
             const input = ProjectSourcesUpdateInputV1Schema.parse(raw);
