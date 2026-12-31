@@ -22,6 +22,7 @@ import {
 import { UserProfileSchema, UserRecipientEnvelopeResponseSchema, USERS_SEARCH_CURSOR_MAX_LENGTH_V1, UsersSearchQueryV1Schema, UsersSearchResponseSchema } from '@happier-dev/protocol/social/friends';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { NotFoundSchema } from "../../schemas/notFoundSchema";
+import { readAccountResourceRecipientAdmissionsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { buildAccountPersonSearchFilter, buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
 import { readShareEligibleAccountIdsInTx } from "@/app/teams/shareEligibility";
@@ -124,7 +125,12 @@ export async function userRoutes(app: Fastify) {
         // Build user profile
         const identities = toSocialIdentities(user.AccountIdentity);
         const profile = buildUserProfile(user as any, status, identities, await describeIdentityPresentation(identities));
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(user);
+        // Asked before something new is shared with this person. That is sealed only for the Account's current key,
+        // so somebody who still has just the older one can't open it yet.
+        const readiness = user.encryptionMode === "e2ee"
+            ? (await inReadSnapshot(tx => readAccountResourceRecipientAdmissionsInTx(tx, [id]))).get(id)
+                ?? { status: "unavailable" as const, reason: "encryption_inconsistent" as const }
+            : deriveAccountRecipientEnvelopeReadinessFromRow(user);
         return sendJsonWithHttpEntityTag(request, reply, {
             user: {
                 ...profile,

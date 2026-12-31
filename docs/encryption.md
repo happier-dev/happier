@@ -620,6 +620,11 @@ remains an observation failure. Ordinary currentness reads continue to report
 the underlying Account content-key readiness for callers that do not seal new
 envelopes.
 
+`GET /v1/user/:id` answers for another person with `recipientEnvelopeReadiness`,
+status and reason only. The App asks it before sharing something new, so an E2EE
+Account gets the seal answer above: `encryption_setup_required` until its current
+key is enrolled, also while its older content key is valid.
+
 That verification does not decide the key for the caller's own Account. After a
 recovery rotation the proof is `v: 2`, and the only signature it carries is the
 ML-DSA possession signature by the key the proof itself names. Any Home can mint

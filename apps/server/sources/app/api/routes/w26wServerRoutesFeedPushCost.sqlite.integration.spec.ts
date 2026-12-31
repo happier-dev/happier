@@ -230,7 +230,7 @@ describe('W26-W server clean read/feed/account/settings/push/activity cost contr
 
                 const userRes = await app.inject({ method: 'GET', url: `/v1/user/${target.id}` });
                 expect(userRes.statusCode, userRes.body).toBe(200);
-                expect(userRes.json().user).toMatchObject({ id: target.id, status: 'friend', recipientEnvelopeReadiness: { status: 'available' } });
+                expect(userRes.json().user).toMatchObject({ id: target.id, status: 'friend', recipientEnvelopeReadiness: { status: 'unavailable' } });
 
                 const searchRes = await app.inject({ method: 'GET', url: '/v1/user/search?query=target_narrow_' });
                 expect(searchRes.statusCode, searchRes.body).toBe(200);

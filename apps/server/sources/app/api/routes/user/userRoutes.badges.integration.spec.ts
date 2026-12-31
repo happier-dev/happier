@@ -4,11 +4,13 @@ import { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
 import { userRoutes } from "./userRoutes";
+import { SERVER_IDENTITY_CACHE_KEY } from "@/app/serverIdentity/serverIdentity";
 import { auth } from "@/app/auth/auth";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import tweetnacl from "tweetnacl";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 function createTestApp(authenticatedUserId?: string) {
     const app = Fastify();
@@ -183,5 +185,34 @@ describe("userRoutes (profile badges) (integration)", () => {
         });
 
         await app.close();
+    });
+
+    it("says something new can be sealed for an encrypted Account only once it has the current key", async () => {
+        const app = createTestApp();
+        await userRoutes(app);
+        await app.ready();
+        try {
+            const viewer = await db.account.create({ data: { publicKey: "pk-viewer-current-key" }, select: { id: true } });
+            const read = async (id: string) => {
+                const res = await app.inject({ method: "GET", url: `/v1/user/${encodeURIComponent(id)}`, headers: { "x-test-user-id": viewer.id } });
+                expect(res.statusCode, res.body).toBe(200);
+                return res.json().user.recipientEnvelopeReadiness;
+            };
+            const olderKeyOnly = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() }, select: { id: true } });
+
+            // A Home without its identity can vouch for nobody's key.
+            await db.simpleCache.delete({ where: { key: SERVER_IDENTITY_CACHE_KEY } });
+            expect(await read(olderKeyOnly.id)).toEqual({ status: "unavailable", reason: "encryption_inconsistent" });
+
+            // Enrolling gives this Home an identity again. Status and reason go out, never the key.
+            const enrolled = await createEnrolledE2eeFixtureAccount();
+            expect(await read(enrolled.id)).toEqual({ status: "available" });
+            expect(await read(olderKeyOnly.id)).toEqual({ status: "unavailable", reason: "encryption_setup_required" });
+
+            const plain = await db.account.create({ data: { encryptionMode: "plain", ...createSignedAccountContentBinding() }, select: { id: true } });
+            expect(await read(plain.id)).toEqual({ status: "unavailable", reason: "plain_account" });
+        } finally {
+            await app.close();
+        }
     });
 });
