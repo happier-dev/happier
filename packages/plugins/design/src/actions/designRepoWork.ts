@@ -3,7 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
 import type { z } from 'zod/v4';
-import { designBlockParameterKey } from '../artifacts/designBlocks.js';
+import { designBlockParameterKey, designPlacementResetAssetIds } from '../artifacts/designBlocks.js';
 import { projectDesignFrameHandoff } from '../artifacts/designExport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
 
@@ -164,6 +164,9 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
     let mediaAssets = assets;
     if (includeAssets === 'scene') {
         const demanded = collectDesignSceneAssetIds(work, manifest.fontFaces);
+        for (const { layerTree } of Object.values(work.frames)) {
+            for (const id of designPlacementResetAssetIds(layerTree)) demanded.add(id);
+        }
         mediaAssets = assets.filter(([id]) => demanded.has(id));
         // Manifest hints let the first batch prefetch media. The decoded scene determines what must exist.
         const prefetched = new Map(assetPaths.map((file, index) => [file, bytes[framePaths.length + index]] as const));
