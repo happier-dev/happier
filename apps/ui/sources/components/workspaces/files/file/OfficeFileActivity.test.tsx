@@ -13,6 +13,7 @@ import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { AppPaneScopeLayoutState } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 
@@ -36,6 +37,7 @@ const { PageBottomBarSeatProvider, useFloatingChromeClearance } = await import('
 const { PhoneAskSheetProvider } = await import('@/components/sessions/composer/phoneAsk/phoneAskSheetState');
 const { PhoneComposerDockContext } = await import('@/components/sessions/composer/phoneAsk/phoneComposerDock');
 const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+const { AppPaneScopeLayoutProvider } = await import('@/components/appShell/panes/hooks/useAppPaneScopeLayout');
 const { PhoneWorkingCapsule } = await import('@/components/sessions/composer/phoneAsk/PhoneWorkingCapsule');
 
 beforeEach(async () => {
@@ -321,5 +323,33 @@ it('leaves a question to the composer under the file, then says the answer, and 
             fixture.storage.getState().applySessions([{ ...session, thinking: true, thinkingAt: Date.now(), latestTurnStatus: 'in_progress', latestTurnId: 'next' }]);
         });
         expect(screen.findByTestId('office-file-answer')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+const besideChat: AppPaneScopeLayoutState = {
+    arrangement: 'session', mainHidden: false, mainCanHide: true, mainDrawerOpen: false, effectiveDetailsOpen: true, detailsAvailable: false,
+    containerWidthPx: 1100, containerHeightPx: 860, mainRegionWidthPx: 460, mainRegionHeightPx: 860,
+    multiPaneEnabled: true, deviceType: 'tablet', bottomPresentation: 'hidden',
+    layout: { kind: 'twoPane', main: 'docked', right: 'hidden', details: 'docked' },
+};
+/** A wide screen: the file fills its own tab, or stands docked beside the Session's visible chat. */
+function wide(beside: boolean, file = path) {
+    const page = <OfficeFileActivity scope={fixture.scope} sessionId={fixture.session.id} path={file} active edition={edition}>
+        {(activity, notice) => <FilePageHeader {...{ fileName: 'prices.xlsx', filePath: file, summaryFacts: ['8.16 KB'], activityFact: activity, notice } satisfies Partial<HeaderProps> as Partial<HeaderProps> as HeaderProps} />}
+    </OfficeFileActivity>;
+    return beside ? <AppPaneScopeLayoutProvider value={besideChat}>{page}</AppPaneScopeLayoutProvider> : page;
+}
+
+it.each([['fills its own tab', false], ['stands beside the visible chat', true]] as const)('on a wide screen, when the file %s, says once that she is waited for', async (_name, beside) => {
+    // She opened the file by herself: the question belongs to no message she sent from it.
+    const screen = await fixture.render(wide(beside, 'suppliers/other.xlsx'));
+    try {
+        await asks(command);
+        if (beside) { expect(screen.findByTestId('office-file-waiting')).toBeNull(); return; }
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-waiting')).not.toBeNull());
+        await screen.pressByTestIdAsync('office-file-waiting-open');
+        expect(String(vi.mocked(useRouter().push).mock.lastCall?.[0])).toContain(`/session/${fixture.session.id}`);
+        await asks(null);
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-waiting')).toBeNull());
     } finally { await screen.unmount(); }
 });

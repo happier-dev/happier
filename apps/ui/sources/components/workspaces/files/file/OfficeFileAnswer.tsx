@@ -126,7 +126,7 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
     const [asked, followRequest] = React.useState<Readonly<{ id: string; path: string }> | null>(null);
     React.useEffect(() => { if (openRequestId && asks === 'here') followRequest({ id: openRequestId, path }); }, [asks, openRequestId, path]);
     const canAnswer = useStorage(state => {
-        const session = enabled && asks === 'elsewhere' ? selectHomeQualifiedSession(state, sessionId, serverId, accountServerId) : null;
+        const session = enabled && (asks === 'elsewhere' || (asks === 'here' && !docked)) ? selectHomeQualifiedSession(state, sessionId, serverId, accountServerId) : null;
         return session !== null && session !== undefined && hasSessionAgentInputAccess(session);
     }, { sessions: [sessionId] });
     const failed = !openRequestId && asked?.path === path ? composerApprovals.find(({ artifact, approval }) =>
@@ -140,7 +140,7 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
             }).get(question) ?? null : null;
             router.pushRetainingCurrent(buildPermissionToolCallRoute({ sessionId, serverId, location }) as Href);
         }} /> });
-    if (canAnswer) return waits(null);
+    if (canAnswer && (asks === 'elsewhere' || !facts)) return waits(null);
     if (facts && (facts.asks || openApproval)) {
         const shownBelow = docked && facts.composerShowsAsk && (!openApproval || openRequestId !== null);
         if (shownBelow || !facts.canAnswer) return NOTHING;

@@ -25,6 +25,7 @@ import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/a
 import { useSessionAcceptedWorkspaceRef } from '@/sync/store/hooks';
 import { t } from '@/text';
 
+import { useSessionChatStandsBeside } from '@/components/sessions/panes/useSessionChatReveal';
 import { useOfficeFileAnswer, type OpenedOfficeEdition } from './OfficeFileAnswer';
 import { readActiveOfficeSelectionMessage, resolveActiveOfficeSelectionFile } from './resolveActiveOfficeSelectionFile';
 
@@ -79,8 +80,10 @@ export function OfficeFileActivity({ scope, sessionId, path, active, edition, ch
         agent: activity?.agent ?? t('session.collaboration.readiness.facts.agent'), place,
     }) : null;
     const docked = usePhoneComposerDock();
+    // On a wide screen the chat often stands beside the file and says all this itself.
+    const chatBeside = useSessionChatStandsBeside(sessionId) && !phone;
     const answer = useOfficeFileAnswer({ sessionId, serverId: scope.serverId, accountServerId: binding?.scope.serverId, path,
-        activeTurnId: place ? activity?.turnId ?? null : null, asks, docked, enabled: phone, edition });
+        activeTurnId: place ? activity?.turnId ?? null : null, asks, docked, enabled: !chatBeside, edition });
     // The question stands in the composer docked under the file, or the file's own line says that it waits; else the capsule has to.
     useReportPageTellsTurn(active && phone && (answer.waiting || (place !== null && (status !== null || docked))));
     // The line at the foot stands on the tab bar; the page above it then has nothing left to clear.
