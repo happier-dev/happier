@@ -41,7 +41,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
 import { t } from '@/text';
 
-import { selectEmbedAgentOptions } from '../embedAgentOptions';
+import { readEmbedAgentIdsUsingSavedSecrets, selectEmbedAgentOptions } from '../embedAgentOptions';
 import { setEmbedConnectedServices, setEmbedNewChat, setEmbedSessions, type EmbedDraft } from '../embedDraft';
 import { EMBED_SETTINGS } from '../embedsSettings';
 import type { EmbedDraftSectionProps } from './EmbedAccessSections';
@@ -224,10 +224,16 @@ function useEmbedAgentOptions(input: Readonly<{ serverId: string | null; machine
         acpCatalogSnapshot: acpCatalog?.catalog,
         backendEnabledByTargetKey,
     }), [acpCatalog, backendEnabledByTargetKey, input.serverId]);
-    return React.useMemo(
-        () => selectEmbedAgentOptions(entries, inventory, input.selectedAgentTargetKey),
-        [entries, input.selectedAgentTargetKey, inventory],
-    );
+    return React.useMemo(() => {
+        const catalog = acpCatalog?.catalog;
+        const usingSavedSecrets = readEmbedAgentIdsUsingSavedSecrets(
+            catalog?.status === 'ready' || catalog?.status === 'partial' ? catalog.record.definitions : []);
+        return selectEmbedAgentOptions(entries, inventory, input.selectedAgentTargetKey).map((entry) => ({
+            ...entry,
+            unavailableReason: entry.kind === 'configuredBackend' && usingSavedSecrets.has(entry.backendId)
+                ? t('settingsEmbeds.sessions.agentUsesSavedSecret') : undefined,
+        }));
+    }, [acpCatalog, entries, input.selectedAgentTargetKey, inventory]);
 }
 
 export function useEmbedCreationMachines(encrypted: boolean, access: EmbedDraft['access']) {
@@ -276,20 +282,22 @@ export const EmbedSessionsSection = React.memo(function EmbedSessionsSection(pro
         onChange(withEligibleEmbedFolder(setEmbedSessions(draft, binding), projection, props.serverId));
     };
     const selectedAgent = create ? agents.find((entry) => entry.backendTargetKey === create.agentTargetKey) ?? null : null;
-    const creationDisabledReason = defaultMachine === null ? machines.map(resolveUnavailableReason).find(Boolean) : undefined;
+    const startableAgents = agents.filter((entry) => !entry.unavailableReason);
+    const creationDisabledReason = defaultMachine === null ? machines.map(resolveUnavailableReason).find(Boolean)
+        : startableAgents.length === 0 ? agents.find((entry) => entry.unavailableReason)?.unavailableReason : undefined;
 
     const enable = (on: boolean) => {
         if (!on) {
             changeCreation(null);
             return;
         }
-        if (!defaultMachine || agents.length === 0) return;
+        if (!defaultMachine || startableAgents.length === 0) return;
         const remembered = scope ? readLastUsedBackendSelection(scope) : null;
         const preferred = remembered && (remembered.lastUsedBackendTarget || remembered.lastUsedAgent)
-            ? resolvePreferredBackendTarget({ ...remembered, availableBackendTargets: agents.map(agent => agent.backendTarget) })
+            ? resolvePreferredBackendTarget({ ...remembered, availableBackendTargets: startableAgents.map(agent => agent.backendTarget) })
             : null;
         const preferredKey = preferred ? formatBackendTargetKeyV2(preferred) : null;
-        const agent = agents.find(entry => entry.backendTargetKey === preferredKey) ?? agents[0];
+        const agent = startableAgents.find(entry => entry.backendTargetKey === preferredKey) ?? startableAgents[0];
         if (!agent) return;
         changeCreation({ machineId: defaultMachine.id, agentTargetKey: agent.backendTargetKey });
     };
@@ -310,7 +318,7 @@ export const EmbedSessionsSection = React.memo(function EmbedSessionsSection(pro
                         testID="settings-embed-sessions-switch"
                         accessibilityLabel={t('settingsEmbeds.sessions.allow')}
                         value={create !== null}
-                        disabled={props.disabled || (create === null && (defaultMachine === null || agents.length === 0))}
+                        disabled={props.disabled || (create === null && (defaultMachine === null || startableAgents.length === 0))}
                         onValueChange={enable}
                     />
                 )}
@@ -336,10 +344,12 @@ export const EmbedSessionsSection = React.memo(function EmbedSessionsSection(pro
                         items={agents.map((entry) => ({
                             id: entry.backendTargetKey,
                             title: entry.agentCatalogEntry.title,
+                            subtitle: entry.unavailableReason,
+                            disabled: entry.unavailableReason !== undefined,
                             icon: <AgentCatalogIdentityIcon entry={entry.agentCatalogEntry} machineId={create.machineId} serverId={props.serverId} current={false} size={18} />,
                         }))}
                         onSelect={(agentTargetKey) => {
-                            if (props.disabled || !agents.some(entry => entry.backendTargetKey === agentTargetKey)) return;
+                            if (props.disabled || !startableAgents.some(entry => entry.backendTargetKey === agentTargetKey)) return;
                             setAgentOpen(false);
                             onChange(setEmbedSessions(draft, { machineId: create.machineId, agentTargetKey }));
                         }}

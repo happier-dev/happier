@@ -380,6 +380,34 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         expect(agentPicker().props.selectedId).toBe(otherAgent!.id);
     }, 180_000);
 
+    it('says why a self-made agent with a saved secret cannot start new Embed chats', async () => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { applyAcpCatalogSnapshot } = await import('@/sync/store/settings/acpCatalogSnapshot');
+        const { AcpCatalogRecordV1Schema } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+        const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
+        const definition = (id: string, env: Record<string, unknown>) => ({ id, name: id, title: `${id} title`,
+            launch: { kind: 'command', command: '/bin/agent', args: [] }, env, capabilities: {}, createdAt: 1, updatedAt: 1 });
+        storage.getState().applyMachines([createMachineFixture({ id: 'own-computer', activeAt: Date.now() })],
+            true, { sourceServerId: harness.scope.serverId });
+        applyAcpCatalogSnapshot(harness.scope, { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [
+            definition('plain', {}),
+            definition('keyed', { KEY: { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1('secret-1') } }),
+        ] }) }, true);
+        const screen = await renderCreate(harness);
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
+        await act(async () => { screen.findByTestId('settings-embed-sessions-switch')!.props.onValueChange(true); });
+        const picker = () => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.itemTrigger?.itemProps?.testID === 'settings-embed-agent-trigger')!;
+        const row = (title: string) => picker().props.items.find((item: { title: string }) => item.title === title);
+        expect(row('plain title')).toMatchObject({ disabled: false });
+        expect(row('keyed title')).toMatchObject({ disabled: true, subtitle: t('settingsEmbeds.sessions.agentUsesSavedSecret') });
+        await act(async () => { picker().props.onSelect(row('plain title').id); });
+        await act(async () => { picker().props.onSelect(row('keyed title').id); });
+        expect(picker().props.selectedId).toBe(row('plain title').id);
+    }, 180_000);
+
     it.each(['e2ee', 'plain'] as const)('offers a shared computer for new Embed chats according to the Account mode (%s)', async (mode) => {
         const harness = await createApiTokenSettingsControllerHarness({ mode });
         const { storage } = await import('@/sync/domains/state/storageStore');

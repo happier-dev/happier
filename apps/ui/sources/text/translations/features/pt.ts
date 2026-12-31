@@ -6993,6 +6993,7 @@ const embedSettingsTranslations = { pt: translated({
                 offConsequence: "Esta chave não pode criar sessões. Seu app só pode mostrar chats que já existem.",
                 encryptedOwnComputer: "Novos chats em incorporações criptografadas precisam de um dos seus computadores.",
                 sharedComputerAnyMode: "Novos chats no computador de outra pessoa precisam de “Qualquer modo” em Modos de permissão.",
+                agentUsesSavedSecret: "Novos chats não podem usar um agente que precisa de um segredo salvo.",
                 computer: "Máquina",
                 agent: "Agente",
                 newChat: "Iniciar novos chats na incorporação",

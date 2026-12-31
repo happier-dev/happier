@@ -6956,6 +6956,7 @@ const embedSettingsTranslations = { ja: translated({
                 offConsequence: "このキーはセッションを作成できません。アプリは既存のチャットだけを表示できます。",
                 encryptedOwnComputer: "暗号化された埋め込みで新しいチャットを始めるには、自分のコンピューターが必要です。",
                 sharedComputerAnyMode: "ほかの人のコンピューターで新しいチャットを始めるには、「権限モード」で「すべてのモード」を選んでください。",
+                agentUsesSavedSecret: "保存済みシークレットを使うエージェントでは、新しいチャットを始められません。",
                 computer: "マシン",
                 agent: "エージェント",
                 newChat: "埋め込みで新しいチャットを開始",
