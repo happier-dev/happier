@@ -63,7 +63,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { isTerminalWorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { createSocketTransportAdapter, socketRpcCodec } from '@happier-dev/sync-client';
+import { createSocketTransportAdapter, socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 
 const readinessMachineRpc = vi.hoisted(() => ({ callMachineRpc: vi.fn() }));
@@ -195,24 +195,28 @@ const machineId = 'machine-1';
 // journeys use the shared storage testkit's notifying subscription instead.
 const quietStorageChanges = () => ({ dispose: async () => {} });
 const now = '2026-01-01T00:00:00.000Z';
-beforeEach(() => {
-  // Only network and process launch are faked; the new existing-Session
-  // readiness owner executes beneath these boundaries before input admission.
-  let readySessionId = '';
+function installReadinessSocket(content: SocketRpcContent) {
   readinessSockets.connect.mockImplementation(() => {
     const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
       expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
       // The receiver is the Socket.IO boundary; exact target/currentness and
       // wire correlation remain owned by the real Machine RPC client.
       const call = payload as { method: string; params: unknown };
-      const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, call.params, call.method);
+      const decoded = await socketRpcCodec.decodeRequestParams(content, call.params, call.method);
       const result = await readinessMachineRpc.callMachineRpc({
         method: call.method.slice(`${machineId}:`.length), request: decoded.params,
       });
-      return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, result, decoded.callId) };
+      return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, decoded.callId) };
     } });
     return { socket, transport: createSocketTransportAdapter(socket) };
   });
+}
+
+beforeEach(() => {
+  // Only network and process launch are faked; the new existing-Session
+  // readiness owner executes beneath these boundaries before input admission.
+  let readySessionId = '';
+  installReadinessSocket({ mode: 'plain' });
   vi.spyOn(axios, 'get').mockImplementation(async (url) => {
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
@@ -1624,18 +1628,50 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
   }),
 });
 
-it('sends the Home crossing time and a current owner-read View number to the Agent after reclaim', async () => {
+it.each([
+  { name: 'immediate start', mode: 'plain', granularity: 'day', delay: 0, unavailable: false },
+  { name: 'delayed start', mode: 'plain', granularity: 'day', delay: 1, unavailable: false },
+  { name: 'encrypted delayed start', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false },
+  { name: 'unavailable source', mode: 'plain', granularity: 'day', delay: 1, unavailable: true },
+  { name: 'delayed hourly start', mode: 'plain', granularity: 'hour', delay: 1, unavailable: false },
+  { name: 'delayed weekly start', mode: 'plain', granularity: 'week', delay: 1, unavailable: false },
+  { name: 'delayed custom-duration start', mode: 'plain', granularity: 900_000, delay: 1, unavailable: false },
+] as const)('uses the admitted Home check period on $name', async ({ mode, granularity, delay, unavailable }) => {
   const { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/dataViews/homeViewCheckV1');
-  const { AutomationRunPluginEventTriggerEvidenceV1Schema } = await import('@happier-dev/protocol/automations/automationRunExecutionRecipeV1');
   const { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
   const viewRef = { artifactId: 'owner-view', revision: { headerVersion: 3, bodyVersion: 7 } };
-  const homeViewCheck = { automationId: 'home-check', triggerId: 'view-check-trigger', viewRef, granularity: 'day' as const };
+  const homeViewCheck = { automationId: 'home-check', triggerId: 'view-check-trigger', viewRef, granularity };
   const automationId = 'investigation-workflow';
   const triggerId = AutomationTriggerIdSchema.parse('home-crossing-trigger');
-  const occurredAt = Date.UTC(2026, 11, 24, 9);
-  const updatedAt = Date.UTC(2026, 11, 26, 12);
-  const range = { from: Date.UTC(2026, 11, 25), to: Date.UTC(2026, 11, 26) };
-  vi.spyOn(Date, 'now').mockReturnValue(updatedAt);
+  const { z } = await import('zod');
+  const { foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries } =
+    await import('@happier-dev/protocol/workflows/workflowMetricAnomalyV1');
+  const fixtures = {
+    day: { end: Date.UTC(2026, 11, 24), duration: 86_400_000, label: 'period 2026-12-23' },
+    hour: { end: Date.UTC(2026, 11, 23, 14), duration: 3_600_000, label: 'period ending 2026-12-23 14:00 UTC' },
+    week: { end: Date.UTC(2026, 11, 28), duration: 604_800_000, label: 'period ending 2026-12-28 00:00 UTC' },
+    900_000: { end: Date.UTC(2026, 11, 23, 14, 15), duration: 900_000, label: 'period ending 2026-12-23 14:15 UTC' },
+  };
+  const { end, duration, label } = fixtures[granularity];
+  const range = { from: end - duration, to: end };
+  const periods = [8, 3, 9, 4, 10].map((value, i) => ({
+    period: { from: end + (i - 4) * duration, to: end + (i - 3) * duration }, value,
+  }));
+  const provenance = { queryRef: viewRef.artifactId, completeness: { complete: true } };
+  const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 5, cooldownMs: duration } as const;
+  const previous = {
+    condition, now: end - 3 * duration + 60_000, prior: null,
+    series: { periods: periods.slice(0, 1), provenance },
+  };
+  const prior = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries(previous), previous).state ?? null;
+  const input = { condition, now: end + 60_000, prior,
+    series: { periods: periods.slice(1, 4), provenance } };
+  const look = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries(input), input);
+  const occurredAt = look.investigation.crossing?.period.to;
+  expect(occurredAt).toBe(end);
+  if (occurredAt === undefined) throw new Error('Expected the Home check to select a period');
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(end + delay * duration + 60_000);
+  onTestFinished(() => { clock.mockRestore(); });
   const occurrence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef,
     sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurredAt, occurrenceId: 'home-crossing',
     payload: { automationId: homeViewCheck.automationId, triggerId: homeViewCheck.triggerId,
@@ -1643,13 +1679,50 @@ it('sends the Home crossing time and a current owner-read View number to the Age
   const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
     occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
     evidence: { eventRef, sourceSelectorId: occurrence.sourceSelectorId } });
-  const automationEvidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({
-    ...occurrence, sourceInstanceId: homeViewCheck.automationId, sourceContractVersion: 1,
-    observationReceivedAt: occurredAt, filter: { version: null, result: 'matched' },
-  });
-  const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+  const machineKey = new Uint8Array(32).fill(7);
+  const contentRoot = new Uint8Array(32).fill(9);
+  const credentials = { token: 'token', encryption: mode === 'e2ee' ? {
+    type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot,
+  } : null };
+  const material = mode === 'e2ee' ? createCliAccountScopedCryptoMaterialSnapshot(credentials) : null;
+  const resolveAccountEncryption = async () => material?.contentPublicKeyFingerprint
+    ? { kind: 'available' as const, material,
+      witness: { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint } }
+    : { kind: 'available' as const, witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } };
+  const { witness } = await resolveAccountEncryption();
+  expect(witness.mode).toBe(mode);
+  if (mode === 'e2ee') {
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+    const { createMachineContentCodec } = await import('@/api/machine/machineStoredContent');
+    const machineDataKey = new Uint8Array(32).fill(11);
+    const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'machine', suite: 'legacy', dataKey: machineDataKey,
+      recipientPublicKey: x25519.getPublicKey(machineKey), randomBytes: getRandomBytes,
+    }));
+    const machineContent = createMachineContentCodec({ encryptionKey: machineDataKey, encryptionVariant: 'dataKey' });
+    installReadinessSocket({ mode: 'e2ee', cipher: {
+      encryptRaw: async value => machineContent.encodeStored(value),
+      decryptRaw: async value => machineContent.decodeStored(value),
+    } });
+    const readinessGet = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) =>
+      url.endsWith('/v1/account/encryption/currentness')
+        ? { status: 200, data: { ...witness, signingKeyFingerprint: null, updatedAt: 1 } }
+        : url.endsWith(`/v1/machines/${machineId}`)
+          ? { status: 200, data: { machine: {
+              ...createAvailableSessionSpawnMachineSnapshot(machineId, { dataEncryptionKey: encryptedDataKey }), storageMode: 'e2ee',
+            } } }
+          : readinessGet(url, config));
+  }
+  const recipientPublicKey = material ? await deriveAccountXWingDraft11PublicKey(contentRoot) : null;
   const stored = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
-    origin: { kind: 'automation', automationId, cause: automationCause } });
+    origin: { kind: 'automation', automationId, cause: automationCause },
+    ...(recipientPublicKey ? { keyCensus: { runId, ownerAccountId: accountId, access: 'owner' as const, visibleTeamId: null,
+      ownerAccountCurrentness: witness, encryptionMode: witness.mode, dataEncryptionKey: null, callerDataEncryptionKey: null,
+      recipients: [], ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(recipientPublicKey),
+        bindingFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) },
+    } } : {}),
+  });
   const lostSnapshotAcknowledgement = new Error('lost_snapshot_acknowledgement');
   const storage: Pick<typeof stored, 'execute' | 'observeChanges'> = { ...stored, async execute(operation, options) {
     const response = await stored.execute(operation, options);
@@ -1673,34 +1746,56 @@ it('sends the Home crossing time and a current owner-read View number to the Age
   const readView = vi.fn<WorkflowProductionExecutionDeps['detachedRun']['actionExecutor']['execute']>(
     async (actionId, input, context) => {
       expect(actionId).toBe(ACTION_INVOKE_ACTION_ID_V1);
-      expect(input).toMatchObject({ action: WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, requiredReadOnly: true, input: { viewRef, range } });
+      expect(input).toMatchObject({ action: WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, requiredReadOnly: true, input: { viewRef } });
       expect(context).toMatchObject({ runtimeAccountId: accountId });
-      return { ok: true, result: { periods: [{ period: range, value: 91.25 }],
-        provenance: { queryRef: viewRef.artifactId, completeness: { complete: true } } } };
+      if (unavailable) return { ok: true, result: { unavailable: 'range_out_of_bounds', provenance } };
+      const { range } = z.object({ input: z.object({ range: z.object({ from: z.number(), to: z.number() }) }) })
+        .parse(input).input;
+      return { ok: true, result: { periods: periods.filter(({ period }) => period.from >= range.from && period.to <= range.to),
+        provenance } };
     },
   );
   const coordinate = () => createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
     workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
-    resolveControllerContext, resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+    resolveControllerContext, resolveAccountEncryption,
     isAcceptedAuthorizationCurrent: async () => true, resolveMaterializationHost: productionMaterializationHost,
     prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
-    execution: { ...execution, detachedRun: { ...execution.detachedRun, actionExecutor: { execute: readView } } },
+    execution: { ...execution, credentials, detachedRun: { ...execution.detachedRun, actionExecutor: { execute: readView } } },
   });
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], homeViewCheck, defaults: {}, blocks: [{ ...onlyStep,
     execution: { conversation: { kind: 'existing_session', sessionId, machineId } } }] };
-  await expect(coordinate()({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness, automationId,
-    automationCause, causeWorkDepth: 0, automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: automationEvidence }),
-    definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: definition,
-      workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } }),
-  })).rejects.toBe(lostSnapshotAcknowledgement);
+  const payload = { inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } };
+  const claim = { runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness, automationId,
+    automationCause, causeWorkDepth: 0, automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: occurrence }),
+    definitionEnvelope: JSON.stringify(material
+      ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        kind: 'automation_template_payload', material: material.material, payload, randomBytes: getRandomBytes,
+      }) }
+      : { t: 'plain', v: payload }),
+  };
+  if (unavailable) {
+    await expect(coordinate()(claim)).resolves.toMatchObject({
+      state: 'failed', admission: 'refused', reason: 'range_out_of_bounds',
+    });
+    expect(sent).toEqual([]);
+    return;
+  }
+  await expect(coordinate()(claim)).rejects.toBe(lostSnapshotAcknowledgement);
   expect(sent).toEqual([]);
   const acceptedEnvelope = stored.acceptedEnvelope();
   if (!acceptedEnvelope) throw new Error('Expected the Home Workflow admission to survive');
-  await expect(coordinate()({ runId, attempt: 0, expectedRevision: stored.run().revision,
-    accountCurrentness: witness, acceptedEnvelope })).resolves.toMatchObject({ state: 'succeeded' });
+  if (mode === 'e2ee') expect(acceptedEnvelope).not.toContain('homeViewCheckCurrentValue');
+  // Move the wall clock again before resuming the admitted Run.
+  clock.mockReturnValue(end + 2 * duration + 60_000);
+  const completion = await coordinate()({ runId, attempt: 0, expectedRevision: stored.run().revision,
+    accountCurrentness: witness, acceptedEnvelope });
   expect(readView).toHaveBeenCalledTimes(1);
-  expect(sent).toEqual([expect.stringContaining('2026-12-24T09:00:00.000Z')]);
-  expect(sent[0]).toContain('91.25');
+  expect(readView.mock.lastCall?.[1]).toMatchObject({ input: { range } });
+  expect(completion.state, JSON.stringify(completion)).toBe('succeeded');
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.split('\n\n')).toContain(`For ${label} the number was 4.`);
+  expect(sent[0]).not.toContain('The number is now');
 });
 
 it.each(['plain', 'e2ee'] as const)('runs the reviewed experiment recipe on the Home crossing ($0)', async mode => {
@@ -1710,7 +1805,7 @@ it.each(['plain', 'e2ee'] as const)('runs the reviewed experiment recipe on the 
   const homeViewCheck = { automationId: 'home-check', triggerId: 'view-check-trigger', viewRef, granularity: 'day' as const };
   const automationId = 'investigation-workflow';
   const triggerId = AutomationTriggerIdSchema.parse('home-crossing-trigger');
-  const occurredAt = Date.UTC(2026, 11, 24, 9);
+  const occurredAt = Date.UTC(2026, 11, 24);
   const updatedAt = Date.UTC(2026, 11, 26, 12);
   vi.spyOn(Date, 'now').mockReturnValue(updatedAt);
   const occurrence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef,

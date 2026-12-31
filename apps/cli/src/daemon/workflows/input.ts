@@ -29,7 +29,7 @@ import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type 
 import { describePreparedReviewForPrompt } from './preparedReviewPrompt';
 import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext, type WorkflowPromptContext, type WorkflowPromptResultSource } from './workflowPromptContext';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
-import { deriveLatestCompleteMetricPeriod, deriveMetricSeriesRange, evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { deriveLatestCompleteMetricPeriod, deriveMetricSeriesRange, evaluateWorkflowMetricSeries, formatWorkflowMetricAlertPeriodLabel } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
 export { isWorkflowJsonObject } from './workflowValues';
 export type { WorkflowJsonValue } from './workflowValues';
@@ -583,8 +583,9 @@ export type MaterializedWorkflowStepInput = Readonly<{
 }>;
 
 export type WorkflowHomeViewCheckContext = Readonly<{
-  reportedAt: number;
-  currentValue: number;
+  periodFrom?: number;
+  periodTo: number;
+  value: number;
 }>;
 
 export async function materializeWorkflowStepInput(params: Readonly<{
@@ -660,7 +661,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
       ? { resultSource: await runtime.resolveResultSource(entry.reference.producer, entry.reference.path) } : {}) })))).flat();
   const homeViewCheck = params.homeViewCheck;
   const authoredText = homeViewCheck === undefined ? params.document.text
-    : `${params.document.text}\n\nThe Home check reported a crossing at ${new Date(homeViewCheck.reportedAt).toISOString()}. The number is now ${homeViewCheck.currentValue}.`;
+    : `${params.document.text}\n\nFor ${formatWorkflowMetricAlertPeriodLabel(homeViewCheck.periodTo, homeViewCheck.periodFrom)} the number was ${homeViewCheck.value}.`;
   const render = (projection = promptContext) => {
     const authored = values.length === 0 ? authoredText
       : `${authoredText}\n\n${renderWorkflowPromptContext(projection)}`;

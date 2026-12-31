@@ -81,7 +81,7 @@ import { AutomationSessionLifecycleTriggerSchema } from '@happier-dev/protocol/a
 import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { isHomeMonitorEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HOME_VIEW_CHECK_BINDING_MISMATCH_V1, HomeViewCheckReachedEvidenceV1Schema, isHomeViewCheckReachedEventV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
-import { deriveLatestCompleteMetricPeriod, readCompleteWorkflowMetricWindowV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { metricPeriodAlignment, readCompleteWorkflowMetricWindowV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automations/pullRequestTrigger';
@@ -3759,7 +3759,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         || !Number.isSafeInteger(claim.causeWorkDepth) || claim.causeWorkDepth < 0) {
         return refuse('source', 'source_unavailable');
       }
-      const homeViewCheck = homeViewCrossing?.success ? source.definition.homeViewCheck : undefined;
+      const homeViewCheck = source.definition.homeViewCheck;
       if (homeViewCrossing?.success) {
         const crossing = homeViewCrossing.data;
         if (!homeViewCheck || homeViewCheck.automationId !== crossing.automationId || homeViewCheck.triggerId !== crossing.triggerId
@@ -4482,11 +4482,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return { state: 'failed', reason: error.code, preInitializationFailure: true, recipientReason: error.reason };
       }
       if (!prepared) return refuse('run_key', 'content_unavailable');
-      if (homeViewCheck) {
+      if (homeViewCrossing?.success && homeViewCheck) {
         try {
           const context = await params.resolveControllerContext({ runId: claim.runId, accepted: created.snapshot,
             automation: { id: claim.automationId, cause }, ...atHome });
-          const range = deriveLatestCompleteMetricPeriod(Date.now(), homeViewCheck.granularity);
+          const to = homeViewCrossing.data.at;
+          const { duration } = metricPeriodAlignment(homeViewCheck.granularity);
+          const range = { from: to - duration, to };
           const result = await params.execution.detachedRun.actionExecutor.execute(ACTION_INVOKE_ACTION_ID_V1, {
             action: WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, requiredReadOnly: true,
             input: { viewRef: homeViewCheck.viewRef, range, pricing: { kind: 'free' } },
@@ -5402,10 +5404,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ? selectWorkflowMetricCheckNow(accepted.definition)?.source.input.viewRef : undefined;
     const sharedChartCheckClient = chartSource?.kind === 'literal' && isWorkflowJsonObject(chartSource.value)
       && chartSource.value.artifactId === claim.sharedChartCheckArtifactId ? createAutomationClaimClient({ token: params.token }) : undefined;
+    const acceptedHomeViewCheck = accepted.definition.homeViewCheck;
     const coordinator = createWorkflowCoordinator({
       ...('homeViewCheckCurrentValue' in accepted && accepted.homeViewCheckCurrentValue !== undefined
         && acceptedCause?.kind === 'trigger' ? { homeViewCheck: {
-          reportedAt: acceptedCause.occurredAt, currentValue: accepted.homeViewCheckCurrentValue,
+          periodTo: acceptedCause.occurredAt,
+          ...(acceptedHomeViewCheck ? {
+            periodFrom: acceptedCause.occurredAt - metricPeriodAlignment(acceptedHomeViewCheck.granularity).duration,
+          } : {}),
+          value: accepted.homeViewCheckCurrentValue,
         } } : {}),
       ...(sharedChartCheckClient ? {
         tellSharedChartCheckRecipients: ({ runId, kind, signal }) =>
