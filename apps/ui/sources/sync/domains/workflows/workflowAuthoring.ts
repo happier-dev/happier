@@ -14,7 +14,6 @@ import {
   type WorkflowStepExecutionSelection,
   type WorkflowValidationIssue,
   type WorkflowValidationResult,
-  type WorkflowValueReference,
   workflowChildLists,
   workflowDefinitionInvocationBlocksV1,
   workflowGroupInvocationBlocksV1,
@@ -32,7 +31,7 @@ import { resolveWorkflowContextInputDefaultsV1 } from '@happier-dev/protocol/wor
 import { findWorkflowStepRefusingSessionV1 } from '@happier-dev/protocol/workflows/workflowInputSessionV1';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { validateInputFieldSchema } from '@happier-dev/protocol/inputs/runtime';
-import { selectWorkflowLexicalScope, type WorkflowLexicalScope, type WorkflowReferenceScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { selectWorkflowLexicalScope, type WorkflowLexicalScope, type WorkflowReferenceScope, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
 import { readDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import { workflowBlockReferenceLabel, workflowParallelBranchLabel } from './workflowBlockLabel';
