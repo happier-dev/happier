@@ -415,6 +415,8 @@ export function DiscussionDetailsView(props: Readonly<{
     onMessagePosted?: () => void;
     /** An embedding host's seat for the composer (an item's Activity draws it as a flat document card). */
     composerPresentation?: DiscussionComposerPresentation;
+    /** An embedding host whose frame fits the messages: how tall they are, and how much room they have in it. */
+    onMessagesMeasured?: (measured: DiscussionMessagesMeasured) => void;
     /** Already-fetched summary (e.g. from `list({ anchorTask })`) so opening skips a redundant `client.get`. */
     initialSummary?: DiscussionOpenedSummaryV1;
 }>): React.ReactElement | null {
@@ -689,7 +691,8 @@ function transcriptEdgeSlotProps(frame: TranscriptListShellFrame, visualTop: Rea
     return { header: slots.listHeaderNode, footer: slots.listFooterNode };
 }
 
-type DiscussionProps = Readonly<{ target: Extract<DiscussionDetailsTarget, { kind: 'discussion' }>; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; active: boolean; standaloneSurface: boolean; hostSessionAddress?: SessionAddress; onClose?: () => void; onOpened?: (discussion: DiscussionOpenedSummaryV1) => void; onMessagePosted?: () => void; composerPresentation?: DiscussionComposerPresentation; initialSummary?: DiscussionOpenedSummaryV1 }>;
+export type DiscussionMessagesMeasured = Readonly<{ contentPx?: number; roomPx?: number }>;
+type DiscussionProps = Readonly<{ onMessagesMeasured?: (measured: DiscussionMessagesMeasured) => void; target: Extract<DiscussionDetailsTarget, { kind: 'discussion' }>; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; active: boolean; standaloneSurface: boolean; hostSessionAddress?: SessionAddress; onClose?: () => void; onOpened?: (discussion: DiscussionOpenedSummaryV1) => void; onMessagePosted?: () => void; composerPresentation?: DiscussionComposerPresentation; initialSummary?: DiscussionOpenedSummaryV1 }>;
 type DiscussionSurfaceProps = Omit<DiscussionProps, 'target'> & Readonly<{ target: DiscussionDetailsTarget; draftPresentation?: DiscussionSurfacePresentation }>;
 type DiscussionSource = Readonly<{
     scope: ServerAccountScope;
@@ -1793,7 +1796,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [performSelectionHandoff, selectionHandoffRetry, selectionHandoffRetrying]);
     const observation = React.useMemo(() => createWebDomScrollObservation(), []);
     // A conversation the reader writes into: the transcript's frame with its jump to the newest message.
-    const frame = React.useMemo(() => resolveConversationTranscriptListShellFrame({ platformOS: Platform.OS }), []);
+    const { onMessagesMeasured } = props;
+    const fitsMessages = onMessagesMeasured !== undefined;
+    const frame = React.useMemo(() => resolveConversationTranscriptListShellFrame({ platformOS: Platform.OS,
+        ...(fitsMessages ? { shortContentAt: 'start' as const } : {}) }), [fitsMessages]);
     const read = React.useMemo(() => createDiscussionVisibleReadController({
         writeCursor: (seq) => repository.setReadState(discussionId!, seq),
     }), [discussionId, repository]);
@@ -2304,7 +2310,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             </View> : null}
             {draft.conflict ? <SessionDraftConflictResolution scope={props.scope} address={draftAddress} conflict={draft.conflict} /> : null}</>}
         content={<DiscussionReactorResolverContext.Provider value={resolveReactor}>
-            <View style={styles.messages}>
+            <View testID="session-discussion-messages" style={styles.messages}
+                onLayout={onMessagesMeasured && (event => onMessagesMeasured({ roomPx: event.nativeEvent.layout.height }))}>
                 {threadReadFailed ? <View style={[styles.stateLine, threadColumn, styles.readFailure]}>
                     <SurfaceStateCard testID="session-discussion-thread-state" {...(plainAccountNotice
                         ? { kind: 'denied' as const, title: plainAccountNotice.title, reason: plainAccountNotice.body }
@@ -2318,6 +2325,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     extraData={rowContextVersion.current.revision}
                     frame={frame}
                     webDomObservation={observation}
+                    onContentSizeChange={onMessagesMeasured && ((_width, contentPx) => onMessagesMeasured({ contentPx }))}
                     keyExtractor={extractDiscussionTimelineItemKey}
                     onViewableItemsChanged={onVisible}
                     viewabilityConfig={VIEWABILITY}

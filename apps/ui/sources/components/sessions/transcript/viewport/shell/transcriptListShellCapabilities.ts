@@ -242,12 +242,15 @@ export function resolveSidechainTranscriptListShellFrame(params: Readonly<{
 
 export function resolveConversationTranscriptListShellFrame(params: Readonly<{
     platformOS: string;
+    /** Where messages shorter than their room stand: above the composer, or at the top of a frame that fits them. */
+    shortContentAt?: 'start' | 'end';
 }>): TranscriptListShellFrame {
     const readOnly = resolveReadOnlyTranscriptListShellFrame({ accessKind: 'public', bottomNoticeVisible: false, platformOS: params.platformOS });
     return {
         ...readOnly,
         // A conversation hands over its rows oldest first on every platform.
         dataOrder: 'oldest-first',
+        rendererOptions: { ...readOnly.rendererOptions, shortContentAt: params.shortContentAt ?? readOnly.rendererOptions.shortContentAt },
         capability: {
             boundedHydration: { kind: 'conversation' },
             catchUpIndicator: false,

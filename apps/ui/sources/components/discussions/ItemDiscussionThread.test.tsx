@@ -29,6 +29,8 @@ import { storage } from '@/sync/domains/state/storage';
 import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { flushSessionDraftLocally, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
+import { StyleSheet } from 'react-native';
+import { TranscriptListShell } from '@/components/sessions/transcript/viewport/shell/TranscriptListShell';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 
@@ -359,6 +361,26 @@ describe('ItemDiscussionThread', () => {
     expect(screen.findByTestId(`${ID}.first`)).toBeNull();
     // The thread is named after its first words: a head would say a single comment twice.
     expect(screen.findByTestId('session-discussion-header')).toBeNull();
+  });
+
+  it('stands as tall as its messages and composer, up to one reading block', async () => {
+    discussionApi.list.mockImplementation(() => listed([thread('thread-1')]));
+    const { screen } = await mount();
+    const height = () => StyleSheet.flatten(screen.findByTestId(`${ID}.timeline`)!.props.style).height;
+    const list = () => screen.root.findByType(TranscriptListShell).props;
+    const room = (px: number) => screen.findByTestId('session-discussion-messages')!.props.onLayout({ nativeEvent: { layout: { height: px } } });
+    expect(list().frame.rendererOptions.shortContentAt).toBe('start');
+    expect(height()).toBe(420);
+    // 420 with 280 for the messages: the composer and its lines take 140.
+    act(() => { room(280); list().onContentSizeChange(0, 90); });
+    expect(height()).toBe(230);
+    act(() => { room(90); });
+    expect(height()).toBe(230);
+    // A second line in the composer takes from the messages' room, so the thread grows by it.
+    act(() => { room(70); });
+    expect(height()).toBe(250);
+    act(() => { room(90); list().onContentSizeChange(0, 900); });
+    expect(height()).toBe(420);
   });
 
   it('keeps an answer that arrives after leaving to its own item, reads again on opening, and says when the read breaks', async () => {

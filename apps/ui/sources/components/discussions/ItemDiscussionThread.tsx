@@ -15,7 +15,7 @@ import {
   type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
-import { DiscussionDetailsView } from './DiscussionDetailsView';
+import { DiscussionDetailsView, type DiscussionMessagesMeasured } from './DiscussionDetailsView';
 import { DiscussionInlineCreateComposer } from './DiscussionInlineCreateComposer';
 import { discussionFailureLabel } from './discussionFailureLabel';
 import { useDiscussionDraftSessionMentionLabel } from './useDiscussionDraft';
@@ -163,8 +163,9 @@ function ItemDiscussionThreadContent(
           title={discussionFailureLabel(lookup.errorCode)}
         />
       ) : lookup.kind === 'found' ? (
-        <View testID={`${testID}.timeline`} style={styles.timeline}>
+        <ItemThreadFrame key={lookup.discussionId} testID={`${testID}.timeline`}>{onMessagesMeasured => (
           <DiscussionDetailsView
+            onMessagesMeasured={onMessagesMeasured}
             target={{
               kind: 'discussion',
               address: { serverId: binding.scope.serverId },
@@ -174,8 +175,8 @@ function ItemDiscussionThreadContent(
             {...(onPosted === undefined ? {} : { onMessagePosted: onPosted })}
             composerPresentation={composerPresentation}
             active
-          />
-        </View>
+          />)}
+        </ItemThreadFrame>
       ) : props.readOnly === true ? (
         <Text
           testID={`${testID}.empty`}
@@ -197,6 +198,25 @@ function ItemDiscussionThreadContent(
       )}
     </View>
   );
+}
+
+/** A thread stands on the page as tall as its messages and composer are, up to one reading block; then it scrolls within. */
+function ItemThreadFrame(props: Readonly<{
+  testID: string;
+  children: (onMessagesMeasured: (measured: DiscussionMessagesMeasured) => void) => React.ReactNode;
+}>) {
+  const [height, setHeight] = React.useState<number>(HAPPIER_PAGE_METRICS.readingClipHeightPx);
+  const shown = React.useRef(height);
+  const known = React.useRef<{ contentPx?: number; aroundPx?: number }>({});
+  const measured = React.useCallback(({ contentPx, roomPx }: DiscussionMessagesMeasured) => {
+    if (contentPx !== undefined) known.current.contentPx = contentPx;
+    // What isn't messages (the composer and its lines) keeps its height whatever the frame's is.
+    if (roomPx !== undefined) known.current.aroundPx = Math.max(0, shown.current - roomPx);
+    if (known.current.contentPx === undefined || known.current.aroundPx === undefined) return;
+    shown.current = Math.min(HAPPIER_PAGE_METRICS.readingClipHeightPx, Math.ceil(known.current.contentPx + known.current.aroundPx));
+    setHeight(shown.current);
+  }, []);
+  return <View testID={props.testID} style={[styles.timeline, { height }]}>{props.children(measured)}</View>;
 }
 
 /**
@@ -258,11 +278,7 @@ function ItemCommentNote(
 
 const styles = StyleSheet.create((theme) => ({
   root: { gap: theme.space.s8, alignSelf: 'stretch' },
-  // A thread is a long reading block inside the page: it shows this much and scrolls within.
-  timeline: {
-    height: HAPPIER_PAGE_METRICS.readingClipHeightPx,
-    alignSelf: 'stretch',
-  },
+  timeline: { alignSelf: 'stretch' },
   secondary: { color: theme.colors.text.secondary },
   // Under the card, a breath below its edge, on its text's inset.
   note: { color: theme.colors.text.tertiary, paddingTop: theme.space.s6, paddingHorizontal: theme.space.s4 },
