@@ -2649,6 +2649,74 @@ describe('ApprovalDetailScreen', () => {
     await screen.unmount();
   });
 
+  it.each(['plain', 'encrypted'] as const)('clears a held receipt only after the %s answer reaches the Agent', async mode => {
+    const request = await produceSettledAgentApproval('held');
+    const artifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    currentArtifact = artifact;
+    if (request.delivery?.status !== 'held') throw new Error('Expected the held receipt');
+    const { localId } = request.delivery;
+    const { buildSessionMessageByLocalIdPath } = await import('@/sync/api/session/readSessionMessageByLocalId');
+    const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
+    const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit');
+    const content = mode === 'encrypted' ? { t: 'encrypted', c: 'opaque' }
+      : { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Approved' } } };
+    const acceptedContent = mode === 'encrypted' ? { t: 'encrypted', c: 'opaque' }
+      : { t: 'plain', v: { v: 1, acceptedAtMs: 3, delivery: { kind: 'newTurn', turnId: 'answer-turn' } } };
+    const row = { id: 'answer-message', seq: 33, localId, messageRole: 'user', content, createdAt: 2, updatedAt: 3 };
+    let answer: unknown = { ...row, turnStartWitnessId: 'earlier-turn' };
+    let reads = 0;
+    const publish = () => act(async () => {
+      publishHomeAccountChangeWake(account.serverId,
+        { t: 'account-change', changeKinds: ['session'], entityIds: ['session-1'] }, 'socket');
+    });
+    const path = buildSessionMessageByLocalIdPath('session-1', localId);
+    homes.answer(account.serverId, path, {
+      select: () => {
+        reads++;
+        return { body: { message: answer } };
+      },
+    });
+
+    const transcript = createTestSessionTranscriptSource({ sessionId: 'session-1', serverId: account.serverId });
+    const renderReceiptViews = () => renderScreen(<ApprovalDetailScreen artifactId={artifact.id} />, page => <>
+      {page}
+      {wrapWithSessionTranscriptSource(<ApprovalPromptCard artifact={{ ...artifact, sourceServerId: account.serverId }}
+        approval={request} sessionId="session-1" />, transcript)}
+    </>);
+    const screen = await renderReceiptViews();
+    try {
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+      expect(approvalItem(screen, 'approvals.result-delivery')?.props.detail).toBe(t('session.askRecord.waitsForResume'));
+      expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.waitsForResume'));
+      const readBeforeRefusal = reads;
+      answer = { ...row, notDelivered: { reason: 'resume_failed' }, turnStartWitnessId: 'earlier-turn' };
+      await publish();
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(readBeforeRefusal));
+      expect(approvalItem(screen, 'approvals.result-delivery')?.props.detail).toBe(t('session.askRecord.waitsForResume'));
+      expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.waitsForResume'));
+      answer = { ...row, deliveryResolution: { v: 1, kind: 'provider_accepted', content: acceptedContent } };
+      await publish();
+      await vi.waitFor(() => {
+        expect(approvalItem(screen, 'approvals.result-delivery')).toBeUndefined();
+        expect(screen.findByTestId('approval-prompt-delivery')).toBeNull();
+      });
+      expect(artifactWrites()).toHaveLength(0);
+      expect(clientExecutionEffects()).toHaveLength(0);
+    } finally { await screen.unmount(); }
+
+    // Reopening gets the same held Artifact and discovers the committed answer at its exact ID.
+    const reloaded = await renderReceiptViews();
+    try {
+      await vi.waitFor(() => {
+        expect(approvalStatus(reloaded)).toBe(t('approvals.status.executed'));
+        expect(approvalItem(reloaded, 'approvals.result-delivery')).toBeUndefined();
+        expect(reloaded.findByTestId('approval-prompt-delivery')).toBeNull();
+      });
+    } finally { await reloaded.unmount(); }
+  });
+
   it.each(['rejected', 'outcomeUnknown'] as const)('sends a finished request\'s answer again after %s and then says Sent, without a new run', async status => {
     const settled = await produceSettledAgentApproval(status);
     const artifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
