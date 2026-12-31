@@ -4910,7 +4910,7 @@ describe('captured Account Action response decoding', () => {
                 const definition = { inlineDefinition: imported.document.definition, executionTarget: { kind: 'session' as const },
                     workspace: { directory: '/repo' } };
                 const workflowCopy = { children: {} };
-                const { startEnvironments, launchProfiles } = await prepareKeptWorkflowPresets(captured, { definition, workflowCopy }, false);
+                const { startEnvironments, launchProfiles } = await prepareKeptWorkflowPresets(captured, { triggerId: 'schedule', definition, workflowCopy }, false);
                 const holder = { homeId: root.serverIdentityId, accountId: captured.accountId, machineId, installationId,
                     automationId: 'saved-schedule', triggerId: 'schedule' };
                 const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials);
