@@ -572,11 +572,22 @@ export function presentExecutionRunTurnFailure(
     return explanation || (cause.httpStatus !== undefined ? t('runs.runDetails.httpStatus', { status: cause.httpStatus }) : null);
 }
 
+/** The Agent's own program ended while the Session or Run needed it. A start that failed has its own words. */
+function presentAgentProgramEnd(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
+    if (issue?.source !== 'agent_process_exit' && issue?.source !== 'agent_process_exit_after_switch') return null;
+    const phase = issue.failureCause?.phase;
+    if (issue.inputRejected || isUsageLimitedRuntimeIssue(issue) || (phase !== undefined && phase !== 'turn' && phase !== 'turn_start')) return null;
+    return t('session.transcriptTurnEnd.programEnded', {
+        agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
+    });
+}
+
 /** A published line that names no cause only says that the Agent failed or refused; the Agent's own reason, where it gave one, says why. */
 export function readUnexplainedTurnReason(presented: Readonly<{ unexplained: boolean; summary: string | null }>, issue: SessionRuntimeIssueV1): string | null {
     const refused = issue.inputRejected && presented.summary === t('session.runtimeFailure.inputRejected');
     const providerRefused = issue.failureCause?.httpStatus === 403 && presented.summary === t('session.runtimeFailure.providerRefused');
-    const reason = (presented.unexplained || refused || providerRefused) && issue.failureCause?.providerErrorMessage
+    const programEnded = presented.summary !== null && presented.summary === presentAgentProgramEnd(issue);
+    const reason = (presented.unexplained || refused || providerRefused || programEnded) && issue.failureCause?.providerErrorMessage
         ? presentExecutionRunTurnFailure(issue.failureCause) : null;
     return reason && refused ? `${presented.summary} ${reason}` : reason;
 }
@@ -1217,6 +1228,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     ]) : null;
     const mcpStartupFailure = presentMcpStartupFailure(issue?.failureCause, issue?.agentId);
     const managedStartupExit = readManagedStartupExit(issue?.failureCause);
+    const programEnd = presentAgentProgramEnd(issue);
     const localized = sharedModelAccessRemoved ?? attachmentFailure ?? mcpStartupFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? modelChangeCause ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
@@ -1226,7 +1238,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         })
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? credentialRecovery
-            ?? turnProviderUnavailable ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? providerRefusal);
+            ?? turnProviderUnavailable ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? providerRefusal ?? programEnd);
     // The way on names what the Session lost; why the switch was refused stands before it.
     const teamAccountNotRestored = modelTransition === 'team_account_not_restored';
     const refusedBecause = teamAccountNotRestored && !withoutRestart
@@ -1272,7 +1284,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         transcriptSummary: teamAccountNotRestored ? null : sharedModelAccessRemoved ?? attachmentFailure ?? mcpStartupFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? providerRefusal
             // The stored line carries the bare code; these say which switch or access to look at.
             ?? (issue && (PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection'
-                || (issue.source === 'dependency_failure' && preparationCause)) ? localized : null)),
+                || (issue.source === 'dependency_failure' && preparationCause)) ? localized : null) ?? (localized === programEnd ? programEnd : null)),
         transcriptRecovery: context?.sessionRestart === 'unavailable'
             ? null : presentAttachmentRefusalRecovery(issue, context?.nativeTranscriptFailureText),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'

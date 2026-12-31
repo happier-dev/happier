@@ -9782,6 +9782,7 @@ export const zhHans: TranslationStructure = {
       stoppedAfter: ({ duration }: { duration: string }) => `停止前用时 ${duration}`,
       failedAfter: ({ duration }: { duration: string }) => `失败前用时 ${duration}`,
       cutOff: "由于会话意外停止，这条回答中途断了。",
+      programEnded: ({ agent }: { agent?: string }) => `${agent ?? "智能体"} 的程序意外退出，回答可能不完整。请重试。`,
       cloudDisconnected: ({ agent }: { agent?: string }) => `Happier 已断开连接，但 ${agent ?? "云服务"} 可能仍在处理这一轮。请重新打开此会话，查看可用的回答。`,
       cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier 未能在收到这条回答时将其保存。${agent ?? "云服务"} 仍保留着这条回答。此会话停止后，如果你没有发送更新的消息，可以重新打开会话来加载这条回答。`,
       outcomeUnknown: ({ agent }: { agent?: string }) => `此轮结果未知。请在${agent ?? "云服务"}中查看，如果仍在运行，可以在那里停止。`,

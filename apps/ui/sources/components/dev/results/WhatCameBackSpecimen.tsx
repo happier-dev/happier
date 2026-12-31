@@ -47,6 +47,9 @@ const REPORTS: readonly WorkerUpdateV1[] = [
         { kind: 'workspace_file', sessionId: 'trouble', path: '../shared/addresses.xlsx', notKept: { code: 'artifact_source_forbidden' } },
         { kind: 'workspace_file', sessionId: 'trouble', path: 'notes/old.md', notKept: { code: 'ENOENT' } },
     ]),
+    { v: 1, workerKind: 'execution_run', workerId: 'ended', ownerState: 'failed', wake: 'needs_you', headline: 'Check the delivery prices', canInspect: true,
+        engine: { agentId: 'opencode' }, runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 0,
+            code: 'agent_process_exit', source: 'agent_process_exit', agentId: 'opencode' } },
 ];
 
 export function WhatCameBackSpecimen() {

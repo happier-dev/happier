@@ -388,6 +388,14 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         const card = await renderCard(reported(teamRefusal(reason)), getActiveServerSnapshot().serverId);
         expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('session.startFailure.cause.teamCredential'));
     });
+    it('says that the program of the Agent ended, as the Run’s own page does', async () => {
+        const issue = failedRun({ code: 'agent_process_exit', source: 'agent_process_exit', agentId: 'opencode' });
+        const sentence = t('session.transcriptTurnEnd.programEnded', { agent: 'OpenCode' });
+        expect(presentExecutionRunFailure({ code: issue.code, runtimeIssueV1: issue })?.message).toBe(sentence);
+        const card = await renderCard(reported(issue), getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe(sentence);
+        expect(card.getTextContent()).not.toContain(t('approvals.failureNoReason'));
+    });
     it('says that no reason was recorded when a failed Run carries no cause at all', async () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'no-cause', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,

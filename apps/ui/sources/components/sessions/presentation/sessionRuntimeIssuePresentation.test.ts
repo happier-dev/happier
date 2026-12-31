@@ -349,7 +349,33 @@ it('shows the Agent’s own reason for a failed Run turn instead of a line that 
 });
 
 it.each([
-    { source: 'agent_process_exit', code: 'agent_process_exit', sanitizedPreview: 'Provider process exited' },
+    { source: 'agent_process_exit', code: 'agent_process_exit', agentId: 'opencode', sanitizedPreview: 'Provider process exited' },
+    { source: 'agent_process_exit', code: 'pi_rpc_unexpected_exit', agentId: 'pi', sanitizedPreview: 'The agent stopped with an error.' },
+    { source: 'agent_process_exit_after_switch', code: 'agent_process_exit_after_switch', sanitizedPreview: 'Provider process exited' },
+] as const)('says in the Run and the Session that the program of the Agent ended: $code', async (failure) => {
+    await useLanguage('en');
+    const runtimeIssueV1 = issue(failure);
+    const agent = 'agentId' in failure ? { opencode: 'OpenCode', pi: 'Pi' }[failure.agentId] : 'The agent';
+    const sentence = `${agent}’s program ended unexpectedly, so its answer may be incomplete. Try again.`;
+    const historyRow = (text: string, native = false) => resolveTranscriptMessageDisplayText({
+        kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text,
+        meta: { source: 'runtime', runtimeIssueV1, ...(native ? { runtimeIssueHasNativeReason: true } : {}) },
+    }).text;
+    expect(historyRow(failure.sanitizedPreview)).toBe(sentence);
+    const runError = { code: failure.code, runtimeIssueV1 };
+    expect(presentExecutionRunFailure(runError)?.message).toBe(sentence);
+    expect(presentExecutionRunFailureSummary(runError).summary).toBe(sentence);
+    // The reason that the Agent gave itself says more.
+    const reason = 'Out of memory while reading the repository.';
+    expect(historyRow(reason, true)).toBe(reason);
+    expect(presentExecutionRunFailure({ ...runError, runtimeIssueV1: { ...runtimeIssueV1,
+        failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorMessage: reason } } })?.message).toBe(reason);
+    // Before the Agent has started there is no answer that could be incomplete.
+    expect(presentSessionRuntimeIssue({ ...runtimeIssueV1,
+        failureCause: { phase: 'client_start', failureReason: 'unknown' } }).summary).not.toBe(sentence);
+});
+
+it.each([
     { source: 'agent_session_error', code: 'codex_app_server_unexpected_exit', sanitizedPreview: 'Provider session failed',
         failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', retryable: false } },
 ] as const)('shows the same Agent stop sentence in the Run and Session for $code', async (failure) => {

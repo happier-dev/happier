@@ -8632,6 +8632,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             stoppedAfter: ({ duration }: { duration: string }) => `停止前用時 ${duration}`,
             failedAfter: ({ duration }: { duration: string }) => `失敗前用時 ${duration}`,
             cutOff: "由於工作階段意外停止，這則回答中途斷了。",
+            programEnded: ({ agent }: { agent?: string }) => `${agent ?? "代理程式"} 的程式意外結束，回答可能不完整。請再試一次。`,
             cloudDisconnected: ({ agent }: { agent?: string }) => `Happier 已中斷連線，但 ${agent ?? "雲端服務"} 可能仍在處理這一輪。請重新開啟此工作階段，以查看可用的回答。`,
             cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier 收到這則回答時未能儲存。${agent ?? "雲端服務"} 仍保留這則回答。此工作階段停止後，如果你沒有傳送更新的訊息，可以重新開啟工作階段來載入這則回答。`,
             outcomeUnknown: ({ agent }: { agent?: string }) => `這一輪的結果未知。請到${agent ?? "雲端服務"}查看，如果仍在執行，可以在那裡停止。`,
