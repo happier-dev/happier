@@ -34,7 +34,7 @@ import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js'
 import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMixDraft.js';
 import { createDesignPanelStartControl } from './designPanelStartControl.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
-import { designActionFailureWords, designCheckoutOfflineMessage, designMarkupApprovalInbox, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readDesignHandoffApproval, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
+import { designActionFailureWords, designCheckoutOfflineMessage, designMarkupApprovalInbox, type DesignHandoff, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readDesignHandoffApproval, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { say } from './designText.js';
@@ -400,6 +400,7 @@ export async function mountDesignPage(context: RenderContext) {
             destination,
         }, opened.breakpointProjection);
         showOutcome(handoff.outcome);
+        return handoff;
     }
 
     async function changedPanelChoice(ref: Pick<DesignPanelCandidateSelection['ref'], 'serverId' | 'artifactId'>, shown: ArtifactRevisionV1,
@@ -414,7 +415,10 @@ export async function mountDesignPage(context: RenderContext) {
         redraw?: (revision: ArtifactRevisionV1) => Promise<unknown>): NonNullable<DesignEditorMountInput['onImplement']> {
         return async (saved, frameId) => {
             const chosen = await changedPanelChoice(ref, saved.revision, scope, redraw ? 'displayed' : 'stored');
-            if (!chosen) return sendToAgent(saved, frameId, scope.original);
+            if (!chosen) {
+                await sendToAgent(saved, frameId, scope.original);
+                return;
+            }
             if (!redraw) return chosen;
             await redraw(chosen);
         };
@@ -614,7 +618,7 @@ export async function mountDesignPage(context: RenderContext) {
                 opened,
                 async onImplementRepo(source, frameId) {
                     const prepared = await prepare(source);
-                    return sendToAgent({ artifactId: prepared.ref.artifactId, revision: prepared.revision, work: prepared.work },
+                    await sendToAgent({ artifactId: prepared.ref.artifactId, revision: prepared.revision, work: prepared.work },
                         frameId, undefined, undefined, { kind: 'repo', ref: source.ref, revision: source.repoSaveBasis });
                 },
                 repoBuildHistory: {
@@ -1115,6 +1119,19 @@ export async function mountDesignPage(context: RenderContext) {
         const panelRunId = details?.panelRunId
             ?? (isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? launchInput.panelRunId : undefined);
         const session = { serverId, sessionId: id };
+        /** A build that asks first is followed to its answer, so the card says what came of it. */
+        async function followHandoff(handoff: DesignHandoff): Promise<boolean> {
+            const receipt = handoff.approvalPending;
+            if (!receipt) return handoff.delivered;
+            const observation = readDesignHandoffApproval(await waitForHandoffApproval(receipt, panelSignal),
+                receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : session);
+            const outcome = observation.settled
+                ? await presentDesignHandoff(hostApi, observation.handoff, panelSignal)
+                : undefined;
+            panelSignal.throwIfAborted();
+            showOutcome(outcome?.outcome ?? designMarkupApprovalInbox(handoff.outcome));
+            return outcome?.delivered ?? false;
+        }
         const mixDraft = panelRunId ? panelMixDraft(id, panelRunId) : undefined;
         const dispose = mountDesignPanelWidget({
             ...(mixDraft ? { mixDraft } : {}),
@@ -1153,8 +1170,11 @@ export async function mountDesignPage(context: RenderContext) {
                 ...(panelRunId ? { panelRunId } : {}),
             // Details is a multiple-instance placement: one tab per Work, so reopening a Work reuses its tab.
             }, { ...options, instanceKey: candidate.ref.artifactId }),
-            onImplement: candidate => sendToAgent({ ...candidate.opened, revision: candidate.ref.revision }, candidate.frameId,
-                candidate.original, candidate.retainedDraft),
+            async onImplement(candidate) {
+                const handoff = await sendToAgent({ ...candidate.opened, revision: candidate.ref.revision }, candidate.frameId,
+                    candidate.original, candidate.retainedDraft);
+                if (handoff) await followHandoff(handoff);
+            },
             async onBuildVersions(runId, visitorTest, candidates) {
                 const changed = await Promise.all(candidates.map(candidate => changedPanelChoice(candidate.ref, candidate.ref.revision, candidate, 'displayed')));
                 panelSignal.throwIfAborted();
@@ -1173,17 +1193,7 @@ export async function mountDesignPage(context: RenderContext) {
                 const input = prepareDesignVisitorTestHandoff({ ...visitorTest, versions }, session.sessionId, runId);
                 const handoff = await deliverToAgent(input);
                 showOutcome(handoff.outcome);
-                if (!handoff.approvalPending) return handoff.delivered;
-
-                const receipt = handoff.approvalPending;
-                const observation = readDesignHandoffApproval(await waitForHandoffApproval(receipt, panelSignal),
-                    receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : session);
-                const outcome = observation.settled
-                    ? await presentDesignHandoff(hostApi, observation.handoff, panelSignal)
-                    : undefined;
-                panelSignal.throwIfAborted();
-                showOutcome(outcome?.outcome ?? designMarkupApprovalInbox(handoff.outcome));
-                return outcome?.delivered ?? false;
+                return followHandoff(handoff);
             },
             onRefine: refine,
             onPreviewDraft(opened, frameId) {

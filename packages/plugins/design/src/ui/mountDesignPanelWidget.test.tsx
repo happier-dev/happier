@@ -2767,7 +2767,7 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(panel.element.querySelector('button[aria-label="Change"]')).toBeNull();
     });
 
-    it('can retry a declined visitor build after deduping a press while approval is pending', async () => {
+    async function createApprovedBuildFixture({ visitor }: { visitor: boolean }) {
         const { home, result, visitorTest, handleDeviceState } = await createVisitorBuildFixture();
         const approvals = ['approval-first', 'approval-retry'].map(artifactId => ({
             receipt: { kind: 'approval_request_created', artifactId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1 },
@@ -2796,7 +2796,7 @@ describe('Design Panel journeys from the mounted card', () => {
                 return approvalResource({ ok: true, result: sent.result });
             },
             executeAction: (async (id: string, input: unknown) => {
-                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: { visitorTest }, output: result });
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: visitor ? { visitorTest } : {}, output: result });
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                 if (id === DESIGN_ACTION_IDS.mixHandoff) {
                     const handoff = input as Parameters<typeof home.invoke>[1];
@@ -2808,6 +2808,32 @@ describe('Design Panel journeys from the mounted card', () => {
                 return home.executeNative(id, input);
             }) as NonNullable<Parameters<typeof mountJourney>[1]['executeAction']>,
         };
+        return { home, approvals, handoffs, hostApi };
+    }
+
+    it('follows the approval of an ordinary build and offers it again only after the answer', async () => {
+        const { home, approvals, handoffs, hostApi } = await createApprovedBuildFixture({ visitor: false });
+        const panel = await mountJourney(runId, hostApi);
+        const build = () => [...panel.element.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Build this')!;
+
+        await panel.click('Build this');
+        await act(async () => build().click());
+        expect.soft(handoffs).toHaveLength(1);
+        expect.soft(build().disabled).toBe(true);
+        await act(async () => approvals[0]!.decision.resolve(false));
+        expect.soft(panel.element.textContent).toContain('Approval was declined.');
+        expect.soft(build().disabled).toBe(false);
+
+        await panel.click('Build this');
+        expect(handoffs).toHaveLength(2);
+        await act(async () => approvals[1]!.decision.resolve(true));
+        expect(home.messageWrites).toHaveLength(1);
+        expect(panel.element.textContent).toContain('Sent to your Session.');
+        await act(async () => panel.close());
+    });
+
+    it('can retry a declined visitor build after deduping a press while approval is pending', async () => {
+        const { home, approvals, handoffs, hostApi } = await createApprovedBuildFixture({ visitor: true });
         let panel = await mountJourney(runId, hostApi);
         const build = () => [...panel.element.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Build this');
         const change = () => panel.element.querySelector('button[aria-label="Change"]');

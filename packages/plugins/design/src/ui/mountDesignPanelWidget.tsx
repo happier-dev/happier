@@ -797,7 +797,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             density="B" focusVariantId={focus} partPresentation={input.feedbackPresentation}
             onFocusVariant={id => { setFocus(id); if (focusedStale) setStale(undefined); }}
             onOpenInDetails={openInDetails}
-            onImplement={id => { void actOn(find(id), implement); }}
+            onImplement={id => actOn(find(id), implement)}
             visitorTest={Boolean(visitorTest)} onBuildThese={onBuildThese} reach={reach} reachReason={visitorDraft?.visitorReach || reach !== (visitorTest?.reach ?? 'release') ? undefined : visitorTest?.reachReason} pagePlaces={tooManyForPage ? pagePlaces : undefined} onReach={onReach}
             onRefine={input.onRefine ? id => { void actOn(find(id), candidate => refine(candidate)); } : undefined}
             onFeedbackPart={input.onFeedbackPart && canPick ? (id, part, audience) => {

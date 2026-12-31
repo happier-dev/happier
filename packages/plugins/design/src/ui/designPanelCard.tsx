@@ -8,7 +8,7 @@
  * Previews draw through the same frame renderer as the canvas, scaled, so the card and Details show the same design.
  * The card owns no data: every state arrives in its props, and every press is a callback.
  */
-import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type MouseEventHandler, type ReactNode } from 'react';
+import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type MouseEventHandler, type ReactNode } from 'react';
 
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -142,7 +142,7 @@ export type DesignPanelCardProps = Readonly<{
   mixParts?: readonly DesignMixPart[];
   resolveAsset?: (assetId: string) => string | null;
   onOpenInDetails: (variantId: string) => void;
-  onImplement: (variantId: string) => void;
+  onImplement: (variantId: string) => void | Promise<void>;
   /** These designs become versions of a page that visitors try: they are built together, not one by one. */
   visitorTest?: boolean;
   /** How the designs get to visitors, and the Agent's sentence about it while its own choice stands. */
@@ -823,6 +823,12 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
         <span className="lb">{text}</span>
       </button>
     );
+    // Off until the build was sent, or its approval was answered.
+    const buildOnce = (build: () => void | Promise<void> | undefined): MouseEventHandler<HTMLButtonElement> => async ({ currentTarget }) => {
+      currentTarget.disabled = true;
+      try { await build(); }
+      finally { currentTarget.disabled = false; }
+    };
 
     let row: ReactNode = null;
     if (mix) {
@@ -1004,12 +1010,8 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           ]} />
           {rounds && ready ? <span className="dpc-sends dpc-wide">{say('plugins.design.ui.sends', 'Sends {title}', { title: inSentence(focus.title) })}</span> : null}
           {visitorTest
-            ? button(props.variants.length > 1 && !rounds ? say('plugins.design.ui.buildThese', 'Build these') : say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', async ({ currentTarget }) => {
-              currentTarget.disabled = true;
-              try { await props.onBuildThese?.(); }
-              finally { currentTarget.disabled = false; }
-            }, !props.onBuildThese)
-            : button(say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', () => props.onImplement(focus.id), !ready)}
+            ? button(props.variants.length > 1 && !rounds ? say('plugins.design.ui.buildThese', 'Build these') : say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', buildOnce(() => props.onBuildThese?.()), !props.onBuildThese)
+            : <Fragment key={focus.id}>{button(say('plugins.design.built.buildThis', 'Build this'), 'primary', 'implement', buildOnce(() => props.onImplement(focus.id)), !ready)}</Fragment>}
         </div>
       );
     }
