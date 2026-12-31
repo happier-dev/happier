@@ -2011,6 +2011,7 @@ export type WorkflowsActionResultById = {
                 paused: boolean;
                 interruption?: string | undefined;
             };
+            terminalCancellation?: 'child_cancelled' | undefined;
             pullRequestPublication?: ActionDtoShape_e801b1c65c2c52bb;
             workCapacityShareV1?: number | undefined;
             runSandboxProjectFiles?: ActionDtoShape_1a2251a2ce52306a;
