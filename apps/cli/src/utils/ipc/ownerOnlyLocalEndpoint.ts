@@ -140,9 +140,15 @@ export function isOwnerOnlyPath(path: string): boolean {
  */
 export function resolveOwnerOnlySocketRoot(leaf: string): string {
   const fits = (root: string) => Buffer.byteLength(join(root, leaf)) <= MAX_SOCKET_PATH_BYTES;
+  const isOwnerOnlyDirectory = (root: string): boolean => {
+    const entry = lstatSync(root, { throwIfNoEntry: false });
+    return Boolean(entry && entry.isDirectory() && entry.uid === process.getuid?.() && (entry.mode & 0o077) === 0);
+  };
   const runtime = process.env.XDG_RUNTIME_DIR;
   try {
-    if (runtime && fits(runtime) && isOwnerOnlyPath(runtime)) return runtime;
+    // XDG_RUNTIME_DIR is a directory contract. `isOwnerOnlyPath` deliberately also accepts
+    // owner-only files and sockets for its other callers, so keep the type check local here.
+    if (runtime && fits(runtime) && isOwnerOnlyDirectory(runtime)) return runtime;
   } catch { /* unavailable: fall through */ }
   for (const root of [join(configuration.happyHomeDir, 'run'), join(homedir(), '.happier-run')]) {
     if (!fits(root)) continue;
