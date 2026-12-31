@@ -63,10 +63,10 @@ function readWorkspaceSource(reading: WorkflowAddressedReadingV1 | undefined): W
 
 const originalRevision = 'a'.repeat(40);
 const candidateRevision = 'b'.repeat(40);
-type ExperimentSample = { value: number; revision: string; condition?: typeof latencyCondition | typeof paymentsCondition };
-const readingReport = ({ value, revision, condition = latencyCondition }: ExperimentSample) => ({
+type ExperimentSample = { value: number; revision: string; condition?: typeof latencyCondition | typeof paymentsCondition; workload?: string };
+const readingReport = ({ value, revision, condition = latencyCondition, workload }: ExperimentSample) => ({
   reading: { kind: 'value' as const, measure: condition.measure, unit: condition.unit, subject: condition.subject, value,
-    coverage: 'complete' as const, period: { from: 100, to: 200 } },
+    coverage: 'complete' as const, period: { from: 100, to: 200 }, ...(workload === undefined ? {} : { workload }) },
   revision, environment: 'bench', runner: 'runner',
 });
 
@@ -536,6 +536,35 @@ describe('workflow loop outcomes', () => {
     expect(records.some(row => row.blockId === 'build')).toBe(false);
     expect(projected.confirmation?.result).toMatchObject({ status, measurementSource: 'independent',
       chosen: { reading: { value: 1.8 } }, reading: { reading: { value } } });
+  });
+
+  it('fills one missing repeat after excluding an incompatible held reading of the same revision', async () => {
+    const baselines = [{ value: 3.4, revision: originalRevision }, { value: 3.5, revision: originalRevision }];
+    const historical = await runExperimentCorrection({
+      runId: 'earlier-mixed-basis', inputs: { maxTries: 1, repeats: 2 },
+      samples: [...baselines, { value: 0.1, revision: candidateRevision, workload: 'other' },
+        { value: 1.8, revision: candidateRevision }],
+    });
+    const versions = [originalRevision, candidateRevision].map(revision => ({
+      revision, invocations: historical.retained.flatMap(row => {
+        const source = readWorkspaceSource(row?.progress.reading);
+        return source?.revision === revision ? [source.invocation] : [];
+      }),
+    }));
+    expect(versions.map(row => row.invocations.length)).toEqual([2, 2]);
+    const { records } = await runExperimentCorrection({
+      inputs: { mode: 'compare', repeats: 2, versions }, held: historical.retained, heldRun: historical.opened,
+      samples: [1.9, 1.8, 1.9].map(value => ({ value, revision: candidateRevision })),
+    });
+    expect(records.filter(row => row.blockId === 'compare-measure')).toHaveLength(1);
+    expect(records.find(row => row.blockId === 'evaluate-compared')?.result).toMatchObject({
+      selectedIndex: 1, comparison: { candidates: [{ comparison: 'better' }] },
+      candidates: [
+        { readings: [{ reading: { value: 3.4 } }, { reading: { value: 3.5 } }] },
+        { readings: [{ source: { invocation: versions[1]!.invocations[1] }, reading: { value: 1.8 } },
+          { reading: { value: 1.9 } }] },
+      ],
+    });
   });
 
   it('fills only the missing measurement of a named version and confirms the selected commit', async () => {

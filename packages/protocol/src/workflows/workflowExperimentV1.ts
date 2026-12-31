@@ -10,7 +10,7 @@ import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonVa
 import {
   WorkflowGoalConditionWithoutSourceV1Schema, WorkflowGoalVerdictV1Schema,
 } from './workflowGoalConditionsV1.js';
-import { compareWorkflowGoalCandidatesV1, type WorkflowGoalVersionV1 } from './workflowGoalComparisonV1.js';
+import { compareWorkflowGoalCandidatesV1, selectComparableWorkflowGoalReadingsV1, type WorkflowGoalVersionV1 } from './workflowGoalComparisonV1.js';
 import { evaluateWorkflowGoalV1 } from './workflowGoalEvaluationV1.js';
 import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowIdsV1.js';
 import { WORKFLOW_CONTINUATION_REVISION_RESULT_V1, WORKFLOW_FINAL_REPORT_RESULT_V1, WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
@@ -409,11 +409,11 @@ export async function executeWorkflowExperimentV1(
       }
     }
     const requested = input.baseline ? [...requestedByRevision.values()] : input.versions;
-    const versions = await Promise.all(requested.map(async ({ revision, name, invocations }, index) => {
+    const openedVersions = await Promise.all(requested.map(async ({ revision, name, invocations }, index) => {
       const readingById = new Map((fresh.get(revision) ?? []).map(reading => [JSON.stringify(reading.source.invocation), reading]));
       const checks = new Map<string, CheckedVersion>();
       const builds: ExperimentInvocation['row'][] = [];
-      const measured: ExperimentInvocation['row'][] = [];
+      const measured = new Map<InvocationAddress, ExperimentInvocation['row']>();
       for (const address of invocations ?? []) {
         const opened = await readHeld(address);
         if (!opened) continue;
@@ -427,15 +427,25 @@ export async function executeWorkflowExperimentV1(
         if (reading?.source.revision !== revision || reading.reading.kind === 'unavailable') continue;
         const id = JSON.stringify(reading.source.invocation);
         readingById.set(id, reading);
-        measured.push(row);
+        measured.set(reading.source.invocation, row);
       }
-      // A reported file can accompany the readings only when they were produced in its build's trial.
-      const source = builds.find(build => measured.some(row => row.index.runId === build.index.runId
-        && sameStrictJsonValue(build.progress.invocationPath.scope,
-          row.progress.invocationPath.scope.slice(0, build.progress.invocationPath.scope.length))));
-      return { revision, index, ...(name === undefined ? {} : { name }), readings: Array.from(readingById.values()),
-        checks: [...checks.values()], ...(source ? { reportInvocation: invocationAddress(source.index) } : {}) };
+      return { revision, index, name, readings: Array.from(readingById.values()), checks: [...checks.values()], builds, measured };
     }));
+    const baseline = version(input.conditions, openedVersions[0]?.readings ?? []);
+    const selectComparable = baseline && selectComparableWorkflowGoalReadingsV1(input.conditions, baseline);
+    const versions = openedVersions.map(({ revision, index, name, readings, checks, builds, measured }) => {
+      const candidate = index > 0 && selectComparable ? version(input.conditions, readings) : undefined;
+      const accepted = candidate && selectComparable?.(candidate);
+      const comparable = accepted ? readings.filter(reading => accepted.has(reading.source.invocation)) : readings;
+      // A reported file can accompany the readings only when they were produced in its build's trial.
+      const source = builds.find(build => comparable.some(reading => {
+        const row = measured.get(reading.source.invocation);
+        return row?.index.runId === build.index.runId && sameStrictJsonValue(build.progress.invocationPath.scope,
+          row.progress.invocationPath.scope.slice(0, build.progress.invocationPath.scope.length));
+      }));
+      return { revision, index, ...(name === undefined ? {} : { name }), readings: comparable, checks,
+        ...(source ? { reportInvocation: invocationAddress(source.index) } : {}) };
+    });
     return { versions, repeats: input.repeats, conditions: input.conditions, measurement: input.measurement,
       confirmation: input.confirmation, confirmationReset: input.confirmationReset,
       gaps: versions.flatMap(({ revision, index, readings }) => {

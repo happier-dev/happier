@@ -66,6 +66,29 @@ function canCompareBasis(left: TrialBasis, right: TrialBasis): boolean {
     && left.fixtures === right.fixtures && left.harness === right.harness;
 }
 
+/** Choose held measurements against the same basis that decides the eventual comparison. */
+export function selectComparableWorkflowGoalReadingsV1(
+  conditions: ComparisonInput['conditions'], baseline: WorkflowGoalVersionV1,
+) {
+  const reference = assessWorkflowGoalV1({ ...baseline, conditions });
+  return (candidate: WorkflowGoalVersionV1): ReadonlySet<Measurement['invocation']> => {
+    const { runner, environment } = reference.basis;
+    const expected = { ...candidate.expected, basis: { ...candidate.expected.basis, runner, environment } };
+    const accepted = new Set<Measurement['invocation']>();
+    for (const { condition, caseId, assessments } of assessWorkflowGoalV1({ ...candidate, expected, conditions }).scopes) {
+      if (condition.kind !== 'measure') continue;
+      const referenceBasis = reference.scopes.find(scope => scope.condition === condition && scope.caseId === caseId)
+        ?.assessments.find(item => item.measurement)?.measurement?.basis;
+      for (const { measurement } of assessments) {
+        if (measurement && (!referenceBasis || canCompareBasis(measurement.basis, referenceBasis))) {
+          accepted.add(measurement.invocation);
+        }
+      }
+    }
+    return accepted;
+  };
+}
+
 function median(sorted: readonly WorkflowExactDecimal[]): WorkflowExactDecimal {
   const upper = sorted[Math.floor(sorted.length / 2)]!;
   if (sorted.length % 2 !== 0) return upper;
