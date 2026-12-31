@@ -1064,7 +1064,7 @@ function createResolutionRuntime(
             entries.push({ ...producerSource, value: row.result ?? null,
               source: { ...producerSource.source, status: row.lifecycle, ...(row.reason ? { reason: row.reason } : {}) } });
           } else {
-            const children = await store.listCurrentMembers(row.key);
+            const children = await store.listCurrentMembers(row.key, true);
             const members = await Promise.all(children.map(child => store.readByLogicalInvocation(child.id)));
             if (members.some(member => !member)) throw new WorkflowInputResolutionError('missing_reference');
             pending.push(...members.filter((member): member is WorkflowCoordinatorInvocation => member !== undefined).reverse());

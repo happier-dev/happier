@@ -337,10 +337,10 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
         case 'readByLogicalInvocation':
           return async (id: string) => seededRows.get(id)?.row ?? await base.readByLogicalInvocation(id);
         case 'listCurrentMembers':
-          return async (parentKey: string) => {
+          return async (parentKey: string, openContent?: boolean) => {
             const parent = await resolveParent(parentKey);
             const seeded = membersByParent.get(parent);
-            const actual = rowsByKey.has(parentKey) ? [] : await base.listCurrentMembers(parentKey);
+            const actual = rowsByKey.has(parentKey) ? [] : await base.listCurrentMembers(parentKey, openContent);
             if (!seeded) return actual;
             const combined = new Map([...seeded].map(([ordinal, id]) => [ordinal, seededRows.get(id)!.index]));
             for (const member of actual) combined.set(member.memberOrdinal, member);
