@@ -187,6 +187,8 @@ describe('Publish to Store', () => {
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.failure')).not.toBeNull());
+      // The refusal takes the line beside the button, which is always in view.
+      expect(screen.findByTestId('store.publish.notice')).toBeNull();
       expect(posts).toHaveLength(1);
     } finally {
       await screen.unmount();
@@ -281,6 +283,8 @@ describe('Publish to Store', () => {
       await vi.waitFor(() => expect(posts).toHaveLength(1));
       expect(posts[0]?.body).toEqual({ version: '2', payload, expectedWorkflowVersion: '4' });
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.preview.retry')).not.toBeNull());
+      expect(screen.findByTestId('store.publish.notice')?.props.children)
+        .toBe(t('capabilities.store.community.publish.errors.version_exists'));
       await screen.pressByTestIdAsync('store.publish.preview.retry');
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
       await screen.pressByTestIdAsync('store.publish.primary');

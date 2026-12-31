@@ -290,6 +290,14 @@ export function StorePublishSheet(
     else setPhase({ kind: 'draft', failure: result });
   }, [existingListing, expectedWorkflowVersion, input, publication.payload, listingSlug, saveSourceLink, selectedDestination, toFile, scope, onClose]);
 
+  const previewResult = activePreview?.result;
+  const previewFailure = previewResult && !previewResult.ok ? previewResult : null;
+  const publishFailure = phase.kind === 'draft' ? phase.failure : null;
+  const failure = phase.kind === 'draft' ? publishFailure ?? previewFailure : null;
+  const needsPreviewRetry = previewFailure !== null || failure?.code === 'byline_changed'
+    || expectedWorkflowVersion !== undefined && failure?.code === 'version_exists';
+  // Beside the button that was pressed: the sheet's end can be out of view.
+  const publishFailureMessage = publishFailure ? storePublishFailureMessage(publishFailure) : null;
   const published = phase.kind === 'published';
   const restricted = published && phase.status === 'restricted';
   const publishedSlug = published ? phase.slug : null;
@@ -348,10 +356,11 @@ export function StorePublishSheet(
       ) : (
         <ModalCardFooterActions
           cancel={{ onPress: onClose, testID: 'store.publish.cancel' }}
-          status={toFile ? null : listingSlug ? versionNotice : byline
+          status={publishFailureMessage ? publishFailureMessage : toFile ? null : listingSlug ? versionNotice : byline
             ? t('capabilities.store.community.publish.publicNoticeAs', { name: byline })
             : t(publisherFacts ? 'capabilities.store.community.publish.bylineMissing' : 'capabilities.store.community.publish.publicNotice')}
-          statusTestID="store.publish.notice"
+          statusTone={publishFailureMessage ? 'danger' : undefined}
+          statusTestID={publishFailureMessage && !needsPreviewRetry ? 'store.publish.failure' : 'store.publish.notice'}
         >
           <RoundButton
             title={toFile ? t('capabilities.store.community.publish.saveFile')
@@ -380,6 +389,8 @@ export function StorePublishSheet(
     publish,
     published,
     listingSlug,
+    needsPreviewRetry,
+    publishFailureMessage,
     publisherFacts,
     publishedDestinationId,
     listingTarget,
@@ -495,11 +506,6 @@ export function StorePublishSheet(
       : {}),
   }));
   const disabled = phase.kind === 'publishing';
-  const previewResult = activePreview?.result;
-  const previewFailure = previewResult && !previewResult.ok ? previewResult : null;
-  const failure = phase.kind === 'draft' ? phase.failure ?? previewFailure : null;
-  const needsPreviewRetry = previewFailure || failure?.code === 'byline_changed'
-    || expectedWorkflowVersion !== undefined && failure?.code === 'version_exists';
   const destinationChoices = saved ? [{
     id: SAVED_DESTINATION_ID,
     title: saved.label,
@@ -661,6 +667,15 @@ export function StorePublishSheet(
           </>}
         </View> : null}
         <View style={styles.aside(phone)}>
+          {failure && needsPreviewRetry ? (
+            <SurfaceStateCard
+              kind="error"
+              size="line"
+              testID="store.publish.failure"
+              title={storePublishFailureMessage(failure)}
+              action={{ label: t('common.retry'), testID: 'store.publish.preview.retry', onPress: refreshPreview }}
+            />
+          ) : null}
           <View style={styles.asideHead}>
             <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.previewTitle')}</Text>
             {publicDraft ? <Text variant="meta" style={styles.quiet}>
@@ -705,17 +720,6 @@ export function StorePublishSheet(
               ))
             )}
           </View> : null}
-          {failure ? (
-            <SurfaceStateCard
-              kind="error"
-              size="line"
-              testID="store.publish.failure"
-              title={storePublishFailureMessage(failure)}
-              action={needsPreviewRetry ? {
-                label: t('common.retry'), testID: 'store.publish.preview.retry', onPress: refreshPreview,
-              } : undefined}
-            />
-          ) : null}
         </View>
       </View>
     </CorePluginUiPresentationScope>
