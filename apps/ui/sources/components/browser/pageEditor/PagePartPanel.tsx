@@ -18,6 +18,7 @@ import { toHex } from './cssColour';
 import { colourWords } from './changeWords';
 import { partEntries, partKindWords, partSelector, type PageEditorScreen } from './pageEditorScreen';
 import { PanelSection } from './PageEditorPanel';
+import { PAGE_PART_CUSTOM_COLOUR_START } from './pagePartInk';
 
 const NUMBER_FACE = Typography.default().fontFamily;
 const MOST_COLOURS = 7;
@@ -175,7 +176,7 @@ function Colours({ testID, label, colours, value, onChange }: Readonly<{ testID:
                     <View style={[styles.swatch, strange ? { backgroundColor: value } : styles.more]}>{strange ? null : <Icon name="plus" size={14} color={theme.colors.text.secondary} />}</View>
                 </Pressable>
             </View>
-            {own ? <ThemeColorPicker value={chosen ?? '#000000'} allowAlpha={false} inline onChange={(next) => onChange(next, `${testID}-own`)} inputTestID={`${testID}.input`} /> : null}
+            {own ? <ThemeColorPicker value={chosen ?? PAGE_PART_CUSTOM_COLOUR_START} allowAlpha={false} inline onChange={(next) => onChange(next, `${testID}-own`)} inputTestID={`${testID}.input`} /> : null}
         </View>
     );
 }
