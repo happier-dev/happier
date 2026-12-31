@@ -21,6 +21,7 @@ export type InternalTasksActionInputById = {
             kind: 'move';
             parentId: null | string;
         };
+        sharePreview?: true | undefined;
         ownerAccountId?: string | undefined;
     };
     readonly "tasks.internal.share": {
@@ -184,6 +185,7 @@ export type InternalTasksActionResultById = {
         todo: ActionDtoShape_45217889f5f42790;
         preview?: ActionDtoShape_1699307357bcb923;
         returnedAtMs?: number | undefined;
+        sharePreviewGroup?: 'job' | 'phase' | undefined;
     } | {
         status: 'failed';
         reason: string;

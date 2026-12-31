@@ -1859,24 +1859,6 @@ export type ActionDtoShape_072d2a7070ab98cb = [
 export type ActionDtoShape_0740d593ab133c2f = [
     undefined | ActionDtoShape_62d6bf32f4afff93[]
 ][0];
-export type ActionDtoShape_07413908d499a601 = [
-    {
-        [x: string]: unknown;
-        runId: string;
-        callId: string;
-        sidechainId: string;
-        workspace?: ActionDtoShape_10fab732fb908174;
-        requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
-        resolvedSelection?: ActionDtoShape_347b8358bce15b6b;
-        wait?: ActionDtoShape_cbc9fa1968bb1c5b;
-        preparedInstructionsFor?: ActionDtoShape_6ea5395eb7bfa696;
-        voiceImageDestination?: string | undefined;
-        voiceReady?: ActionDtoShape_f2e82aa80474f552;
-        actionInvocation?: ActionDtoShape_ae223a603e00659a;
-        machineId?: string | undefined;
-        sessionId?: null | string | undefined;
-    }
-][0];
 export type ActionDtoShape_0741efdcd390f7c2 = [
     Record<string, ActionDtoShape_7a760808fa82b4b1> | undefined
 ][0];
@@ -52109,6 +52091,25 @@ export type ActionDtoShape_bf73fa4cd5b68aeb = [
 ][0];
 export type ActionDtoShape_bf75610fdf65adc4 = [
     undefined | ActionDtoShape_a4beca121f3f9aae[]
+][0];
+export type ActionDtoShape_bf75d7270ec5ba32 = [
+    {
+        [x: string]: unknown;
+        runId: string;
+        callId: string;
+        sidechainId: string;
+        workspace?: ActionDtoShape_10fab732fb908174;
+        requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
+        resolvedSelection?: ActionDtoShape_347b8358bce15b6b;
+        wait?: ActionDtoShape_cbc9fa1968bb1c5b;
+        quietReport?: ActionDtoShape_fd6b8553fe316c21;
+        preparedInstructionsFor?: ActionDtoShape_6ea5395eb7bfa696;
+        voiceImageDestination?: string | undefined;
+        voiceReady?: ActionDtoShape_f2e82aa80474f552;
+        actionInvocation?: ActionDtoShape_ae223a603e00659a;
+        machineId?: string | undefined;
+        sessionId?: null | string | undefined;
+    }
 ][0];
 export type ActionDtoShape_bf84c4577d299b57 = [
     {
