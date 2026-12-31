@@ -2,6 +2,13 @@ import { test, expect, type Page, type WebSocketRoute } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import {
+  buildAgentActivityEntryId,
+  buildSessionAgentActivityHeadline,
+  buildWorkflowRunSystemRecordLocalId,
+  SESSION_SYSTEM_RECORD_ACTIVITY_NAMESPACE,
+  SessionWorkflowRunSnapshotV1Schema,
+} from '@happier-dev/protocol';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { patchPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
@@ -10,6 +17,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { upsertSessionSystemRecord } from '../../src/testkit/sessionSystemRecords';
 import { createMachineBoundSessionScopedSocketCollector } from '../../src/testkit/sessionSocketBinding';
 import type { SocketCollector } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
@@ -101,6 +109,7 @@ async function createPlainSession(params: Readonly<{
   baseUrl: string;
   token: string;
   title: string;
+  metadata?: Record<string, unknown>;
 }>): Promise<SeededSession> {
   const tag = `session-list-attention-${randomUUID()}`;
   const res = await fetchJson<SessionCreateResponse>(`${params.baseUrl}/v1/sessions`, {
@@ -116,6 +125,7 @@ async function createPlainSession(params: Readonly<{
         name: params.title,
         path: `/tmp/${tag}`,
         flavor: 'claude',
+        ...params.metadata,
       }),
       agentState: null,
       dataEncryptionKey: null,
@@ -595,7 +605,7 @@ test.describe('ui e2e: session list attention', () => {
         EXPO_PUBLIC_DEBUG: '1',
         EXPO_PUBLIC_HAPPY_SERVER_URL: proxy.baseUrl,
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-session-list-attention-${run.runId}`,
-        HAPPIER_E2E_UI_WEB_MODE: 'export',
+        HAPPIER_E2E_UI_WEB_MODE: process.env.HAPPIER_E2E_UI_WEB_MODE ?? 'export',
       },
     });
 
@@ -607,6 +617,66 @@ test.describe('ui e2e: session list attention', () => {
     await ui?.stop().catch(() => {});
     await proxyStop?.().catch(() => {});
     await server?.stop().catch(() => {});
+  });
+
+  test('shows working agents from multiple workflow phases in the initial activity popover', async ({ page }) => {
+    test.setTimeout(300_000);
+    if (!server || !token || !uiBaseUrl) throw new Error('missing workflow activity fixtures');
+    const diagnostics = collectBrowserDiagnostics({ page });
+    const account = { baseUrl: server.baseUrl, token };
+    const runId = 'overlapping-phases';
+    const updatedAt = Date.now();
+    const agents = Array.from({ length: 186 }, (_, index) => ({
+      id: `agent-${index}`,
+      title: `Workflow agent ${index}`,
+      status: index === 0 || index >= 181 ? 'active' : index <= 168 ? 'complete' : 'pending',
+      updatedAt,
+    }));
+    const snapshot = SessionWorkflowRunSnapshotV1Schema.parse({
+      v: 1, projectionVersion: 1, runId, backendId: 'claude', title: 'Overlapping phases', status: 'active',
+      recordRevision: '1', updatedAt, totalAgents: agents.length, completedAgents: 168, agents,
+      phases: [
+        { id: 'early', order: 0, title: 'Research', agentIds: agents.slice(0, 181).map(({ id }) => id) },
+        { id: 'late', order: 1, title: 'Implementation', agentIds: agents.slice(181).map(({ id }) => id) },
+      ],
+    });
+    const sessionAgentActivityHeadlineV1 = buildSessionAgentActivityHeadline({
+      backendId: 'claude', updatedAt,
+      entries: [{
+        entryId: buildAgentActivityEntryId({ kind: 'workflow_run', runId }),
+        kind: 'workflow_run', title: snapshot.title, status: 'running', runId, updatedAt, recordRevision: snapshot.recordRevision,
+      }],
+    });
+    const { id: sessionId } = await createPlainSession({
+      ...account, title: snapshot.title, metadata: { sessionAgentActivityHeadlineV1 },
+    });
+    await upsertSessionSystemRecord({
+      ...account, sessionId, namespace: SESSION_SYSTEM_RECORD_ACTIVITY_NAMESPACE, kind: 'workflow_run.v1',
+      localId: buildWorkflowRunSystemRecordLocalId({ runId }),
+      content: { t: 'plain', v: snapshot },
+    });
+    const publisher = await connectAuthenticatedMachinePublisher({ ...account, sessionId, thinking: true });
+    try {
+      await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 180_000);
+      await waitForInitialAppUi({ page, timeoutMs: 120_000 });
+      await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionId}?happier_hmr=0`, 180_000);
+      const badge = page.getByTestId('session-work-state-status-badge');
+      await expect(badge).toBeVisible({ timeout: 120_000 });
+      await badge.click();
+
+      const panel = page.getByTestId('session-work-state-popover-surface').getByTestId(`workflow-run-panel-${runId}`);
+      const agent = (index: number) => panel.getByTestId(`workflow-agent-${runId}-agent-${index}`);
+      await expect(agent(0)).toBeVisible();
+      await expect(agent(185)).toBeVisible();
+      await expect(agent(20)).toHaveCount(0);
+      await panel.getByTestId(`workflow-run-${runId}-show-more`).click();
+      await expect(agent(20)).toBeVisible();
+      await expect(agent(185)).toBeVisible();
+    } catch (error) {
+      throw appendBrowserDiagnostics(error, diagnostics());
+    } finally {
+      publisher.close();
+    }
   });
 
   test('keeps elapsed activity visible when an idle session sends presence in a date group', async ({ page }) => {
