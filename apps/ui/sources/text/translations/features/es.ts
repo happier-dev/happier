@@ -14110,6 +14110,7 @@ const machineDetailPageTranslations = { es: translated({
                 emptyRefused: ({ count, reason }) => `${count} ${count === 1 ? 'elemento no se pudo vaciar' : 'elementos no se pudieron vaciar'}: ${reason}.`,
                 emptiedFreed: ({ count, amount }) => `${count} vaciado${count === 1 ? '' : 's'}, ${amount} liberados.`,
                 emptiedOnly: ({ count }) => `${count} vaciado${count === 1 ? '' : 's'}.`,
+                notRemoved: ({ count, reason }) => `${count} ${count === 1 ? 'elemento no se quitó' : 'elementos no se quitaron'}: ${reason}.`,
                 readyNote: "Aún no se quita nada.",
                 readyNoteDisk: "El montón te acompaña mientras echas un vistazo.",
                 heldNote: "El espacio vuelve cuando se vacía la Papelera.",

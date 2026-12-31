@@ -14215,6 +14215,7 @@ const machineDetailPageTranslations = { ca: translated({
                 emptyRefused: ({ count, reason }) => `${count} ${count === 1 ? 'element no s’ha pogut buidar' : 'elements no s’han pogut buidar'}: ${reason}.`,
                 emptiedFreed: ({ count, amount }) => `${count} buidat${count === 1 ? '' : 's'}, ${amount} alliberats.`,
                 emptiedOnly: ({ count }) => `${count} buidat${count === 1 ? '' : 's'}.`,
+                notRemoved: ({ count, reason }) => `${count} ${count === 1 ? 'element no s’ha tret' : 'elements no s’han tret'}: ${reason}.`,
                 readyNote: "Encara no s’ha tret res.",
                 readyNoteDisk: "El munt t’acompanya mentre mires.",
                 heldNote: "L’espai torna quan es buida la paperera.",

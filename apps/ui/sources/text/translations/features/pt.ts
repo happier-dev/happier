@@ -14209,6 +14209,7 @@ const machineDetailPageTranslations = { pt: translated({
                 emptyRefused: ({ count, reason }) => `${count} ${count === 1 ? 'item não pôde ser esvaziado' : 'itens não puderam ser esvaziados'}: ${reason}.`,
                 emptiedFreed: ({ count, amount }) => `${count} esvaziado${count === 1 ? '' : 's'}, ${amount} libertados.`,
                 emptiedOnly: ({ count }) => `${count} esvaziado${count === 1 ? '' : 's'}.`,
+                notRemoved: ({ count, reason }) => `${count} ${count === 1 ? 'item não foi removido' : 'itens não foram removidos'}: ${reason}.`,
                 readyNote: "Nada removido ainda.",
                 readyNoteDisk: "A pilha fica consigo enquanto explora.",
                 heldNote: "O espaço volta quando a Lixeira for esvaziada.",

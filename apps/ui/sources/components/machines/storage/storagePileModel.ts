@@ -3,6 +3,7 @@ import type {
   PileSummaryV1,
   StorageItemRefV1,
   StorageItemV1,
+  StorageReasonV1,
   TrashEmptyResultV1,
 } from '@happier-dev/protocol/storage/storageV1';
 import { toStorageItemRef } from '@/sync/domains/machines/storage/pileRef';
@@ -54,8 +55,14 @@ export type StoragePileReceipt =
 export type StoragePileBar =
   | Readonly<{ kind: 'hidden' }>
   | Readonly<{ kind: 'applying'; mode: PileApplyResultV1['mode'] }>
-  /** A pending estimate is null. A pile without a byte estimate omits it. */
-  | Readonly<{ kind: 'ready'; count: number; freesBytes?: number | null }>
+  | Readonly<{
+      kind: 'ready';
+      count: number;
+      /** A pending estimate is null. A pile without a byte estimate omits it. */
+      freesBytes?: number | null;
+      /** What the last review did not remove and the pile still holds, each with the machine's typed reason. */
+      stayed?: PileApplyResultV1['outcomes'];
+    }>
   | Readonly<{ kind: 'checking'; count: number; freesBytes: number }>
   /** Moved to Happier's Trash: the space is not back yet (R25). */
   | Readonly<{
@@ -217,9 +224,15 @@ export function resolveStorageCollectAll(
   return remove.length > 0 ? { remove } : null;
 }
 
+function isRemoved(outcome: PileApplyResultV1['outcomes'][number]): boolean {
+  return outcome.status === 'moved' || outcome.status === 'deleted';
+}
+
 export function describeStoragePileBar(
   input: Readonly<{
     pile: PileSummaryV1 | null;
+    /** The pile's entries: a refused removal is told only while its item is still among them. */
+    items?: StoragePileMembership;
     receipt: StoragePileReceipt | null;
     applying?: PileApplyResultV1['mode'] | null;
     checking: Readonly<{ count: number; freesBytes: number }> | null;
@@ -234,7 +247,11 @@ export function describeStoragePileBar(
   if (pile && pile.count > 0) {
     // The daemon's pre-review summary uses zero when it has no reclaimable-byte estimate.
     const freesBytes = input.measuring ? null : pile.freesBytes || (input.estimateChecked ? 0 : undefined);
-    return { kind: 'ready', count: pile.count, freesBytes };
+    const held = input.items ? indexOfPile(input.items).byId : null;
+    const stayed = held && receipt?.kind === 'applied'
+      ? receipt.result.outcomes.filter((outcome) => !isRemoved(outcome) && held.has(outcome.itemId))
+      : [];
+    return { kind: 'ready', count: pile.count, freesBytes, ...(stayed.length > 0 ? { stayed } : {}) };
   }
   if (receipt?.kind === 'emptied')
     return {
@@ -243,11 +260,10 @@ export function describeStoragePileBar(
       freedBytes: receipt.freedBytes,
       ...(receipt.restoredCount ? { restoredCount: receipt.restoredCount } : {}),
     };
-  if (receipt?.kind === 'applied') {
+  const acted = receipt?.kind === 'applied' ? receipt.result.outcomes.filter(isRemoved).length : 0;
+  // A review that removed nothing freed nothing and put nothing in the Trash.
+  if (receipt?.kind === 'applied' && acted > 0) {
     const { result } = receipt;
-    const acted = result.outcomes.filter(
-      (outcome) => outcome.status === 'moved' || outcome.status === 'deleted',
-    ).length;
     if (result.mode === 'delete')
       return { kind: 'freed', count: acted, freedBytes: result.freedBytes };
     return {
@@ -265,11 +281,15 @@ export function describeStoragePileBar(
 }
 
 /**
+ * What the pile's own line says about the last action. A holding pile names what a review could not remove and why.
  * What a held pile says once an Empty settled only part of it (lab `rs` RD: partial results are said plainly):
  * how many stayed in the Trash and the machine's typed reason, then what did go. `null` while no Empty
  * outcome concerns the entries still held, so the caller's own note stands.
  */
 export function describeStoragePileReceiptNote(bar: StoragePileBar): string | null {
+  if (bar.kind === 'ready' && bar.stayed) {
+    return t('machineStorage.pile.notRemoved', { count: bar.stayed.length, reason: joinStayedReasons(bar.stayed) });
+  }
   if (bar.kind !== 'held' || !bar.trash?.emptyOutcomes) return null;
   const { trash } = bar;
   const outcomes = trash.emptyOutcomes!;
@@ -286,10 +306,14 @@ export function describeStorageTrashEmptyResult(result: TrashEmptyResultV1): str
   return describeTrashEmptyOutcomes(stayed, result.outcomes.length - stayed.length, result.freedBytes);
 }
 
+/** Each reason once, in one line: the paths a changed folder lists below its reason belong to the result rows. */
+function joinStayedReasons(stayed: readonly Readonly<{ reason?: StorageReasonV1 }>[]): string {
+  return [...new Set(stayed.map(({ reason }) => storageReasonLabel(reason ?? { code: 'operation_failed' }).split('\n', 1)[0]!))].join(', ');
+}
+
 function describeTrashEmptyOutcomes(stayed: readonly TrashEmptyResultV1['outcomes'][number][], emptied: number, freedBytes: number): string | null {
   if (stayed.length === 0) return null;
-  const reasons = [...new Set(stayed.map((outcome) => storageReasonLabel(outcome.reason ?? { code: 'operation_failed' })))];
-  const refused = t('machineStorage.pile.emptyRefused', { count: stayed.length, reason: reasons.join(', ') });
+  const refused = t('machineStorage.pile.emptyRefused', { count: stayed.length, reason: joinStayedReasons(stayed) });
   if (emptied === 0) return refused;
   const went = freedBytes <= 0
     ? t('machineStorage.pile.emptiedOnly', { count: emptied })

@@ -50,7 +50,7 @@ vi.mock('react-native-unistyles', async () => {
 });
 
 installWorkspaceFileDetailsCommonModuleMocks({
-  text: () => vi.importActual('@/text'),
+  translate: (await vi.importActual<typeof import('@/text')>('@/text')).t,
 });
 installWorkspaceFileDetailsActionBoundary();
 
@@ -184,6 +184,20 @@ describe.each([{ surface: 'card', width: 390 }, { surface: 'page', width: 1000 }
     expect(await readFile(join(rootPath, 'first.ts'), 'utf8')).toBe(updated);
     expect(await readFile(join(rootPath, 'refused.ts'), 'utf8')).toBe(original);
     expect(await readFile(join(rootPath, 'later.ts'), 'utf8')).toBe(original);
+  });
+
+  it('says that the new name is in use, and keeps "changed" for a file that changed', async () => {
+    await writeFile(join(rootPath, 'after.ts'), 'someone else’s file');
+    const taken = await apply([movedFile, { path: 'later.ts', expectedHash, edits: [edit] }], surface);
+    expect(taken.getTextContent(taken.findHostByTestId('code-edit-set-result')!)).toContain('Nothing was changed');
+    expect(taken.findAllHostsByTestId('code-edit-set-result-file').map(row => taken.getTextContent(row))).toEqual([
+      expect.stringContaining('A file with this name already exists. Choose another name.'), expect.stringContaining('Skipped')]);
+    expect(await readFile(join(rootPath, 'after.ts'), 'utf8')).toBe('someone else’s file');
+    expect(await readFile(join(rootPath, 'later.ts'), 'utf8')).toBe(original);
+    standardCleanup();
+
+    const changed = await apply([{ path: 'later.ts', expectedHash: '0'.repeat(64), edits: [edit] }], surface);
+    expect(changed.getTextContent(changed.findHostByTestId('code-edit-set-result-file')!)).toContain('Changed since the preview');
   });
 
   it('says so when Undo moved a file back without restoring its text', async () => {

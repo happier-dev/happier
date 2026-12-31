@@ -959,6 +959,23 @@ describe('MachineStorageTab', () => {
             await seen(() => expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull());
         });
 
+        it('says in the pile bar why a reviewed Session log was not removed', async () => {
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
+                answer: rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE ? { batchId: 'batch-logs', mode: 'trash', inTrashBytes: 0,
+                    freedBytes: 0, outcomes: [{ itemId: 'old-one', status: 'skipped', reason: { code: 'changed_since_review' } }] } : undefined,
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one-collect')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('local-history-session-old-one-collect'); });
+            const { sheet, setChrome } = await openLogReview(screen);
+            await seen(() => expect(sheet.findByTestId('machine-storage-review-row-old-one')?.props.accessibilityState?.checked).toBe(true));
+            const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0].footer as React.ReactElement);
+            await act(async () => { footer.pressByTestId('machine-storage-review-confirm'); });
+            await seen(() => expect(screen.findHostByTestId('machine-storage-pile')?.props.accessibilityLabel).toContain(
+                t('machineStorage.pile.notRemoved', { count: 1, reason: t('machineStorage.reasons.changed_since_review') })));
+            expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull();
+        });
+
         it('follows the Session move receipt while the Storage refresh is still held', async () => {
             let finishMove!: () => void;
             const deferMove = new Promise<void>(resolve => { finishMove = resolve; });

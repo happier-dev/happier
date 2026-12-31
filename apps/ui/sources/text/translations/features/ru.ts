@@ -14259,6 +14259,7 @@ const machineDetailPageTranslations = { ru: translated({
                 emptyRefused: ({ count, reason }) => `Не удалось очистить: ${count} (${reason}).`,
                 emptiedFreed: ({ count, amount }) => `Очищено: ${count}, освобождено ${amount}.`,
                 emptiedOnly: ({ count }) => `Очищено: ${count}.`,
+                notRemoved: ({ count, reason }) => `Не удалено: ${count} (${reason}).`,
                 readyNote: "Пока ничего не удаляется.",
                 readyNoteDisk: "Куча остаётся с вами, пока вы осматриваетесь.",
                 heldNote: "Место освободится после очистки корзины.",

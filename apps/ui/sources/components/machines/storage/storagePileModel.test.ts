@@ -286,6 +286,26 @@ describe('the pile bar states (lab rs PM)', () => {
     ).toEqual({ kind: 'ready', count: 2, freesBytes: 9 });
   });
 
+  it.each(['delete', 'trash'] as const)('says what a review could not remove (%s), while the pile still holds it', (mode) => {
+    const result = applied([
+      { itemId: 'gone', status: mode === 'delete' ? 'deleted' : 'moved' },
+      { itemId: 'a', status: 'skipped', reason: { code: 'changed_since_review', detail: { paths: 'late.txt' } } },
+    ], mode);
+    const bar = (items: PileItemRefV1[]) => describeStoragePileBar({ pile: pile(1, 9), items, checking: null,
+      receipt: { kind: 'applied', result, emptiesAt: null } });
+    expect(describeStoragePileReceiptNote(bar([ref('a', '/r/a')]))).toBe('1 item wasn’t removed: changed since you looked.');
+    // Taken out of the pile, or another item collected since: nothing to say about it.
+    expect(describeStoragePileReceiptNote(bar([ref('b', '/r/b')]))).toBeNull();
+  });
+
+  it.each(['delete', 'trash'] as const)('claims nothing freed or in the Trash when a review removed nothing (%s)', (mode) => {
+    const receipt = { kind: 'applied' as const, emptiesAt: null,
+      result: applied([{ itemId: 'a', status: 'skipped', reason: { code: 'changed_since_review' } }], mode) };
+    expect(describeStoragePileBar({ pile: pile(0, 0), items: [], receipt, checking: null })).toEqual({ kind: 'hidden' });
+    expect(describeStoragePileBar({ pile: { ...pile(0, 0), droppedSinceLastView: [{ itemId: 'a', path: '/r/a', reason: { code: 'changed_since_review' } }] },
+      items: [], receipt, checking: null })).toEqual({ kind: 'dropped', count: 1 });
+  });
+
   it('after a partial Empty says what is left and why, and never repeats the original Trash total', () => {
     const moved = { ...applied([{ itemId: 'a', status: 'moved' }, { itemId: 'b', status: 'moved' }]), trashEntryIds: ['ea', 'eb'] };
     const empty = { outcomes: [{ entryId: 'ea', status: 'deleted' as const }, { entryId: 'eb', status: 'refused' as const, reason: { code: 'in_use' as const } }], freedBytes: 120_000_000 };

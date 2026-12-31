@@ -14131,6 +14131,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 emptyRefused: ({ count, reason }) => `${count} 項無法清空：${reason}。`,
                 emptiedFreed: ({ count, amount }) => `已清空 ${count} 項，釋放 ${amount}。`,
                 emptiedOnly: ({ count }) => `已清空 ${count} 項。`,
+                notRemoved: ({ count, reason }) => `${count} 項未刪除：${reason}。`,
                 readyNote: "尚未刪除任何內容。",
                 readyNoteDisk: "四處查看時，待清理清單會一直保留。",
                 heldNote: "垃圾桶清空後，空間就會回來。",

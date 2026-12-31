@@ -14170,6 +14170,7 @@ const machineDetailPageTranslations = { ja: translated({
                 emptyRefused: ({ count, reason }) => `${count} 件を空にできませんでした：${reason}。`,
                 emptiedFreed: ({ count, amount }) => `${count} 件を空にし、${amount} を解放しました。`,
                 emptiedOnly: ({ count }) => `${count} 件を空にしました。`,
+                notRemoved: ({ count, reason }) => `${count} 件は削除されませんでした：${reason}。`,
                 readyNote: "まだ何も削除されません。",
                 readyNoteDisk: "見て回っている間も削除候補はそのまま残ります。",
                 heldNote: "ゴミ箱を空にすると容量が戻ります。",

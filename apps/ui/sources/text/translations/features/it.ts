@@ -14223,6 +14223,7 @@ const machineDetailPageTranslations = { it: translated({
                 emptyRefused: ({ count, reason }) => `${count} ${count === 1 ? 'elemento non è stato svuotato' : 'elementi non sono stati svuotati'}: ${reason}.`,
                 emptiedFreed: ({ count, amount }) => `${count} svuotat${count === 1 ? 'o' : 'i'}, ${amount} liberati.`,
                 emptiedOnly: ({ count }) => `${count} svuotat${count === 1 ? 'o' : 'i'}.`,
+                notRemoved: ({ count, reason }) => `${count} ${count === 1 ? 'elemento non è stato rimosso' : 'elementi non sono stati rimossi'}: ${reason}.`,
                 readyNote: "Ancora nulla rimosso.",
                 readyNoteDisk: "Il mucchio resta con te mentre dai un’occhiata.",
                 heldNote: "Lo spazio torna libero quando il Cestino viene svuotato.",

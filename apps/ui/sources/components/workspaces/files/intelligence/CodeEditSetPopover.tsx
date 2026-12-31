@@ -922,6 +922,8 @@ function presentEditSetResult(stage: Extract<Stage, { kind: 'result' }>, op: Edi
     const partialMove = outcome === 'movedOnly' && !fullyRestored;
     const note = partialMove ? t('files.pane.intelligence.resultMovedWithoutText')
       : outcome === 'replaced' || outcome === 'movedOnly' ? null
+      // The writer refused a rename onto a name that is in use.
+      : outcome === 'changed' && reason === 'expected_file_absent' ? t('reviewTests.nameTaken')
       : outcome === 'changed' ? t('files.pane.intelligence.resultChanged')
       : outcome === 'skipped' ? t('files.pane.intelligence.resultSkipped')
       : t('files.pane.intelligence.resultFailed', { reason: reason ?? '' });

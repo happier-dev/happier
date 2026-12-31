@@ -75,6 +75,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
       count: removalPile.count + (props.keepOnlySelection?.count ?? 0),
       ...(removalPile.count > 0 && previewFreesBytes !== null ? { freesBytes: previewFreesBytes } : {}),
     },
+    items: pile.items,
     receipt,
     checking,
     applying,

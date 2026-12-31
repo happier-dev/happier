@@ -14110,6 +14110,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 emptyRefused: ({ count, reason }) => `${count} 项无法清空：${reason}。`,
                 emptiedFreed: ({ count, amount }) => `已清空 ${count} 项，释放 ${amount}。`,
                 emptiedOnly: ({ count }) => `已清空 ${count} 项。`,
+                notRemoved: ({ count, reason }) => `${count} 项未删除：${reason}。`,
                 readyNote: "尚未删除任何内容。",
                 readyNoteDisk: "四处查看时，待清理列表会一直保留。",
                 heldNote: "回收站清空后，空间就会回来。",

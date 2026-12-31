@@ -14248,6 +14248,7 @@ const machineDetailPageTranslations = { fr: translated({
                 emptyRefused: ({ count, reason }) => `${count} ${count < 2 ? 'élément n’a pas pu être vidé' : 'éléments n’ont pas pu être vidés'} : ${reason}.`,
                 emptiedFreed: ({ count, amount }) => `${count} vidé${count < 2 ? '' : 's'}, ${amount} libérés.`,
                 emptiedOnly: ({ count }) => `${count} vidé${count < 2 ? '' : 's'}.`,
+                notRemoved: ({ count, reason }) => `${count} ${count < 2 ? 'élément n’a pas été supprimé' : 'éléments n’ont pas été supprimés'} : ${reason}.`,
                 readyNote: "Rien n’est encore supprimé.",
                 readyNoteDisk: "La pile te suit pendant que tu explores.",
                 heldNote: "L’espace revient quand la corbeille est vidée.",

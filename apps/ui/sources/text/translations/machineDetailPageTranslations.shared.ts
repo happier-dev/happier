@@ -1780,6 +1780,7 @@ export const english = {
             emptyRefused: ({ count, reason }: { count: number; reason: string }) => `${count} ${count === 1 ? 'item' : 'items'} couldn’t be emptied: ${reason}.`,
             emptiedFreed: ({ count, amount }: { count: number; amount: string }) => `${count} emptied, ${amount} freed.`,
             emptiedOnly: ({ count }: { count: number }) => `${count} emptied.`,
+            notRemoved: ({ count, reason }: { count: number; reason: string }) => `${count} ${count === 1 ? 'item wasn’t' : 'items weren’t'} removed: ${reason}.`,
             readyNote: 'Nothing is removed yet.',
             readyNoteDisk: 'The pile stays with you while you look around.',
             heldNote: 'The space comes back when the Trash empties.',

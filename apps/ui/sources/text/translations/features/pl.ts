@@ -14250,6 +14250,7 @@ const machineDetailPageTranslations = { pl: translated({
                 emptyRefused: ({ count, reason }) => `Nie udało się opróżnić: ${count} (${reason}).`,
                 emptiedFreed: ({ count, amount }) => `Opróżniono: ${count}, zwolniono ${amount}.`,
                 emptiedOnly: ({ count }) => `Opróżniono: ${count}.`,
+                notRemoved: ({ count, reason }) => `Nie usunięto: ${count} (${reason}).`,
                 readyNote: "Nic jeszcze nie usunięto.",
                 readyNoteDisk: "Stos zostaje z tobą, gdy się rozglądasz.",
                 heldNote: "Miejsce wróci po opróżnieniu Kosza.",

@@ -14224,6 +14224,7 @@ const machineDetailPageTranslations = { de: translated({
                 emptyRefused: ({ count, reason }) => `${count} ${count === 1 ? 'Element konnte' : 'Elemente konnten'} nicht geleert werden: ${reason}.`,
                 emptiedFreed: ({ count, amount }) => `${count} geleert, ${amount} frei.`,
                 emptiedOnly: ({ count }) => `${count} geleert.`,
+                notRemoved: ({ count, reason }) => `${count} ${count === 1 ? 'Element wurde' : 'Elemente wurden'} nicht entfernt: ${reason}.`,
                 readyNote: "Noch wird nichts entfernt.",
                 readyNoteDisk: "Der Stapel bleibt bei dir, während du dich umsiehst.",
                 heldNote: "Der Speicherplatz wird frei, wenn der Papierkorb geleert wird.",
