@@ -18,6 +18,7 @@ export {
   type TriageSourcePanelCommandV1,
   type TriageSourcePanelHandlerV1,
   type TriageDetailPrimaryWriteV1,
+  type TriageFailedPullRequestChecksV1,
   type TriageDetailPrimaryWriteHostV1,
 } from './ui/evidenceDisclosure.js';
 export * from './ui/sourcePanelProtocol.js';

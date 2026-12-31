@@ -175,9 +175,9 @@ import {
   GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
   readGithubTriageKindId,
 } from '../triage/contribution.js';
-import { GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
+import { GITHUB_PLUGIN_ID, tryReadGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
 import { decodeGithubTriageConfiguration } from '../triage/configuration.js';
-import { readGithubResourceIntent } from '../triage/locator.js';
+import { buildGithubRepositoryKey, parseGithubResourceUrl, readGithubResourceIntent } from '../triage/locator.js';
 import type { GithubFeedbackCommentV1 } from '../triage/feedback.js';
 import { GITHUB_WRITE_REFUSAL_COPY_V1 as WRITE_REFUSAL_COPY } from '../triage/mutations/outcome.js';
 import { GITHUB_PRIMARY_WRITE_REASON_COPY_V1 as PRIMARY_WRITE_REASON } from '../triage/pullRequestOperations.js';
@@ -590,6 +590,8 @@ function useGithubPrimaryWrite(input: TriageDetailSurfaceInputV1,
   const head = input.observation.snapshot.reviewRevision?.headSha;
   const presentation = input.observation.snapshot.state.presentation;
   const observedStatus = overview.value?.kindId === 'pull-request' ? overview.value.pullRequestStatus : undefined;
+  const statusHead = observedStatus?.branch?.headRevision;
+  const headChanged = head !== undefined && statusHead !== undefined && statusHead !== head;
   const operations = observedStatus?.operations;
   const nativeStatus = React.useMemo<SessionPullRequestNativeStatusV1 | null>(() => {
     if (observedStatus !== undefined && overview.checkedAtMs !== null) {
@@ -618,8 +620,7 @@ function useGithubPrimaryWrite(input: TriageDetailSurfaceInputV1,
     : text('plugins.github.ui.primaryWrite.unavailable', PRIMARY_WRITE_REASON.unavailable);
   const unavailableReason = !active ? text('plugins.github.ui.primaryWrite.inactive', 'Open the source detail to make this change.')
     : overview.failure !== null || operations === undefined ? readReason
-      : head !== undefined && observedStatus?.branch?.headRevision !== undefined && observedStatus.branch.headRevision !== head
-        ? text('plugins.github.ui.primaryWrite.headChanged', PRIMARY_WRITE_REASON.headChanged) : undefined;
+      : headChanged ? text('plugins.github.ui.primaryWrite.headChanged', PRIMARY_WRITE_REASON.headChanged) : undefined;
   const execute = React.useCallback(async (operationId: string, variantId?: string, stripAgentCoAuthorTrailers?: boolean,
     preparedMessage?: TriagePreparedMergeMessageV1): Promise<unknown> => {
     if (offeredRequest.signal.aborted || currentOffer.current !== offerScope || unavailableReason !== undefined || !operations) {
@@ -642,20 +643,55 @@ function useGithubPrimaryWrite(input: TriageDetailSurfaceInputV1,
     ...(nativeStatus === null ? {} : { nativeStatus }),
     ...(unavailableReason === undefined ? {} : { unavailableReason }),
     execute, signal: offeredRequest.signal, refresh: overview.refresh, readRequirements: overview.readRequirements, onSettled });
+  const { kindId, collisionScope, entryId } = input.observation.entryRef;
+  const failedChecks = React.useMemo<TriageDetailPrimaryWriteV1['failedChecks']>(() => {
+    const exact = overview.value;
+    if (kindId !== 'pull-request' || presentation !== 'active' || exact?.kindId !== 'pull-request'
+      || exact.state === 'closed' || exact.draft === true || nativeStatus?.kind !== 'current'
+      || statusHead === undefined || exact.headRevision !== statusHead) return undefined;
+    const failed = nativeStatus.value.checks?.rows.filter((row) => row.required === true && row.state === 'failed');
+    if (!failed?.length) return undefined;
+    const number = tryReadGithubPositiveDecimal(entryId);
+    if (number === null) return undefined;
+    const pullRequestNumber = Number(number);
+    if (!Number.isSafeInteger(pullRequestNumber)) return undefined;
+    const route = exact.webUrl === undefined ? null : parseGithubResourceUrl({ kind: 'pullRequest', url: exact.webUrl });
+    const repositoryLabel = route?.number === number ? buildGithubRepositoryKey(route) : null;
+
+    // Overview carries the same row identities in the merge requirements and the detailed check output.
+    const details = exact.checks?.headRevision === statusHead
+      ? new Map(exact.checks.rows.map((row) => [row.key, row])) : undefined;
+    return {
+      repository: collisionScope,
+      ...(repositoryLabel === null ? {} : { repositoryLabel }),
+      pullRequestNumber,
+      head: statusHead,
+      checks: failed.map((row) => {
+        const excerpt = details?.get(row.id)?.logExcerpt;
+        return { id: row.id, name: row.name,
+          ...(row.detailsUrl === undefined ? {} : { link: row.detailsUrl }),
+          ...(excerpt === undefined ? {} : { excerpt }) };
+      }),
+    };
+  }, [kindId, collisionScope, entryId, presentation, overview.value, nativeStatus, statusHead]);
   const value = React.useMemo<TriageDetailPrimaryWriteV1 | null>(() => {
-    if (input.observation.entryRef.kindId !== 'pull-request' || presentation !== 'active') return null;
+    if (kindId !== 'pull-request' || presentation !== 'active') return null;
     // Keep an unknown read explainable, but respect the producer's closed-state absence.
     // While the first read is out Merge keeps its place, quietly: the reason is said only once the read has an answer.
     const reading = overview.failure === null && overview.value === null;
     // A failed read is answered by reading again: the header offers this detail's own refresh beside the reason.
     const retry = overview.failure === null ? {} : { retry: overview.refresh };
-    if (controller.primaryWrite !== null) return reading ? { ...controller.primaryWrite, reading: true }
-      : controller.primaryWrite.disabledReason === null ? controller.primaryWrite : { ...controller.primaryWrite, ...retry };
+    const checkOffer = failedChecks === undefined ? {} : { failedChecks };
+    if (controller.primaryWrite !== null) {
+      if (reading) return { ...controller.primaryWrite, reading: true };
+      if (controller.primaryWrite.disabledReason !== null) return { ...controller.primaryWrite, ...retry, ...checkOffer };
+      return failedChecks === undefined ? controller.primaryWrite : { ...controller.primaryWrite, failedChecks };
+    }
     if (overview.value?.state === 'closed') return null;
     return { title: text('plugins.github.ui.primaryWrite.merge', 'Merge'),
       disabledReason: readReason, pending: false, execute: async () => {}, ...(reading ? { reading: true } : {}),
-      ...(nativeStatus === null ? {} : { nativeStatus }), readRequirements: controller.refresh, ...retry };
-  }, [controller.primaryWrite, controller.refresh, input.observation.entryRef.kindId, presentation, overview.failure, overview.value, overview.refresh, nativeStatus, readReason, text]);
+      ...(nativeStatus === null ? {} : { nativeStatus }), readRequirements: controller.refresh, ...retry, ...checkOffer };
+  }, [controller.primaryWrite, controller.refresh, kindId, presentation, overview.failure, overview.value, overview.refresh, nativeStatus, readReason, text, failedChecks]);
   return React.useMemo(() => ({ value, nativeStatus, refresh: controller.refresh }), [value, nativeStatus, controller.refresh]);
 }
 

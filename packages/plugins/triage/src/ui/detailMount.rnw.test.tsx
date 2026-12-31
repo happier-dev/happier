@@ -10,12 +10,14 @@ import { makeTodoGiveBackTakeKeyV1 } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginClientTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './detail/taskActionControl.test-support.js';
 import { invokeSourcePanelFixtureAction } from './sourcePanelActions.test-support.js';
-import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput, PluginUiTestkitHostHandlers, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput, PluginUiTestkitHostHandlers, PluginUiTestkitOpenNewSessionInput, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
 import type { PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
+import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { bindTodoClaimV1, createTodoItemV1, digestTodoWorkerSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
@@ -28,7 +30,9 @@ import { useTriageSavedViews } from './views/useTriageSavedViews.js';
 import { useTriagePinnedEntries } from './marks/useTriagePinnedEntries.js';
 import { useTriageConfiguredSources } from './configuration/useTriageConfiguredSources.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
-import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../settings/actions.js';
+import {
+    TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, TRIAGE_SEEDED_ACTIONS_V1, TriageActionsCatalogValueV1Schema,
+} from '../settings/actions.js';
 import { TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 } from '../settings/savedViews.js';
 import { readTriageActionsForSurface } from '../actions/actionsCatalog.js';
 import { readTriageSavedViewsForSurface } from '../actions/savedViews.js';
@@ -52,6 +56,7 @@ import {
     TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
     TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1,
     MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1,
+    TRIAGE_DEFAULT_FIX_ACTION_ID_V1,
     TriageConfiguredSourceInstanceV1Schema,
     TriageDetailSurfaceInputV1JsonSchema,
     TriageDetailSurfaceInputV1Schema,
@@ -72,6 +77,7 @@ import {
     TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TriageStartEntrySessionActionResultV1Schema,
     TriageStartEntrySessionInputV1Schema, TriageUnlinkEntryFromSessionActionInputV1Schema,
     TriageUnlinkEntryFromSessionActionResultV1Schema,
+    TriageStartEntrySessionResultV1Schema,
 } from '../actions/entrySessionProtocol.js';
 import { invokeTriageMountedUiAction } from './mountedActions.js';
 import { activate as activateMountedUi } from '../actions/mountedUi.js';
@@ -586,10 +592,15 @@ function PostMutationProbe(): React.ReactElement {
     );
 }
 
+const FIXTURE_FIX_REPOSITORY = { kind: 'github', deployment: 'https://example.test', repository: 'example/repository' } as const;
+const FIXTURE_CONFIGURED_AGENT = { kind: 'agent', identity: { pluginId: 'happier.test-backend', localId: 'configured' } } as const;
+const FIXTURE_MAKER_AGENT = { kind: 'agent', identity: { pluginId: 'happier.test-backend', localId: 'maker' } } as const;
+
 function createHarness(options: Readonly<{
     exactPullRequestState?: () => 'open' | 'merged' | 'closed';
     securityAlert?: boolean;
     nativeRoutingToken?: string;
+    authorPullRequest?: boolean;
     secondInstance?: boolean;
     secondInstanceObservesEntry?: boolean;
     firstInstanceObservesEntry?: boolean;
@@ -724,7 +735,8 @@ function createHarness(options: Readonly<{
                     ? 'Another source matching entry'
                     : 'Replace the duplicated normalizer',
             }),
-            viewer: testkitViewer({ involvement: options.taskEdit || options.responsible ? ['assignee'] : [] }),
+            viewer: testkitViewer({ involvement: options.authorPullRequest ? ['author'] : options.taskEdit || options.responsible ? ['assignee'] : [] }),
+            ...(options.authorPullRequest ? { repository: FIXTURE_FIX_REPOSITORY } : {}),
             sourceUpdatedAtMs: observationRevision.current,
         }, {
             kind: 'present',
@@ -876,7 +888,8 @@ function createHarness(options: Readonly<{
                                         ? 'Replace the duplicated normalizer after mutation'
                                         : 'Replace the duplicated normalizer',
                         }),
-                        viewer: testkitViewer({ involvement: options.taskEdit || options.responsible ? ['assignee'] : [] }),
+                        viewer: testkitViewer({ involvement: options.authorPullRequest ? ['author'] : options.taskEdit || options.responsible ? ['assignee'] : [] }),
+                        ...(options.authorPullRequest ? { repository: FIXTURE_FIX_REPOSITORY } : {}),
                         sourceUpdatedAtMs: observationRevision.current,
                         ...(options.responsible ? { taskFields: { title: 'Review onboarding checklist', body: 'Read it before Friday.' } } : options.taskEdit ? { taskFields: {
                             title: mutated ? 'Replace the duplicated normalizer after mutation' : 'Replace the duplicated normalizer',
@@ -1109,6 +1122,7 @@ async function mountShell(
         graphPageScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
         holdGraphDelete?: () => boolean | void;
         offerPrimaryWrite?: boolean;
+        pullRequestFixWrite?: React.ReactElement;
         tabbedDetail?: boolean;
         sourceOverviewProbe?: boolean;
         securityAlert?: boolean;
@@ -1149,6 +1163,7 @@ async function mountShell(
 ): Promise<PluginUiTestkit> {
     const harness = createHarness({
         exactPullRequestState: options.exactPullRequestState,
+        ...(options.pullRequestFixWrite === undefined ? {} : { authorPullRequest: true }),
         ...(options.securityAlert ? { securityAlert: true, nativeRoutingToken: 'example/repository' } : {}),
         ...(options.sourceOverviewProbe ? { nativeRoutingToken: 'example/repository' } : {}),
         ...(options.secondInstance === undefined ? {} : { secondInstance: options.secondInstance }),
@@ -1212,6 +1227,10 @@ async function mountShell(
             destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 },
             instanceKey: buildTriageEntryRouteSegmentV1(options.discussionTask),
         } }),
+        ...(options.pullRequestFixWrite === undefined ? {} : {
+            accountScope: { serverId: 'server-a', accountId: 'fixture-account' },
+            preferredAgent: { targetKey: buildAgentTargetKeyV2(FIXTURE_CONFIGURED_AGENT), label: 'Configured Agent' },
+        }),
     };
     // The host retains one delivered launch object until navigation retires it.
     const pageLaunch = { kind: 'explicit' as const };
@@ -1300,7 +1319,7 @@ async function mountShell(
                             detailActivity={securityAlertActivity}
                             renderers={securityAlertRenderers} /></TriageDetailInstance>
                     ) : (
-                        <>{content}<PostMutationProbe />{options.offerPrimaryWrite ? <PrimaryWriteProbe /> : null}
+                        <>{content}<PostMutationProbe />{options.pullRequestFixWrite ?? (options.offerPrimaryWrite ? <PrimaryWriteProbe /> : null)}
                           {options.sourcePanelProbe ? <ResourceSourcePanelProbe /> : null}
                           {options.sourceOverviewProbe ? <MountedOverviewProbe input={launchInput} /> : null}</>
                     ),
@@ -1851,6 +1870,238 @@ afterEach(async () => {
 function openedFixtureEntry(): string {
     return `Opened ${formatTriageTimestampV1('en', testkitSnapshot().createdAtMs ?? 0, 'relative', Date.now())}`;
 }
+
+const failedChecks = {
+    repository: FIXTURE_FIX_REPOSITORY.repository,
+    pullRequestNumber: 17,
+    head: 'failed-head',
+    checks: [
+        { id: 'check-2', name: 'Browser tests', link: 'https://example.test/run/2', excerpt: 'Expected one item' },
+        { id: 'check-1', name: 'Compile', link: 'https://example.test/run/1' },
+    ],
+};
+const failedCheckEvidence = expect.stringMatching(
+    /Pull request #17[\s\S]*failed-head[\s\S]*Compile[\s\S]*run\/1[\s\S]*Browser tests[\s\S]*run\/2[\s\S]*Expected one item/,
+);
+
+async function mountPullRequestFix(options: Readonly<{
+    red?: boolean;
+    linkedSessionCount?: number;
+    beforeStart?: Promise<void>;
+    beforeSend?: Promise<void>;
+    makerStatus?: 'archived' | 'readOnly';
+    catalogFailureAfterSend?: PluginError;
+    beforeChooserDismissal?: Promise<void>;
+}> = {}) {
+    let setRed!: React.Dispatch<React.SetStateAction<boolean>>;
+    const merge: TriageDetailPrimaryWriteV1 = { id: 'merge', title: 'Merge', disabledReason: null, pending: false, execute: async () => {} };
+    const blockedMerge: TriageDetailPrimaryWriteV1 = { ...merge, disabledReason: 'Required checks failed', failedChecks };
+    function ForgeWrite(): null {
+        const [red, showRed] = React.useState(options.red ?? false);
+        const offer = useTriageEvidenceDisclosure().primaryWrite?.offer;
+        React.useLayoutEffect(() => { setRed = showRed; }, []);
+        React.useLayoutEffect(() => {
+            offer?.(red ? blockedMerge : merge);
+            return () => { offer?.(null); };
+        }, [offer, red]);
+        return null;
+    }
+    const start = vi.fn(async (input: JsonValue) => {
+        TriageStartEntrySessionInputV1Schema.parse(input);
+        await options.beforeStart;
+        return TriageStartEntrySessionResultV1Schema.parse({
+            v: 1, type: 'opened', sessionId: 'new-fix-session', disposition: 'created', delivery: 'notRequested',
+        });
+    });
+    const send = vi.fn(async (_input: JsonValue) => {
+        await options.beforeSend;
+        if (options.catalogFailureAfterSend !== undefined) {
+            throw new PluginError({ code: 'session_machine_not_shared', message: 'Not shared' });
+        }
+        return { status: 'accepted', localId: 'check-fix-message' };
+    });
+    const openNewSession = vi.fn(async (_input: PluginUiTestkitOpenNewSessionInput) => {
+        await options.beforeChooserDismissal;
+    });
+    const profileId = 'repository-fix-profile';
+    const shell = await mountShell({
+        activeSurface: true, pullRequestFixWrite: <ForgeWrite />, linkedSessionCount: options.linkedSessionCount ?? 1,
+        onHarness({ accountKv }) {
+            accountKv.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, TriageActionsCatalogValueV1Schema.parse({
+                ...TRIAGE_SEEDED_ACTIONS_V1,
+                actions: TRIAGE_SEEDED_ACTIONS_V1.actions.flatMap(action =>
+                    action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 && action.target.kind === 'agent'
+                        ? [{ ...action, profileId, target: { ...action.target, delivery: 'send' } }]
+                        : []),
+            }));
+        },
+        detailHost: { openNewSession, async executeAction({ action, input }) {
+            switch (testkitTriageActionId(action)) {
+                case 'actions/read-v1':
+                    if (options.catalogFailureAfterSend !== undefined && send.mock.calls.length > 0) {
+                        throw options.catalogFailureAfterSend;
+                    }
+                    return undefined;
+                case 'tasks.internal.list': return { status: 'ok', scope: { serverId: 'server-a', accountId: 'fixture-account' },
+                    todos: [], undoneOrder: [], completedOrder: [] };
+                case 'sessions.spawn.profiles.list': return { items: [{
+                    id: profileId, name: 'Repository Fix', preferredAgentTargetKey: buildAgentTargetKeyV2(FIXTURE_CONFIGURED_AGENT),
+                    checkout: 'reuse_workspace',
+                }], coverage: 'complete' };
+                case 'agents.backends.list': return { items: [
+                    { targetKey: buildAgentTargetKeyV2(FIXTURE_CONFIGURED_AGENT), enabled: true, label: 'Configured Agent', agentTarget: FIXTURE_CONFIGURED_AGENT },
+                    { targetKey: buildAgentTargetKeyV2(FIXTURE_MAKER_AGENT), enabled: true, label: 'Maker Agent', agentTarget: FIXTURE_MAKER_AGENT },
+                ] };
+                case 'projects.list': return { items: [{
+                    projectKey: { id: 'fixture-project' }, serverId: 'server-a', machineId: 'machine-a',
+                    rootPath: '/checkouts/repository', label: 'repository', reachable: true, forge: FIXTURE_FIX_REPOSITORY, worktrees: [],
+                }], truncated: false };
+                case 'session.status.get': return { ok: true, session: {
+                    id: 'session-linked-001', createdAt: 1, updatedAt: 2, active: true, activeAt: 2, encryption: null,
+                    ...(options.makerStatus === 'archived' ? { archivedAt: 3 } : {}),
+                    ...(options.makerStatus === 'readOnly' ? { effectiveAccess: {
+                        v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'share-maker' }],
+                        capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }),
+                    } } : {}),
+                }, agentTarget: FIXTURE_MAKER_AGENT };
+                case TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1: return await start(input);
+                case 'session.message.send': return await send(input);
+                default: return undefined;
+            }
+        } },
+    });
+    await openTheRow(shell);
+    const press = async (label: string, count = 1) => {
+        await shell.findByRole('button', { name: label });
+        const button = [...document.querySelectorAll<HTMLElement>('[role="button"], button')]
+            .find(node => (node.getAttribute('aria-label') ?? node.textContent) === label);
+        if (button === undefined) throw new Error(`Missing rendered Fix button named ${label}`);
+        // Both clicks go through the rendered RNW control in the same commit.
+        await act(async () => {
+            for (let i = 0; i < count; i++) button.click();
+        });
+    };
+    return { shell, press, start, send, openNewSession, showRed: (red: boolean) => act(async () => { setRed(red); }) };
+}
+
+describe('mounted pull-request Fix routing', () => {
+    it('starts the ordinary Fix with the named configured Agent in the matching checkout', async () => {
+        const { press, start, send, openNewSession } = await mountPullRequestFix();
+        await press('Fix with Configured Agent', 2);
+        expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            destination: expect.objectContaining({
+                kind: 'new',
+                spawn: expect.objectContaining({ agentTarget: FIXTURE_CONFIGURED_AGENT }),
+                materialization: { kind: 'selectedProject', directory: '/checkouts/repository' },
+            }),
+        }));
+        expect(send).not.toHaveBeenCalled();
+        expect(openNewSession).not.toHaveBeenCalled();
+    });
+
+    it('sends one grouped failed-check message to the maker when Fix is pressed twice', async () => {
+        const { press, start, send, openNewSession } = await mountPullRequestFix({ red: true });
+        await press('Fix with Maker Agent', 2);
+        expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionId: 'session-linked-001', message: failedCheckEvidence,
+            forgeEvidence: { v: 1, items: [expect.objectContaining({ text: failedCheckEvidence })] },
+        }));
+        expect(start).not.toHaveBeenCalled();
+        expect(openNewSession).not.toHaveBeenCalled();
+    });
+
+    it('sends the primary Fix to the maker after dismissing the alternate Agent chooser', async () => {
+        const dismissed = Promise.withResolvers<void>();
+        const { shell, start, send, openNewSession } = await mountPullRequestFix({
+            red: true, beforeChooserDismissal: dismissed.promise,
+        });
+        await shell.findByRole('button', { name: 'Fix with Maker Agent' });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'More actions' })); });
+        try {
+            await act(async () => { await shell.press(await shell.getByRole('menuitem', { name: 'Fix with another Agent…' })); });
+            expect(openNewSession).toHaveBeenCalledOnce();
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { dismissed.resolve(); });
+        }
+
+        const primary = await shell.queryByRole('button', { name: 'Fix with Maker Agent' })
+            ?? await shell.getByRole('button', { name: 'Fix with Configured Agent' });
+        await act(async () => { await shell.press(primary); });
+        expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionId: 'session-linked-001', message: failedCheckEvidence,
+        }));
+        expect(openNewSession).toHaveBeenCalledOnce();
+        expect(start).not.toHaveBeenCalled();
+    });
+
+    it.each(['ordinary', 'failed checks'] as const)('admits only the first Fix while %s is pending', async (first) => {
+        const settled = Promise.withResolvers<void>();
+        const beginsRed = first === 'failed checks';
+        const { press, showRed, start, send, openNewSession } = await mountPullRequestFix(beginsRed
+            ? { red: true, beforeSend: settled.promise } : { beforeStart: settled.promise });
+        const firstEffect = beginsRed ? send : start;
+        const secondEffect = beginsRed ? start : send;
+        const firstLabel = beginsRed ? 'Fix with Maker Agent' : 'Fix with Configured Agent';
+        const secondLabel = beginsRed ? 'Fix with Configured Agent' : 'Fix with Maker Agent';
+        try {
+            await press(firstLabel);
+            await vi.waitFor(() => expect(firstEffect).toHaveBeenCalledOnce());
+            await showRed(!beginsRed);
+            await press(secondLabel);
+            expect(secondEffect).not.toHaveBeenCalled();
+            expect(openNewSession).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { settled.resolve(); });
+        }
+        await press(secondLabel);
+        expect(secondEffect).toHaveBeenCalledOnce();
+        expect(firstEffect).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        ['archived', 'The Session behind this is archived.'],
+        ['readOnly', 'You can’t write in the Session behind this.'],
+    ] as const)('explains an already %s maker before opening the existing chooser', async (makerStatus, reason) => {
+        const { shell, press, start, send, openNewSession } = await mountPullRequestFix({ red: true, makerStatus });
+        await press('Fix with Configured Agent');
+        expect(openNewSession).toHaveBeenCalledOnce();
+        expect(send).not.toHaveBeenCalled();
+        expect(start).not.toHaveBeenCalled();
+        await vi.waitFor(() => shell.getByText(`${reason} Choose who fixes it.`));
+    });
+
+    it('keeps both explanations visible when the maker and the Fix catalog refuse', async () => {
+        const message = 'Your account refused access to the saved Fix actions.';
+        const { shell, press, start, send, openNewSession } = await mountPullRequestFix({
+            red: true,
+            catalogFailureAfterSend: new PluginError({ code: 'fixture_catalog_refused', message, details: { requestId: 'fix-catalog-refusal' } }),
+        });
+        await press('Fix with Maker Agent');
+        expect(send).toHaveBeenCalledOnce();
+        expect(start).not.toHaveBeenCalled();
+        expect(openNewSession).not.toHaveBeenCalled();
+        await vi.waitFor(async () => {
+            await shell.getByText('The computer behind this isn’t shared with you.');
+            await shell.getByText(message);
+        });
+    });
+
+    it('opens the existing chooser with failed checks when two linked Sessions leave the maker unknown', async () => {
+        const { shell, press, start, send, openNewSession } = await mountPullRequestFix({ red: true, linkedSessionCount: 2 });
+        await press('Fix with Configured Agent');
+        await vi.waitFor(() => shell.getByText('Couldn’t find out who made this change. Choose who fixes it.'));
+        expect(openNewSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            request: expect.objectContaining({
+                attachments: expect.arrayContaining([expect.objectContaining({
+                    value: expect.objectContaining({ value: { v: 1, forgeEvidence: { v: 1, items: [expect.objectContaining({ text: failedCheckEvidence })] } } }),
+                })]),
+            }),
+        }));
+        expect(start).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+    });
+});
 
 describe('opening a row into the source detail', () => {
     it.each(['click', 'Enter', 'Peek', 'agent'] as const)('opens an unsynchronized pin through one exact read: %s', async (gesture) => {

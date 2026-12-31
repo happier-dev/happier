@@ -16,6 +16,15 @@ export type TriageSourcePanelActionsV1 = Readonly<{
   execute(operation: TriageSourcePanelOperationV1, signal?: AbortSignal): Promise<TriageSourcePanelResultV1>;
 }>;
 
+/** An already-read failed-check observation for one exact pull request head. */
+export type TriageFailedPullRequestChecksV1 = Readonly<{
+  repository: string;
+  repositoryLabel?: string;
+  pullRequestNumber: number;
+  head: string;
+  checks: readonly Readonly<{ id: string; name: string; link?: string; excerpt?: string }>[];
+}>;
+
 /** A source's existing confirmed write, offered to its mounted detail header. */
 export type TriageDetailPrimaryWriteV1 = Readonly<{
   /** Source-local control identity, not another Action registry. */
@@ -42,6 +51,7 @@ export type TriageDetailPrimaryWriteV1 = Readonly<{
   readiness?: Readonly<{ label: string; enabled: boolean; reason: string | null }>;
   /** Same native value/freshness contract as the Session Resource; never write authority. */
   nativeStatus?: SessionPullRequestNativeStatusV1;
+  failedChecks?: TriageFailedPullRequestChecksV1;
   alternatives?: readonly TriageDetailPrimaryWriteV1[];
   /** Lazy provider policy explanation, called only when its disclosure opens. */
   readRequirements?: () => Promise<void>;

@@ -48,6 +48,8 @@ import {
 } from './sourceWriteCluster.js';
 import type { TriageAgentEntryV1 } from '../detail/storyRail.js';
 import { useTriageEntrySessionStartChoices } from './useEntrySessionStart.js';
+import { useTriageFailedCheckFixControl } from './useFailedCheckFix.js';
+import { isTriageFailedCheckHandedOver, TriageFailedCheckFixButton, TriageFailedCheckFixLine, TriageFailedCheckReadiness } from './failedCheckFixLead.js';
 import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
 import { TriageMountedUiResultV1Schema } from '../../actions/mountedUiProtocol.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
@@ -89,6 +91,7 @@ export type TriageEntryActionRequestV1 = Readonly<{
   handover?: true;
   /** The words the editable request opens with, in place of the action's own prompt. */
   openingText?: string;
+  forgeEvidence?: import('@happier-dev/plugin-sdk/sessions').SessionInputForgeEvidenceV1;
 }>;
 
 /**
@@ -306,6 +309,7 @@ const EXISTING_SESSION_ITEM_ID = 'triage-start:existing-session';
 const LINK_ONLY_ITEM_ID = 'triage-start:link-only';
 const LINK_TASK_ITEM_ID = 'triage-start:link-task';
 const WORK_ON_OWN_ITEM_ID = 'triage-start:own';
+const FIX_WITH_ANOTHER_ITEM_ID = 'triage-start:fix-with-another';
 const EXTRA_ITEM_PREFIX = 'triage-more:';
 const NO_PREPARATION_COPY =
   'This source cannot prepare a review workspace, so actions that need one cannot start here.';
@@ -404,6 +408,10 @@ export function TriageEntryActionControls(
   const reviewWork = useReviewEntryWorkV1(target.kind === 'entry' && isReviewTriageEntryRefV1(target.entryRef)
     ? target.entryRef.entryId : undefined);
   const nothingFound = useShownReviewFoundNothingV1(props.review);
+  // A red required check is what the entry asks for first. What a Task's own page leads with keeps its place.
+  const failedCheck = useTriageFailedCheckFixControl();
+  const checkFix = leadInstead === undefined ? failedCheck : null;
+  const checkFixLeads = checkFix !== null && !isTriageFailedCheckHandedOver(checkFix);
   const fixAvailable = reviewWork !== 'unresolved' && reviewWork !== 'nothingToFix';
   const offered = React.useMemo(() => {
     const planned = planTriageOfferedActionsV1(actions, workflowSubject);
@@ -556,7 +564,9 @@ export function TriageEntryActionControls(
   const beside = askYields ? null : asking;
   const overflowActions = [
     ...(askYields && asking !== null ? [asking] : []),
-    ...offered.filter((action) => (action !== primary || (leadInstead !== undefined && props.startWithheld !== true)) && action !== asking),
+    // While the failed-check route leads, the ordinary Fix would leave out the check evidence.
+    ...offered.filter((action) => (action !== primary || (props.startWithheld !== true && (leadInstead !== undefined || checkFix !== null)))
+      && action !== asking && !(checkFixLeads && readTriageActionIntentV1(action) === 'fix')),
   ];
   // Measured from the band's own layout, never from a guessed breakpoint: the primary's words, the agent it names and
   // the locale all change the width the row needs. The controls are drawn at their own widths while Ask is beside the
@@ -585,11 +595,11 @@ export function TriageEntryActionControls(
   // write with several methods keeps them as one group.
   const write = compact || props.headActionPlace !== undefined ? props.sourceWrite : undefined;
   const writeBlocked = write === undefined ? false
-    : write.pending || write.reading === true || write.disabledReason !== null || (write.methods !== undefined && write.methods.length === 0);
+    : checkFix !== null || write.pending || write.reading === true || write.disabledReason !== null || (write.methods !== undefined && write.methods.length === 0);
   const writeMethods = write?.methods !== undefined && write.methods.length > 1 && !writeBlocked ? write.methods : null;
   const writeShown = write !== undefined && !triageSourceWriteReplacedByNativeStateV1(write);
   const headReopen = props.headReopen;
-  const hasOverflow = headReopen !== undefined || overflowActions.length > 0 || investigateAction !== null || extraItems.length > 0 || mergeChoices !== null
+  const hasOverflow = headReopen !== undefined || checkFix?.chooseAnother !== undefined || overflowActions.length > 0 || investigateAction !== null || extraItems.length > 0 || mergeChoices !== null
     || props.taskDraft !== undefined || writeShown;
   // The reason a control cannot start sits with that control: under the row when a blocked action is in sight,
   // as the subtitle of its own menu row when it waits behind More, so the row never says "cannot" beside an action
@@ -597,7 +607,7 @@ export function TriageEntryActionControls(
   const isBlocked = (action: TriageActionV1 | null) => action !== null && isTriageActionBlockedV1(action, reviewPreparation);
   // Only a source that can never prepare a workspace owes the reader that sentence; a read still pending says nothing.
   const sourceCannotPrepare = reviewPreparation === 'unsupported';
-  const blockedInRow = sourceCannotPrepare && (isBlocked(primary) || isBlocked(beside));
+  const blockedInRow = sourceCannotPrepare && ((checkFix === null && isBlocked(primary)) || isBlocked(beside));
   const preparationReasonLabel = text('plugins.triage.surface.session.preparationUnsupported', NO_PREPARATION_COPY);
   const retryLabel = text('plugins.triage.surface.actions.retry', 'Retry');
   const preparationReason = (
@@ -731,6 +741,8 @@ export function TriageEntryActionControls(
     ...(props.taskDraft !== undefined ? [{
       id: MAKE_TASK_ITEM_ID, label: makeTask.label, ...(makeTask.busy ? { disabled: true } : {}),
     }] : []),
+    ...(checkFix?.chooseAnother === undefined ? [] : [{ id: FIX_WITH_ANOTHER_ITEM_ID,
+      label: text('plugins.triage.surface.checkFix.another', 'Fix with another Agent…') }]),
     ...overflowActions.filter((action) => action !== asking).map(actionMenuItem),
     ...(investigateAction === null || props.investigate === undefined ? [] : [{
       id: INVESTIGATE_ITEM_ID, icon: 'preview' as const, label: props.investigate.label,
@@ -764,6 +776,7 @@ export function TriageEntryActionControls(
         launchMode: 'review', openingText: props.investigate.words });
       return;
     }
+    if (id === FIX_WITH_ANOTHER_ITEM_ID) { void checkFix?.chooseAnother?.(); return; }
     if (id === `${SOURCE_WRITE_ITEM_PREFIX}retry`) { void write?.retry?.(); return; }
     if (write !== undefined && id.startsWith(SOURCE_WRITE_ITEM_PREFIX)) {
       const method = id.startsWith(`${SOURCE_WRITE_ITEM_PREFIX}method:`) ? id.slice(`${SOURCE_WRITE_ITEM_PREFIX}method:`.length)
@@ -783,7 +796,12 @@ export function TriageEntryActionControls(
     if (extra !== undefined && 'onPress' in extra) extra.onPress();
   };
 
-  const primaryControl = (
+  // Until it is known who made the change, the button names the Agent the row's own Fix already named.
+  const expectedAgent = primary !== null && readTriageActionIntentV1(primary) === 'fix' ? agentLabel : undefined;
+  const fixLead = checkFix === null || !checkFixLeads ? null : <TriageFailedCheckFixButton control={checkFix} expectedAgent={expectedAgent} />;
+  const primaryControl = checkFix !== null ? (
+    compact && fixLead !== null ? <Stack style={COMPACT_LEAD_STYLE_V1}><PinnedLeadAction>{fixLead}</PinnedLeadAction></Stack> : fixLead
+  ) : (
     <>
       {leadInstead !== undefined ? (compact && leadInstead !== null
         ? <Stack style={COMPACT_LEAD_STYLE_V1}><PinnedLeadAction>{leadInstead}</PinnedLeadAction></Stack> : leadInstead) : primary === null ? null : !startDestinations ? (
@@ -856,7 +874,7 @@ export function TriageEntryActionControls(
       {/* The source's own write follows the row's actions. It arrives with the source's body, after the row has painted,
           so in this place it joins the row without moving anything already there. */}
       {props.sourceWrite === undefined || (compact && writeShown) ? null
-        : <TriageSourceWriteCluster write={props.sourceWrite} sourceLabel={props.sourceLabel} choices="host" />}
+        : <TriageSourceWriteCluster write={props.sourceWrite} sourceLabel={props.sourceLabel} choices="host" held={checkFix !== null} />}
     </>
   );
 
@@ -882,12 +900,20 @@ export function TriageEntryActionControls(
           <Row grow gap="small" align="center" onLayout={onBandRoom} testID={TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1}>
             <Row gap="small" align="center" onLayout={onBandControls} testID={TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1}
               style={{ ...(asking !== null && !askYields ? COMPACT_BAND_OWN_WIDTH_STYLE_V1 : COMPACT_BAND_SHRINK_STYLE_V1),
-                ...(leadInstead == null ? {} : COMPACT_BAND_LEAD_STYLE_V1) }}>
+                ...(leadInstead == null && !checkFixLeads ? {} : COMPACT_BAND_LEAD_STYLE_V1) }}>
               {controls}
             </Row>
           </Row>
         ) : props.leading === undefined ? verbs : null}
       </Row> : null}
+      {checkFix === null ? null : (
+        <Row gap="small" align="center" wrap>
+          {/* A phone says what is left with the entry's facts, up in the page. */}
+          {compact || props.sourceWrite === undefined ? null
+            : <TriageFailedCheckReadiness write={props.sourceWrite} sourceLabel={props.sourceLabel} expectedAgent={expectedAgent} />}
+          <TriageFailedCheckFixLine control={checkFix} startDisabledReason={startDisabledReason} />
+        </Row>
+      )}
       {visibleRefusal === null ? null : visibleRefusal.kind === 'severalTasks' ? (
         <TriageTaskChoicesNotice tasks={visibleRefusal.tasks} />
       ) : visibleRefusal.kind === 'missing' ? (
@@ -915,6 +941,7 @@ export function TriageEntryActionControls(
           queue, auto-merge, which replaces the button) already says it. */}
       {/* On a phone the write is a row of ⋯, which carries this reason (and its re-read) itself. */}
       {props.sourceWrite?.disabledReason == null || props.sourceWrite.reading === true || writeShown
+        || (checkFix !== null && props.sourceWrite.retry === undefined)
         || triageSourceWriteReplacedByNativeStateV1(props.sourceWrite) ? null : (
         <Row gap="small" align="center" wrap>
           <Status tone="muted" label={props.sourceWrite.disabledReason} />

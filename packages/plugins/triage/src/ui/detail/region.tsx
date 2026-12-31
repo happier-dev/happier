@@ -63,13 +63,19 @@ import { useTriageLinkEntryOnly } from './useLinkEntryOnly.js';
 import { useDetailTaskLinks } from './useDetailTaskLinks.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 import { useTaskPageMerge } from './useReturnedTaskMerge.js';
+import { buildTriageFailedCheckEvidence } from '../../sessions/failedCheckFix.js';
+import { TriageFailedCheckReadiness } from '../header/failedCheckFixLead.js';
+import { TriageFailedCheckFixProvider, useTriageFailedCheckFixOwner } from '../header/useFailedCheckFix.js';
 import { TriageLinkedTasks } from './linkedTasks.js';
 import { readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import { readTriageComparisonSource } from './readComparison.js';
 import type { OpenAutomationEventRequest, PluginUiHostApi, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
-import { applyTriageActionLaunchModeV1, readTriageActionButtonLaunchModeV1, readTriageActionLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
+import {
+  applyTriageActionLaunchModeV1, planTriageOfferedActionsV1, readTriageActionButtonLaunchModeV1,
+  readTriageActionLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionV1,
+} from '../../settings/actions.js';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
 import {
   TriageEvidenceDisclosureProvider,
@@ -744,6 +750,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       action,
       savedAction: executable.action,
       workflowSubject,
+      ...(request.forgeEvidence === undefined ? {} : { forgeEvidence: request.forgeEvidence }),
       entryRef: request.entryRef,
       display: props.display,
       // The entry attachment's two halves. Identity is the connection this
@@ -772,6 +779,30 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   const [handedOver, setHandedOver] = React.useState(false);
   const reviewBusy = isTriageReviewChooserBusyV1(controller.reviewChooserPhase);
   const pendingReview = controller.review;
+  const resolveEntryAction = React.useCallback(async (request: TriageEntryActionRequestV1, signal?: AbortSignal) => {
+    const resolved = await resolveStartRequest(request, signal === undefined ? undefined : { signal });
+    if (signal?.aborted) return null;
+    if (resolved?.kind !== 'ready') return resolved;
+    if (resolved.request.action.target.kind === 'agent') {
+      const sendsNow = resolved.request.action.target.delivery === 'send';
+      const take = planTriageEntryTaskTakeV1(resolved.request.action, resolved.request);
+      if (take === null && sendsNow) return { kind: 'unavailable' as const };
+      const block = take && 'kind' in take && take.kind === 'outside' ? fixBlock.current : null;
+      // Several Tasks of this issue are the person's choice, before a field is opened for one of them.
+      if (block?.reason === 'task_choices') return { kind: 'severalTasks' as const,
+        tasks: block.tasks.map(({ address, title, facts }) => ({ id: triageEntryRowKey(address), title, facts,
+          open: () => { void props.onOpenTask(address); } })) };
+      // Work already on it leads the page by itself.
+      if (block !== null && sendsNow) return null;
+    }
+    setHandedOver(resolved.handedOver);
+    // The page can be replaced during the read. Its present controller then owns the start.
+    if (startSession.current !== controller.start) {
+      startSession.current(resolved.request);
+      return null;
+    }
+    return resolved;
+  }, [controller.start, props.onOpenTask, resolveStartRequest]);
   const onAction = React.useCallback(async (request: TriageEntryActionRequestV1) => {
     // The Session for this Review is already made: only its form is asked for. New commits need new code.
     if (request.action.target.kind === 'reviewStart' && pendingReview?.actionId === request.action.actionId
@@ -779,30 +810,30 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       controller.requestReviewForm();
       return null;
     }
-    return controller.resolveAndStart(async () => {
-      const resolved = await resolveStartRequest(request);
-      if (resolved?.kind !== 'ready') return resolved;
-      if (resolved.request.action.target.kind === 'agent') {
-        const sendsNow = resolved.request.action.target.delivery === 'send';
-        const take = planTriageEntryTaskTakeV1(resolved.request.action, resolved.request);
-        if (take === null && sendsNow) return { kind: 'unavailable' as const };
-        const block = take && 'kind' in take && take.kind === 'outside' ? fixBlock.current : null;
-        // Several Tasks of this issue are the person's choice, before a field is opened for one of them.
-        if (block?.reason === 'task_choices') return { kind: 'severalTasks' as const,
-          tasks: block.tasks.map(({ address, title, facts }) => ({ id: triageEntryRowKey(address), title, facts,
-            open: () => { void props.onOpenTask(address); } })) };
-        // Work already on it leads the page by itself.
-        if (block !== null && sendsNow) return null;
-      }
-      setHandedOver(resolved.handedOver);
-      // The page can be replaced during the read. Its present controller then owns the start.
-      if (startSession.current !== controller.start) {
-        startSession.current(resolved.request);
-        return null;
-      }
-      return resolved;
-    });
-  }, [controller, pendingReview, props.onOpenTask, props.snapshot, resolveStartRequest]);
+    return controller.resolveAndStart(() => resolveEntryAction(request));
+  }, [controller, pendingReview, props.snapshot, resolveEntryAction]);
+  const failedChecks = props.sourcePrimaryWrite?.failedChecks;
+  const fixAction = failedChecks === undefined || props.workflowSubject !== 'pullRequest' ? null
+    : planTriageOfferedActionsV1(props.actions.actions, props.workflowSubject)
+      .find(action => readTriageActionIntentV1(action) === 'fix') ?? null;
+  const fixTitleKey = fixAction === null ? null : readTriageActionTitleKeyV1(fixAction);
+  const locatorUrl = props.lastKnownLocator?.webUrl;
+  const fixTarget = props.target;
+  const failedCheckFix = useTriageFailedCheckFixOwner(failedChecks === undefined || fixTarget.kind !== 'entry' ? null : {
+    failure: failedChecks, entryRef: fixTarget.entryRef, sourceInstanceId: fixTarget.sourceInstanceId,
+    ...(locatorUrl === undefined ? {} : { pullRequestUrl: locatorUrl }),
+    action: fixAction,
+    ...(fixAction === null ? {} : { words: fixTitleKey === null ? fixAction.label : text(fixTitleKey, fixAction.label) }),
+    resolveAndStart: controller.resolveAndStart,
+    async resolveChoice(seed, signal) {
+      if (fixAction === null) return 'missing';
+      if (props.startDisabledReason !== undefined) return props.startDisabledReason;
+      return resolveEntryAction({
+        action: fixAction, entryRef: fixTarget.entryRef, sourceInstanceId: fixTarget.sourceInstanceId,
+        launchMode: 'review', forgeEvidence: buildTriageFailedCheckEvidence(seed),
+      }, signal);
+    },
+  });
   const prepareSend: NonNullable<TriageEntryActionControlsPropsV1['sendControl']>['prepare'] = async (request, options) => {
     if (isInternalTaskReferenceV1(request.entryRef) && planTriageEntryTaskTakeV1(request.action, {
       entryRef: request.entryRef, workflowSubject: props.workflowSubject, presentation: props.presentation,
@@ -913,7 +944,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     && controller.configuredResult?.handoff.kind === 'uncertain'
     ? describeTriageEntrySessionPhaseV1({ kind: 'handoffSettled', result: controller.configuredResult }, { sessionName }) : null;
 
-  return props.children(
+  const controls = (
     <Stack gap="small">
       {props.workflowSubject === null ? null : <TriageEntryActionControls
         target={props.target}
@@ -1064,6 +1095,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         }} />}
     </Stack>
   );
+  // Around the page too: on a phone the readiness line up there offers the same step.
+  return <TriageFailedCheckFixProvider value={failedCheckFix}>{props.children(controls)}</TriageFailedCheckFixProvider>;
 }
 
 /**
@@ -2290,6 +2323,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {pinned || publishTask ? null : actionRegion}
       {/* The task's Status keeps its own width at the start of the facts (lab t1 phone), never a bar. */}
       {sessionFocus || (actionRegionShown && !pinned && !headActionEnabled) || task.lead === null ? null : task.lead()}
+      {sessionFocus || !pinned || sourcePrimaryWrite?.failedChecks === undefined ? null
+        : <TriageFailedCheckReadiness write={sourcePrimaryWrite} sourceLabel={header.sourceLabel ?? undefined} />}
       {sessionFocus ? null : task.controls}
       {/* Without an action row there is no ⋯ to open the source's changes from: they stay under the facts. */}
       {sessionFocus || actionRegionShown ? null : sourceActions}

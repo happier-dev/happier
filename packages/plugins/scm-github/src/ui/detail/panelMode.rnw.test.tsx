@@ -58,7 +58,7 @@ const DEFAULT_MERGE_MESSAGE = {
   commitMessage: 'Move rounding to the pricing service.',
 };
 
-function launchInput(entryKind: 'issue' | 'pull-request' = 'pull-request'): JsonValue {
+function launchInput(entryKind: 'issue' | 'pull-request' = 'pull-request', observedHead = HEAD_REVISION): JsonValue {
   return {
     v: 1,
     instance: {
@@ -98,7 +98,7 @@ function launchInput(entryKind: 'issue' | 'pull-request' = 'pull-request'): Json
         scopeLabel: 'octo-org/example-app',
         state: { presentation: 'active', nativeLabel: 'Open' },
         facts: [],
-        reviewRevision: { baseSha: 'a'.repeat(40), headSha: HEAD_REVISION, nativeRevision: HEAD_REVISION },
+        reviewRevision: { baseSha: 'a'.repeat(40), headSha: observedHead, nativeRevision: observedHead },
       },
       viewer: { involvement: [] },
     },
@@ -163,7 +163,8 @@ function overviewAnswer() {
 }
 
 /** The canonical HTTP testkit runs the actual native-status and operation producer. */
-async function withNativeOverviewStatus(answer: JsonValue, checks: JsonValue = failingChecksAnswer()): Promise<JsonValue> {
+async function withNativeOverviewStatus(answer: JsonValue, checks: JsonValue = failingChecksAnswer(),
+  checkNodes?: readonly JsonValue[]): Promise<JsonValue> {
   const parsed = GithubOverviewResultV1Schema.safeParse(answer);
   if (!parsed.success || parsed.data.kind !== 'overview' || parsed.data.kindId !== 'pull-request'
     || parsed.data.pullRequestStatus !== undefined) return answer;
@@ -182,7 +183,8 @@ async function withNativeOverviewStatus(answer: JsonValue, checks: JsonValue = f
       isArchived: false, mergeCommitAllowed: true, squashMergeAllowed: false, rebaseMergeAllowed: false,
       pullRequest: { headRefOid: HEAD_REVISION, reviewDecision: 'APPROVED',
         mergeStateStatus: overview.draft ? 'DRAFT' : (overview.mergeableState ?? 'unknown').toUpperCase(),
-        commits: { nodes: [{ commit: { oid: HEAD_REVISION, statusCheckRollup: null } }] },
+        commits: { nodes: [{ commit: { oid: HEAD_REVISION, statusCheckRollup: checkNodes === undefined ? null
+          : { contexts: { nodes: checkNodes, pageInfo: { hasNextPage: false } } } } }] },
       },
     } } } };
     return undefined;
@@ -191,6 +193,7 @@ async function withNativeOverviewStatus(answer: JsonValue, checks: JsonValue = f
   const native = GithubOverviewResultV1Schema.parse(await readGithubOverview({ v: 1, instance: launch.instance,
     localRef: { kindId, collisionScope, entryId }, routingToken: launch.observation.locator.routingToken }, stub.context));
   if (native.kind !== 'overview' || native.kindId !== 'pull-request') throw new Error('Expected native PR fixture');
+  if (checkNodes !== undefined) return projectNativeJsonValueForTransport(native);
   // The Overview Action states the detail's checks from its own rollup read (detailOperations owns that producer).
   const { kind: _checksKind, ...checksView } = checks as Record<string, JsonValue>;
   return projectNativeJsonValueForTransport({ ...overview, pullRequestStatus: native.pullRequestStatus,
@@ -220,6 +223,7 @@ const EMPTY_FINDINGS_WINDOW = { status: 'loaded', cursor: null, pending: {}, com
 async function mountPanel(panel: string | (() => string), options: Readonly<{
   direct?: boolean;
   entryKind?: 'issue' | 'pull-request';
+  observedHead?: string;
   admittedReview?: () => Readonly<{ reviewId: string; roundOrdinal: number }> | undefined;
   reviewSkip?: JsonValue;
   openedResources?: unknown[];
@@ -290,7 +294,7 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
       }),
       // With `changedFilesReview`, the host's review as its semantic stand-in: Files opens and reads a file as the host does.
       adapter: createPluginUiRnwSemanticSurfaceAdapter(options.changedFilesReview === true ? { changedFilesReview: true } : {}),
-      launchInput: { ...(launchInput(options.entryKind) as Record<string, JsonValue>), ...(options.direct ? {} : { panel: typeof panel === 'string' ? panel : panel() }) } as JsonValue,
+      launchInput: { ...(launchInput(options.entryKind, options.observedHead) as Record<string, JsonValue>), ...(options.direct ? {} : { panel: typeof panel === 'string' ? panel : panel() }) } as JsonValue,
       handlers: {
         openExternalLink: async ({ url }) => { options.openedLinks?.push(url); },
         openResource: ({ resource }) => {
@@ -773,6 +777,40 @@ describe('the GitHub detail as Triage panels', () => {
       expect(invoked).toBe(1);
     } else await expect(detail.queryByRole('button', { name: 'Mark ready for review' })).resolves.toBeUndefined();
   });
+  it('offers each failed required check at the Overview head even when the page observed an older head', async () => {
+    const offered: Array<TriageDetailPrimaryWriteV1 | null> = [];
+    const reads: string[] = [];
+    const link = 'https://github.com/octo-org/example-app/actions/runs/81';
+    const excerpt = 'Typecheck found 2 errors in src/pump.ts.';
+    const failedCheck = { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'FAILURE', isRequired: true,
+      completedAt: '2026-08-12T18:04:40Z' };
+    const exact = await withNativeOverviewStatus(
+      { ...overviewAnswer(), mergeable: true, mergeableState: 'blocked' },
+      failingChecksAnswer(),
+      [
+        { ...failedCheck, id: 'build', name: 'CI build', detailsUrl: link, summary: excerpt },
+        { ...failedCheck, id: 'lint', name: 'Lint', detailsUrl: null },
+        { ...failedCheck, id: 'optional', name: 'Optional failure', isRequired: false },
+      ],
+    );
+    await mountPanel('overview', { overview: exact, primaryWrites: offered, reads, observedHead: 'b'.repeat(40),
+      readCapabilities: async () => readableCapabilitiesAnswer() });
+    expect(offered.at(-1)).toMatchObject({
+      failedChecks: {
+        repository: `github:${REPOSITORY_ID}`,
+        repositoryLabel: 'octo-org/example-app',
+        pullRequestNumber: 1284,
+        head: HEAD_REVISION,
+        checks: [
+          { id: 'github-check-run:build', name: 'CI build', link, excerpt },
+          { id: 'github-check-run:lint', name: 'Lint' },
+        ],
+      },
+    });
+    expect(overviewReads).toHaveLength(1);
+    expect(reads).not.toContain(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readChecks);
+  });
+
   it('withdraws a primary write when the exact read finds a closed draft', async () => {
     const offered: Array<TriageDetailPrimaryWriteV1 | null> = [];
     await mountPanel('overview', { primaryWrites: offered,

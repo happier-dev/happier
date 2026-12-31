@@ -109,9 +109,12 @@ function ReadinessRows({
 function ReadinessLine({
   view,
   source,
+  foot,
 }: Readonly<{
   view: TriageMergeReadinessV1;
   source: string;
+  /** The step that answers what is left, at the end of what it opens. */
+  foot?: (close: () => void) => React.ReactNode;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const { locale } = useSurfaceContext();
@@ -134,6 +137,7 @@ function ReadinessLine({
       : text('plugins.triage.surface.merge.footer', 'What {source} reports for this pull request', {
           source,
         });
+  const step = foot?.(() => { setOpen(false); }) ?? null;
   return (
     <Popover
       open={open}
@@ -152,7 +156,8 @@ function ReadinessLine({
       contentAccessibilityLabel={view.head}
       floatingRole="panel"
       placement="bottom"
-      sheet={{ title: view.head }}
+      // The content says its own head on a phone too, so the sheet only takes it as its name.
+      sheet={{ title: view.head, header: 'none', ...(step === null ? {} : { footer: step }) }}
     >
       <Stack gap="medium" style={POPOVER_STYLE}>
         <Stack gap="xsmall">
@@ -167,6 +172,22 @@ function ReadinessLine({
       </Stack>
     </Popover>
   );
+}
+
+const READINESS_LINE_STYLE_V1 = { marginLeft: -8 } as const;
+
+/** The line that says what is left before a merge, where the entry shows it apart from Merge itself. */
+export function TriageMergeReadinessLine({ write, sourceLabel, foot }: Readonly<{
+  write: TriageDetailPrimaryWriteV1;
+  sourceLabel?: string | undefined;
+  foot?: (close: () => void) => React.ReactNode;
+}>): React.ReactElement | null {
+  const text = usePluginTranslation();
+  const count = useTriagePluralCount();
+  const source = sourceLabel ?? text('plugins.triage.surface.merge.sourceFallback', 'the source');
+  const view = presentTriageMergeReadinessV1(write, text, count, source);
+  // At its own width from the start of the facts: its quiet trigger's padding reaches past the text edge.
+  return view === null ? null : <Row align="center" style={READINESS_LINE_STYLE_V1}><ReadinessLine view={view} source={source} foot={foot} /></Row>;
 }
 
 /** One alternative row, or one group of method rows when the alternative asks how to merge. */
@@ -367,13 +388,16 @@ function TriageSourceWriteButton({
 function PrimaryWrite({
   write,
   quiet,
+  held = false,
 }: Readonly<{
   write: TriageDetailPrimaryWriteV1;
   quiet: boolean;
+  held?: boolean;
 }>): React.ReactElement {
   const [open, setOpen] = React.useState(false);
   const methods = write.methods;
   const blocked =
+    held ||
     write.pending ||
     write.reading === true ||
     write.disabledReason !== null ||
@@ -457,6 +481,8 @@ export function TriageSourceWriteCluster(
      * which reads them from `useTriageMergeChoicesV1`.
      */
     choices?: 'own' | 'host';
+    /** A required check is red, and fixing it leads: Merge keeps its place and can't be pressed. */
+    held?: boolean;
   }>,
 ): React.ReactElement {
   const { write } = props;
@@ -526,7 +552,7 @@ export function TriageSourceWriteCluster(
       {/* In the action row (`host`), the readiness leads the row's ⋯ instead, so the header stays one row. */}
       {props.choices === 'host' ? null : <ReadinessLine view={view} source={source} />}
       <Row gap="xsmall" align="center">
-        <PrimaryWrite write={write} quiet />
+        <PrimaryWrite write={write} quiet held={props.held === true} />
         {choices === null || props.choices === 'host' ? null : <MergeChoices choices={choices} />}
       </Row>
     </Row>
