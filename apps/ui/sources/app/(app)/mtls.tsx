@@ -95,6 +95,9 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
                 subtitle: t(problem.code === 'relays_missing' ? 'connect.browserHomeUnreachable' : 'connectedServices.errors.accountAuthenticationUnavailable'),
             };
         case 'unverified-home':
+            if (problem.code === 'identity_mismatch' && home) {
+                return { title: t('errors.homeAddressMismatchTitle'), subtitle: t('errors.homeIdentityMismatch', { home }) };
+            }
             return {
                 title: t('welcome.homeSignInRefusedTitle'),
                 subtitle: t('errors.homeAddressNotConfirmed', { home: home ?? t('settingsAccount.thisHome') }),

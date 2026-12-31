@@ -292,8 +292,8 @@ describe('MtlsCallbackScreen', () => {
         await assertRefused('/setup/wizard', pending);
         expect(claimCalls()).toHaveLength(0);
         expect([...new Set(keptPaths)]).toEqual(['/v1/features']);
-        expect(screen?.getTextContent()).toContain('welcome.homeSignInRefusedTitle');
-        expect(screen?.getTextContent()).toContain('errors.homeAddressNotConfirmed(home=Fathom Studio)');
+        expect(screen?.getTextContent()).toContain('errors.homeAddressMismatchTitle');
+        expect(screen?.getTextContent()).toContain('errors.homeIdentityMismatch(home=Fathom Studio)');
     });
     it.each([
         { scenario: 'keeps the approved gateway', changedAddress: null },
@@ -862,7 +862,7 @@ describe('MtlsCallbackScreen', () => {
         ['not-eligible', 'homesJourneys.certificate.rejectedTitle', false],
         ['invalid-code', 'welcome.certificateLinkSpentTitle', false],
         ['method-off', 'welcome.certificateOffTitle', false],
-        ['different-home', 'errors.homeAddressNotConfirmed(home=Fathom Studio)', false],
+        ['different-home', 'errors.homeIdentityMismatch(home=Fathom Studio)', false],
         // A refusal carries no admission reference, and a Team sign-in must still hear why.
         ['mtls-required', 'homesJourneys.certificate.requiredTitle', true],
     ])('says why the Home sent the browser back with %s', async (error, title, team) => {

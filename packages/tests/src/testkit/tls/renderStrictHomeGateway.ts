@@ -31,6 +31,7 @@ export function renderNginxFixture(input: Readonly<{
   nginxForwardedFormat?: 'legacy_headers' | 'nginx_escaped_pem';
   target: GatewayTarget;
   ordinary: GatewayTarget;
+  ordinaryHomeBrowserHandoff?: boolean;
 }>) {
   function proxy(upstream: string) {
     return `
@@ -39,6 +40,15 @@ export function renderNginxFixture(input: Readonly<{
       proxy_buffering off;
       proxy_request_buffering off;
     `;
+  }
+
+  function browserHandoffLocation(prefix: string, upstream: string, readable: boolean) {
+    return `
+    location ^~ /${prefix}/ {
+      ${readable ? '' : 'proxy_hide_header Access-Control-Allow-Origin;'}
+      rewrite ^/${prefix}(/.*)$ $1 break;
+      ${proxy(upstream)}
+    }`;
   }
 
   function server(port: number, target: GatewayTarget, mode: 'on' | 'optional' | 'off') {
@@ -66,6 +76,11 @@ export function renderNginxFixture(input: Readonly<{
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $upstream_connection;
     ${forwardedIdentity}
+    ${mode === 'on' && input.ordinaryHomeBrowserHandoff ? [
+      browserHandoffLocation('browser', input.ordinary.home, false),
+      browserHandoffLocation('browser-readable', input.ordinary.home, true),
+      browserHandoffLocation('browser-other', target.home, false),
+    ].join('') : ''}
     location ^~ /home/ {
       rewrite ^/home(/.*)$ $1 break;
       ${proxy(target.home)}
