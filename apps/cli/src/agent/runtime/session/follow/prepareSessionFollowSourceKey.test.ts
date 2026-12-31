@@ -26,7 +26,7 @@ describe('prepareSessionFollowSourceKey', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('uses one exact encrypted Machine call with matching outer and inner relation identities', async () => {
-    callExactMachineRpc.mockResolvedValue({ v: 1, outcome: 'installed' });
+    callExactMachineRpc.mockResolvedValue({ v: 1, outcome: 'installed', futureStatus: true });
     const result = await prepareSessionFollowSourceKey({
       credentials,
       homeServerIdentityId: 'home-1',

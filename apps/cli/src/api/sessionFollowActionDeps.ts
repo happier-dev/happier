@@ -5,15 +5,15 @@ import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiToken
 import { ActionIdSchema, isSessionPreparationRootActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { resolveSessionFollowActionRequest, parseSessionFollowActionResponse } from '@happier-dev/protocol/sessions/follow/actionTransport';
-import { ListSessionFollowSourcesResponseSchema, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { listSessionFollowSourcesAnswer, SessionFollowSourcesErrorResponseSchema, SetSessionFollowSourceResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { DeliveryMuteErrorResponseV1Schema, FollowReceiverRefV1Schema } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
-import { ListAccountSessionFollowsResponseV1Schema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
+import { listAccountSessionFollowsAnswer, replaceSessionVoiceInclusionsAnswer, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { projectSessionFollowSourceKeyPreparationAfterSetV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { FollowRuleSetActionInputV1Schema, SessionFollowActionInputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { followListIncludesRulesV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
-import { equalFollowRuleReceiverV1, GetSessionFollowRuleResponseV1Schema, ListSessionFollowRulesResponseV1Schema,
+import { equalFollowRuleReceiverV1, getSessionFollowRuleAnswer, listSessionFollowRulesAnswer,
   SessionFollowRuleErrorResponseV1Schema,
-  SessionFollowRuleDefinitionV1Schema, SetSessionFollowRuleResponseV1Schema, SESSION_FOLLOW_RULES_ROUTE_V1,
+  SessionFollowRuleDefinitionV1Schema, setSessionFollowRuleAnswer, SESSION_FOLLOW_RULES_ROUTE_V1,
   type SessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { openSessionFollowRuleContentV1, sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import { SESSION_FOLLOW_RULE_CIPHER_KIND_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
@@ -129,7 +129,7 @@ export function createSessionFollowActionDeps(input: Readonly<{
         headers: authorization.headers, ...(activeSignal ? { signal: activeSignal } : {}), validateStatus: () => true });
       await assertCurrent(activeSignal);
       if (response.status < 200 || response.status >= 300) throw createHttpStatusError(response.status, 'Follow rule list failed');
-      const parsed = ListSessionFollowRulesResponseV1Schema.parse(response.data);
+      const parsed = listSessionFollowRulesAnswer.parse(response.data);
       const history = createAccountScopedStoredContentHistoryReader(admitted.readPredecessorHistory);
       const rules = [];
       try {
@@ -183,7 +183,7 @@ export function createSessionFollowActionDeps(input: Readonly<{
         ...(signal ? { signal } : {}),
         validateStatus: () => true,
       });
-      const parsed = ReplaceSessionVoiceInclusionsResponseSchema.safeParse(response.data);
+      const parsed = replaceSessionVoiceInclusionsAnswer.safeParse(response.data);
       return response.status >= 200 && response.status < 300 && parsed.success
         ? { ok: true, sessionIds: parsed.data.sessionIds }
         : { ok: false };
@@ -252,8 +252,8 @@ export function createSessionFollowActionDeps(input: Readonly<{
         throw createHttpStatusError(response.status, 'Follow Action request failed');
       }
       if (ruleTarget && storage && (actionId === 'follow.get' || actionId === 'follow.set')) {
-        const rule = actionId === 'follow.get' ? GetSessionFollowRuleResponseV1Schema.parse(response.data).rule
-          : SetSessionFollowRuleResponseV1Schema.parse(response.data).rule;
+        const rule = actionId === 'follow.get' ? getSessionFollowRuleAnswer.parse(response.data).rule
+          : setSessionFollowRuleAnswer.parse(response.data).rule;
         if (rule && (rule.ruleId !== ruleTarget.ruleId
           || !equalFollowRuleReceiverV1(rule.receiver, ruleTarget.receiver))) throw new Error('session_follow_response_target_mismatch');
         const opened = rule ? await openRule(rule, storage) : null;
@@ -268,8 +268,8 @@ export function createSessionFollowActionDeps(input: Readonly<{
           const rules = rulesPromise
             ? (await rulesPromise).filter(rule => equalFollowRuleReceiverV1(rule.receiver, receiver)) : [];
           const rows = listInput.receiver.kind === 'account'
-            ? { ...ListAccountSessionFollowsResponseV1Schema.parse(response.data), sources: [] }
-            : { follows: [], ...ListSessionFollowSourcesResponseSchema.parse(response.data) };
+            ? { ...listAccountSessionFollowsAnswer.parse(response.data), sources: [] }
+            : { follows: [], ...listSessionFollowSourcesAnswer.parse(response.data) };
           return parseSessionFollowActionResponse('follow.list', actionInput, { ...rows, rules,
             coverage: rows.continuation || withheldRules ? 'partial' : 'complete' });
         } finally {

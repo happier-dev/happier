@@ -1488,12 +1488,12 @@ it.each([
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const path = new URL(String(url)).pathname;
     if (path.endsWith('/follows/occurrence-routes')) return { status: 200, data: { ok: true, v: 1, sourceSessionId,
-      originalCreatedAt: 200, routes: [], currentAccountFacts: { defaultRelationships: { assigned: false, direct: false, team: false, group: false },
+      originalCreatedAt: 200, routes: [], futureRouteField: true, currentAccountFacts: { defaultRelationships: { assigned: false, direct: false, team: false, group: false },
         personalFollowSuppressed: false, hasPersistentFollow: false } } };
     if (path.endsWith('/personal-progress')) {
       settlements.push(SessionFollowPersonalProgressRequestV1Schema.parse(body));
       const alreadyRepresented = represented; represented = true;
-      return { status: 200, data: { accepted: true, alreadyRepresented } };
+      return { status: 200, data: { accepted: true, alreadyRepresented, futureProgressField: true } };
     }
     throw new Error(`Unexpected POST ${path}`);
   });

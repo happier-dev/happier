@@ -220,7 +220,7 @@ describe('Follow HTTP family adapter', () => {
     app.get('/v2/sessions/:sourceSessionId/follows/followers', async request => {
       effect = request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
       expect(request.headers.authorization).toBeUndefined();
-      return { follows: [], sources: [], rules: [], coverage: 'complete', peopleCount: 0 };
+      return { follows: [], sources: [], rules: [], coverage: 'complete', peopleCount: 0, futureListField: true };
     });
     app.put('/v2/sessions/:destinationSessionId/follows/sessions/:sourceSessionId', async request => {
       effect = request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
@@ -323,7 +323,7 @@ describe('Follow HTTP family adapter', () => {
     await expect(deps.readSessionFollowRules!({ context: {}, serverId: 'home' })).resolves.toEqual({ kind: 'unavailable' });
   });
   it('reports the Home effective Voice set instead of claiming every requested inclusion', async () => {
-    app.put(SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions, async () => ({ changed: true, sessionIds: [] }));
+    app.put(SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions, async () => ({ changed: true, sessionIds: [], futureVoiceField: true }));
     const deps = createSessionFollowActionDeps({ token: 'account-token', serverId: 'home', serverHttpBaseUrl: 'http://follow.test' });
     const tracked = createSessionTrackedTargetCompatibilityDep({ serverId: 'home', replaceSessionVoiceInclusions: deps.replaceSessionVoiceInclusions });
     expect(await tracked.sessionTargetTrackedSet!({ sessionIds: ['policy-off-source'], context: {} }))
@@ -536,11 +536,11 @@ describe('Follow HTTP family adapter', () => {
   it.each([{ kind: 'account' as const }, { kind: 'session' as const, sessionId: 'receiver' }])('composes following rows with only the exact $kind receiver rules', async receiver => {
     const definition = { v: 1 as const, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'quiet' as const } };
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
-    app.get('/v2/account/session-follows', async () => ({ follows: [] }));
-    app.get('/v2/sessions/:destinationSessionId/follows/sessions', async () => ({ sources: [] }));
+    app.get('/v2/account/session-follows', async () => ({ follows: [], futurePageField: 1 }));
+    app.get('/v2/sessions/:destinationSessionId/follows/sessions', async () => ({ sources: [], futurePageField: 1 }));
     app.get('/v2/account/session-follow-rules', async () => ({ rules: [
       { ruleId: 'personal', receiver: { kind: 'account' }, version: 0, content: { t: 'plain', v: definition } },
-      { ruleId: 'session', receiver: { kind: 'session', sessionId: 'receiver' }, version: 0, content: { t: 'plain', v: definition } },
+      { ruleId: 'session', receiver: { kind: 'session', sessionId: 'receiver', futureLabel: 'other field' }, version: 0, content: { t: 'plain', v: definition } },
       { ruleId: 'other-session', receiver: { kind: 'session', sessionId: 'other' }, version: 0, content: { t: 'plain', v: definition } },
     ] }));
     const deps = createSessionFollowActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
@@ -897,8 +897,9 @@ describe('Follow HTTP family adapter', () => {
       return createAccountEncryptionCurrentnessFixture({ mode: 'plain', contentKeyFingerprint: null });
     });
     app.get('/v2/account/session-follow-rules', async () => ({
-      rules: [rule],
+      rules: [{ ...rule, futureRuleDisplay: 'extra' }],
       encryptionMode: 'plain',
+      futurePageField: true,
     }));
 
     const deps = createSessionFollowActionDeps({

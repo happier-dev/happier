@@ -1,4 +1,3 @@
-import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import axios from '@/api/client/credentialAxios';
 
@@ -8,7 +7,7 @@ import { evaluateSessionFollowRuleOccurrenceV1, sessionFollowRuleOccurrenceReads
 import { mergeSessionFollowSelectedDeliveriesV1, resolveFollowDeliveryV1, resolveSessionFollowSelectedDeliveryV1, isFollowPolicyEqualV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { type SessionFollowSessionPendingObservationV1, type SessionFollowRunRouteReleaseReasonV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
-import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1, ListSessionFollowSourcesRecoveryResponseSchema, type ListSessionFollowSourcesQuery } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1, listSessionFollowSourcesRecoveryAnswer, type ListSessionFollowSourcesQuery } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { RunFollowOriginalV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { deriveSessionFollowInputLocalIdV1, RunFollowOccurrenceV1Schema, resolveSessionFollowTurnEventV1, type SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { SessionFollowRunOccurrence } from '@/daemon/sessions/sessionActivityChangedContract';
@@ -60,14 +59,13 @@ import { shouldWakeForSessionFollowWorkerUpdate } from './sessionFollowContextRe
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import { captureSemanticSessionFollowRuleSourceEvidence } from './sessionFollowRuleSourceEvidence';
 import type { ListSessionFollowRulesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
-import { ListAccountSessionFollowsResponseV1Schema } from '@happier-dev/protocol/sessions/follow/api';
+import { listAccountSessionFollowsAnswer } from '@happier-dev/protocol/sessions/follow/api';
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { matchSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { SessionFollowRuleInvalidation } from './sessionFollowRuleCache';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { createSessionFollowSourceFactsRead } from './sessionFollowSourceFacts';
-const accountSessionFollowsAnswer = answerReader(ListAccountSessionFollowsResponseV1Schema);
 
 export type { SessionFollowAccountOccurrence } from './sessionFollowRuleSourceEvidence';
 type DispatchableSessionFollowOccurrence = (SessionFollowRuleSourceOccurrenceV1 | SessionFollowAccountOccurrence) &
@@ -305,7 +303,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         headers: { Authorization: `Bearer ${input.credentials.token}` },
         signal: input.signal, validateStatus: () => true,
       }).catch(() => null);
-      const page = response?.status === 200 ? accountSessionFollowsAnswer.safeParse(response.data) : null;
+      const page = response?.status === 200 ? listAccountSessionFollowsAnswer.safeParse(response.data) : null;
       if (!page?.success || !await current()) return null;
       relations.push(...page.data.follows.filter((relation): relation is OtherAccountFollowV1 => 'source' in relation));
       cursor = page.data.continuation;
@@ -904,7 +902,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         const response = await axios.get(`${input.serverHttpBaseUrl}${path}`, { headers: { Authorization: `Bearer ${input.credentials.token}` },
           params: { projection: 'recovery', ...(cursor ? { cursor } : {}) } satisfies ListSessionFollowSourcesQuery,
           signal: input.signal, validateStatus: () => true });
-        const page = response.status === 200 ? ListSessionFollowSourcesRecoveryResponseSchema.safeParse(response.data) : null;
+        const page = response.status === 200 ? listSessionFollowSourcesRecoveryAnswer.safeParse(response.data) : null;
         if (!page?.success || !await current()) {
           checkpoint(diagnostic, 'range_sources', 'held', { reason: !page?.success ? 'source_list_unavailable' : 'account_not_current',
             httpStatus: response.status }); break;

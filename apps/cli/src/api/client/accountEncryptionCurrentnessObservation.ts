@@ -7,7 +7,7 @@ import { createAccountEncryptionCurrentnessObservation, projectAccountEncryption
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { readAccountE2eeCustodyForToken } from '@/persistence';
 import { admitCliReportedAccountMode } from './accountModeAdmission';
-import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { EphemeralUpdateSchema, updateContainerAnswer } from '@happier-dev/protocol/updates';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionState, type ManagedConnectionSupervisor, type ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { fetchAccountEncryptionCurrentnessFromServer, AccountEncryptionCurrentnessUnavailableError } from './accountEncryptionCurrentness';
 import { readAccountEncryptionCurrentnessFromAttempt, recordAccountEncryptionCurrentnessInAttempt, runWithAccountEncryptionCurrentnessAttempt } from './accountEncryptionCurrentnessAttempt';
@@ -28,7 +28,6 @@ import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTIT
 import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { fetchPendingSessionFollowReceivers } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 
-const updateReader = answerReader(UpdateContainerSchema);
 const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 export type RunFollowAvailability = Extract<RunFollowOriginalV1['source'], { kind: 'execution_run' }>
@@ -917,7 +916,7 @@ function createObservation(scope: Scope): SharedObservation {
                 const body = raw && typeof raw === 'object' && 'body' in raw ? raw.body : null;
                 if (body && typeof body === 'object' && 't' in body) {
                     if (body.t === 'account-change') {
-                        const parsed = updateReader.safeParse(raw);
+                        const parsed = updateContainerAnswer.safeParse(raw);
                         const wake = parsed.success && parsed.data.body.t === 'account-change' ? parsed.data.body : undefined;
                         if (!wake || (!wake.changeKinds?.length || wake.changeKinds.includes('account'))
                             && (!wake.entityIds?.length || wake.entityIds.some(isHomeSessionDefaultsChange))) {
@@ -945,12 +944,12 @@ function createObservation(scope: Scope): SharedObservation {
                                 ? parsed.data.seq : undefined);
                         }
                     } else if (body.t === 'update-account' && 'id' in body && body.id === scope.accountId && 'settingsV2' in body) {
-                        publishSettings({ kind: 'settings', update: updateReader.safeParse(raw).success ? body.settingsV2 : undefined });
+                        publishSettings({ kind: 'settings', update: updateContainerAnswer.safeParse(raw).success ? body.settingsV2 : undefined });
                     } else if (body.t === 'account-settings-changed') {
-                        publishSettings({ kind: 'hint', version: updateReader.safeParse(raw).success && 'settingsVersion' in body ? body.settingsVersion : undefined });
+                        publishSettings({ kind: 'hint', version: updateContainerAnswer.safeParse(raw).success && 'settingsVersion' in body ? body.settingsVersion : undefined });
                     } else if (body.t === 'update-machine' && 'daemonState' in body && machineAvailableListeners.size) {
                         // A peer can already be online when it publishes its daemon state and addresses.
-                        const parsed = updateReader.safeParse(raw);
+                        const parsed = updateContainerAnswer.safeParse(raw);
                         if (parsed.success && parsed.data.body.t === 'update-machine' && parsed.data.body.daemonState?.value != null) {
                             for (const listener of machineAvailableListeners) listener(parsed.data.body.machineId);
                         }

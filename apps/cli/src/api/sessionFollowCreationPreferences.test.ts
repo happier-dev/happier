@@ -17,7 +17,7 @@ describe('Session-owned Run creation policy Account boundary', () => {
     // HTTP is the boundary; schema validation and Account/Home admission stay real.
     const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
       ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1,
-      runReportPolicy: { preset: 'quiet' },
+      runReportPolicy: { preset: 'quiet' }, futurePreferences: true,
     } });
     expect(await read()).toEqual({ preset: 'quiet' });
     expect(get).toHaveBeenCalledWith('https://home.test/v2/account/session-follow-preferences', expect.objectContaining({

@@ -1,10 +1,10 @@
 import axios from '@/api/client/credentialAxios';
-import { ListSessionFollowRulesResponseV1Schema, SESSION_FOLLOW_RULES_ROUTE_V1, type ListSessionFollowRulesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
+import { listSessionFollowRulesAnswer, SESSION_FOLLOW_RULES_ROUTE_V1, type ListSessionFollowRulesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createAutomationAccountEncryptionMaterialSnapshotV1, isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import { createSessionFollowRuleCache, type SessionFollowRuleInvalidation } from './sessionFollowRuleCache';
-import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
+import { SESSION_FOLLOW_HTTP_PATHS_V1, sessionAutoFollowPreferencesAnswer, type SessionAutoFollowPreferencesResponse } from '@happier-dev/protocol/sessions/follow/api';
 import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { acquireRequesterAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { logger } from '@/ui/logger';
@@ -183,7 +183,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
         rules = 'not-modified';
         nextRulesEtag = readHttpEtagHeader(response.headers) ?? rulesIfNoneMatch;
       } else if (response.status === 200) {
-        const parsed = ListSessionFollowRulesResponseV1Schema.safeParse(response.data);
+        const parsed = listSessionFollowRulesAnswer.safeParse(response.data);
         if (!parsed.success) return null;
         rules = parsed.data.rules;
         nextRulesEtag = readHttpEtagHeader(response.headers);
@@ -191,14 +191,14 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
         return null;
       }
 
-      let defaultPreferences: ReturnType<typeof SessionAutoFollowPreferencesResponseSchema.parse> | 'not-modified';
+      let defaultPreferences: SessionAutoFollowPreferencesResponse | 'not-modified';
       let nextPreferencesEtag: string | undefined;
       if (defaultsResponse.status === 304) {
         if (!preferencesIfNoneMatch) return null;
         defaultPreferences = 'not-modified';
         nextPreferencesEtag = readHttpEtagHeader(defaultsResponse.headers) ?? preferencesIfNoneMatch;
       } else if (defaultsResponse.status === 200) {
-        const defaults = SessionAutoFollowPreferencesResponseSchema.safeParse(defaultsResponse.data);
+        const defaults = sessionAutoFollowPreferencesAnswer.safeParse(defaultsResponse.data);
         if (!defaults.success) return null;
         defaultPreferences = defaults.data;
         nextPreferencesEtag = readHttpEtagHeader(defaultsResponse.headers);
@@ -302,7 +302,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
             params: receiver, validateStatus: () => true,
           }).catch(() => null);
           if (!response) return { status: 'unavailable', reason: 'source-ranges-unavailable' };
-          const parsed = response.status === 200 ? ListSessionFollowRulesResponseV1Schema.safeParse(response.data) : null;
+          const parsed = response.status === 200 ? listSessionFollowRulesAnswer.safeParse(response.data) : null;
           // Keep only progress identities/frontiers, never another copy of the
           // private definition corpus. Failed reads stay held until real change.
           return parsed?.success ? { status: 'available', value: {

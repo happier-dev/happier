@@ -8,7 +8,7 @@ import type {
 import { SessionMessagePageRowV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { TranscriptFollowChangeV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer } from '@happier-dev/protocol/updates';
 import { readStreamSegmentMetaV1 } from '@happier-dev/session-core/reducer';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -30,7 +30,6 @@ import {
 } from '@/session/services/transcript/transcriptHistoryRows';
 
 const sessionMessageAnswer = answerReader(SessionMessagePageRowV1Schema);
-const updateReader = answerReader(UpdateContainerSchema);
 
 type ServerBackedSessionTranscriptStoreParams = Readonly<{
     token: string;
@@ -367,7 +366,7 @@ export function createServerBackedSessionTranscriptStore(
                     if (change) changed(change);
                 },
                 onUpdate: (value) => {
-                    const parsed = updateReader.safeParse(value);
+                    const parsed = updateContainerAnswer.safeParse(value);
                     if (!parsed.success) return;
                     const body = parsed.data.body;
                     if ((body.t === 'delete-session' && body.sid === params.sessionId)

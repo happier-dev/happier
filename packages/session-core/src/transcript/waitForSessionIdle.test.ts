@@ -21,7 +21,7 @@ it('cancels the Session lookup when the caller leaves on a host without AbortSig
   await expect(waiting).resolves.toEqual({ ok: false, code: 'cancelled' });
 });
 
-it('keeps waiting when a metadata-only sidechain completion arrives over the socket', async () => {
+it.each([false, true])('handles additive parent completion while ignoring sidechain completion (%s)', async (parentCompleted) => {
   vi.useFakeTimers();
   const sessionId = 'session';
   const subscribed = Promise.withResolvers<Parameters<IdleSocketObserver>[0]>();
@@ -49,9 +49,21 @@ it('keeps waiting when a metadata-only sidechain completion arrives over the soc
       } },
     } },
   });
+  if (parentCompleted) {
+    await socket.onUpdate({
+      id: 'parent-complete', seq: 3, createdAt: 3,
+      body: { t: 'new-message', sid: sessionId, delivery: 'full', futureUpdateField: 1, message: {
+        id: 'parent-complete', seq: 3, localId: null, sidechainId: null, createdAt: 3, updatedAt: 3,
+        content: { t: 'plain', v: {
+          role: 'agent', content: { type: 'event', data: { type: 'task_complete' } },
+        } },
+      } },
+    });
+  }
   await vi.advanceTimersByTimeAsync(1_000);
 
-  expect(await result).toBe('timeout');
+  if (parentCompleted) expect(await result).toMatchObject({ idle: true });
+  else expect(await result).toBe('timeout');
 });
 
 it.each(['push', 'reconnect'] as const)('settles when a Session with Pending input has been removed (%s)', async (delivery) => {

@@ -89,7 +89,7 @@ describe('signed Follow HTTP purposes', () => {
     const payload = { follows: [], sources: [], rules: [], peopleCount: 0, coverage: 'partial', continuation: 'next-page' };
     expect(parseSessionFollowActionResponse('follow.list', input, payload)).toEqual(payload);
   });
-  it('binds a reverse read and its strict private census to the exact source', () => {
+  it('binds a reverse read to the exact source and drops unknown fields', () => {
     const input = { direction: 'followers' as const, source: { kind: 'session' as const, sessionId: 'source' } };
     const request = resolveSessionFollowActionRequest('follow.list', input);
     expect(request).toEqual({ method: 'GET', path: '/v2/sessions/source/follows/followers' });
@@ -108,8 +108,8 @@ describe('signed Follow HTTP purposes', () => {
     expect(() => parseSessionFollowActionResponse('follow.list', input,
       { ...payload, rules: [{ ruleId: 'private', receiver: { kind: 'account' }, version: 0,
         definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'quiet' } } }] })).toThrow();
-    expect(() => parseSessionFollowActionResponse('follow.list', input,
-      { ...payload, people: [{ accountId: 'private' }] })).toThrow();
+    expect(parseSessionFollowActionResponse('follow.list', input,
+      { ...payload, people: [{ accountId: 'private' }] })).toEqual(payload);
   });
   it('admits the real mode-aware rule writer output without accepting plaintext authoring or extra authority', () => {
     const input = { receiver: { kind: 'account' as const }, source: { kind: 'rule' as const, ruleId: 'project/rule' },

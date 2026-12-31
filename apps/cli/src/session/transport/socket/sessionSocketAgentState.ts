@@ -9,7 +9,7 @@ import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, r
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 import { SessionMessageContentSchema } from '@/api/types';
-import { UpdateContainerSchema, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import type { ChangeKind } from '@happier-dev/protocol/changes';
 import type { EphemeralUpdate, UpdateContainer } from '@happier-dev/protocol/updates';
 import { decodeBase64, decrypt } from '@/api/encryption';
@@ -20,7 +20,6 @@ export { isIdle, summarizeAgentState, type AgentStateSummary } from '@happier-de
 import type { SessionEncryptionContext, SessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionControlWaitIdleConfirmMs } from '@/session/transport/shared/sessionTimeouts';
 
-const updateReader = answerReader(UpdateContainerSchema);
 const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 /** The shared session event transport; consumers re-read their own canonical facts. */
@@ -222,7 +221,7 @@ export function openSessionEventSource(opts: {
         return rule(event);
     };
     const onUpdate = (raw: unknown) => {
-        const parsed = updateReader.safeParse(raw);
+        const parsed = updateContainerAnswer.safeParse(raw);
         if (!parsed.success) return;
         const body = parsed.data.body;
         if (body.t === 'delete-session' && body.sid === opts.sessionId) {
@@ -435,7 +434,7 @@ export async function readLatestAgentStateSummaryViaSocket(params: Readonly<{
       const timer = setTimeout(() => resolve(null), timeoutMs);
 
       const onUpdate = (raw: unknown) => {
-        const parsed = updateReader.safeParse(raw);
+        const parsed = updateContainerAnswer.safeParse(raw);
         if (!parsed.success) return;
         const update: UpdateContainer = parsed.data;
 

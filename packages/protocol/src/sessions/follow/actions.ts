@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { answerReader } from '../../json/storedReadSchema.js';
 import { ACTION_ID_FAMILIES_V1, SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1, SESSION_FOLLOW_LIST_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { GetSessionFollowResponseSchema, SetSessionFollowResponseSchema, RemoveSessionFollowResponseSchema, GetOtherAccountFollowResponseV1Schema, SetOtherAccountFollowResponseV1Schema, GetSessionAutoFollowPreferencesRequestSchema, SetSessionAutoFollowPreferencesRequestSchema, SessionAutoFollowPreferencesResponseSchema } from './api.js';
 import { SetSessionFollowSourceResponseSchema } from './sessionFollowSourcesApi.js';
@@ -93,6 +94,7 @@ export const FollowListActionOutputV1Schema = lazyZodSchema(() => z.strictObject
   peopleCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   ...FollowListPageResultFieldsV1,
 }));
+export const followListActionAnswer = answerReader(FollowListActionOutputV1Schema);
 export const FollowPreviewActionInputV1Schema = z.strictObject({ receiver: FollowActionReceiverV1Schema, filter: SessionListFilterStoredReadV1Schema });
 export type FollowPreviewActionInputV1 = z.output<typeof FollowPreviewActionInputV1Schema>;
 export const SessionFollowActionInputSchemasV1 = Object.freeze({

@@ -465,7 +465,7 @@ it.each([
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     if (path.endsWith('/follows/sessions')) {
       expect(options?.params).toEqual({ projection: 'recovery' });
-      return { status: 200, data: { sources: [{ source, deliveryState: 'eligible' }] } };
+      return { status: 200, data: { sources: [{ source, deliveryState: 'eligible', futureRecoveryField: 1 }] } };
     }
     if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
     if (path === '/v2/account/session-follow-preferences') return { status: 200,

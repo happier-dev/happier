@@ -1,7 +1,7 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { AxiosError } from 'axios';
-import { SessionFollowObserveInactiveRequestV1Schema, SessionFollowObserveInactiveResponseV1Schema,
+import { SessionFollowObserveInactiveRequestV1Schema, sessionFollowObserveInactiveAnswer,
   SessionFollowPendingReceiversResponseV1Schema, type SessionFollowPendingReceiversResponseV1,
   type SessionFollowObserveInactiveResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
@@ -36,7 +36,7 @@ export async function fetchInactiveSessionFollowObservations(input: FollowObserv
   authorizeRequest?: FollowObservationRequestProof;
 }>): Promise<InactiveSessionFollowObservationResult> {
   const path = SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.inactiveObservations.replace(':destinationSessionId', encodeURIComponent(input.destinationSessionId));
-  return requestFollowObservation({ ...input, path, responseSchema: SessionFollowObserveInactiveResponseV1Schema,
+  return requestFollowObservation({ ...input, path, responseSchema: sessionFollowObserveInactiveAnswer,
     validate: result => {
       if (result.ok && result.sessionId !== input.destinationSessionId) throw new Error('Inactive Session Follow identity mismatch');
     } });

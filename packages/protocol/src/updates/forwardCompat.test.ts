@@ -5,6 +5,7 @@ import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js
 import {
   SessionBroadcastContainerSchema,
   UpdateBodySchema,
+  updateContainerAnswer,
   UpdateMetadataAckResponseSchema,
   UpdateStateAckResponseSchema,
 } from './index.js';
@@ -20,6 +21,16 @@ describe('updates forward compatibility', () => {
     expect(invalid.success).toBe(false);
     if (!invalid.success) expect(invalid.error).toBeInstanceOf(z.core.$ZodError);
   });
+  it('accepts additive Pending recipient fields and still refuses unknown recipient kinds', () => {
+    const recipient = { kind: 'execution_run', runId: 'run_1' };
+    const envelope = { id: 'push-1', seq: 1, createdAt: 1 };
+    const body = { t: 'pending-changed', sid: 'session', pendingVersion: 1, pendingCount: 1 };
+    expect(updateContainerAnswer.parse({ ...envelope, body: { ...body, recipient: { ...recipient, label: 'future' } } }))
+      .toEqual({ ...envelope, body: { ...body, recipient } });
+    expect(updateContainerAnswer.safeParse({ ...envelope, body: { ...body, recipient: { ...recipient, kind: 'future_recipient' } } }).success)
+      .toBe(false);
+  });
+
   it('accepts extra fields in session broadcast containers', () => {
     const parsed = SessionBroadcastContainerSchema.safeParse({
       id: 'b1',

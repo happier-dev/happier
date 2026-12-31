@@ -3,7 +3,7 @@ import axios from '@/api/client/credentialAxios';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { followDeliveryMuteScopeKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
-import { SessionFollowSourceOccurrenceRoutesResponseV1Schema, type SessionFollowSourceOccurrenceRoutesResponseV1,
+import { sessionFollowSourceOccurrenceRoutesAnswer, type SessionFollowSourceOccurrenceRoutesResponseV1,
   type SessionFollowDiscussionOccurrenceRoutesRequestV1, type SessionFollowRunRouteReleaseReasonV1,
   type SessionFollowRunOccurrenceRoutesQueryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { RunFollowOriginalV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -94,7 +94,7 @@ export function createAccountRunFollowRoutes(input: Readonly<{
           ...(params ? { params } : {}),
           signal: input.signal, validateStatus: () => true });
       if (!await current()) return null;
-      const parsed = SessionFollowSourceOccurrenceRoutesResponseV1Schema.safeParse(response.data);
+      const parsed = sessionFollowSourceOccurrenceRoutesAnswer.safeParse(response.data);
       demand.unavailable = response.status === 409 && parsed.success && !parsed.data.ok && parsed.data.error === 'source_unavailable'
         && sourceOf(request).kind !== 'workflow_run';
       demand.targetMachineId = demand.unavailable && parsed.success && !parsed.data.ok

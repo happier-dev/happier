@@ -126,7 +126,7 @@ it('holds unavailable Run demand across callers, joins concurrent reads and cons
   let finish!: (response: { status: number; data: unknown }) => void;
   const waiting = new Promise<{ status: number; data: unknown }>(resolve => { finish = resolve; });
   const ready = { ok: true, v: 1, original: { source, terminalEventId: 'terminal' }, event: { kind: 'finished' }, routes: [] };
-  const posts = vi.spyOn(axios, 'post').mockImplementationOnce(() => waiting).mockResolvedValue({ status: 200, data: ready });
+  const posts = vi.spyOn(axios, 'post').mockImplementationOnce(() => waiting).mockResolvedValue({ status: 200, data: { ...ready, futureRouteField: true } });
   const routes = createAccountRunFollowRoutes({ credentials: { token: 'boundary-token', encryption: null },
     serverHttpBaseUrl: 'https://run-frontier.test', signal: new AbortController().signal, isCurrent: async () => true,
     subscribeAvailability: listener => { push = listener; return () => { push = undefined; }; } });

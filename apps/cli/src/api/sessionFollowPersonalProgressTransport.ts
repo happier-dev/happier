@@ -1,6 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import { SESSION_FOLLOW_PERSONAL_PROGRESS_ROUTE_V1, SessionFollowPersonalProgressRequestV1Schema,
-  SessionFollowPersonalProgressResponseV1Schema, type SessionFollowPersonalProgressRequestV1,
+  sessionFollowPersonalProgressAnswer, type SessionFollowPersonalProgressRequestV1,
   type SessionFollowPersonalProgressResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 
 /** The source daemon settles existing private Follow progress through its captured Account transport. */
@@ -14,7 +14,7 @@ export async function submitAccountFollowPersonalProgress(input: Readonly<{
       headers: { Authorization: `Bearer ${input.token}` }, signal: input.signal, validateStatus: () => true,
     });
     if (input.signal.aborted || response.status !== 200) return null;
-    const parsed = SessionFollowPersonalProgressResponseV1Schema.safeParse(response.data);
+    const parsed = sessionFollowPersonalProgressAnswer.safeParse(response.data);
     return parsed.success ? parsed.data : null;
   } catch { return null; }
 }

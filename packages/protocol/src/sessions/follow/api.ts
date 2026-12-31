@@ -1,4 +1,4 @@
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { answerReader } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -39,6 +39,7 @@ export type SessionFollowErrorCodeV1 = typeof SESSION_FOLLOW_ERROR_CODES_V1[numb
 export const SessionFollowErrorCodeV1Schema = lazyZodSchema(() => z.enum(SESSION_FOLLOW_ERROR_CODES_V1));
 
 export const SessionFollowErrorResponseSchema = lazyZodSchema(() => z.strictObject({ error: SessionFollowErrorCodeV1Schema }));
+export const sessionFollowErrorAnswer = answerReader(SessionFollowErrorResponseSchema);
 export type SessionFollowErrorResponse = z.infer<typeof SessionFollowErrorResponseSchema>;
 
 /**
@@ -59,9 +60,11 @@ export const GetSessionFollowResponseSchema = lazyZodSchema(() => z.strictObject
     voiceInitialSnapshotPending: z.boolean(),
   }));
 export type GetSessionFollowResponse = z.infer<typeof GetSessionFollowResponseSchema>;
-export const ListAccountSessionFollowsResponseV1Schema = lazyZodSchema(() => z.strictObject({ follows: z.array(exactAnswerPart(AccountFollowRelationV1Schema)), ...FollowListPageResultFieldsV1 }));
+export const ListAccountSessionFollowsResponseV1Schema = lazyZodSchema(() => z.strictObject({ follows: z.array(AccountFollowRelationV1Schema), ...FollowListPageResultFieldsV1 }));
 export const GetOtherAccountFollowResponseV1Schema = lazyZodSchema(() => z.strictObject({ follow: z.nullable(OtherAccountFollowV1Schema) }));
+export const getOtherAccountFollowAnswer = answerReader(GetOtherAccountFollowResponseV1Schema);
 export const SetOtherAccountFollowResponseV1Schema = lazyZodSchema(() => z.strictObject({ changed: z.boolean(), follow: OtherAccountFollowV1Schema }));
+export const listAccountSessionFollowsAnswer = answerReader(ListAccountSessionFollowsResponseV1Schema);
 export type ListAccountSessionFollowsResponseV1 = z.infer<typeof ListAccountSessionFollowsResponseV1Schema>;
 
 /** A Run convenience edit preserves ongoing policy unless policy is supplied. */
@@ -135,6 +138,7 @@ export const ReplaceSessionVoiceInclusionsResponseSchema = lazyZodSchema(() => z
   changed: z.boolean(),
   sessionIds: z.array(z.string().check(z.minLength(1))),
 }));
+export const replaceSessionVoiceInclusionsAnswer = answerReader(ReplaceSessionVoiceInclusionsResponseSchema);
 export type ReplaceSessionVoiceInclusionsResponse = z.infer<typeof ReplaceSessionVoiceInclusionsResponseSchema>;
 
 /** `GET /v2/account/session-follow-preferences` takes no input. */
@@ -153,6 +157,7 @@ export type SetSessionAutoFollowPreferencesRequest = z.input<
 >;
 
 export const SessionAutoFollowPreferencesResponseSchema = lazyZodSchema(() => SessionAutoFollowPreferencesV1Schema);
+export const sessionAutoFollowPreferencesAnswer = answerReader(SessionAutoFollowPreferencesResponseSchema);
 export type SessionAutoFollowPreferencesResponse = z.infer<
   typeof SessionAutoFollowPreferencesResponseSchema
 >;

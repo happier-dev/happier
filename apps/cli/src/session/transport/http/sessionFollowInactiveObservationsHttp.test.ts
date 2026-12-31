@@ -6,6 +6,28 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchInactiveSessionFollowObservations } from './sessionFollowInactiveObservationsHttp';
 
 describe('inactive Follow observation settlement', () => {
+  it.each([false, true])('reads an additive observation answer while keeping its target exact (%s)', async (extraTargetField) => {
+    const app = fastify();
+    const sessionId = 'c123456789012345678901234';
+    const target = { homeId: 'srv_follow_home', accountId: 'account', sessionId, machineId: 'machine', installationId: 'installation' };
+    const accepted = { ok: true, v: 1, sessionId, target, currentSourceSessionIds: [], observations: [] };
+    app.post(`/v2/sessions/${sessionId}/follows/inactive-observations`, async () => ({
+      ...accepted,
+      futureObservationField: true,
+      target: extraTargetField ? { ...target, futureAddressField: true } : target,
+    }));
+    const serverUrl = 'http://inactive-follow.test';
+    const restore = installAxiosFastifyAdapter({ app, origin: serverUrl });
+    try {
+      const result = await runWithServerHttpBaseUrl(serverUrl, () => fetchInactiveSessionFollowObservations({
+        token: 'fixture-token', destinationSessionId: sessionId, machineId: target.machineId,
+        installationId: target.installationId, reason: 'receiver-recovery',
+      }));
+      if (extraTargetField) expect(result).toMatchObject({ ok: false, error: 'observation_unavailable' });
+      else expect(result).toEqual(accepted);
+    } finally { restore(); await app.close(); }
+  });
+
   it.each([
     { status: 503, body: { error: 'database_connection_unavailable', statusCode: 503 }, kind: 'server_error' },
     { status: 200, body: { ok: false, v: 1, error: 'internal' }, kind: 'protocol_error' },

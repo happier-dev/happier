@@ -47,7 +47,7 @@ import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/s
 import { buildSessionListServerQueryV1, SessionListUnavailableQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { ListSessionFollowSourcesResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { listSessionFollowSourcesAnswer, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { SessionManagerSetActionInputV1Schema, SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
@@ -119,8 +119,8 @@ export async function readSessionManagerPolicy(params: Readonly<{ token: string;
     validateStatus: () => true,
   });
   const sources = response.status === 200
-    ? ListSessionFollowSourcesResponseSchema.shape.sources.safeParse(response.data?.sources) : null;
-  return sources?.data?.find(link => link.relation === 'manager')?.policy ?? null;
+    ? listSessionFollowSourcesAnswer.safeParse(response.data) : null;
+  return sources?.data?.sources.find(link => link.relation === 'manager')?.policy ?? null;
 }
 
 export async function setSessionManager(params: SessionManagerSetActionInputV1 & Readonly<{

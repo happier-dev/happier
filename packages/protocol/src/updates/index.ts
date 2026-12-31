@@ -1,6 +1,6 @@
 import { SessionBotPausedAtV1Schema } from '../sessions/identity/sessionBotV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { exactAnswerPart } from '../json/storedReadSchema.js';
+import { answerReader, exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { hostedVoiceConversationChangedSchema } from '../voice/hostedVoice.js';
 import { PushTokensRemoteAlertProjectionV2Schema } from '../push/pushTokenRegistration.js';
@@ -420,6 +420,7 @@ export const UpdateContainerSchema = lazyZodSchema(() => z.looseObject({
   managedMachineChanges: z.catch(z.optional(z.union([z.literal(true), z.array(z.string().check(z.minLength(1)))])), undefined),
 }));
 
+export const updateContainerAnswer: ReturnType<typeof answerReader<typeof UpdateContainerSchema>> = answerReader(UpdateContainerSchema);
 export type UpdateContainer = z.infer<typeof UpdateContainerSchema>;
 
 export const TranscriptStreamSegmentEphemeralMessageSchema = lazyZodSchema(() => z.looseObject({
