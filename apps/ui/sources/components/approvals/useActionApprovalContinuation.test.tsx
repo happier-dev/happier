@@ -630,6 +630,9 @@ describe('useActionApprovalContinuation', () => {
             overrides: { scout: { roleId: 'scout', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } } } } }] });
         harness.answer(serverId, '/v1/account/entity-rows/prompt-library', {
             body: await (await catalog.handle('/v1/account/entity-rows/prompt-library'))!.json() });
+        // A start reads the row of saved Role changes by itself.
+        harness.answer(serverId, '/v1/account/entity-rows/prompt-library/role-overrides', {
+            body: await (await catalog.handle('/v1/account/entity-rows/prompt-library/role-overrides'))!.json() });
         await harness.requireUiApproval(serverId, 'workflow.trigger.add');
         const rows = new Map<string, ReturnType<typeof AutomationDefinitionDetailSchema.parse>>();
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: { mode: 'plain', version: 1,
