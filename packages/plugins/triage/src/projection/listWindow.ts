@@ -4,6 +4,7 @@ import type { TriageListInvocationErrorV1 } from '../actions/listEntriesProtocol
 import type { TriageListPinnedEntriesResultV1 } from '../actions/userMarksProtocol.js';
 import {
     MAX_TRIAGE_LIST_WINDOW_ROWS_V1,
+    triageEntryRowKey,
     triageTaskStatusCategoryV1,
     type TriageEntryRefV1,
     type TriageListSortV1,
@@ -316,29 +317,7 @@ export const TRIAGE_LIST_DEFAULT_LENS_V1: TriageListLensV1 = Object.freeze({
     limit: MAX_TRIAGE_LIST_WINDOW_ROWS_V1,
 });
 
-/**
- * The one row key of a canonical entry reference: the fold's grouping key and
- * the surfaces' presentation key.
- *
- * Deliberately a JSON array encoding rather than a delimiter join: `U+001F` is
- * representable inside `collisionScope`, so joining components would merge two
- * contract-valid distinct entries into one row. JSON string escaping is
- * injective over the ordered components, so this key cannot collide.
- *
- * It is exported because the pinned-row join keys projected rows against rows
- * this fold grouped, so the two must be the same encoder rather than two
- * encoders that agree today: a drift in either one silently lists a pinned entry
- * twice or drops it from the join, with nothing to error on.
- */
-export function triageEntryRowKey(entryRef: TriageEntryRefV1): string {
-    return JSON.stringify([
-        entryRef.source.pluginId,
-        entryRef.source.localId,
-        entryRef.kindId,
-        entryRef.collisionScope,
-        entryRef.entryId,
-    ]);
-}
+export { triageEntryRowKey };
 
 /**
  * The one present observation this row's content comes from: the

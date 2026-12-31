@@ -10,6 +10,7 @@ import { readApprovalArtifactAutomationOrigin, type ListedOpenApproval } from '@
 import { rankPendingRequest, type PendingOccurrenceOrder } from './rankPendingOccurrences';
 import { compareInboxNeedsYouRanks, inboxNeedsYouGroupOf } from '@/components/inbox/inboxItemSelection';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { triageEntryRowKey, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { shallow } from 'zustand/shallow';
 import { areSessionAppearanceColorsEqual } from '@/sync/domains/session/organization/appearanceColor';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -85,7 +86,27 @@ export function withoutStepResultsToldByRuns(presentation: InboxSessionPresentat
     return readySessions.length === presentation.readySessions.length ? presentation : { ...presentation, readySessions };
 }
 
+export type InboxTaskReturn = Readonly<{
+    serverId: string;
+    issue: TriageEntryRefV1;
+    task: TriageEntryRefV1;
+    title: string;
+    /** Present for shared Tasks, even when the owner has no display name. */
+    owner?: string | null;
+    at?: number;
+    needsReview: boolean;
+}>;
+export type InboxTaskReturnsWorkItem = Readonly<{
+    kind: 'task_return';
+    key: string;
+    serverId: string;
+    returns: readonly [InboxTaskReturn, ...InboxTaskReturn[]];
+    /** Undefined for Updates, null for a review with no known waiting time. */
+    reviewAt: number | null | undefined;
+}>;
+
 export type InboxWorkItem =
+    | InboxTaskReturnsWorkItem
     /** A session that needs the person (permission, question, failure, …); `foldedUnderRunId` for a step session. */
     | Readonly<{ kind: 'session'; key: string; entry: InboxSessionAttentionEntry; foldedUnderRunId: string | null; failureRepresentedByRunKey?: string; failureSeenInRun?: true;
         /** The Run has no row of its own: this Session's request is all it needs. */ standsForRun?: true }>
@@ -134,6 +155,7 @@ export type InboxWorkGroupsInput = Readonly<{
     openApprovals: readonly InboxApprovalListing[];
     stalledSessions: readonly Session[];
     landings: readonly Readonly<{ session: SessionPresentationRecord; link: InboxPullRequestLink }>[];
+    taskReturns?: readonly InboxTaskReturn[];
     snoozed: readonly Readonly<{ session: Session; remindAt: number }>[];
     /**
      * Store lookup used to walk `manager`; an unknown id stops the walk. A candidate's Home is passed so a
@@ -152,6 +174,7 @@ const ITEM_RANK: Readonly<Record<InboxWorkItem['kind'], number>> = {
     approval: 0,
     stalled: 2,
     landing: 3,
+    task_return: 3,
     snoozed: 4,
 };
 
@@ -414,6 +437,22 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
         placeOnce(landing.session, { kind: 'landing', key: `landing:${qualifiedSessionKey(landing.session.id, landing.session.serverId)}`, ...landing });
     }
 
+    const returnsByIssue = new Map<string, [InboxTaskReturn, ...InboxTaskReturn[]]>();
+    for (const row of input.taskReturns ?? []) {
+        const key = `task-return:${JSON.stringify([row.serverId, triageEntryRowKey(row.issue)])}`;
+        const returns = returnsByIssue.get(key);
+        if (returns) returns.push(row);
+        else returnsByIssue.set(key, [row]);
+    }
+    for (const [key, returns] of returnsByIssue) {
+        let reviewAt: number | null | undefined;
+        for (const { needsReview, at } of returns) {
+            if (!needsReview) continue;
+            reviewAt = at === undefined ? reviewAt ?? null : Math.min(reviewAt ?? at, at);
+        }
+        other.push({ kind: 'task_return', key, serverId: returns[0].serverId, returns, reviewAt });
+    }
+
     const ordered: InboxWorkGroup[] = [];
     for (const [key, group] of groups) {
         ordered.push({ key, root: group.root, items: orderWorkItems(group.items, input.order, input.accountServerId) });
@@ -434,6 +473,9 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
 }
 
 function areInboxWorkItemsEqual(a: InboxWorkItem, b: InboxWorkItem): boolean {
+    if (a.kind === 'task_return' && b.kind === 'task_return') {
+        return a.key === b.key && a.reviewAt === b.reviewAt && shallow(a.returns, b.returns);
+    }
     if (a.kind !== 'session' || b.kind !== 'session') return shallow(a, b);
     if (a.foldedUnderRunId !== b.foldedUnderRunId || a.failureRepresentedByRunKey !== b.failureRepresentedByRunKey
         || a.failureSeenInRun !== b.failureSeenInRun || a.standsForRun !== b.standsForRun
@@ -458,7 +500,8 @@ function orderWorkItems(items: InboxWorkItem[], order: PendingOccurrenceOrder | 
         .map((item, index) => ({
             item,
             index,
-            rank: item.kind === 'session' && hasPendingRequest(item.entry) ? 0 : ITEM_RANK[item.kind],
+            rank: (item.kind === 'session' && hasPendingRequest(item.entry)) || (item.kind === 'task_return' && item.reviewAt !== undefined)
+                ? 0 : ITEM_RANK[item.kind],
         }))
         .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
         .map(({ item }) => item);
@@ -472,6 +515,10 @@ function orderWorkItems(items: InboxWorkItem[], order: PendingOccurrenceOrder | 
             return [{ item, index, rank: { kind: 'approval' as const, group: 'approval' as const,
                 createdAt: item.artifact.createdAt, requestId: item.artifact.id,
                 serverId, sessionId: session?.sessionId ?? '' } }];
+        }
+        if (item.kind === 'task_return' && item.reviewAt !== undefined) {
+            return [{ item, index, rank: { kind: 'other', group: 'decision', createdAt: item.reviewAt,
+                requestId: item.key, serverId: item.serverId, sessionId: '' } }];
         }
         if (item.kind !== 'session') return [];
         const request = readInboxSessionTopRequest(item.entry);

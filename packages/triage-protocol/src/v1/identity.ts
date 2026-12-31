@@ -1,3 +1,4 @@
+import type { TriageEntryRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { triageListSourceSchemasV1 } from './listSourceSchemaInstances.js';
 import {
     defineProtocolLiteral,
@@ -120,3 +121,14 @@ export const TriageComposerEntryIdentityValueV1Schema = defineProtocolObject({
     sourceInstance: TriageSourceInstanceRefV1Schema,
     lastKnownLocator: TriageEntryLocatorV1Schema.optional(),
 }, { policy: 'closed' });
+
+/** One full-address key for entry folds and their consumers. JSON escapes delimiters within address components. */
+export function triageEntryRowKey(entryRef: TriageEntryRefV1): string {
+    return JSON.stringify([
+        entryRef.source.pluginId,
+        entryRef.source.localId,
+        entryRef.kindId,
+        entryRef.collisionScope,
+        entryRef.entryId,
+    ]);
+}

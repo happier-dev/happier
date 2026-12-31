@@ -665,12 +665,16 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     const retryArtifacts = model.artifactSource.retry;
     const retryRuns = model.executionRunAttention.retry;
     const runsFailed = model.executionRunAttention.failed;
-    const sourcesIncomplete = artifactsIncomplete || runsFailed
-        || Boolean(retrySignInNotices || retryMachineSignIns || model.retrySessionList);
-    const sourcesRetry = sourcesIncomplete ? { label: t('common.retry'), testID: 'inbox.artifacts_retry', onPress: () => {
+    const showsLiveWork = view !== 'mentions';
+    const retryTaskReturns = showsLiveWork ? model.retryTaskReturns : undefined;
+    const retryableSourcesIncomplete = artifactsIncomplete || runsFailed
+        || Boolean(retrySignInNotices || retryMachineSignIns || model.retrySessionList || retryTaskReturns);
+    const sourcesIncomplete = retryableSourcesIncomplete || (showsLiveWork && model.liveItemsIncomplete === true);
+    const sourcesRetry = retryableSourcesIncomplete ? { label: t('common.retry'), testID: 'inbox.artifacts_retry', onPress: () => {
         if (artifactsIncomplete) retryArtifacts();
         if (runsFailed) retryRuns();
         fireAndForget(model.retrySessionList?.(), { tag: 'Inbox.retrySessionList' });
+        retryTaskReturns?.();
         void retrySignInNotices?.();
         retryMachineSignIns?.();
     } } : undefined;

@@ -63,13 +63,14 @@ export {
     TriageTaskCreateConnectedAccountInputV1Schema, TriageTaskEditConnectedAccountInputV1Schema,
     TriageTaskVersionedEditConnectedAccountInputV1Schema,
     TriageTaskTransitionConnectedAccountInputV1Schema, TriageTaskWriteResultV1Schema, TriageTaskWriteInvocationFailureV1Schema,
-    TriageTaskTransitionFieldValuesV1Schema, TriageTaskVersionV1Schema,
+    TriageTaskTransitionFieldValuesV1Schema, TriageTaskVersionV1Schema, projectTriageTaskReturnMergeV1,
 } from './tasks.js';
 export type { TriageTaskFieldChoicesV1, TriageTaskFieldsV1, TriageTaskCreateFieldsV1, TriageTaskCreateInputV1, TriageTaskEditInputV1, TriageTaskTransitionInputV1, TriageTaskWriteResultV1, TriageTaskTransitionFieldValuesV1 } from './tasks.js';
 export type { TriageTaskWriteRefusedV1, TriageTaskWriteInvocationFailureV1 } from './tasks.js';
 export {
     INTERNAL_TASK_SOURCE_V1,
     INTERNAL_TASK_SOURCE_INSTANCE_ID_V1,
+    triageEntryRowKey,
     TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1,
     TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,
     TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1,

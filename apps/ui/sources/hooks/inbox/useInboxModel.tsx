@@ -143,6 +143,8 @@ export type InboxModel = Readonly<{
     retrySessionList?: () => Promise<unknown>;
     retryMachineSignIns?: () => void;
     sessionListHasMore: boolean;
+    liveItemsIncomplete?: boolean;
+    retryTaskReturns?: () => void;
     markItemOpened: (item: InboxItem, intent?: 'mark_all' | 'mark_read') => Promise<void>;
     friendRequests: ReturnType<typeof useInboxFriendRequests>['requests'];
     sessionPresentation: InboxSessionPresentation;
@@ -327,8 +329,9 @@ function useCreateInboxModel(
 ): InboxModel {
     const isRecordingVisible = useSessionRecordingVisibility();
     const { order, source, overview, workGroups, sessionPresentation, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox,
-        executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns,
+        executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, taskReturnsFailed, retryTaskReturns,
         attentionStandings, sessionsById, sessionListLoading, retrySessionList, sessionListHasMore } = projection;
+    const liveItemsIncomplete = pluginSessionInbox.failed || taskReturnsFailed;
     const friends = useInboxFriendRequests();
     const { dismiss: dismissFailedReceipt } = useFailedApprovalDismissal();
     const { openApprovals, failedReceipts, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
@@ -514,6 +517,7 @@ function useCreateInboxModel(
         || (workflowAttention.available && workflowAttention.phase === 'loading')
         || (automationAttention.available && automationAttention.phase === 'loading')
         || pluginSessionInbox.loading
+        || projection.taskReturnsLoading
     );
     const hasPrimaryAttention = openApprovals.length > 0
         || sharedCauses.length > 0
@@ -726,6 +730,8 @@ function useCreateInboxModel(
         retrySessionList,
         retryMachineSignIns: signInOccurrences.retry,
         sessionListHasMore,
+        liveItemsIncomplete,
+        retryTaskReturns,
         automationAttention,
         automationAttentionItems,
         settle,
@@ -747,6 +753,8 @@ function useCreateInboxModel(
         retrySessionList,
         signInOccurrences.retry,
         sessionListHasMore,
+        liveItemsIncomplete,
+        retryTaskReturns,
         isLoading,
         markAllPending,
         markRead,
@@ -830,7 +838,7 @@ function InboxModelContextProvider(props: InboxModelProviderProps & Readonly<{ p
     }, []);
     const model = useCreateInboxModel(props.projection, eventProjections);
     const readSnapshot = useEventCallback((): InboxActionReadSnapshot => ({
-        model, liveItemsIncomplete: props.projection.pluginSessionInbox.failed,
+        model, liveItemsIncomplete: model.liveItemsIncomplete === true,
     }));
     const admitsRead = lifetime !== null && props.projection.profileScope !== null
         && areServerAccountScopesEqual(props.projection.profileScope, lifetime.scope);
@@ -870,7 +878,7 @@ function InboxActionReadSnapshotPublisher({ lifetime, model, observed, onSnapsho
         if (!lifetime.isCurrent() || model.isLoading || coverage === 'pending'
             || observed.appliedBasis?.resources !== projection.resources
             || observed.appliedBasis?.installations !== projection.installations) return;
-        onSnapshot({ model, liveItemsIncomplete: observed.failed || coverage === 'partial' });
+        onSnapshot({ model, liveItemsIncomplete: model.liveItemsIncomplete === true || coverage === 'partial' });
     }, [coverage, lifetime, model, observed, onSnapshot, projection]);
     return null;
 }

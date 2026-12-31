@@ -49,6 +49,7 @@ export type InboxItemFocus = Readonly<{ serverId: string; id: string } & (
     /** One computer or signed-out account that holds up several Sessions, by its cause key. */
     | { kind: 'cause' }
     | { kind: 'managed_machine' }
+    | { kind: 'task_return' }
     | { kind: 'workflow_run'; invocationId?: string; invocationAttempt?: string; reviewOverview?: true }
     | { kind: 'execution_run'; sessionId: string; machineId?: never }
     | { kind: 'execution_run'; machineId: string; sessionId?: never }
@@ -60,12 +61,18 @@ export type InboxItemDetailContext = Readonly<{
     notice?: AccountNoticeArtifactHeaderV1 | UsageNoticeArtifactHeaderV1 | null;
     /** A Discussion's anchor: a Task's comments open on that Task, where they live. */
     discussionAnchor?: DiscussionAnchorV1 | null;
+    view?: InboxItemView;
 }>;
 type InboxNoticePageSource = Pick<AccountNoticeArtifactHeaderV1, 'kind' | 'source' | 'page' | 'notice' | 'communityIndexReportId' | 'teamUsageBudget' | 'homeCheck'>
     | Pick<UsageNoticeArtifactHeaderV1, 'kind' | 'notice'>;
 
 /** Source kinds choose one detail adapter and their real page here; plugins use the existing page host. */
 export const INBOX_ITEM_DETAIL_REGISTRY = {
+    task_return: { prefix: 'task-return:', detail: 'task_return', openLabel: 'common.open',
+        route: (focus: InboxItemFocus, context?: InboxItemDetailContext) => {
+            const { params } = createInboxItemRoute(focus, context?.view);
+            return `/inbox?item=${encodeURIComponent(params.item)}${params.view ? `&view=${params.view}` : ''}`;
+        } },
     managed_machine: { prefix: 'managed-machine:', detail: 'page', openLabel: 'common.open',
         route: (focus: InboxItemFocus): `/settings/machines/managed/${string}?serverId=${string}` =>
             `/settings/machines/managed/${encodeURIComponent(focus.id)}?serverId=${encodeURIComponent(focus.serverId)}` },
@@ -316,6 +323,7 @@ export function isFocusedInboxWorkItem(item: InboxWorkItem, focus: InboxItemFocu
         return isFocusedInboxApproval(item.artifact.id,
             resolveApprovalHomeServerId(item.artifact.header, item.artifact.sourceServerId), focus);
     }
+    if (item.kind === 'task_return') return focus.kind === 'task_return' && item.key === focus.id && sameHome(item.serverId);
     if (item.kind === 'automation_run') return focus.kind === 'automation_run' && item.row.id === focus.id
         && item.row.automation?.automationId === focus.automationId && sameHome(servedAutomationServerId);
     if (focus.kind === 'approval' || focus.kind === 'notice' || focus.kind === 'automation_run') return false;

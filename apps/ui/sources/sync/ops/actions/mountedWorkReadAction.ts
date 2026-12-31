@@ -82,6 +82,7 @@ function workItem(item: WorkItem) {
 function inboxItem(item: InboxWorkItem) {
     if (item.kind === 'workflow_run') return { kind: item.kind, key: item.key, runId: item.runId };
     if (item.kind === 'automation_run') return { kind: item.kind, key: item.key, runId: item.row.id };
+    if (item.kind === 'task_return') return { kind: item.kind, key: item.key, serverId: item.serverId };
     if (item.kind === 'approval') return { kind: item.kind, key: item.key, artifactId: item.artifact.id };
     const serverId = item.kind === 'session'
         ? item.entry.candidate.address?.serverId ?? item.entry.candidate.serverId : item.session.serverId;

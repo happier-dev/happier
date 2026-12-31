@@ -27,7 +27,7 @@ import { InboxCauseDetail } from '../sharedCause/InboxCauseDetail';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { findInboxItemForFocus, moveInboxItem } from '../inboxItemNavigation';
-import { selectInboxItemsForView } from '../inboxItems';
+import { selectInboxItemsForView, type InboxItem } from '../inboxItems';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -104,7 +104,8 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   const notice = listedNotice ?? (focus.kind === 'notice' && openedNotice.current?.id === focus.id ? openedNotice.current.header : null);
   const pageRoute = resolveInboxItemPageRoute(focus, { notice, discussionAnchor: selected?.discussion?.anchor });
   // A notice that points nowhere, or a shared cause, is its own content: the pane is its page, so there is nothing to open.
-  const hasOwnPage = focus.kind !== 'cause' && focus.kind !== 'notice' || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null;
+  const hasOwnPage = focus.kind !== 'task_return' && (focus.kind !== 'cause' && focus.kind !== 'notice'
+    || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null);
   const openLabel = describeOpenPage(focus);
   const renderControls = React.useCallback(
     () => (
@@ -153,6 +154,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
           focus={focus}
           pageRoute={pageRoute}
           notice={notice}
+          taskReturnTargets={selected?.taskReturnTargets}
           onClose={onClose}
         />
         </View>
@@ -166,6 +168,7 @@ type DetailBodyProps = Readonly<{
     pageRoute: string;
     /** The selected notice, also after it was withdrawn while open here. */
     notice: InboxItemDetailContext['notice'];
+    taskReturnTargets?: InboxItem['taskReturnTargets'];
     onClose: () => void;
 }>;
 
@@ -410,7 +413,20 @@ function PageDetailAdapter(props: DetailBodyProps & Readonly<{ plugin?: Readonly
 }
 
 // Rendering mechanisms only; every source-to-adapter/page decision belongs to the registry above.
-const DETAIL_ADAPTERS = { session: SessionDetailAdapter, approval: ApprovalDetailAdapter, workflow_run: WorkflowDetailAdapter, notice: NoticeDetailAdapter, cause: CauseDetailAdapter, page: PageDetailAdapter };
+function TaskReturnsDetailAdapter({ taskReturnTargets }: DetailBodyProps) {
+  const router = useRouter();
+  if (!taskReturnTargets?.length) return <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
+  return <ItemList><ItemGroup>
+    {taskReturnTargets.map(target => {
+      const state = t('status.readyForReview');
+      const subtitle = target.owner === undefined ? state : `${state} · ${target.owner ?? t('common.unknown')}`;
+      return <Item key={target.id} title={target.title} subtitle={subtitle}
+        onPress={() => router.push(target.pageRoute as never)} />;
+    })}
+  </ItemGroup></ItemList>;
+}
+
+const DETAIL_ADAPTERS = { task_return: TaskReturnsDetailAdapter, session: SessionDetailAdapter, approval: ApprovalDetailAdapter, workflow_run: WorkflowDetailAdapter, notice: NoticeDetailAdapter, cause: CauseDetailAdapter, page: PageDetailAdapter };
 const InboxItemDetailBody = React.memo(function InboxItemDetailBody(props: DetailBodyProps) {
   const Adapter = DETAIL_ADAPTERS[INBOX_ITEM_DETAIL_REGISTRY[props.focus.kind].detail];
   return <Adapter {...props} />;

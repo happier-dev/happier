@@ -1105,6 +1105,15 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         expect(needsYou.findByTestId('inbox.artifacts_unavailable')).toBeNull();
     });
 
+    it('keeps the normal empty Mentions state when live work sources fail', async () => {
+        const { InboxContent } = await import('./InboxContent');
+        const model = { ...createModel(), liveItemsIncomplete: true };
+        const screen = await renderScreen(<InboxContent model={model} view="mentions" />, { wrapper: PagePresentation });
+
+        expect(screen.findByTestId('inbox.artifacts_unavailable')).toBeNull();
+        expect(screen.tree.findByType(EmptyState).props.title).toBe('inbox.work.mentionsEmpty.title');
+    });
+
     it('says the list is not whole yet while sources still load under rows already read, and drops it once settled', async () => {
         const { InboxContent } = await import('./InboxContent');
         const loading = await renderScreen(<InboxContent model={{ ...createModel(), isLoading: true }} view="needs_you" />,

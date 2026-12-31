@@ -1,4 +1,6 @@
 import type { AskedRequest } from '@/components/questions/askSomebody/askedRequest';
+import { buildTriageEntryPageV1, triageEntryRowKey } from '@happier-dev/triage-protocol/v1';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { readWorkflowRunFailureSeenInput } from '@/sync/domains/workflows/workflowRunDetailActions';
 import type { InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import type { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
@@ -171,6 +173,7 @@ export type InboxItem = Readonly<SharedCheckNotice & {
     remindAt?: number;
     focus: Exclude<InboxItemFocus, { kind: 'cause' }>;
     pageRoute: string;
+    taskReturnTargets?: readonly Readonly<{ id: string; title: string; pageRoute: string; owner?: string | null }>[];
     workStatus?: WorkStatusPresentation;
     phase?: 'attention' | 'live';
     /** The owning record, never a mirrored Inbox lifecycle. */
@@ -397,6 +400,20 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                     displayName: title,
                     ...(workflowFailureSeen ? { workflowFailureSeen } : {}),
                     ...(onceDeliveries?.length ? { onceDeliveries } : {}) } });
+        } else if (item.kind === 'task_return') {
+            const focus = { kind: 'task_return', id: item.key, serverId: item.serverId } as const;
+            const type = item.reviewAt === undefined ? 'update' : 'decision';
+            const view = inboxItemView(type);
+            const { title, at } = item.returns[0];
+            rows.push({ key: item.key, producer: 'live', type, view, title, context: null,
+                createdAt: item.reviewAt ?? at ?? 0, read: type === 'update',
+                ...(type === 'decision' ? { pending: { kind: 'other', createdAt: item.reviewAt ?? null, requestId: item.key } } : {}),
+                focus, pageRoute: resolveInboxItemPageRoute(focus, { view }),
+                taskReturnTargets: item.returns.map(row => ({
+                    id: triageEntryRowKey(row.task), title: row.title, owner: row.owner,
+                    pageRoute: buildPluginAppPageRoutePath(buildTriageEntryPageV1(row.task)),
+                })),
+                source: { kind: 'task_return', id: item.key, serverId: item.serverId } });
         } else if (item.kind === 'automation_run') {
             const run = item.row.automation;
             const serverId = group.root.kind === 'automation' ? group.root.serverId : null;
@@ -739,6 +756,7 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
         && left.phase === right.phase && shallow(left.workStatus, right.workStatus)
         && sameOptionalJsonField(left.source.onceDelivery, right.source.onceDelivery)
         && sameOptionalArrayOfJson(left.source.onceDeliveries, right.source.onceDeliveries)
+        && sameOptionalArrayOfJson(left.taskReturnTargets, right.taskReturnTargets)
         && shallow(left.source.workflowFailureSeen, right.source.workflowFailureSeen)
         && sameAuthor(left.author, right.author) && shallow(left.producerSession, right.producerSession)
         && shallow(left.addressedInput, right.addressedInput)

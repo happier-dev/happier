@@ -50,6 +50,11 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildUpdatedSessionListRenderablePatchFromSocketUpdate } from '@/sync/engine/sessions/syncSessions';
 import type { WorkflowRunListPage } from '@/sync/domains/workflows/workflowRunListActions';
+import { TaskResourceSelectionV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { TaskResourceV1Schema, buildTaskResourceChangeEntityIdV1,
+    type TaskResourceAddressV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { publishActivePluginCollectionChanges } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
+import { useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useSessionManagedWorkflowRuns, type SessionManagedWorkflowRunsState } from '@/components/workflows/run/useContextManagedWorkflowRuns';
@@ -177,6 +182,7 @@ let model: InboxModel | null = null;
 let executionRunCount: number | null = null;
 let managedMachines: ManagedMachineV1[] = [];
 let readPersonalSessions: (() => Promise<Response>) | undefined;
+let readInboxTasks: ((selection: string | null) => Response) | undefined;
 let readInboxFeatures: (() => Promise<Response>) | undefined;
 let inboxHomeFeatures: ReturnType<typeof createRootLayoutFeaturesResponse>;
 const pendingCensusSessions = new Map<string, ReturnType<typeof createSessionFixture>>();
@@ -1350,6 +1356,59 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const { withChannelStateSessionIdentity } = await import('../../../../../packages/plugins/channels/src/collectionMigrations');
         const { sessionPullRequestBindingFixture } =
             await import('../../../../../packages/plugins/channels/src/testkit/sessionPullRequestBindingFixture');
+        const attempt = { sessionId: 'linked-session', runId: 'returned' };
+        const issue = { source: { pluginId: 'happier.scm.github', localId: 'issues' },
+            kindId: 'issue', collisionScope: 'acme/widgets', entryId: '12' };
+        const makeTask = (id: string, title: string, ownerAccountId = lifetime.scope.accountId, {
+            state = 'ready_for_review', issueRef = issue, access = 'owner', deploy = false, merge = false,
+        }: { state?: 'ready_for_review' | 'completed'; issueRef?: typeof issue;
+            access?: 'view' | 'edit' | 'owner'; deploy?: boolean; merge?: boolean } = {}) => TaskResourceV1Schema.parse({
+            taskId: id, ownerAccountId, access, version: 3, encryptionMode: 'plain', encryptedDataKey: null,
+            ...(ownerAccountId === lifetime.scope.accountId ? {} : { ownerDisplayName: 'Nora' }),
+            content: { t: 'plain', v: {
+                id, title, about: issueRef, state, done: state === 'completed', createdAt: 1, updatedAt: 30,
+                settledClaim: { attempt, expectedVersion: 2 },
+                ...(deploy || merge ? { handoff: {
+                    kind: 'mark_completed_on_merge', taskId: id, attempt, returnVersion: 3,
+                    prRef: { url: 'https://github.com/acme/widgets/pull/42' },
+                    ...(deploy ? { requireCleanDeployment: true, mergeCommitSha: 'a'.repeat(40),
+                        deployTo: { projectSourceId: 'widgets', environmentId: 'production' } } : {}),
+                } } : {}),
+            } },
+        });
+        const own = makeTask('own', 'Returned widgets');
+        const shared = makeTask('shared', 'Returned widgets', 'colleague', { access: 'view' });
+        const finished = makeTask('finished', 'Completed return', lifetime.scope.accountId, { state: 'completed' });
+        const deploying = makeTask('deploy', 'Waiting for deployment', lifetime.scope.accountId, {
+            issueRef: { ...issue, collisionScope: 'acme/payments' }, deploy: true,
+        });
+        const merging = makeTask('merge', 'Ready to merge', lifetime.scope.accountId, {
+            issueRef: { ...issue, collisionScope: 'acme/shipping' }, merge: true,
+        });
+        let returnedTasks: ReturnType<typeof makeTask>[] = [];
+        let taskReadFails = false;
+        const taskReads: (readonly TaskResourceAddressV1[] | null)[] = [];
+        readInboxTasks = selection => {
+            const selected = selection === null ? null : TaskResourceSelectionV1Schema.parse(JSON.parse(selection)).tasks;
+            taskReads.push(selected);
+            if (taskReadFails) return Response.json({ error: 'unavailable' }, { status: 503 });
+            return Response.json({
+                ...(selected ? { selectionApplied: true } : {}),
+                tasks: selected ? returnedTasks.filter(row => selected.some(task =>
+                    task.ownerAccountId === row.ownerAccountId && task.taskId === row.taskId)) : returnedTasks,
+            });
+        };
+        let cursor = 0;
+        const changeTask = (task: TaskResourceAddressV1) => act(async () => {
+            publishActivePluginCollectionChanges([{ cursor: ++cursor, kind: 'kv', changedAt: cursor,
+                entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: task.ownerAccountId, taskId: task.taskId }) }],
+            undefined, lifetime.scope);
+        });
+        let inventoryStatus: ReturnType<typeof useAccountTaskInventory>['status'];
+        function OtherInventoryReader() {
+            inventoryStatus = useAccountTaskInventory(lifetime).status;
+            return null;
+        }
         const state = new MemoryCollection();
         let prSessionUnavailable = false;
         for (const [id, number] of [['one', 1], ['two', 2]] as const) {
@@ -1461,8 +1520,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 phase: 'establishing', interactionEnabled: false, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
                 reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} };
             const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
-            const view = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
-                <AppShellPluginUiProjectionValueProvider value={value}><InboxModelProvider><Probe /><MountedInboxContent view="updates" /></InboxModelProvider>
+            const view = (active: boolean, readInventory = false) => <PluginSurfaceFocusEligibilityProvider active={active}>
+                <AppShellPluginUiProjectionValueProvider value={value}>
+                    {readInventory && <OtherInventoryReader />}
+                    <InboxModelProvider><Probe /><MountedInboxContent view="updates" /></InboxModelProvider>
                 </AppShellPluginUiProjectionValueProvider></PluginSurfaceFocusEligibilityProvider>;
             screen = await renderScreen(view(false));
             expect(queries).not.toHaveBeenCalled();
@@ -1565,6 +1626,71 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(await readInbox()).toMatchObject(current);
             await screen.update(onDemand);
             expect(await readOnDemand()).toMatchObject(current);
+
+            await screen.update(view(true, true));
+            await vi.waitFor(() => expect(inventoryStatus).toBe('ready'));
+            const initialInventoryReads = [...taskReads];
+            const beforeTaskChanges = watchReads.length;
+            returnedTasks = [own, shared, finished, deploying, merging];
+            // Reuse the production change publisher and the same admitted inventory as the second reader.
+            for (const task of returnedTasks) await changeTask(task);
+            await vi.waitFor(() => expect(taskReads.at(-1)).toEqual([
+                { ownerAccountId: merging.ownerAccountId, taskId: merging.taskId },
+            ]));
+            const returnRows = () => model!.items.filter(row => row.focus.kind === 'task_return');
+            expect.soft(returnRows().map(({ title, view }) => [title, view]), 'Only live returns appear, once per full issue').toEqual([
+                ['Ready to merge', 'needs_you'], ['Returned widgets', 'needs_you'], ['Waiting for deployment', 'updates'],
+            ]);
+            expect.soft(screen.getTextContent()).toContain(t('status.readyForReview'));
+            expect.soft(returnRows().find(row => row.title === 'Waiting for deployment')?.view,
+                'A merged PR waiting for deployment is not a review').toBe('updates');
+            expect.soft(returnRows().find(row => row.title === 'Returned widgets'), 'Two admitted Tasks keep distinct targets and a shared owner')
+                .toMatchObject({ taskReturnTargets: [
+                    expect.objectContaining({ pageRoute: expect.stringContaining('own') }),
+                    expect.objectContaining({ pageRoute: expect.stringContaining('shared'), owner: 'Nora' }),
+                ] });
+            expect.soft(initialInventoryReads).toEqual([null]);
+            expect.soft(taskReads.slice(initialInventoryReads.length)).toEqual(returnedTasks.map(({ taskId, ownerAccountId }) =>
+                [{ taskId, ownerAccountId }]));
+            expect.soft(watchReads).toHaveLength(beforeTaskChanges);
+
+            taskReadFails = true;
+            await changeTask(own);
+            await vi.waitFor(() => expect(inventoryStatus).toBe('unavailable'));
+            expect.soft(returnRows().map(row => row.title), 'A failed Task read keeps the last return groups').toContain('Returned widgets');
+            expect.soft(model!.items.some(item => item.focus.id === session.id), 'A failed Task read keeps the PR').toBe(true);
+            expect.soft(model!.isComplete, 'A refused Task read is incomplete even while the PR source is ready').toBe(false);
+            expect.soft(model!.showCaughtUp).toBe(false);
+            expect.soft(screen.findHostByTestId('inbox.artifacts_stale')).not.toBeNull();
+            expect.soft(await readInbox()).toMatchObject({ ok: true, result: { status: 'partial', refreshFailed: true } });
+
+            expect.soft(taskReads.slice(initialInventoryReads.length + returnedTasks.length)).toEqual([
+                [{ ownerAccountId: own.ownerAccountId, taskId: own.taskId }],
+            ]);
+            const readsBeforeRetry = taskReads.length;
+            taskReadFails = false;
+            await screen.pressByTestIdAsync('inbox.artifacts_retry');
+            await vi.waitFor(() => expect(inventoryStatus).toBe('ready'));
+            expect(taskReads.slice(readsBeforeRetry), 'Retry reads the inventory once without waiting for another change').toEqual([null]);
+            expect(screen.findHostByTestId('inbox.artifacts_stale')).toBeNull();
+
+            const beforeWithdrawal = taskReads.length;
+            returnedTasks = [own, deploying, merging];
+            await changeTask(shared);
+            await vi.waitFor(() => expect(returnRows().find(row => row.title === 'Returned widgets')).toMatchObject({
+                taskReturnTargets: [expect.objectContaining({ pageRoute: expect.stringContaining('own') })],
+            }));
+            expect.soft(taskReads.slice(beforeWithdrawal)).toEqual([[{ ownerAccountId: shared.ownerAccountId, taskId: shared.taskId }]]);
+            expect.soft(watchReads).toHaveLength(beforeTaskChanges);
+
+            await changePr(true, 2);
+            await vi.waitFor(() => expect(model!.isComplete).toBe(false));
+            expect.soft(returnRows().map(row => row.title), 'Failure of PR Watch keeps the readable Task return').toContain('Returned widgets');
+            expect.soft(await readInbox()).toMatchObject({ ok: true, result: { status: 'partial', refreshFailed: true } });
+            returnedTasks = [makeTask('own', 'Returned widgets', lifetime.scope.accountId, { state: 'completed' }), deploying, merging];
+            await changeTask(own);
+            await vi.waitFor(() => expect(returnRows().map(row => row.title)).not.toContain('Returned widgets'));
+            expect.soft(model!.isComplete, 'A successful Task read does not clear a failure of PR Watch').toBe(false);
         } finally { await screen?.unmount(); unpublish(); await composition.invalidatePlugin(pluginId); await channels.dispose(); }
     });
 
@@ -1760,6 +1886,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         pendingCensusSessions.clear();
         readPersonalSessions = undefined;
         readInboxFeatures = undefined;
+        readInboxTasks = undefined;
         pendingCensusBatches.length = 0;
         pendingCensusQueueReads.length = 0;
         pendingCensusListReads.length = 0;
@@ -1857,6 +1984,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             });
             if (path.startsWith('/v1/friends/') && friendRequestRefusal) return friendRequestRefusal.clone();
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/tasks') return readInboxTasks?.(requestUrl.searchParams.get('selection')) ?? Response.json({ tasks: [] });
+            if (path === '/v1/kv/bulk' && readInboxTasks) return Response.json({ values: [] });
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) {
                 accountSignInListQueries.push(new URL(String(url)).search);

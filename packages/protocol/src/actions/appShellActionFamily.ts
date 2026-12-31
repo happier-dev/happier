@@ -98,6 +98,7 @@ const InboxReadItemSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('workflow_run'), key: z.string(), runId: z.string() }),
   z.strictObject({ kind: z.literal('automation_run'), key: z.string(), runId: z.string() }),
   z.strictObject({ kind: z.literal('approval'), key: z.string(), artifactId: z.string() }),
+  z.strictObject({ kind: z.literal('task_return'), key: z.string(), serverId: z.string() }),
   z.strictObject({ kind: z.literal('stalled'), key: z.string(), serverId: z.string(), sessionId: z.string() }),
   z.strictObject({ kind: z.literal('landing'), key: z.string(), serverId: z.string(), sessionId: z.string(), pullRequestNumber: z.number(), pullRequestUrl: z.string().check(z.url()),
     pullRequestState: z.optional(z.enum(['open', 'merged', 'closed', 'unknown'])), pullRequestObservedAt: z.optional(z.number().check(z.int(), z.nonnegative())) }),
@@ -131,6 +132,7 @@ const InboxCanonicalItemSchema = lazyZodSchema(() => z.strictObject({
     z.strictObject({ kind: z.literal('approval'), serverId: z.string(), id: z.string() }),
     z.strictObject({ kind: z.literal('notice'), serverId: z.string(), id: z.string() }),
     z.strictObject({ kind: z.literal('managed_machine'), serverId: z.string(), id: z.string() }),
+    z.strictObject({ kind: z.literal('task_return'), serverId: z.string(), id: z.string() }),
     z.strictObject({ kind: z.literal('workflow_run'), serverId: z.string(), id: z.string(), invocationId: z.optional(z.string()) }),
     z.strictObject({ kind: z.literal('execution_run'), serverId: z.string(), id: z.string(),
       sessionId: z.optional(z.string()), machineId: z.optional(z.string()) })

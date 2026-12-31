@@ -379,6 +379,15 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                 decideBelow={page && !wide && props.focused !== true}
                 onPress={open} />;
         }
+        case 'task_return': {
+            const focus = { kind: 'task_return', id: item.key, serverId: item.serverId } as const;
+            const view = item.reviewAt === undefined ? 'updates' : 'needs_you';
+            const href = resolveInboxItemPageRoute(focus, { view });
+            return <InboxWorkRow testID={`inbox.${item.key}`} title={item.returns[0].title}
+                selected={props.focused === true} showDivider={props.showDivider}
+                facts={[t('status.readyForReview')]} mark={glyph('arrow-square-out')}
+                onPress={() => openItem(focus, href)} href={href} />;
+        }
         case 'stalled': {
             const session = item.session;
             const status = presentInboxSessionStatus(session, nowMs);

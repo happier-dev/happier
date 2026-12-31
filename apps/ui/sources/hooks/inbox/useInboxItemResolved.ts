@@ -98,6 +98,9 @@ export function useInboxItemResolved(
         case 'automation_run':
             // Automation rows are Updates at their canonical Inbox projection.
             return false;
+        case 'task_return':
+            // A withdrawn Task is no longer listed, and its absence carries no disposition.
+            return false;
         case 'cause':
             // It leaves the Inbox by itself once nobody is held up; nobody answers it.
             return false;

@@ -1,4 +1,8 @@
 import * as React from 'react';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { readTodoReturnAcceptanceV1 } from '@happier-dev/protocol/todos/todoLinkedTaskV1';
+import { projectTriageTaskReturnMergeV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { shallow } from 'zustand/shallow';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
@@ -10,8 +14,12 @@ import { useActivityFollowCandidatesDemand } from '@/activity/source/activityPer
 import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
 import { readActivitySourceAttentionMessages } from '@/activity/source/buildActivityOverviewFromSource';
 import { buildInboxSessionPresentation, classifyInboxSessionCandidate, inboxSessionCandidateNeedsRequestDetails, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
-import { buildInboxWorkGroups, isInboxSessionFailureWithoutRequest, withoutStepResultsToldByRuns, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
+import { buildInboxWorkGroups, isInboxSessionFailureWithoutRequest, withoutStepResultsToldByRuns, type InboxTaskReturn, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import { readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { retryAccountTaskInventory, useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readSessionWorkflowStepRunId } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import { readSessionWorkStalled } from '@/components/work/status/sessionWorkStatusFacts';
@@ -119,6 +127,39 @@ export function deriveInboxSnoozedSessions(
     }
     return snoozed;
 }
+const NO_TASK_RETURNS: readonly InboxTaskReturn[] = Object.freeze([]);
+
+function useInboxTaskReturns(profileScope: ServerAccountScope | null, enabled: boolean) {
+    const lifetime = useAppShellPluginUiProjection(view =>
+        view.pluginUiProjection?.installedPackagesById[TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]?.enabled === true
+            ? view.accountLifetime : null, enabled);
+    const binding = enabled && areServerAccountScopesEqual(profileScope, lifetime?.scope) ? lifetime : null;
+    const read = useAccountTaskInventory(binding);
+    const failed = read.status === 'unavailable';
+    const retry = React.useMemo(() => binding && failed ? () => retryAccountTaskInventory(binding) : undefined, [binding, failed]);
+    const inventory = 'inventory' in read ? read.inventory : null;
+    const retained = React.useRef(NO_TASK_RETURNS);
+    const rows = React.useMemo(() => {
+        if (!inventory) return retained.current = NO_TASK_RETURNS;
+        const { serverId, accountId } = inventory.scope;
+        const next: InboxTaskReturn[] = [];
+        for (const todo of inventory.todos) {
+            const { state, about, lastReturned, ownerAccountId, ownerDisplayName, title } = todo;
+            if (state !== 'ready_for_review' || !about || !lastReturned) continue;
+            const sharedOwner = ownerAccountId === accountId ? undefined : ownerAccountId;
+            next.push({
+                serverId, issue: about, task: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(todo.id, sharedOwner) },
+                title, ...(sharedOwner === undefined ? {} : { owner: ownerDisplayName ?? null }),
+                ...(todo.version === lastReturned.version ? { at: todo.updatedAt } : {}),
+                needsReview: hasResourceAccessLevelV1(todo.access ?? null, 'edit')
+                    && (readTodoReturnAcceptanceV1(todo)?.asked === true || projectTriageTaskReturnMergeV1(todo) !== null),
+            });
+        }
+        return retained.current = retainDeep(retained.current, next);
+    }, [inventory]);
+    return { rows, loading: read.status === 'loading', failed, retry };
+}
+
 function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, readPendingRequests: boolean) {
     const order = useSetting('inboxShowFirst');
     const presented = useLayoutPresentationActive();
@@ -151,6 +192,8 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         [focusedApprovals, otherHomeApprovals]);
     const artifactSource = useInboxArtifactSource();
     const pluginSessionInbox = useInboxPluginSessionRows(waitForInitialResourceCoverage);
+    const { rows: taskReturns, loading: taskReturnsLoading, failed: taskReturnsFailed, retry: retryTaskReturns } =
+        useInboxTaskReturns(profileScope, readsDetails);
     const executionRuns = useInboxExecutionRunSource(readsDetails);
     const { workflowAttention, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval } = useFullWorkflowAttentionSource(readsDetails);
     const occurrenceRunIds = useInboxWorkflowOccurrenceRunIds();
@@ -316,13 +359,14 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         openApprovals: openApprovalEntries,
         stalledSessions,
         landings,
+        taskReturns,
         snoozed,
         resolveSession: resolveInboxSession,
         resolveOriginRunId: readOriginRunId,
         }, previousWorkGroups.current);
         previousWorkGroups.current = next;
         return next;
-    }, [order, profileScope, retainedStepRunRows, automationAttention.serverId, automationRuns, openApprovalEntries, sessionPresentation.sessionsNeedingAttention, resolveInboxSession, landings, snoozed, stalledSessions, workflowRuns, workflowAttention.serverId]);
+    }, [order, profileScope, retainedStepRunRows, automationAttention.serverId, automationRuns, openApprovalEntries, sessionPresentation.sessionsNeedingAttention, resolveInboxSession, landings, taskReturns, snoozed, stalledSessions, workflowRuns, workflowAttention.serverId]);
 
     const listedSessionPresentation = React.useMemo(() => withoutStepResultsToldByRuns(sessionPresentation, workGroups,
         { workflowServerId: workflowAttention.serverId, automationServerId: automationAttention.serverId }),
@@ -333,10 +377,10 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         || sessionListLoading
         || (!source.isDataReady && overview.candidates.length === 0)
         || (workflowAttention.available && workflowAttention.phase === 'loading')
-        || (automationAttention.available && automationAttention.phase === 'loading') || pluginSessionInbox.loading;
+        || (automationAttention.available && automationAttention.phase === 'loading') || pluginSessionInbox.loading || taskReturnsLoading;
     // A source that failed or was read only in part can leave out work that still needs the person.
     const membershipComplete = !membershipLoading && !retrySessionList && !sessionListHasMore
-        && artifactSource.phase === 'current' && !executionRuns.failed && !pluginSessionInbox.failed
+        && artifactSource.phase === 'current' && !executionRuns.failed && !pluginSessionInbox.failed && !taskReturnsFailed
         && [workflowAttention, automationAttention].every(attention => !attention.available
             || (attention.phase === 'loaded' && !attention.refreshFailed && !attention.hasMore));
     const { refreshFailed: runReadFailed, failure: runFailure, retry: retryRuns } = workflowAttention;
@@ -386,9 +430,9 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         return next;
     }, [workGroups, membershipLoading, membershipComplete, failedRunRead, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
     return React.useMemo(() => ({ order, source, overview, openApprovalEntries, artifactSource, profileScope,
-        pluginSessionInbox, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
+        pluginSessionInbox, taskReturnsLoading, taskReturnsFailed, retryTaskReturns, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
         automationRuns, approvalWorkflowRuns, attentionStandings, sessionsById, sessionPresentation: listedSessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
-    [order, source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, executionRuns,
+    [order, source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, taskReturnsLoading, taskReturnsFailed, retryTaskReturns, executionRuns,
         workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, approvalWorkflowRuns, attentionStandings,
         sessionsById, listedSessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore]);
 }

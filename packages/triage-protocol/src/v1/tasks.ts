@@ -129,3 +129,18 @@ export const TriageTaskWriteResultV1Schema = defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('failed'), failure: TriageSourceFailureV1Schema }, { policy: 'closed' }),
 ]);
 export type TriageTaskWriteResultV1 = ReturnType<typeof TriageTaskWriteResultV1Schema.parse>;
+
+/** The edition that the current return can merge. The write still checks permission and the Task version. */
+export function projectTriageTaskReturnMergeV1(todo: Readonly<{
+    state?: string;
+    access?: string;
+    version?: number;
+    lastReturned?: Readonly<{ version: number }>;
+    handoff?: Readonly<{ returnVersion?: number; mergeCommitSha?: string; prRef: Readonly<{ url: string }> }>;
+}>) {
+    const { handoff, lastReturned, version } = todo;
+    if (todo.access === 'view' || todo.state !== 'ready_for_review' || version === undefined
+      || handoff === undefined || lastReturned === undefined || handoff.returnVersion !== lastReturned.version
+      || handoff.mergeCommitSha !== undefined) return null;
+    return { returnVersion: lastReturned.version, pullRequestUrl: handoff.prRef.url, expectedVersion: version };
+}

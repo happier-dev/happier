@@ -11,7 +11,7 @@ import { triageTaskWriteInvocationFailureV1 } from '../actions/taskWriteFailure.
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type PluginActionInputById, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import {
-  projectTriageDisplayTextV1,
+  projectTriageDisplayTextV1, projectTriageTaskReturnMergeV1,
   type TriageGetPresentV1,
   type TriageConfiguredSourceInstanceV1, type TriageEntryRefV1, type TriageEntryStateV1,
   type TriageDetailSurfaceInputV1, type TriageGetInputV1, type TriageGetResultV1, type TriageScanInputV1, type TriageScanResultV1,
@@ -153,16 +153,14 @@ export const UNREAD_DETAIL_TASKS = {
 
 /** Keep the return, Task edition and admitted requester together for the Action. */
 function projectTaskMerge(pass: TaskList, task: Task, owner: string): DetailTaskMerge | null {
-  const { handoff, lastReturned, version } = task;
-  if (task.access === 'view' || task.state !== 'ready_for_review' || version === undefined
-    || handoff === undefined || lastReturned === undefined || handoff.returnVersion !== lastReturned.version
-    || handoff.mergeCommitSha !== undefined) return null;
+  const merge = projectTriageTaskReturnMergeV1(task);
+  if (!merge) return null;
+  const { expectedVersion, ...pullRequest } = merge;
   return {
     address: taskRef(task.id, owner, pass.scope.accountId),
     title: task.title,
-    returnVersion: lastReturned.version,
-    pullRequestUrl: handoff.prRef.url,
-    input: { taskId: task.id, expectedVersion: version, scope: pass.scope,
+    ...pullRequest,
+    input: { taskId: task.id, expectedVersion, scope: pass.scope,
       ...(owner === pass.scope.accountId ? {} : { ownerAccountId: owner }) },
   };
 }
