@@ -74,7 +74,8 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     const canSchedule = !retainedRequest && folder !== null && definition != null && accountLifetime != null;
     const begin = React.useCallback(async (draft: ExperimentStartDraft) => {
         setAskRefusal(null);
-        if (draft.measurement !== null && draft.when === 'schedule') {
+        const byVisitors = draft.answerFrom === 'visitors';
+        if (!byVisitors && draft.measurement !== null && draft.when === 'schedule') {
             const entry = canSchedule && accountLifetime ? prepareExperimentScheduleEditorEntry({ name: draft.objective.trim(), definition, project: folder,
                 inputs: writeExperimentStartInputs(start.subject, draft, original) as StartInputs, roleOverrides: roles.startOverrides }, accountLifetime) : null;
             if (!entry) { setAskRefusal(t('pluginRuntime.actionUnavailable')); return false; }
@@ -82,7 +83,7 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
             router.push(entry as never);
             return false;
         }
-        if (draft.measurement !== null) {
+        if (byVisitors || draft.measurement !== null) {
             // The review closes this window itself once the Run is accepted.
             onRun(writeExperimentStartInputs(start.subject, draft, original) as StartInputs, roles.startOverrides);
             return false;

@@ -9,12 +9,20 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
 import { describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
+import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from './ExperimentVisitorRoundDetails';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
 import { isExperimentTryRefused, readExperimentBaseValue, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
 import { useExperimentTryDetail, type ExperimentTryEvidence, type ExperimentTryEvidenceContext } from './useExperimentTryDetail';
 
 export function describeExperimentTryHeader(view: ExperimentView, id: string): Readonly<{ title: string; subtitle: string }> {
+    if (view.visitors) {
+        const { current } = view;
+        if (current?.id === id) return current.stage === 'needs_you' ? { title: t('experimentVisitors.now.round', { count: current.order }), subtitle: t('experimentVisitors.round.asks') }
+            : { title: current.name, subtitle: t('experimentVisitors.round.running', { count: current.order }) };
+        const shown = view.tries.find((candidate) => candidate.id === id);
+        if (shown) return { title: shown.name, subtitle: t('experimentVisitors.now.round', { count: shown.order }) };
+    }
     if (view.current?.id === id) return { title: view.current.name, subtitle: view.paused ? t('experiments.paused') : t(view.compared ? 'experiments.versionRunning' : 'experiments.tryRunning', { count: view.current.order }) };
     const item = view.tries.find((candidate) => candidate.id === id);
     return item ? { title: item.name, subtitle: t(view.compared ? 'experiments.versionOf' : 'experiments.tryOf', { number: item.order, count: view.tries.length + (view.current ? 1 : 0) }) }
@@ -50,9 +58,11 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     const keepable = item !== null && !refused && view.end !== null && item.value !== null && props.onKeepVersion !== undefined
         && (item.improved === true || view.compared === true) && (item.id !== view.bestId || view.confirmed === 'did_not_hold');
     const broke = item?.mustStay?.find((entry) => entry.state === 'broke');
+    const round = view.visitors?.rounds.find((candidate) => candidate.tryIds.includes(openId));
     return (
         <View style={styles.root}><ScrollView testID="experiment-try-details" style={styles.fill} contentContainerStyle={styles.body}>
             {subject?.change ? <Text variant="reading">{subject.change}</Text> : null}
+            {view.visitors && current?.stage === 'needs_you' ? <Text variant="reading">{t('experimentVisitors.round.many')}</Text> : null}
             {subject === null && view.before.value !== null ? <Text variant="reading">{t('experiments.beforeBody', { value: view.measure.format(view.before.value) })}</Text> : null}
             {subject?.begunDifferently ? (
                 <View style={styles.line}>
@@ -60,6 +70,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
                     <Text variant="body" style={styles.quietFill}>{t('experiments.begunDifferently')}</Text>
                 </View>
             ) : null}
+            {round ? <ExperimentVisitorRoundPictures round={round} /> : null}
             {item ? <Verdict item={item} view={view} /> : null}
             {subject?.mustStay?.length ? <MustStay items={subject.mustStay} evidence={evidence.filter((entry) => 'conditionId' in entry && !readRuns.has(entry.address.runId))} /> : null}
             {item?.lesson ? (
@@ -71,6 +82,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
                     </View>
                 </View>
             ) : null}
+            {round ? <ExperimentVisitorHow round={round} /> : null}
             {readings.length > 0 ? (
                 <View style={styles.section}>
                     <SectionLabel>{t('experiments.readings')}</SectionLabel>
@@ -166,7 +178,7 @@ function MustStay(props: Readonly<{ items: readonly ExperimentMustStay[]; eviden
                         <Text variant="body">{entry.name}</Text>
                         {entry.state === 'unknown' && entry.detail ? <Text variant="body" style={styles.quiet}>{`${entry.detail} ${t('experiments.lookYourself')}`}</Text> : null}
                     </View>
-                    {entry.state === 'unknown' && !entry.detail ? <Text variant="body" style={styles.quiet}>{t('experiments.notChecked')}</Text> : null}
+                    {entry.state === 'unsure' || (entry.state === 'unknown' && !entry.detail) ? <Text variant="body" style={styles.quiet}>{t(entry.state === 'unsure' ? 'visitorVersions.notRuledOut' : 'experiments.notChecked')}</Text> : null}
                 </View>
             ))}
             <Sources entries={props.evidence} items={props.items} />
@@ -184,7 +196,7 @@ function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>)
     const broke = item.outcome === 'broke';
     const refused = isExperimentTryRefused(item);
     const outcome = broke || kept ? describeExperimentReason(item, view) : describeExperimentOutcome(item, view);
-    const body = kept ? from !== null && item.value !== null ? t(view.compared ? 'experiments.compareBestBody' : sure && item.readings.some((entry) => entry.label === 'again') ? 'experiments.keptTwice' : 'experiments.keptBody', { change: view.measure.formatChange(from, item.value) }) : null
+    const body = item.verdict ? item.verdict.said ?? null : kept ? from !== null && item.value !== null ? t(view.compared ? 'experiments.compareBestBody' : sure && item.readings.some((entry) => entry.label === 'again') ? 'experiments.keptTwice' : 'experiments.keptBody', { change: view.measure.formatChange(from, item.value) }) : null
         : broke ? from !== null && item.value !== null ? t('experiments.brokeBody', { change: view.measure.formatChange(from, item.value) }) : t('experiments.brokeBodyPlain') : describeExperimentReason(item, view) === outcome ? null : describeExperimentReason(item, view);
     return (
         <View style={styles.line}>

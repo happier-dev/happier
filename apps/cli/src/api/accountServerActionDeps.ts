@@ -62,6 +62,8 @@ import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V
 import { AccountSignInNotFoundSchema, AccountSignInsListOutputSchema, AccountSignInsRevokeOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { executeCliReviewHumanAction } from '@/api/reviewHumanAction';
+import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, leveledSessionSettingsHttpProjectionForOutputSchemaV1, readHomeDomainActionErrorV1, describeHomeDomainRefusalV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { USAGE_COACH_DISMISS_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import {
@@ -2482,8 +2484,8 @@ export function createAccountServerActionDeps(input: Readonly<{
       const request = preparedRequest ? bindPublicProfilePreparedHttpRequestV1(actionId, preparedRequest)
         : bindHomeDomainActionHttpRequestV1(actionId, organizationInput);
       await organizationDisplay?.assertCurrent();
-      const acceptProjection = reviewRead && !sealedReview && !reviewCommentScope
-        ? REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 : undefined;
+      const acceptProjection = actionId === WORKFLOW_RUN_CANCEL_ACTION_ID_V1 ? WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1
+        : reviewRead && !sealedReview && !reviewCommentScope ? REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 : undefined;
       const answered = await requestHome(request, homeDomainActionOutputSchemaV1(actionId, preparedRequest),
         getActionSpec(actionId).sideEffectClass, acceptProjection);
       const refusal = parseActionExecuteFailure(answered);

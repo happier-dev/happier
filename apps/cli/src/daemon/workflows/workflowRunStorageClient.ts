@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import { iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
-import { bindWorkflowRunFilmHttpPathV1, supportsWorkflowRunFilmV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_FILM_CONTENT_TYPE_V1, WorkflowRunFilmUploadV1Schema,
+import { bindWorkflowRunFilmHttpPathV1, supportsWorkflowRunFilmV1, supportsWorkflowRunOnStopV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_FILM_CONTENT_TYPE_V1, WorkflowRunFilmUploadV1Schema,
   type WorkflowRunFilmUploadV1, isWorkflowRunExecutorStorageOperationV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowRunHomeOriginResponseV1Schema, type WorkflowRunHomeOriginCancelV1, type WorkflowRunHomeOriginInputV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -228,15 +228,17 @@ export function createWorkflowRunStorageClient(params: Readonly<{
   const createPublisherHeader = params.createPublisherHeader ?? createDefaultPluginInstallationPublisherHeader;
   // A sign-in that belongs to one computer proves that computer on its reads too.
   const restrictedMachineId = readRestrictedMachineCredentialScope(params.token)?.machineId;
-  const supportsTestFilms = async (signal?: AbortSignal): Promise<boolean> => {
+  const readStorageCapabilities = async (baseUrl: string, signal?: AbortSignal): Promise<unknown> => {
     try {
       const capability = await axios.get<unknown>(
-        `${readBaseUrl()}${WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH}`, { timeout: 0, ...(signal ? { signal } : {}) });
-      return supportsWorkflowRunFilmV1(capability.data);
+        `${baseUrl}${WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH}`, { timeout: 0, ...(signal ? { signal } : {}) });
+      return capability.data;
     } catch {
-      return false;
+      return undefined;
     }
   };
+  const supportsTestFilms = async (signal?: AbortSignal): Promise<boolean> =>
+    supportsWorkflowRunFilmV1(await readStorageCapabilities(readBaseUrl(), signal));
   const client = {
     supportsTestFilms,
     async writeFilm(
@@ -345,7 +347,14 @@ export function createWorkflowRunStorageClient(params: Readonly<{
             return await request();
           });
         };
-        const response = await sendOperation(operation).catch(async (error: unknown) => {
+        let wireOperation = operation;
+        // An older Home refuses an address, so no test starts there without a way back. Clearing one is safe to leave out.
+        if (operation.operation === 'invocations.fact' && operation.onStop === null
+          && !supportsWorkflowRunOnStopV1(await readStorageCapabilities(baseUrl, options.signal))) {
+          const { onStop: _onStop, ...legacy } = operation;
+          wireOperation = legacy;
+        }
+        const response = await sendOperation(wireOperation).catch(async (error: unknown) => {
           if (operation.operation !== 'get' || operation.includeUsage === undefined || !isInvalidParamsHttp400(error)) throw error;
           // An older Home rejects the additive usage-summary flag on exact reads; retry without it.
           const { includeUsage: _includeUsage, ...legacy } = operation;

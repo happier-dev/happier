@@ -615,8 +615,9 @@ const workflowWaitFields = () => ({
     intent: asProtocolZod(PluginUiOpenResourceIntentV1Schema),
   }))),
 });
-function isValidWorkflowDateOnlyWait(wait: { dateOnly?: true; waitEndsAt?: string; choices?: unknown; result?: unknown }): boolean {
-  return wait.dateOnly !== true || (wait.waitEndsAt !== undefined && wait.choices === undefined && wait.result === undefined);
+function isValidWorkflowDateOnlyWait(wait: { dateOnly?: true; waitEndsAt?: string; waitEndsAtFrom?: unknown; choices?: unknown; result?: unknown }): boolean {
+  return wait.dateOnly !== true
+    || ((wait.waitEndsAt !== undefined || wait.waitEndsAtFrom !== undefined) && wait.choices === undefined && wait.result === undefined);
 }
 export const WorkflowWaitMetadataV1Schema = lazyZodSchema(() => z.strictObject(workflowWaitFields())
   .check(z.refine(isValidWorkflowDateOnlyWait, 'A date-only Wait requires a date and cannot collect an answer')));
@@ -625,10 +626,12 @@ export const WorkflowWaitLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('wait'), document: WorkflowStepComposerDocumentSchema,
   ...canonicalFailureFields(),
   ...workflowWaitFields(),
+  waitEndsAtFrom: z.optional(WorkflowValueReferenceSchema),
   /** Facts shown for this human decision, captured before entering the hold. */
   input: z.optional(z.array(WorkflowValueReferenceSchema)),
   result: zMini.optional(WorkflowResultContractSchema),
 }).check(z.overwrite(omitEmptyWorkflowBlockName),
+  z.refine(wait => wait.waitEndsAt === undefined || wait.waitEndsAtFrom === undefined, 'A Wait has one source for its date'),
   z.refine(isValidWorkflowDateOnlyWait, 'A date-only Wait requires a date and cannot collect an answer')));
 export type WorkflowWaitLeafV1 = z.infer<typeof WorkflowWaitLeafV1Schema>;
 
@@ -637,7 +640,9 @@ export function workflowWaitAsksForAnswerV1({ result, choices }: Pick<WorkflowWa
   return result !== undefined || choices !== undefined;
 }
 
-export function projectWorkflowWaitMetadataV1({ waitKind, choices, links, waitEndsAt, dateOnly }: WorkflowWaitLeafV1): WorkflowWaitMetadataV1 | undefined {
+export function projectWorkflowWaitMetadataV1(leaf: WorkflowWaitLeafV1, waitEndsAt = leaf.waitEndsAt): WorkflowWaitMetadataV1 | undefined {
+  const { waitKind, choices, links, dateOnly, waitEndsAtFrom } = leaf;
+  if (waitEndsAtFrom !== undefined && waitEndsAt === undefined) return undefined;
   if (waitKind === undefined && choices === undefined && links === undefined && waitEndsAt === undefined) return undefined;
   return {
     ...(waitEndsAt === undefined ? {} : { waitEndsAt }),

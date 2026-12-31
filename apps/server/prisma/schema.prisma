@@ -4028,6 +4028,7 @@ model AutomationRun {
     workflowDisplaySummaryEnvelope String?
     /// Immutable, content-free cleanup hint captured with the accepted snapshot; null for historical Runs.
     workflowHasCleanup Boolean?
+    workflowOnStop Json?
     sourceArtifactId           String?
     repositoryWorkflowLookupKey String? @db.VarChar(64)
     starterOrigin               String? @db.VarChar(64)

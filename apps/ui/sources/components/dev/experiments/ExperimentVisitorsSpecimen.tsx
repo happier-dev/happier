@@ -1,0 +1,165 @@
+import * as React from 'react';
+import { ScrollView, useWindowDimensions, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { ExperimentAnswerFields, ExperimentVisitorOptions } from '@/components/experiments/ExperimentVisitorFields';
+import { EMPTY_EXPERIMENT_START_DRAFT, type ExperimentAnswerSource, ExperimentVisitorsAway } from '@/components/experiments/experimentStartDraft';
+import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from '@/components/experiments/ExperimentVisitorRoundDetails';
+import { EXPERIMENT_VISITOR_WORDS } from '@/components/experiments/experimentCopy';
+import { ExperimentVisitorsNow } from '@/components/experiments/ExperimentVisitorsNow';
+import { ExperimentMessageBox } from '@/components/experiments/ExperimentMessageField';
+import { ExperimentPage } from '@/components/experiments/ExperimentPage';
+import { ExperimentStartWindow, type ExperimentStartWindowInput } from '@/components/experiments/ExperimentStartWindow';
+import { readExperimentVisitorView } from '@/components/experiments/experimentVisitorRun';
+import type { ExperimentView } from '@/components/experiments/experimentView';
+import { initialExperimentVisitorDraft } from '@/components/experiments/experimentVisitorDraft';
+import type { ExperimentVisitorAnswer, ExperimentVisitorNow, ExperimentVisitorRound, ExperimentVisitorVersion } from '@/components/experiments/experimentVisitorView';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Text } from '@/components/ui/text/Text';
+import { CustomModal } from '@/modal/components/CustomModal';
+import type { ExperimentVisitorRecord } from '@/sync/domains/workflows/experimentVisitorRecord';
+import { t } from '@/text';
+
+const DAY_MS = 86_400_000;
+const at = (month: number, day: number) => new Date(2026, month - 1, day, 9).getTime();
+const TODAY = at(3, 26);
+const END = at(5, 20);
+
+/** A page of the shop of the lab, drawn small. */
+const page = (title: string, side: string | null) => ({ uri: `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 236"><rect width="320" height="236" fill="#fbf6ec"/><text x="18" y="24" font-family="Georgia" font-size="11" font-weight="700" fill="#3a2a22">Little Kiln</text>${side
+    ? `<rect x="180" width="140" height="236" fill="${side}"/><circle cx="250" cy="120" r="34" fill="#fffaf2"/><path d="M280 108q26-4 22 22" stroke="#fffaf2" stroke-width="9" fill="none"/><text x="18" y="92" font-family="Georgia" font-size="17" font-weight="700" fill="#3a2a22">${title}</text><rect x="18" y="112" width="130" height="18" rx="3" fill="#fff" stroke="#d9cfc0"/><rect x="18" y="138" width="54" height="18" rx="4" fill="#3a2a22"/>`
+    : `<text x="160" y="58" text-anchor="middle" font-family="Georgia" font-size="16" font-weight="700" fill="#3a2a22">${title}</text>${[76, 98, 120, 142, 164].map((y) => `<rect x="70" y="${y}" width="180" height="16" rx="3" fill="#fff" stroke="#d9cfc0"/>`).join('')}<rect x="70" y="192" width="54" height="18" rx="4" fill="#3a2a22"/>`}</svg>`)}` });
+const version = (id: string, name: string, title: string, side: string | null): ExperimentVisitorVersion => ({ id, name, value: { kind: 'branch', name: id }, picture: page(title, side) });
+const TODAYS = version('now', 'Sign up for our newsletter', 'Sign up for our newsletter', null);
+const PIECES = version('what', 'New pieces, a week early', 'See new pieces', '#e3b08a');
+const ADDRESS = version('field', 'Only the address', 'News from the kiln', null);
+const FOUR = version('shelf', 'Four new pieces', 'Four new pieces', '#b7c6a3');
+const SAY = version('others', 'What customers say', 'What customers say', '#cdd8bd');
+
+const IDEAS: ExperimentVisitorRound['ideas'] = ([['broken', FOUR], ['shown', PIECES], ['broken', SAY], ['lost', FOUR], ['shown', ADDRESS], ['lost', PIECES], ['broken', PIECES], ['lost', SAY], ['lost', FOUR], ['broken', ADDRESS], ['lost', SAY], ['lost', PIECES]] as const).map(([fate, idea], index) => ({ ...idea, id: `${index}`, fate }));
+const RUNNING: ExperimentVisitorRound = { order: 1, best: { ...TODAYS, percent: 50, reading: { value: '3 of 100' } }, shown: [{ ...PIECES, percent: 25 }, { ...ADDRESS, percent: 25 }], made: 12, working: 8, ideas: IDEAS, dropped: ['didn’t fit on a phone', 'loaded too slowly', 'two said the same'] };
+const READ: ExperimentVisitorRound = { ...RUNNING, best: { ...TODAYS, percent: 50, reading: { value: '3 of 100', visitors: 3712 } }, shown: [{ ...PIECES, percent: 25, reading: { value: '5 of 100', visitors: 1851 } }, { ...ADDRESS, percent: 25, reading: { value: '4 of 100', visitors: 1844 } }] };
+const waiting = { kind: 'waiting', startedAtMs: at(3, 23), newVisitorsUntilMs: at(3, 30), resultOnMs: at(3, 30) } as const;
+const question = { kind: 'question', favoured: { ...PIECES, numbers: '5 instead of 3 of 100, with 1,851 visitors.' }, next: [FOUR, SAY], nextPercent: 50, nextResultOnMs: at(4, 6), answerUntilMs: END } as const;
+const kept = { kind: 'kept', by: 'person', name: 'What comes on Friday', line: '10 of 100 sign up instead of 3.', state: 'confirmed', code: 'in_code' } as const;
+const PLACE = 'Shop, live';
+
+export const EXPERIMENT_VISITOR_STATES: Readonly<Record<string, ExperimentVisitorNow>> = {
+    making: { kind: 'making', round: 1 },
+    making_next: { kind: 'making', round: 2, keptUntilMs: END },
+    comparing: { kind: 'comparing', round: 1 },
+    publishing: { kind: 'publishing', round: 1 },
+    waiting,
+    closed: { ...waiting, startedAtMs: at(3, 12), newVisitorsUntilMs: at(3, 23) },
+    late: { kind: 'reading', problem: 'Analytics doesn’t answer.' },
+    question,
+    next_only: { ...question, favoured: null, nothingBetter: true },
+    last: { ...question, next: [], nextResultOnMs: null },
+    too_late: { kind: 'too_late' },
+    stopping: { kind: 'back', state: 'asked', place: PLACE },
+    unconfirmed: { kind: 'back', state: 'unconfirmed', place: PLACE },
+    back: { kind: 'back', state: 'confirmed', place: PLACE },
+    released: { kind: 'back', state: 'superseded', place: PLACE },
+    kept,
+    results: { ...kept, by: 'results', code: undefined },
+};
+
+const VIEW: ExperimentView = {
+    title: '10 of 100 visitors sign up', measure: { lowerIsBetter: false, target: 10, targetIncluded: true, aim: 30, format: (value) => `${value} of 100`, formatBare: String, formatSpelled: (value) => `${value} of 100 visitors`,
+        formatChange: (from, to) => `${to < from ? '−' : '+'}${Math.abs(to - from)}`, formatTarget: (value) => `at least ${value} of 100` },
+    before: { value: 3, readings: [] }, tries: [], current: null, bestId: null, maxTries: null, reached: false, paused: false, end: null, confirmed: null, spending: '€3.60 of €30',
+};
+/** What a Run would record, read by the same function as a real one. */
+const STEPS = ['waiting', 'question', 'open', 'choose', 'choose_next', 'kept'] as const;
+const record = (step: (typeof STEPS)[number]): ExperimentVisitorRecord => {
+    const start = Date.now() - 3 * DAY_MS;
+    const days = { enrollmentStartsAtMs: start, newVisitorsUntilMs: start + 7 * DAY_MS, resultOnMs: start + 7 * DAY_MS };
+    const ideas = IDEAS!.map((idea) => ({ versionId: idea.id, picture: idea.picture!, fate: idea.fate }));
+    const first = { round: 1, bestVersionId: 'now', shown: ['what', 'field'], shares: [50, 25, 25], made: 12, dropped: ['didn’t fit on a phone', 'loaded too slowly', 'two said the same', 'two said the same'].map((reason, index) => ({ name: `${index}`, reason })), ideas, ...days };
+    const read = { ...first, results: [{ versionId: 'what', ...(step === 'kept' ? { outcome: 'kept' as const } : {}), value: 5, baseValue: 3, assigned: 1851, baseAssigned: 3712 }, { versionId: 'field', outcome: 'too_close' as const, value: 4, baseValue: 3, assigned: 1844, baseAssigned: 3712 }] };
+    const versions = [TODAYS, { ...PIECES, change: 'The page asked for things. Now it promises one.' }, ADDRESS, FOUR, SAY].map((item) => ({ ...item, picture: item.picture! }));
+    // Nobody has judged every idea, one has no picture, and the numbers favour none of the two.
+    if (step === 'open') return { versions: [...versions, { id: 'plain', name: 'Sold out', value: { kind: 'text', text: 'Almost sold out' } }], rounds: [{ ...first, ideas: ideas.slice(0, 6).map(({ versionId, picture, fate }, index) => index === 2 ? { versionId: 'plain' } : fate === 'shown' ? { versionId, picture, fate } : { versionId, picture }),
+        results: [{ versionId: 'what', outcome: 'too_close', value: 4, baseValue: 3, assigned: 1851, limits: [{ id: 'speed', name: 'As fast as today', judgment: 'within' }, { id: 'errors', name: 'No more errors', judgment: 'uncertain' }] }, { versionId: 'field', outcome: 'too_few', value: 5, baseValue: 3, assigned: 84 }] }, { round: 2, bestVersionId: 'now', ideas: ideas.slice(6, 9).map(({ versionId, picture }) => ({ versionId, picture })) }],
+        question: { asks: ['next_round'], nextVersionIds: ['shelf', 'others'], nextResultOnMs: Date.now() + 7 * DAY_MS, answerUntilMs: Date.now() + 40 * DAY_MS } };
+    if (step === 'choose' || step === 'choose_next') return { versions, rounds: [{ ...first, results: [{ versionId: 'what', outcome: 'too_close', value: 4, baseValue: 3, assigned: 1851, baseAssigned: 3712 }, { versionId: 'field', outcome: 'too_close', value: 4, baseValue: 3, assigned: 1844, baseAssigned: 3712 }] }],
+        question: { asks: step === 'choose' ? ['winner'] : ['winner', 'next_round'], nextVersionIds: step === 'choose' ? [] : ['shelf', 'others'], nextResultOnMs: Date.now() + 7 * DAY_MS, answerUntilMs: Date.now() + 40 * DAY_MS } };
+    if (step === 'waiting') return { versions, rounds: [first], stage: 'visitors' };
+    if (step === 'kept') return { versions, rounds: [read], keep: { by: 'person', versionId: 'what', state: 'confirmed' } };
+    return { versions, rounds: [read, { round: 2, bestVersionId: 'what', made: 8, dropped: [{ name: '1', reason: 'didn’t fit on a phone' }, { name: '2', reason: 'loaded too slowly' }], ideas: ideas.slice(0, 8) }], question: { asks: ['winner', 'next_round'], favouredVersionId: 'what', nextVersionIds: ['shelf', 'others'], nextResultOnMs: Date.now() + 7 * DAY_MS, answerUntilMs: Date.now() + 40 * DAY_MS } };
+};
+
+/** Dev-only: the whole page. `?visitors=page&options=waiting|question|open|choose|choose_next|kept`. */
+function VisitorsPage(props: Readonly<{ option?: string }>) {
+    const step = STEPS.find((name) => name === props.option) ?? 'question';
+    const [answer, setAnswer] = React.useState<ExperimentVisitorAnswer | null>(null);
+    const [words, setWords] = React.useState('');
+    const view = React.useMemo(() => readExperimentVisitorView(step === 'kept' ? { ...VIEW, end: 'stopped' } : VIEW, record(step), EXPERIMENT_VISITOR_WORDS), [step]);
+    return (
+        <ExperimentPage view={view} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} onOpenSession={() => {}} initialOpenId={useWindowDimensions().width >= 820 ? view.current?.id : undefined}
+            visitorQuestion={{ onAnswer: setAnswer, answering: answer, problem: null }}
+            messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={t('experimentVisitors.round.say')} agentId="claude" onSend={() => setWords('')} />}
+            {...(view.end === null ? { onPause: () => {}, onResume: () => {}, onStop: () => {} } : {})} />
+    );
+}
+
+/** Dev-only: the window whose answer comes from visitors. `?visitors=window&options=open|away`. */
+function VisitorsWindow(props: Readonly<{ option?: string }>) {
+    const [open, setOpen] = React.useState(true);
+    return (
+        <CustomModal visible={open} onClose={() => setOpen(false)} config={{
+            id: 'experiment-start', type: 'custom', component: ExperimentStartWindow, webPlacement: 'top',
+            props: { subject: { heading: 'How many visitors sign up', now: 3, most: 100, versions: [], visitors: { place: PLACE, ...(props.option === 'away' ? { away: 'not_online' as const } : {}) } },
+                draft: { ...EMPTY_EXPERIMENT_START_DRAFT, objective: 'Get at least 10 of 100 visitors to sign up', comparator: 'gte', unit: 'of 100', goodEnough: '10', measurement: '', mustStay: ['It works on a phone'],
+                    ...(props.option === 'away' ? {} : { answerFrom: 'visitors' as const, visitors: initialExperimentVisitorDraft(Date.now()) }) },
+                initialOptionsOpen: props.option === 'open', canSchedule: true, onStart: () => true } satisfies ExperimentStartWindowInput,
+            chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' }, testID: 'experiment-start-window' },
+        }} />
+    );
+}
+
+/** Dev-only: everything an experiment with visitors adds. `?visitors=states|start|round|page|window|<state>`, `?options=away|results`. */
+export function ExperimentVisitorsSpecimen(props: Readonly<{ part: string; option?: string }>) {
+    const beside = useWindowDimensions().width >= 820;
+    const [answer, setAnswer] = React.useState<ExperimentVisitorAnswer | null>(null);
+    const [source, setSource] = React.useState<ExperimentAnswerSource>(props.option === 'away' ? 'measurement' : 'visitors');
+    const [draft, setDraft] = React.useState(() => ({ ...initialExperimentVisitorDraft(at(3, 23)), endsAtMs: at(3, 23) + 8 * 7 * DAY_MS, ...(props.option === 'results' ? { winner: 'results' as const } : {}) }));
+    const names = props.part === 'states' ? Object.keys(EXPERIMENT_VISITOR_STATES) : EXPERIMENT_VISITOR_STATES[props.part] ? [props.part] : [];
+    if (props.part === 'page') return <VisitorsPage option={props.option} />;
+    if (props.part === 'window') return <VisitorsWindow option={props.option} />;
+    const fields = { draft, nowMs: at(3, 23), onChange: (patch: Partial<typeof draft>) => setDraft((current) => ({ ...current, ...patch })) };
+    return (
+        <ScrollView testID="experiment-page" style={styles.root} contentContainerStyle={beside ? styles.wide : styles.near}>
+            {names.map((name) => (
+                <View key={name} testID={`experiment-visitors-${name}`} style={beside ? styles.dock : styles.card}>
+                    <ExperimentVisitorsNow now={EXPERIMENT_VISITOR_STATES[name]!} beside={beside} nowMs={TODAY} answering={{ onAnswer: setAnswer, answering: answer, problem: null }}
+                        onTryAgain={() => {}} onLook={() => {}} onBringBack={() => {}} codeAction={<RoundButton size="small" display="secondary" title="Merge" onPress={() => {}} />} />
+                </View>
+            ))}
+            {props.part === 'start' ? (
+                <View style={styles.window}>
+                    <ExperimentAnswerFields {...fields} source={source} onSource={setSource} away={props.option === 'away' ? 'not_online' satisfies ExperimentVisitorsAway : null} />
+                    {source === 'visitors' ? <ExperimentVisitorOptions {...fields} place={PLACE} /> : null}
+                </View>
+            ) : null}
+            {props.part === 'round' ? [RUNNING, READ].map((round, index) => (
+                <View key={index} style={styles.pane}>
+                    <Text variant="body">The page asked for things. Now it promises one.</Text>
+                    <ExperimentVisitorRoundPictures round={round} />
+                    <ExperimentVisitorHow round={round} />
+                </View>
+            )) : null}
+        </ScrollView>
+    );
+}
+
+const styles = StyleSheet.create((theme) => ({
+    root: { flex: 1, backgroundColor: theme.colors.surface.base },
+    wide: { flexDirection: 'row', flexWrap: 'wrap', padding: theme.space.s24, gap: theme.space.s16 },
+    near: { padding: theme.space.s16, gap: theme.space.s16 },
+    /** The dock of an experiment's page beside its open try. */
+    dock: { width: 960, paddingVertical: theme.space.s12, paddingHorizontal: theme.space.s32, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+    card: { padding: theme.space.s12, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border.default },
+    window: { width: '100%', maxWidth: 528, gap: theme.space.s24 },
+    pane: { width: 368, maxWidth: '100%', gap: theme.space.s16 },
+}));

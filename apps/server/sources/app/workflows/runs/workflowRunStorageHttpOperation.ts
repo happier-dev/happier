@@ -1,7 +1,7 @@
 import { WorkSpendingLimitDateRangeSchema } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { WorkflowRunReadingsRequestV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WorkflowWaitEndsAtV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
-import { WorkflowPaidWorkObservationV1Schema, WorkflowRunHomeOriginCancelV1Schema, WorkflowRunHomeOriginInputV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowRunOnStopV1Schema, WorkflowPaidWorkObservationV1Schema, WorkflowRunHomeOriginCancelV1Schema, WorkflowRunHomeOriginInputV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowCanvasDiscussionSourceV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 import { DiscussionWorkflowProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -53,6 +53,7 @@ const InvocationFactOperationSchema = z.strictObject({
     expectedLifecycle: WorkflowInvocationLifecycleV1Schema, lifecycle: WorkflowInvocationLifecycleV1Schema,
     waitEndsAt: z.optional(WorkflowWaitEndsAtV1Schema),
     waitDateOnly: z.optional(z.literal(true)),
+    onStop: z.optional(z.nullable(WorkflowRunOnStopV1Schema)),
     contentEnvelope: WorkflowRunStoredEnvelopeStringSchema, cancelCleanup: z.optional(z.literal(true)), resolution: z.optional(z.enum(["observed_terminal_execution", "root_list_progress", "root_answer_recording"])),
     discussionRound: z.optional(WorkflowDiscussionRoundProgressV1Schema),
     destinationWrites: z.optional(z.array(WorkflowRunDestinationWriteV1Schema).check(z.minLength(1))),

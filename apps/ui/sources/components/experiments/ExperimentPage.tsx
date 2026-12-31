@@ -23,6 +23,7 @@ import { ExperimentTryDetails, describeExperimentTryHeader } from './ExperimentT
 import { ExperimentTryList } from './ExperimentTryList';
 import type { ExperimentAnswering } from './useExperimentAnswer';
 import type { ExperimentReviewByTry, ExperimentReviewHref } from './useExperimentReviews';
+import type { ExperimentVisitorAnswering } from './ExperimentVisitorQuestion';
 import type { ExperimentTryEvidenceContext } from './useExperimentTryDetail';
 import { isExperimentStartUnmeasured, listExperimentOpenIds, readExperimentBestValue, resolveExperimentOpenId, type ExperimentEnd, type ExperimentView } from './experimentView';
 
@@ -66,6 +67,8 @@ export function ExperimentPage(props: Readonly<{
     note?: React.ReactNode;
     /** The answer to the question between two tries. */
     question?: ExperimentAnswering;
+    /** The answer to the question after a round with visitors. */
+    visitorQuestion?: ExperimentVisitorAnswering;
     /** Today has no number: measure it once more, or have an agent repair the measurement. */
     onMeasureToday?: () => void;
     onRepair?: () => void;
@@ -162,6 +165,8 @@ export function ExperimentPage(props: Readonly<{
         </View>
     ) : null;
     const asking = view.asksAfterId !== undefined && view.end === null && view.hold === undefined;
+    // A question, and the days of a round, need the whole width of the dock.
+    const wideNow = asking || view.visitors !== undefined;
 
     if (!beside) {
         if (openId !== null && header) {
@@ -181,7 +186,7 @@ export function ExperimentPage(props: Readonly<{
                     <ScrollView contentContainerStyle={styles.phoneBody}>
                         <Headline view={view} phone />
                         {props.note}
-                        {asking ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
+                        {asking ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} visitorQuestion={props.visitorQuestion} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
                         <View style={styles.phoneTools}>{tabs}{controls}</View>
                         {pageView === 'path' ? <ExperimentLadder view={view} onOpen={open} />
                             : <ExperimentTryList view={view} openId={null} compact onOpen={open} />}
@@ -204,11 +209,11 @@ export function ExperimentPage(props: Readonly<{
             </View>
             <View style={styles.dock}>
                 <View style={styles.dockLine}>
-                    <View style={styles.dockNow}><ExperimentNow view={view} beside={roomy} question={props.question} /></View>{ending}
-                    {view.end === null && !asking && props.messageField ? <View style={styles.dockField}>{props.messageField}</View> : null}
+                    <View style={styles.dockNow}><ExperimentNow view={view} beside={roomy} dock question={props.question} visitorQuestion={props.visitorQuestion} /></View>{ending}
+                    {view.end === null && !wideNow && props.messageField ? <View style={styles.dockField}>{props.messageField}</View> : null}
                 </View>
                 {limit}
-                {view.end === null && !asking ? null : props.messageField}
+                {view.end === null && !wideNow ? null : props.messageField}
             </View>
         </View>
     );

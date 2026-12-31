@@ -12,6 +12,7 @@ import { t } from '@/text';
 import type { CustomModalInjectedProps } from '@/modal/types';
 
 import { ExperimentStartForm } from './ExperimentStartForm';
+import { describeExperimentVisitorNote } from './ExperimentVisitorFields';
 import { EMPTY_EXPERIMENT_START_DRAFT, readExperimentStartProblem, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
 
 export type ExperimentStartWindowInput = Readonly<{
@@ -41,7 +42,8 @@ export function ExperimentStartWindow(props: ExperimentStartWindowInput & Custom
     const [starting, setStarting] = React.useState(false);
     const { theme } = useUnistyles();
     const gutter = useFlowSheetGutterPx();
-    const agent = draft.measurement === null;
+    const visitors = draft.answerFrom === 'visitors' ? draft.visitors : undefined;
+    const agent = draft.measurement === null && !visitors;
     const pending = starting || props.busy === true;
     const refusal = pending ? null : props.problem ?? null;
     const incomplete = readExperimentStartProblem(subject, draft) !== null;
@@ -60,12 +62,12 @@ export function ExperimentStartWindow(props: ExperimentStartWindowInput & Custom
             lead={refusal ? undefined : (
                 <View style={styles.note}>
                     <Icon name="shield-check" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-                    <Text variant="body" style={styles.noteWords}>{agent ? t('experiments.startNoteAgent') : subject.now === null ? t('experiments.startNoteMeasure') : t('experiments.startNote')}</Text>
+                    <Text variant="body" style={styles.noteWords}>{agent ? t('experiments.startNoteAgent') : visitors ? describeExperimentVisitorNote(visitors) : subject.now === null ? t('experiments.startNoteMeasure') : t('experiments.startNote')}</Text>
                 </View>
             )}>
-            <RoundButton title={agent ? t('experiments.askAgent') : draft.when === 'schedule' ? t('experiments.rounds.chooseWhen') : t('experiments.start')} disabled={incomplete || blocked || pending} loading={pending} onPress={() => { void start(); }} testID="experiment-start" />
+            <RoundButton title={agent ? t('experiments.askAgent') : draft.when === 'schedule' && !visitors ? t('experiments.rounds.chooseWhen') : t('experiments.start')} disabled={incomplete || blocked || pending} loading={pending} onPress={() => { void start(); }} testID="experiment-start" />
         </ModalCardFooterActions>
-    ), [agent, blocked, draft.when, incomplete, onClose, pending, refusal, start, subject.now, theme]);
+    ), [agent, blocked, draft.when, incomplete, onClose, pending, refusal, start, subject.now, theme, visitors]);
     const chrome = React.useMemo(() => ({
         kind: 'card' as const, header: 'question' as const, title: subject.heading ?? t('experiments.startTitle'), screenKey: 'how', phonePresentation: 'sheet' as const,
         scrollHost: 'bounded' as const, bodyScroll: 'auto' as const, dimensions: { size: 'md' as const }, testID: 'experiment-start-window', footer,

@@ -19,6 +19,9 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ExperimentBoldnessPicture } from './ExperimentBoldnessPicture';
+import { initialExperimentVisitorDraft, type ExperimentVisitorDraft } from './experimentVisitorDraft';
+import { ExperimentAnswerFields, ExperimentVisitorOptions } from './ExperimentVisitorFields';
+import { testDayWords } from '@/components/projects/deployments/versions/testNow';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import { describeExperimentAimTimes, describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
 import {
@@ -63,6 +66,11 @@ export function ExperimentStartForm(props: Readonly<{
     }, [optionsOpen, reducedMotion, scrollSource]);
     const measuredBy: MeasuredBy = draft.measurement === null ? 'agent' : 'script';
     const open = subject.heading === null;
+    // The days are counted from when the window was opened.
+    const [nowMs] = React.useState(Date.now);
+    const byVisitors = draft.answerFrom === 'visitors';
+    const visitorDraft = React.useMemo(() => draft.visitors ?? initialExperimentVisitorDraft(nowMs), [draft.visitors, nowMs]);
+    const visitorFields = { draft: visitorDraft, nowMs, onChange: (patch: Partial<ExperimentVisitorDraft>) => onChange({ visitors: { ...visitorDraft, ...patch } }) };
     const unit = draft.unit.trim();
     const problem = readExperimentStartProblem(subject, draft);
     // The first of them is what the others are measured against.
@@ -103,7 +111,7 @@ export function ExperimentStartForm(props: Readonly<{
                             </View>
                         </View>
                     </FieldItem>
-                    <FieldItem label={t('experiments.measuredTitle')}>
+                    {byVisitors ? null : <FieldItem label={t('experiments.measuredTitle')}>
                         <View style={styles.group}>
                             <SelectionTiles minimumColumns={phone ? 1 : 2} maximumColumns={phone ? 1 : 2} density="compact" tileGap="tight" selectionMark="outline"
                                 accessibilityLabel={t('experiments.measuredTitle')} testIdPrefix="experiment-start-measured" value={measuredBy}
@@ -118,7 +126,7 @@ export function ExperimentStartForm(props: Readonly<{
                                 </FieldItem>
                             </>) : null}
                         </View>
-                    </FieldItem>
+                    </FieldItem>}
                 </>
             ) : (
                 <View style={[styles.enough, phone ? styles.enoughNear : null]}>
@@ -183,6 +191,11 @@ export function ExperimentStartForm(props: Readonly<{
                 <Text variant="reading" style={styles.centered}>{t('experiments.oneLine')}</Text>
             )}
 
+            {subject.visitors ? (
+                <ExperimentAnswerFields {...visitorFields} source={draft.answerFrom} away={subject.visitors.away}
+                    onSource={(answerFrom) => onChange(answerFrom === 'visitors' ? { answerFrom, visitors: visitorDraft, way: 'keep_trying' } : { answerFrom })} />
+            ) : null}
+
             <FieldItem label={t('experiments.mustStay')} supportingText={t('experiments.mustStayLine')}>
                 <StringListField testID="experiment-start-stays" values={draft.mustStay} onChange={(mustStay) => onChange({ mustStay })}
                     itemLabel={(position) => t('experiments.mustStayItem', { count: position })} removeLabel={(position) => t('experiments.mustStayRemove', { count: position })}
@@ -193,10 +206,11 @@ export function ExperimentStartForm(props: Readonly<{
 
             <View ref={optionsRef}>
                 <HappierDisclosureToggle testID="experiment-start-options" size="body" labelEmphasis="strong" label={t('experiments.options')} open={optionsOpen} onPress={() => setOptionsOpen((current) => !current)}
-                    summary={draft.way === 'keep_trying' ? t('experiments.optionsSummary', { tries: draft.maxTries, time: describeExperimentTime(draft.hours) }) : t('experiments.optionsSummaryTime', { time: describeExperimentTime(draft.hours) })}
+                    summary={byVisitors ? optionsOpen ? undefined : t('experimentVisitors.start.summary', { rounds: visitorDraft.maxRounds, date: testDayWords(visitorDraft.endsAtMs) }) : draft.way === 'keep_trying' ? t('experiments.optionsSummary', { tries: draft.maxTries, time: describeExperimentTime(draft.hours) }) : t('experiments.optionsSummaryTime', { time: describeExperimentTime(draft.hours) })}
                     caret={disclosure.renderCaret(optionsOpen)} focusColor={disclosure.focusColor} />
                 {optionsOpen ? (
                 <View style={styles.options}>
+                    {byVisitors ? <ExperimentVisitorOptions {...visitorFields} place={subject.visitors?.place} /> : <>
                     <FieldItem label={t('experiments.wayTitle')}>
                         <ValueFieldSelect testID="experiment-start-way" label={t('experiments.wayTitle')} fill selectedId={draft.way}
                             items={ways.map((id) => ({ id, title: t(`experiments.ways.${id}.title`), subtitle: t(`experiments.ways.${id}.line`) }))}
@@ -229,7 +243,8 @@ export function ExperimentStartForm(props: Readonly<{
                                 onSelect={(id) => { const next = WHEN.find((item) => item === id); if (next) onChange({ when: next }); }} />
                         </FieldItem>
                     ) : null}
-                    {!open && draft.measurement ? (
+                    </>}
+                    {!open && !byVisitors && draft.measurement ? (
                         <FieldItem label={t('experiments.scriptLabel')}>
                             <Text variant="body" selectable style={styles.script}>{draft.measurement}</Text>
                         </FieldItem>

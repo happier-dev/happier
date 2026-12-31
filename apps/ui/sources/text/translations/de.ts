@@ -7,6 +7,7 @@ import { deCrews } from './features/crews.de';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { experiments } from './features/experiments.de';
+import { experimentVisitors } from './features/experimentVisitors.de';
 import { leveledSettingsTranslations } from './leveledSettingsTranslations';
 import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -1266,6 +1267,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 export const de: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['de'],
     experiments,
+    experimentVisitors,
     leveledSettings: leveledSettingsTranslations['de'],
     planLimit: planLimitTranslations['de'],
     planInterval: planIntervalTranslations['de'],

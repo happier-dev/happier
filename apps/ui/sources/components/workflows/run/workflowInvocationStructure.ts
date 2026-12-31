@@ -491,7 +491,7 @@ export function projectUnconfirmedWorkflowWaitReview(params: Readonly<{
         || structure?.invocationId !== invocation.id || !structure.nodeId || structure.isFrame) return null;
     const { blocks } = getWorkflowBlockIndex(definition, params.frozenChildren);
     const block = blocks.get(structure.nodeId);
-    if (block?.kind !== 'wait') return null;
+    if (block?.kind !== 'wait' || block.waitEndsAtFrom !== undefined) return null;
     const wait = projectWorkflowWaitMetadataV1(block);
     if (!wait && block.result !== undefined) return null;
     return {

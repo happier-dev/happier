@@ -6,7 +6,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { describeExperimentReason, describeExperimentStage } from './experimentCopy';
+import { describeExperimentReason, describeExperimentStage, describeExperimentVisitorRound } from './experimentCopy';
 import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, type ExperimentView } from './experimentView';
 
 type Row = Readonly<{ id: string; name: string; result: string; against: string; verdict: string; kept?: boolean; start?: boolean; refused?: boolean }>;
@@ -25,7 +25,7 @@ export const ExperimentTryList = React.memo(function ExperimentTryList(props: Re
     /** What is being tried has a value as soon as it was measured once: the middle of what there is so far. */
     const soFar = view.current?.readings.find((reading) => reading.label === 'with')?.value ?? null;
     const current: readonly Row[] = view.current ? [{ id: view.current.id, name: view.current.name, result: soFar === null ? '' : measure.format(soFar), against: against(view.current.baseId, soFar),
-        verdict: view.paused ? t('experiments.paused') : describeExperimentStage(view.current) }] : [];
+        verdict: view.paused ? t('experiments.paused') : describeExperimentVisitorRound(view) ?? describeExperimentStage(view.current) }] : [];
     // On a phone the newest stands first: the rest is a long way down.
     const made = [...tries, ...current];
     const rows: readonly Row[] = [

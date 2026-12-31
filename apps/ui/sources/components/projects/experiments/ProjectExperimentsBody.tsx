@@ -3,7 +3,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { describeExperimentHeadline, describeExperimentStage } from '@/components/experiments/experimentCopy';
+import { describeExperimentHeadline, describeExperimentStage, describeExperimentVisitorRound } from '@/components/experiments/experimentCopy';
 import { createExperimentRoute } from '@/components/experiments/experimentRoute';
 import { ExperimentsPage, type ExperimentsEntry } from '@/components/experiments/ExperimentsPage';
 import { useExperimentRunView } from '@/components/experiments/useExperimentRunView';
@@ -110,6 +110,6 @@ function RunEntry(props: Readonly<{
     if (view === null) return draw(entry);
     const { sentence, tally } = describeExperimentHeadline(view);
     const now = view.end !== null ? undefined : view.asksAfterId ? t('experiments.rounds.waits') : view.paused ? t('experiments.paused')
-        : view.current ? t('experiments.nowTry', { order: view.current.order, of: view.maxTries, stage: describeExperimentStage(view.current) }) : undefined;
+        : describeExperimentVisitorRound(view) ?? (view.current ? t('experiments.nowTry', { order: view.current.order, of: view.maxTries, stage: describeExperimentStage(view.current) }) : undefined);
     return draw({ ...entry, title: view.title, line: `${sentence}. ${tally}`, view, ...(now ? { now } : {}) });
 }

@@ -578,7 +578,8 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
     };
     case 'workflow': return { ...block, ...guarded, ...failure, ...execution, input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key, reference(value)])) };
     case 'wait': return { ...block, ...guarded, ...failure, ...execution,
-      ...(block.input === undefined ? {} : { input: block.input.map(reference) }) };
+      ...(block.input === undefined ? {} : { input: block.input.map(reference) }),
+      ...(block.waitEndsAtFrom === undefined ? {} : { waitEndsAtFrom: reference(block.waitEndsAtFrom) }) };
     case 'code': return { ...block, ...guarded, ...failure, ...execution, input: block.input.map(reference) };
     case 'finish': return { ...block, ...guarded,
       ...(block.summary === undefined ? {} : { summary: reference(block.summary) }) };

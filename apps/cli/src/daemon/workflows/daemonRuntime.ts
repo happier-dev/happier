@@ -318,6 +318,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
   secretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
   credentials: StoredCredentials;
   accountId: string;
+  machineOwnerAccountId?: string;
   serverId?: string;
   /** Built from this Machine's own sign-in, not a claimed requester's. Absent counts as a requester's runtime. */
   machineOwnRuntime?: boolean;
@@ -614,6 +615,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         accountId: params.accountId,
         machineId: input.machineId,
         machineOwnRuntime: params.machineOwnRuntime,
+        canReportWorkflowOnStop: params.accountId === params.machineOwnerAccountId,
         preparePullRequestPublication,
         onCommittedTransition: async transition => {
           if (!transition.publicationRecovery) {

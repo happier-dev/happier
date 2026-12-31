@@ -7,6 +7,7 @@ import { caCrews } from './features/crews.ca';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { experiments } from './features/experiments.ca';
+import { experimentVisitors } from './features/experimentVisitors.ca';
 import { leveledSettingsTranslations } from './leveledSettingsTranslations';
 import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -1472,6 +1473,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 export const ca: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ca'],
     experiments,
+    experimentVisitors,
     leveledSettings: leveledSettingsTranslations['ca'],
     planLimit: planLimitTranslations['ca'],
     planInterval: planIntervalTranslations['ca'],

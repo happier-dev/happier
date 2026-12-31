@@ -7,14 +7,24 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
+import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
 
-import { capitalizeExperimentWords, describeExperimentOutcome, describeExperimentReason, describeExperimentStage } from './experimentCopy';
+import { capitalizeExperimentWords, describeExperimentOutcome, describeExperimentReason, describeExperimentStage, describeExperimentVisitorRound } from './experimentCopy';
 import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath, TARGET_WORDS_PX } from './experimentPathLayout';
 import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
 
 const MARK_RADIUS = M.markRadius;
 /** In a list a narrower step carries only its number; its name would be two letters. */
 const SMALL_NAME_MIN_PX = 96;
+/** What visitors saw stands on its step, in the proportions of a page; a step too narrow for it shows none. */
+const PICTURE_WIDTH_PX = 92;
+const PICTURE_MIN_WIDTH_PX = 60;
+const PICTURE_RATIO = 320 / 236;
+const PICTURE_LIFT_PX = 4;
+/** Above the highest step its picture needs room, unless the line of good enough stands above it. */
+const PICTURE_TOP_ROOM_PX = 84;
+/** In a lower path a picture would cover the words of that line, so the steps stand without one. */
+const PICTURES_MIN_HEIGHT_PX = 300;
 
 /**
  * The path of an experiment on a wide page: every try that helped is a step one can stand on, as high as what
@@ -38,7 +48,13 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
         const { width, height } = event.nativeEvent.layout;
         setSize((previous) => previous.width === width && previous.height === height ? previous : { width, height });
     }, []);
-    const layout = React.useMemo(() => layoutExperimentPath(view, { ...size, topRoom: M.minimumTopRoom, small }), [size, small, view]);
+    const pictures = small || size.height < PICTURES_MIN_HEIGHT_PX ? undefined : view.visitors?.pictures;
+    const layout = React.useMemo(() => {
+        const plain = layoutExperimentPath(view, { ...size, topRoom: M.minimumTopRoom, small });
+        const { targetY = null } = plain ?? {};
+        const pictureOnTop = plain !== null && pictures !== undefined && Object.keys(pictures).length > 0 && (targetY === null || plain.steps.some((step) => step.y < targetY));
+        return pictureOnTop ? layoutExperimentPath(view, { ...size, topRoom: PICTURE_TOP_ROOM_PX, small }) : plain;
+    }, [pictures, size, small, view]);
     // The words stand where the line is free of steps; beside a step they would run into it.
     const [targetWidth, setTargetWidth] = React.useState(0);
     const targetLeft = layout?.targetWords.find(([from, to]) => to - from >= targetWidth)?.[0] ?? 0;
@@ -48,7 +64,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
     const danger = theme.colors.state.danger.textForeground;
     const reached = theme.colors.state.success.textForeground;
     const quiet = theme.colors.text.tertiary;
-    const currentNumber = view.current ? t(view.compared ? 'experiments.versionNumber' : 'experiments.tryNumber', { count: view.current.order }) : null;
+    const currentNumber = view.current ? describeExperimentVisitorRound(view) ?? t(view.compared ? 'experiments.versionNumber' : 'experiments.tryNumber', { count: view.current.order }) : null;
     const best = readExperimentBestValue(view);
     const direction = measure.lowerIsBetter ? -1 : 1;
     const aimOpen = measure.aim !== null && best !== null && direction * (measure.aim - best) > 0
@@ -138,6 +154,15 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                             </Text>
                         </View>
                     )}
+                    {pictures === undefined ? null : [...layout.steps, ...(layout.current && view.current ? [{ ...layout.current, id: view.current.id, ownWidth: layout.current.width }] : [])].map((step) => {
+                        const picture = pictures[step.id];
+                        const width = Math.min(PICTURE_WIDTH_PX, step.ownWidth - M.wordsInset - M.depthX);
+                        return picture === undefined || width < PICTURE_MIN_WIDTH_PX ? null : (
+                            <View key={step.id} testID={`experiment-picture-${step.id}`} pointerEvents="none" style={[styles.picture, { width, left: step.x + M.wordsInset, top: step.y - PICTURE_LIFT_PX - width / PICTURE_RATIO }]}>
+                                <VersionPicture version={picture} page />
+                            </View>
+                        );
+                    })}
                     {layout.steps.map((step) => {
                         const item = step.item;
                         const from = item ? readExperimentBaseValue(view, item.baseId) : null;
@@ -157,7 +182,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                     })}
                     {layout.current && view.current ? (
                         <HappierPressable testID={`experiment-step-${view.current.id}`} accessibilityRole="button" selected={openId === view.current.id}
-                            accessibilityLabel={`${view.current.name}, ${describeExperimentStage(view.current)}`} onPress={() => onOpen(view.current!.id)}
+                            accessibilityLabel={`${view.current.name}, ${describeExperimentVisitorRound(view) ?? describeExperimentStage(view.current)}`} onPress={() => onOpen(view.current!.id)}
                             style={[styles.words, { left: layout.current.x, top: layout.current.y, width: layout.current.width, height: layout.groundY - layout.current.y }]}>
                             {small && layout.current.width < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{view.current.name}</Text>}
                             {small || currentNumber === view.current.name ? null : <Text variant="meta" style={styles.quiet}>{currentNumber}</Text>}
@@ -180,8 +205,8 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                                 ) : null}
                                 {layout.dense ? null : (
                                     <View style={[styles.caption, { top: layout.groundY - top + 4 }, openId === post.id ? styles.captionOpen : null]}>
-                                        <Text variant="meta" emphasis="medium" numberOfLines={3} style={[styles.centered, openId === post.id ? styles.underlined : null]}>{post.item.name}</Text>
-                                        <Text variant="meta" numberOfLines={2} style={[styles.centered, refused ? { color: danger } : styles.quiet]}>{describeExperimentOutcome(post.item, view)}</Text>
+                                        <Text variant="meta" emphasis="medium" numberOfLines={view.visitors ? 2 : 3} style={[styles.centered, openId === post.id ? styles.underlined : null]}>{post.item.name}</Text>
+                                        <Text variant="meta" numberOfLines={view.visitors ? 3 : 2} style={[styles.centered, refused ? { color: danger } : styles.quiet]}>{view.visitors ? reason : describeExperimentOutcome(post.item, view)}</Text>
                                     </View>
                                 )}
                             </HappierPressable>
@@ -214,6 +239,7 @@ const styles = StyleSheet.create((theme) => ({
     pendingStep: { width: 196, height: M.wordsHeight, paddingTop: theme.space.s8, paddingLeft: M.wordsInset, borderWidth: 1, borderBottomWidth: 0, borderStyle: 'dashed', borderColor: theme.colors.text.tertiary },
     target: { position: 'absolute', height: 24, flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     words: { position: 'absolute', paddingTop: theme.space.s8, paddingLeft: M.wordsInset, paddingRight: theme.space.s2, alignItems: 'flex-start' },
+    picture: { position: 'absolute', borderRadius: theme.borderRadius.lg, backgroundColor: theme.colors.surface.base, boxShadow: '0 4px 12px rgba(40, 25, 10, 0.16)' },
     figure: { fontVariant: ['tabular-nums'] },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     post: { position: 'absolute' },

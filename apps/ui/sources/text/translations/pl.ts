@@ -7,6 +7,7 @@ import { plCrews } from './features/crews.pl';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { experiments } from './features/experiments.pl';
+import { experimentVisitors } from './features/experimentVisitors.pl';
 import { leveledSettingsTranslations } from './leveledSettingsTranslations';
 import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -1519,6 +1520,7 @@ function plural({
 export const pl: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['pl'],
     experiments,
+    experimentVisitors,
     leveledSettings: leveledSettingsTranslations['pl'],
     planLimit: planLimitTranslations['pl'],
     planInterval: planIntervalTranslations['pl'],

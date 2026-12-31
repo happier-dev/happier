@@ -1,0 +1,532 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import {
+    DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+    type DeploymentVersionWriteActionIdV1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+    DeploymentVersionAnswerV1Schema,
+    type DeploymentVersionAnswerInputV1,
+    DeploymentVersionListResultV1Schema,
+    DeploymentVersionWriteResultV1Schema,
+} from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import {
+    openWorkflowProgressStoredEnvelopeV1,
+    parseWorkflowStoredContentEnvelopeV1,
+    planWorkflowVisitorTimingV1,
+    prepareWorkflowVisitorStartV1,
+    prepareWorkflowVisitorVersionSaveV1,
+    sealWorkflowProgressStoredEnvelopeV1,
+    serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows';
+import { executeWorkflowVisitorPhaseV1 } from '@happier-dev/protocol/workflows/workflowVisitorReleaseV1';
+import { WorkflowRunCancelResultV1Schema, WorkflowRunControlResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { commitWorkflowInvocationFact } from '@/app/workflows/workflowRunService';
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { revokeMachineInTx } from '@/app/machines/machineMutations';
+import { auth } from '@/app/auth/auth';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+const serverId = `srv_${'c'.repeat(32)}`;
+const day = 86_400_000;
+
+describe('visitor round Actions at the Home', () => {
+    let sqlite: LightSqliteHarness;
+    beforeAll(async () => {
+        sqlite = await createLightSqliteHarness({
+            tempDirPrefix: 'workflow-visitor-versions-', initEncrypt: true, initAuth: true,
+            env: {
+                HAPPIER_SERVER_IDENTITY_ID: serverId,
+                AUTH_REQUIRED_LOGIN_PROVIDERS: '',
+                HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+                HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
+                HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123',
+                HAPPIER_PLANS__CONFIG: JSON.stringify({
+                    v: 1, graceDays: 30, supporter: null, plans: [{
+                        id: 'pro', name: 'Pro', limits: {
+                            sessionRetentionDays: 365, subagentRetentionDays: 30, toolOutputRetentionDays: null,
+                            pinnedSessions: 500, artifactStorageBytes: 60_000, voiceMinutesPerMonth: 60,
+                            voiceConcurrentSessions: 2, hostedAnalyticsEventsPerMonth: 3,
+                        }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
+                    }],
+                    teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] },
+                }),
+            },
+        });
+    }, 180_000);
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
+    afterAll(async () => { await sqlite?.close(); });
+
+    it.each(['stop', 'legacy_cancel', 'newer_split', 'before_switch', 'keep', 'retry_stop', 'team_sign_in', 'machine_loss', 'paused_keep', 'own_machine', 'foreign_machine', 'before_deadline', 'after_deadline'] as const)(
+        'keeps live serving consistent across the exact allocation (%s)', async scenario => {
+        const openHome = async () => {
+            const app = createAuthenticatedTestApp({ authentication: 'real' });
+            await registerDeploymentRoutes(app);
+            registerWorkflowRunStorageRoutes(app);
+            await app.ready();
+            return app;
+        };
+        let app = await openHome();
+        try {
+            const owner = await db.account.create({ data: {
+                encryptionMode: 'plain', plan: 'pro',
+                ...(scenario === 'team_sign_in' ? { publicKey: randomUUID() } : {}),
+            } });
+            const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const team = scenario === 'team_sign_in'
+                ? await db.team.create({ data: { name: 'Visitor experiment Team' } }) : undefined;
+            if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,
+                { serverId, requestKey: randomUUID(), name: 'Visitor Workflow',
+                    ...(team ? { owner: { kind: 'team', teamId: team.id }, audience: [] } : {}) }));
+            if (!source.ok) throw new Error(source.error);
+            const projectSourceId = source.source.id;
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId, createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard',
+                deployerMode: 'managers', contentHeaderVersion: 0, contentBodyVersion: 0, telemetryEventsEnabled: true,
+            } });
+            const scope = { serverId, environmentId: environment.id, key: 'pricing' };
+            const address = { kind: 'visitors', ...scope } as const;
+            const person = (id: string) => createAccountTokenForTests(id, { kind: 'account', authority: 'present_user' });
+            let ownerToken = await person(owner.id);
+            const otherToken = await person(other.id);
+            const action = (actionId: DeploymentVersionWriteActionIdV1 | typeof DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+                input: object, bearer = ownerToken) => {
+                const bound = bindHomeDomainActionHttpRequestV1(actionId, { ...scope, ...input });
+                return app.inject({ method: 'POST', url: bound.path, headers: { authorization: `Bearer ${bearer}` },
+                    payload: bound.body as object });
+            };
+            const list = async () => {
+                const input = { serverId, projectSourceId, includeCountedDetails: true };
+                const { path, body } = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input);
+                const result = await app.inject({ method: 'POST', url: path,
+                    headers: { authorization: `Bearer ${ownerToken}` }, payload: body as object });
+                expect(result.statusCode, result.body).toBe(200);
+                const item = DeploymentVersionListResultV1Schema.parse(result.json()).items.find(row =>
+                    row.mayChange && row.environmentId === scope.environmentId && row.key === scope.key);
+                if (!item?.mayChange) throw new Error('Expected the site version row');
+                return item;
+            };
+            const visit = async (visitorId: string, pins: DeploymentVersionAnswerInputV1['pins'] = []) => {
+                const result = await app.inject({ method: 'POST',
+                    url: `/v1/deployments/environments/${environment.id}/versions/answer`,
+                    payload: { path: '/', consent: 'allowed', visitorId, pins } });
+                expect(result.statusCode, result.body).toBe(200);
+                return DeploymentVersionAnswerV1Schema.parse(result.json()).versions[0];
+            };
+            const original = { id: 'original', value: { kind: 'branch', name: 'main' } };
+            const seed = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving: {
+                originalVersionId: original.id, versions: [original], allowedOrigins: [],
+                rules: [{ id: 'everyone', kind: 'everyone', off: false, versionId: original.id }],
+            } });
+            expect(seed.statusCode, seed.body).toBe(200);
+
+            const branches = [{ id: 'round-a', branch: 'experiments/a' }, { id: 'round-b', branch: 'experiments/b' }];
+            const save = prepareWorkflowVisitorVersionSaveV1(address, await list(), branches);
+            if (!save.ok) throw new Error(save.reason);
+            const saved = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, save.input);
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(await visit('before-start')).toMatchObject({ versionId: original.id, value: original.value });
+
+            const now = Date.now();
+            const timing = planWorkflowVisitorTimingV1({ roundDays: 1, readingAfterDays: 1, endsAtMs: now + 5 * day }, now);
+            if (!timing.ok) throw new Error(timing.reason);
+            const round = prepareWorkflowVisitorStartV1({
+                address, timing, winner: 'person', saved: DeploymentVersionWriteResultV1Schema.parse(saved.json()),
+                ruleId: save.ruleId, baselineVersionId: save.baselineVersionId,
+                versions: branches.map(branch => branch.id), shares: [50, 25, 25],
+                comparison: {
+                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: day, step: { event: 'signup' } },
+                    furtherGoals: [], limits: [],
+                },
+            });
+            if (!round.ok) throw new Error(round.reason);
+            const pausedRun = async (input: typeof round.stop, machine?: { id: string }, running = false) => db.automationRun.create({ data: {
+                originKind: 'direct', causeKind: null, accountId: owner.id, linkedAccountId: owner.id,
+                workflowAcceptedSnapshotEnvelope: 'unopened private content',
+                state: running ? 'running' : 'paused', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending',
+                ...(machine ? { claimedByMachineId: machine.id, assignments: { create: { machineId: machine.id } } } : {}),
+                ...(running ? { leaseExpiresAt: new Date(Date.now() + 60_000) } : {}),
+                workflowOnStop: { actionId: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, input },
+            } });
+            const requestStop = (run: Awaited<ReturnType<typeof pausedRun>>, bearer = ownerToken, includeOnStop = true) => app.inject({
+                method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers: {
+                    authorization: `Bearer ${bearer}`,
+                    ...(includeOnStop ? { accept: WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } : {}),
+                },
+                payload: { operation: 'cancel', runId: run.id, expectedRevision: run.revision },
+            });
+            const stopRun = async (run: Awaited<ReturnType<typeof pausedRun>>) => {
+                const stopped = await requestStop(run);
+                expect(stopped.statusCode, stopped.body).toBe(200);
+                return WorkflowRunCancelResultV1Schema.parse(stopped.json());
+            };
+            const createMachine = () => db.machine.create({ data: {
+                id: randomUUID(), accountId: owner.id, metadata: '{}',
+            } });
+            const createRoot = (runId: string) => db.workflowRunInvocation.create({ data: {
+                id: randomUUID(), runId, sequence: 0n, memberOrdinal: 0n, lifecycle: 'running',
+                contentEnvelope: 'unopened root progress',
+            } });
+            if (scenario === 'before_switch') {
+                const run = await pausedRun(round.stop, await createMachine(), true);
+                await createRoot(run.id);
+                await expect(stopRun(run)).resolves.toMatchObject({ intent: 'cancel_requested', onStop: {
+                    status: 'refused', result: { error: 'deployment_conflict' },
+                } });
+                expect((await list()).revision).toBe(round.start.expectedRevision);
+                expect(await visit('before-start')).toMatchObject({ versionId: original.id });
+                const started = await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, round.start);
+                expect(started.statusCode, started.body).toBe(200);
+                expect((await list()).serving?.test).toMatchObject({ state: 'running', allocationRevision: round.stop.allocationRevision });
+                vi.stubGlobal('fetch', async (url: URL) => {
+                    expect(url.host).toBe('clickhouse.test:8123');
+                    return new Response('');
+                });
+                vi.useFakeTimers({ toFake: ['Date'] });
+                vi.setSystemTime(new Date(run.leaseExpiresAt!.getTime() + 1));
+                const latest = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                await expect(stopRun(latest)).resolves.toMatchObject({ intent: 'cancelled', onStop: { status: 'confirmed' } });
+                expect(await visit('after-late-start-stop')).toMatchObject({ versionId: original.id });
+                return;
+            }
+            if (scenario === 'own_machine' || scenario === 'foreign_machine' || scenario === 'paused_keep') {
+                const machine = await db.machine.create({ data: {
+                    id: randomUUID(), accountId: scenario === 'foreign_machine' ? other.id : owner.id, metadata: '{}',
+                } });
+                const run = await db.automationRun.create({ data: {
+                    originKind: 'direct', causeKind: null, accountId: owner.id, linkedAccountId: owner.id,
+                    workflowAcceptedSnapshotEnvelope: 'unopened private content', claimedByMachineId: machine.id,
+                    state: 'running', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending',
+                    leaseExpiresAt: new Date(Date.now() + 60_000),
+                    assignments: { create: { machineId: machine.id } },
+                } });
+                const account = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: automationAccountCurrentnessSelect });
+                const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
+                if (!accountCurrentness) throw new Error('Expected the Run owner’s currentness witness');
+                const rootId = (await createRoot(run.id)).id;
+                const invocationId = randomUUID();
+                const content = (result?: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                    mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId: run.id,
+                        recordId: invocationId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' },
+                    progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'start-versions', scope: [] },
+                        blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocationId, ...(result ? { result } : {}) },
+                }));
+                await db.workflowRunInvocation.create({ data: { id: invocationId, runId: run.id, sequence: 1n,
+                    parentRecordId: rootId, memberOrdinal: 0n, contentEnvelope: content() } });
+                const fact = { accountId: owner.id, runId: run.id, machineId: machine.id, parentAttempt: run.attempt,
+                    invocationId, invocationAttempt: 0n, expectedContentRevision: 0n, expectedLifecycle: 'pending',
+                    lifecycle: 'admitting', contentEnvelope: content('ready'), accountCurrentness } as const;
+                const onStop = { actionId: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, input: round.stop } as const;
+                if (scenario === 'foreign_machine') {
+                    await expect(commitWorkflowInvocationFact({ ...fact, onStop }))
+                        .rejects.toMatchObject({ code: 'run_access_denied' });
+                    await commitWorkflowInvocationFact(fact);
+                } else {
+                    const admitted = await commitWorkflowInvocationFact({ ...fact, onStop });
+                    expect(admitted.parentRevision).toBe(run.revision + 1);
+                }
+                const retained = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { workflowOnStop: true } });
+                expect(retained.workflowOnStop).toEqual(scenario === 'foreign_machine' ? null : onStop);
+                const started = await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, round.start);
+                expect(started.statusCode, started.body).toBe(200);
+                expect((await list()).serving?.test).toMatchObject({ state: 'running', allocationRevision: round.stop.allocationRevision });
+                if (scenario === 'paused_keep') {
+                    const active = DeploymentVersionWriteResultV1Schema.parse(started.json());
+                    const keep = await action(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1,
+                        { expectedRevision: active.revision, versionId: branches[0]!.id });
+                    expect(keep.statusCode, keep.body).toBe(200);
+                    const beforePause = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                    const paused = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                        headers: { authorization: `Bearer ${ownerToken}` }, payload: {
+                            operation: 'pause', runId: run.id, expectedRevision: beforePause.revision,
+                        } });
+                    expect(paused.statusCode, paused.body).toBe(200);
+                    expect(paused.json()).toMatchObject({ run: { state: 'pause_requested' } });
+                    await expect(commitWorkflowInvocationFact({ ...fact, expectedContentRevision: 1n, expectedLifecycle: 'admitting',
+                        lifecycle: 'completed', contentEnvelope: content('kept'), onStop: null,
+                    })).resolves.toMatchObject({ lifecycle: 'completed' });
+                    expect((await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).workflowOnStop).toBeNull();
+                    expect(await visit('after-paused-keep')).toMatchObject({ versionId: branches[0]!.id });
+                }
+                return;
+            }
+            const neverStarted = await action(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, round.stop);
+            expect(neverStarted.json()).toMatchObject({ error: 'deployment_conflict' });
+            expect((await list()).revision).toBe(round.start.expectedRevision);
+
+            // Team authentication is the subject of this case; it needs no Analytics entitlement.
+            const { counted, ...uncountedStart } = round.start;
+            const started = await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+                team ? uncountedStart : { ...uncountedStart, counted });
+            expect(started.statusCode, started.body).toBe(200);
+            const running = DeploymentVersionWriteResultV1Schema.parse(started.json());
+            expect(running).toMatchObject({ round: 1, allocationRevision: round.stop.allocationRevision });
+            expect((await list()).serving?.test).toMatchObject({ endsAtMs: timing.endsAtMs });
+            const people = await Promise.all(Array.from({ length: 20 }, async (_, index) => {
+                const id = `enrolled-${index}`;
+                const selected = await visit(id);
+                return { id, versionId: selected?.versionId, assignment: selected?.assignment };
+            }));
+            const returning = people.find(person => person.versionId && person.versionId !== original.id);
+            if (!returning) throw new Error('Expected a returning visitor assigned to a branch');
+            const refused = await action(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, round.stop, otherToken);
+            expect(refused.json()).toMatchObject({ error: 'deployment_access_denied' });
+            expect((await list()).revision).toBe(running.revision);
+
+            // The Analytics store is outside Home. No visits produced events in this fixture.
+            vi.stubGlobal('fetch', async (url: URL) => {
+                expect(url.host).toBe('clickhouse.test:8123');
+                return new Response('');
+            });
+            const run = await pausedRun(round.stop);
+            if (scenario === 'legacy_cancel') {
+                const capability = await app.inject({ method: 'GET', url: WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH });
+                expect(capability.json()).toMatchObject({ workflowRunFilm: 1, workflowRunOnStop: 1 });
+                const stopped = await requestStop(run, ownerToken, false);
+                expect(stopped.statusCode, stopped.body).toBe(200);
+                expect(WorkflowRunControlResultV1Schema.parse(stopped.json())).toMatchObject({ intent: 'cancelled' });
+                expect(await visit(returning.id)).toMatchObject({ versionId: original.id });
+                return;
+            }
+            if (team) {
+                await db.team.update({ where: { id: team.id }, data: {
+                    authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+                } });
+                await expect(stopRun(run)).resolves.toMatchObject({
+                    run: { state: 'cancelled', availability: { cancel: true } }, onStop: { status: 'unconfirmed', result: { ok: false, error: 'deployment_access_denied' } },
+                });
+                const signIn = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'account', method: 'qr' } });
+                ownerToken = await auth.createToken(owner.id, undefined, {
+                    kind: 'account', authority: 'present_user', signIn: { existing: signIn.id },
+                    authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+                });
+                expect((await list()).serving?.test).toMatchObject({ state: 'running', allocationRevision: round.stop.allocationRevision });
+                const latest = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                await expect(stopRun(latest)).resolves.toMatchObject({
+                    run: { availability: { cancel: false } }, onStop: { status: 'confirmed' },
+                });
+                expect(await visit('after-team-stop')).toMatchObject({ versionId: original.id });
+                return;
+            }
+            if (scenario === 'machine_loss') {
+                const machine = await createMachine();
+                const waiting = await pausedRun(round.stop, machine);
+                await expect(inTx(tx => revokeMachineInTx(tx, { accountId: owner.id, machineId: machine.id })))
+                    .resolves.toMatchObject({ ok: true });
+                const latest = await db.automationRun.findUniqueOrThrow({ where: { id: waiting.id } });
+                expect(latest).toMatchObject({ state: 'cancelled', workflowOnStop: { input: round.stop } });
+                expect((await list()).revision).toBe(running.revision);
+                await expect(stopRun(latest)).resolves.toMatchObject({ onStop: { status: 'confirmed' } });
+                expect(await visit('after-machine-loss-stop')).toMatchObject({ versionId: original.id });
+                return;
+            }
+            if (scenario === 'retry_stop') {
+                const unavailable = observeSqliteRequests({ before: request => {
+                    if (request.model === 'DeploymentVersion' && request.action === 'updateMany') {
+                        throw new Error('Fixture deployment write unavailable');
+                    }
+                } });
+                try {
+                    await expect(stopRun(run)).resolves.toMatchObject({
+                        run: { state: 'cancelled', availability: { cancel: true } }, onStop: { status: 'unconfirmed' },
+                    });
+                    expect((await list()).revision).toBe(running.revision);
+                } finally {
+                    unavailable();
+                }
+                await app.close();
+                app = await openHome();
+                const reopened = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                    headers: { authorization: `Bearer ${ownerToken}` }, payload: { operation: 'wait', runId: run.id } });
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                expect(reopened.json()).toMatchObject({ run: { state: 'cancelled', availability: { cancel: true } } });
+                await expect(stopRun(run)).resolves.toMatchObject({
+                    run: { state: 'cancelled', availability: { cancel: false } }, onStop: { status: 'confirmed' },
+                });
+                expect((await list()).revision).toBe(running.revision + 1);
+                const retained = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { workflowOnStop: true } });
+                expect(retained.workflowOnStop).toBeNull();
+                expect((await requestStop(run)).json()).toMatchObject({ error: 'currentness_conflict' });
+                const replay = await action(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, round.stop);
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect((await list()).revision).toBe(running.revision + 1);
+                return;
+            }
+            if (scenario === 'keep') {
+                const keep = await action(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1,
+                    { expectedRevision: running.revision, versionId: branches[0]!.id });
+                expect(keep.statusCode, keep.body).toBe(200);
+                expect((await list()).revision).toBe(running.revision + 1);
+                const duplicate = await action(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1,
+                    { expectedRevision: running.revision, versionId: branches[0]!.id });
+                expect(duplicate.json()).toMatchObject({ error: 'deployment_conflict' });
+                await expect(stopRun(run)).resolves.toMatchObject({ onStop: {
+                    status: 'refused', result: { error: 'deployment_invalid' },
+                } });
+                expect((await list()).revision).toBe(running.revision + 1);
+                expect(await visit('after-keep')).toMatchObject({ versionId: branches[0]!.id });
+                return;
+            }
+            const closeReading = async () => {
+                const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+                const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+                const { executeHostedDeploymentVersionClose } = await import('../deployments/deploymentVersionCloseService');
+                const workerId = 'visitor-counted-reading';
+                expect((await runAutomationScheduleWorkerPass({ now: new Date() })).failed).toBe(false);
+                let closed = false;
+                for (let claim = await claimNextCloudAutomationRun({ workerId }); claim; claim = await claimNextCloudAutomationRun({ workerId })) {
+                    if (claim.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted test occurrence');
+                    expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
+                    await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+                    closed = true;
+                }
+                expect(closed).toBe(true);
+                const row = await list();
+                expect(row.countedResults).toEqual(expect.arrayContaining([expect.objectContaining({
+                    result: expect.objectContaining({ round: 1 }),
+                })]));
+                return row;
+            };
+            if (scenario === 'before_deadline' || scenario === 'after_deadline') {
+                const timely = scenario === 'before_deadline';
+                vi.useFakeTimers({ toFake: ['Date'] });
+                vi.setSystemTime(timing.resultOnMs + 1);
+                const row = await closeReading();
+                const context = { nowMs: Date.now(), runId: run.id };
+                const versions = branches.map(branch => ({ ...branch, share: 25 }));
+                const question = await executeWorkflowVisitorPhaseV1({
+                    phase: 'visitor_question', address, winner: 'person', nextRound: 'ask',
+                    endsAtMs: timing.endsAtMs, versions, baselineVersionId: original.id, revision: row.revision,
+                }, context);
+                expect(question).toMatchObject({ askWinner: true, askNext: false,
+                    eligibleVersions: [original.id, ...branches.map(branch => branch.id)] });
+                if (!('eligibleVersions' in question)) throw new Error('Expected the issued visitor question');
+
+                const invocationId = randomUUID();
+                const rootId = randomUUID();
+                const binding = { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId: run.id,
+                    recordId: invocationId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' } as const;
+                const answer = { choice: 'keep', versionId: branches[0]!.id } as const;
+                const progress = (result?: typeof answer) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                    mode: 'plain', binding,
+                    progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'visitor-answer', scope: [] },
+                        blockKind: 'wait', attempt: '0', logicalInvocationRecordId: invocationId,
+                        ...(result ? { result, review: { decision: { kind: 'use_result', requestedFromContentRevision: '1' } } } : {}) },
+                }));
+                await db.automationRun.update({ where: { id: run.id }, data: { state: 'waiting_for_review' } });
+                await db.workflowRunInvocation.create({ data: { id: invocationId, runId: run.id, sequence: 1n,
+                    parentRecordId: rootId, memberOrdinal: 0n, contentRevision: 1n, lifecycle: 'waiting_for_review',
+                    waitEndsAt: new Date(timing.endsAtMs), contentEnvelope: progress() } });
+                const account = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: automationAccountCurrentnessSelect });
+                const accountCurrentness = deriveAutomationAccountCurrentnessWitness(account);
+                if (!accountCurrentness) throw new Error('Expected the Run owner’s currentness witness');
+                const storage = (payload: object) => app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                    headers: { authorization: `Bearer ${ownerToken}` }, payload: { runId: run.id, invocationId, ...payload } });
+                const publishAnswer = () => storage({ operation: 'invocations.complete_review', mode: 'use_result',
+                    invocationAttempt: '0', expectedContentRevision: '1', accountCurrentness, contentEnvelope: progress(answer) });
+
+                await app.close();
+                app = await openHome();
+                vi.setSystemTime(timing.endsAtMs + (timely ? -1 : 1));
+                const answered = await publishAnswer();
+                if (timely) expect(answered.statusCode, answered.body).toBe(200);
+                else expect(answered.json()).toMatchObject({ error: 'ineligible_state' });
+                expect((await publishAnswer()).json()).toMatchObject({ error: 'currentness_conflict' });
+                vi.setSystemTime(timing.endsAtMs + 2);
+                const read = await storage({ operation: 'invocations.get' });
+                expect(read.statusCode, read.body).toBe(200);
+                expect(read.json().invocation.index.lifecycle).toBe(timely ? 'completed' : 'skipped');
+                const retained = openWorkflowProgressStoredEnvelopeV1({
+                    mode: 'plain', binding, envelope: parseWorkflowStoredContentEnvelopeV1(read.json().invocation.contentEnvelope),
+                });
+                if (retained.kind !== 'available') throw new Error('Expected the retained visitor answer');
+                expect(retained.content.result).toEqual(timely ? answer : undefined);
+                const decision = await executeWorkflowVisitorPhaseV1({
+                    phase: 'visitor_decision', address, revision: row.revision,
+                    question: { askWinner: question.askWinner, askNext: question.askNext, eligibleVersions: question.eligibleVersions },
+                    explicitAnswer: retained.content.result as typeof answer | undefined,
+                }, { ...context, nowMs: Date.now() });
+                if ('keep' in decision && decision.keep !== undefined) {
+                    const kept = await action(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, decision.keep);
+                    expect(kept.statusCode, kept.body).toBe(200);
+                }
+                expect((await list()).revision).toBe(row.revision + (timely ? 1 : 0));
+                expect(await visit('after-deadline')).toMatchObject({ versionId: timely ? answer.versionId : original.id });
+                return;
+            }
+            if (scenario === 'newer_split') {
+                await app.close();
+                app = await openHome();
+                expect((await list()).revision).toBe(running.revision);
+                expect(await visit(returning.id, returning.assignment ? [returning.assignment] : [])).toMatchObject({ versionId: returning.versionId });
+                vi.useFakeTimers({ toFake: ['Date'] });
+                vi.setSystemTime(timing.resultOnMs + 1);
+                const row = await closeReading();
+                expect(await visit(returning.id, returning.assignment ? [returning.assignment] : [])).toMatchObject({ versionId: returning.versionId });
+                expect(await visit('new-between-rounds')).toMatchObject({ versionId: original.id });
+                const nextTiming = planWorkflowVisitorTimingV1({ roundDays: 1, readingAfterDays: 1, endsAtMs: timing.endsAtMs }, Date.now());
+                if (!nextTiming.ok) throw new Error(nextTiming.reason);
+                const nextInput = { ...round.start, expectedRevision: row.revision, newVisitorsUntilMs: nextTiming.newVisitorsUntilMs,
+                    resultOnMs: nextTiming.resultOnMs };
+                const next = await action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, nextInput);
+                expect(next.statusCode, next.body).toBe(200);
+                const acknowledgement = DeploymentVersionWriteResultV1Schema.parse(next.json());
+                expect(acknowledgement).toMatchObject({ testId: running.testId, round: 2 });
+                await expect(stopRun(run)).resolves.toMatchObject({ onStop: {
+                    status: 'refused', result: { error: 'deployment_conflict',
+                        details: { reason: 'deployment_version_allocation_changed' } },
+                } });
+                expect((await list()).revision).toBe(acknowledgement.revision);
+                expect((await list()).serving?.test).toMatchObject({ round: 2, state: 'running' });
+                return;
+            }
+            const unowned = await requestStop(run, otherToken);
+            expect(unowned.statusCode, unowned.body).toBe(404);
+            expect(unowned.json()).toMatchObject({ error: 'run_not_found' });
+            expect((await list()).revision).toBe(running.revision);
+            await expect(stopRun(run))
+                .resolves.toMatchObject({ onStop: { actionId: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, status: 'confirmed' } });
+            expect(await visit(returning.id, returning.assignment ? [returning.assignment] : [])).toMatchObject({ versionId: original.id });
+            expect(await visit('new-after-stop')).toMatchObject({ versionId: original.id });
+            const stoppedRevision = (await list()).revision;
+            const again = await action(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, round.stop);
+            expect(again.statusCode, again.body).toBe(200);
+            expect(DeploymentVersionWriteResultV1Schema.parse(again.json()).revision).toBe(stoppedRevision);
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(timing.resultOnMs + 1);
+            await withAuthenticatedTestApp(registerDeploymentRoutes, async reopened => {
+                const bound = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+                    { serverId, projectSourceId, includeCountedDetails: true });
+                const read = await reopened.inject({ method: 'POST', url: bound.path,
+                    headers: { authorization: `Bearer ${ownerToken}` }, payload: bound.body as object });
+                expect(read.statusCode, read.body).toBe(200);
+                const row = DeploymentVersionListResultV1Schema.parse(read.json()).items.find(entry =>
+                    entry.mayChange && entry.environmentId === scope.environmentId && entry.key === scope.key);
+                if (!row?.mayChange || running.testId === undefined || running.round === undefined
+                    || running.allocationRevision === undefined) throw new Error('Missing allocation');
+                expect(row.countedClosePending ?? false).toBe(false);
+                expect(row.revision).toBe(stoppedRevision);
+                expect(row.serving?.rules[0]?.versionId).toBe(original.id);
+            }, { authentication: 'real' });
+        } finally {
+            await app.close();
+        }
+    });
+});

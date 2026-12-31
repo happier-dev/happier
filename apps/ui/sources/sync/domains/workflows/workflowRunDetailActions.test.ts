@@ -1,3 +1,4 @@
+import { DEPLOYMENT_VERSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -658,6 +659,15 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         const result = await actions.cancelRun({ runId: 'run-1', expectedRevision: 4 });
         expect(home.requestsFor(route).map(request => request.input)).toEqual([{ operation: 'cancel', runId: 'run-1', expectedRevision: 4 }]);
         expect(result.intent).toBe('cancel_requested');
+    });
+
+    it('keeps the Home’s typed deployment refusal when stopping a Run', async () => {
+        const run = createWorkflowRunSummaryFixture({ id: 'run-1' });
+        const onStop = { actionId: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, status: 'refused',
+            result: { error: 'deployment_conflict', details: { reason: 'deployment_version_allocation_changed' } } };
+        home.answer(serverId, route, { body: { run, intent: 'cancelled', onStop } });
+        await expect(actions.cancelCurrentRun({ runId: 'run-1', expectedRevision: 4 }, () => true))
+            .resolves.toMatchObject({ intent: 'cancelled', onStop });
     });
 
     it('targets workspace restoration at the exact Run Machine over the native relay', async () => {

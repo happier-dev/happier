@@ -1,4 +1,5 @@
 import type { ScmRevisionRangeV1 } from '@happier-dev/protocol/scm/comparison';
+import type { ExperimentVisitors } from './experimentVisitorView';
 
 /**
  * What the page of one experiment draws. Every value comes from the Run's own invocations
@@ -8,7 +9,7 @@ export type ExperimentTryOutcome = 'kept' | 'tie' | 'worse' | 'broke' | 'not_con
 
 export type ExperimentReadings = Readonly<{ label: 'before' | 'with' | 'again'; values: readonly number[]; value: number }>;
 
-export type ExperimentMustStay = Readonly<{ id: string; name: string; state: 'held' | 'broke' | 'unknown'; detail?: string }>;
+export type ExperimentMustStay = Readonly<{ id: string; name: string; state: 'held' | 'broke' | 'unknown' | 'unsure'; detail?: string }>;
 
 /** The exact commits that tie a try to a Project comparison and to any Review of it. */
 type ExperimentTryRevision = Readonly<{
@@ -31,6 +32,8 @@ export type ExperimentTry = ExperimentTryRevision & Readonly<{
     outcome: ExperimentTryOutcome;
     /** Why it wasn't kept, in a few words. */
     reason?: string;
+    /** What visitors decided, in the site's own terms: its word, and what it stands on. */
+    verdict?: Readonly<{ word: string; said?: string }>;
     /** One answer for each thing that must stay, in the person's own words. */
     mustStay?: readonly ExperimentMustStay[];
     begunDifferently?: boolean;
@@ -110,6 +113,8 @@ export type ExperimentView = Readonly<{
     /** The person's own check answered, not the measurement of the tries once more. */
     confirmedByOwnCheck?: boolean;
     spending?: string;
+    /** Its answer comes from visitors: a try is then a version of a round, and `order` is that round. */
+    visitors?: ExperimentVisitors;
 }>;
 
 export const EXPERIMENT_BEFORE_ID = 'before';

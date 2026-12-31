@@ -1,3 +1,5 @@
+import { readExperimentVisitorProblem, type ExperimentVisitorDraft } from './experimentVisitorDraft';
+
 export type ExperimentVersion = Readonly<{ id: string; name: string }>;
 /** Which side of the number is good: "under 2 seconds", "at least 60 of 100". */
 export type ExperimentComparator = 'lt' | 'lte' | 'gte' | 'gt';
@@ -16,6 +18,8 @@ export type ExperimentStartSubject = Readonly<{
     most?: number;
     /** Versions that stand ready to be compared, by name. */
     versions: readonly ExperimentVersion[];
+    /** The site whose visitors can decide, and why they can’t now. */
+    visitors?: Readonly<{ place?: string; away?: ExperimentVisitorsAway }>;
 }>;
 
 export type ExperimentWay = 'keep_trying' | 'compare' | 'try_one_change';
@@ -25,7 +29,14 @@ export type ExperimentAfterRound = 'continue' | 'ask_me';
 export type ExperimentWhen = 'now' | 'schedule';
 export type ExperimentAim = 'enough' | '2' | '5' | '10' | '100' | 'own';
 
+/** Why nobody can decide there now, in the words of the Environment’s owner. */
+export type ExperimentVisitorsAway = 'not_online' | 'test_running' | 'may_not_publish';
+export type ExperimentAnswerSource = 'measurement' | 'visitors';
+
 export type ExperimentStartDraft = Readonly<{
+    answerFrom: ExperimentAnswerSource;
+    /** What was agreed for visitors; it stays while the other answer is looked at. */
+    visitors?: ExperimentVisitorDraft;
     /** What should get better, in the person's words. */
     objective: string;
     comparator: ExperimentComparator;
@@ -55,7 +66,7 @@ export const EXPERIMENT_HOURS = [1, 3, 8, 24] as const;
 
 /** A window opened where nothing has been said or measured yet. */
 export const EMPTY_EXPERIMENT_START_DRAFT: ExperimentStartDraft = {
-    objective: '', comparator: 'lt', goodEnough: '', unit: '', measurement: null, aim: 'enough', ownAim: '', boldness: 'big_steps', way: 'keep_trying',
+    answerFrom: 'measurement', objective: '', comparator: 'lt', goodEnough: '', unit: '', measurement: null, aim: 'enough', ownAim: '', boldness: 'big_steps', way: 'keep_trying',
     versions: [], mustStay: [], afterRound: 'continue', when: 'now', maxTries: '12', hours: 8, note: '',
 };
 
@@ -109,24 +120,26 @@ export function listExperimentComparisonVersions(subject: ExperimentStartSubject
 }
 
 export type ExperimentStartProblem =
-    'objective_missing' | 'good_enough_missing' | 'good_enough_already' | 'unit_missing' | 'script_missing' | 'aim_not_further' | 'tries_missing' | 'versions_missing';
+    'objective_missing' | 'good_enough_missing' | 'good_enough_already' | 'unit_missing' | 'script_missing' | 'aim_not_further' | 'tries_missing' | 'versions_missing' | 'visitors_unplanned';
 
 /** The one thing to put right before the start, or null. */
-export function readExperimentStartProblem(subject: ExperimentStartSubject, draft: ExperimentStartDraft): ExperimentStartProblem | null {
+export function readExperimentStartProblem(subject: ExperimentStartSubject, draft: ExperimentStartDraft, nowMs = Date.now()): ExperimentStartProblem | null {
     if (draft.objective.trim() === '') return 'objective_missing';
     const enough = readExperimentNumber(draft.goodEnough);
     if (enough === null) return 'good_enough_missing';
     if (subject.now !== null && !isBetter(draft, enough, subject.now)) return 'good_enough_already';
     if (draft.unit.trim() === '') return 'unit_missing';
-    if (draft.measurement?.trim() === '') return 'script_missing';
-    if (draft.way === 'compare') return listExperimentComparisonVersions(subject, draft).length < 2 ? 'versions_missing' : null;
-    if (draft.way === 'keep_trying') {
+    const visitors = draft.answerFrom === 'visitors';
+    if (visitors && (subject.visitors?.away !== undefined || draft.visitors === undefined || readExperimentVisitorProblem(draft.visitors, nowMs) !== null)) return 'visitors_unplanned';
+    if (!visitors && draft.measurement?.trim() === '') return 'script_missing';
+    if (draft.way === 'compare' && !visitors) return listExperimentComparisonVersions(subject, draft).length < 2 ? 'versions_missing' : null;
+    if (draft.way === 'keep_trying' || visitors) {
         if (draft.aim === 'own') {
             const aim = readExperimentNumber(draft.ownAim);
             if (draft.ownAim.trim() === '' || (aim !== null && !isBetter(draft, aim, enough))) return 'aim_not_further';
         }
         const tries = readExperimentNumber(draft.maxTries);
-        if (tries === null || !Number.isInteger(tries) || tries < 1) return 'tries_missing';
+        if (!visitors && (tries === null || !Number.isInteger(tries) || tries < 1)) return 'tries_missing';
     }
     return null;
 }

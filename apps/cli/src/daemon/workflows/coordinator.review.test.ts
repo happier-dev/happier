@@ -126,6 +126,58 @@ describe('workflow review pipeline', () => {
     expect(activity.at(-1)).toBe('idle');
     unsubscribe();
   });
+  it('parks on the admitted date and retains it when the runner reopens', async () => {
+    const runId = 'bound-wait-date';
+    const deadline = '2030-07-14T13:00:00.000Z';
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const createCoordinator = () => createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('A dated Wait must not launch an Agent'); },
+    });
+    const authored = {
+      ...definition([{
+        kind: 'wait', id: 'reading', dateOnly: true,
+        waitEndsAtFrom: { kind: 'input', name: 'readingDate' },
+        document: { text: 'Read results', references: [], attachments: [] },
+      }]),
+      inputs: [{ name: 'readingDate', valueType: 'string' as const, required: true }],
+    };
+    const run = (readingDate: string) => createCoordinator().run({
+      runId, definition: authored, inputs: { readingDate }, executionTarget, authorization,
+    });
+
+    await expect(run(deadline)).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const key = workflowInvocationKey({ runId, blockId: 'reading', scope: [], attempt: 0 });
+    expect(store.records.get(key)?.wait).toEqual({ dateOnly: true, waitEndsAt: deadline });
+    await expect(run('2030-07-15T13:00:00.000Z')).resolves.toMatchObject({ state: 'waiting_for_review' });
+    expect(store.records.get(key)?.wait).toEqual({ dateOnly: true, waitEndsAt: deadline });
+  });
+  it.each([
+    ['sometime next week', 'invalid_input'],
+    [undefined, 'missing_reference'],
+  ] as const)('settles an unresolved bound Wait (%s) and retains its reason on reopen', async (readingDate, reason) => {
+    const runId = 'unresolved-wait-date';
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const authored = {
+      ...definition([{
+        kind: 'wait', id: 'reading', dateOnly: true,
+        waitEndsAtFrom: { kind: 'input', name: 'readingDate' },
+        document: { text: 'Read results', references: [], attachments: [] },
+      }]),
+      inputs: [{ name: 'readingDate', valueType: 'string' as const, required: false }],
+    };
+    const run = (inputs: Record<string, string>) => createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('A dated Wait must not launch an Agent'); },
+    }).run({ runId, definition: authored, inputs, executionTarget, authorization });
+
+    await expect(run(readingDate === undefined ? {} : { readingDate })).resolves.toMatchObject({ state: 'failed', reason });
+    const key = workflowInvocationKey({ runId, blockId: 'reading', scope: [], attempt: 0 });
+    expect(store.records.get(key)).toMatchObject({ lifecycle: 'failed', reason });
+    expect(store.records.get(key)?.wait).toBeUndefined();
+    await expect(run({ readingDate: '2030-07-14T13:00:00.000Z' })).resolves.toMatchObject({ state: 'failed', reason });
+    expect(store.records.get(key)?.wait).toBeUndefined();
+  });
   it.each([undefined, null] as const)('preserves fieldless Continue versus an actual JSON null value (%s)', async (value) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const key = workflowInvocationKey({ runId: 'continue', blockId: 'person', scope: [], attempt: 0 });

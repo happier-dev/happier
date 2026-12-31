@@ -66,7 +66,7 @@ import { SessionAuthoringControls } from '@/components/sessions/authoring/contro
 import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 
 import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
-import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
+import { formatWorkflowFieldLabel, formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
 import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { WorkflowConditionEditor } from './WorkflowConditionEditor';
@@ -520,6 +520,9 @@ function WaitDateRow(props: Readonly<{
     const [nowMs] = React.useState(() => Date.now());
     // Half-typed text stays here; the step keeps its last whole date until the next one reads as a date.
     const [typed, setTyped] = React.useState<{ from: string; value: HappierLocalDateTimeDraft } | null>(null);
+    if (block.waitEndsAtFrom !== undefined) return <Item
+        title={t(block.dateOnly ? 'workflows.review.waitDateLabel' : 'workflows.review.answerBy')}
+        subtitle={formatWorkflowValueReference(draft, block.waitEndsAtFrom)} mode="info" />;
     const write = (waitEndsAt: string | undefined) => onChange(updateWorkflowBlock(draft, block.id, (current) => {
         if (current.kind !== 'wait') return current;
         const { waitEndsAt: _previous, ...rest } = current;
@@ -599,8 +602,10 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
         {(block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code') ? <Item
             title={t('workflows.page.inspector.resultTitle')} subtitle={block.kind === 'code' ? formatWorkflowResultSummary(block.output) : 'result' in block ? formatWorkflowResultSummary(block.result) : t('workflows.page.inspector.resultFromWorkflow', { workflow: workflowBlockReferenceLabel(block) })}
             mode="info" /> : null}
-        {block.kind === 'wait' && block.waitEndsAt !== undefined ? <Item title={t(block.dateOnly ? 'workflows.review.waitDateLabel' : 'workflows.review.answerBy')}
-            subtitle={formatWorkflowWaitTime(block.waitEndsAt)} mode="info" /> : null}
+        {block.kind === 'wait' && (block.waitEndsAt !== undefined || block.waitEndsAtFrom !== undefined) ? <Item
+            title={t(block.dateOnly ? 'workflows.review.waitDateLabel' : 'workflows.review.answerBy')}
+            subtitle={block.waitEndsAt !== undefined ? formatWorkflowWaitTime(block.waitEndsAt)
+                : block.waitEndsAtFrom === undefined ? undefined : formatWorkflowValueReference(draft, block.waitEndsAtFrom)} mode="info" /> : null}
         <SectionContentRow><WorkflowConditionEditor editable={false}
             label={block.kind === 'if' ? t('workflows.condition.ifWhen') : t('workflows.condition.onlyWhen')}
             condition={blockCondition(block)} draft={draft} consumerBlockId={block.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>

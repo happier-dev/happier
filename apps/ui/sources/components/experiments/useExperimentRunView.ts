@@ -10,15 +10,17 @@ import { projectExperimentRun, type ExperimentAttempt, type ExperimentRun, type 
 import { selectWorkflowInvocationCurrentOpened, selectWorkflowRunWindowInvocations, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 
-import { describeExperimentReadingProblem } from './experimentCopy';
+import { EXPERIMENT_VISITOR_WORDS, describeExperimentReadingProblem } from './experimentCopy';
 import type { ExperimentView } from './experimentView';
 import { readExperimentView } from './experimentViewFromRun';
+import { readExperimentVisitorView } from './experimentVisitorRun';
 
 const describeUsage = (attempt: ExperimentAttempt): string | null => attempt.usage === undefined ? null
     : formatWorkflowUsageLabel(attempt.usage, { tokens: t('usage.tokens'), input: t('usage.tokenMix.input'), output: t('usage.tokenMix.output') });
 
 const describeUnmeasured = ({ reason }: Pick<ExperimentStep, 'reason'>): string | undefined =>
     reason === undefined ? undefined : describeKnownWorkflowRunFailure(reason.code, reason.message)?.message ?? reason.message;
+
 
 /** An experiment as its page and the list draw it, over the Run's retained rows; every row's result comes with the index, in one request. */
 export function useExperimentRunView(input: Readonly<{
@@ -38,11 +40,13 @@ export function useExperimentRunView(input: Readonly<{
         return { index, ...(progress ? { progress } : {}) };
     })), [known, run]);
     const paused = run.state === 'paused' || run.state === 'pause_requested' || (run.state === 'interrupted' && run.availability.resumeBoundary);
-    const view = React.useMemo(() => experiment === null ? null : readExperimentView(experiment, {
+    const tried = React.useMemo(() => experiment === null ? null : readExperimentView(experiment, {
         title, maxTries, paused, ...(spending ? { spending } : {}),
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),
         unanswered: t('experiments.endNotKnown'), brokeName: (name) => t('experiments.brokeName', { name }), notGoodEnough: (target) => t('experiments.notGoodEnough', { target }), unresolvedName: (name) => t('experiments.rounds.unresolvedName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
         describeUsage, describeUnmeasured, describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
     }, originalCommittedRevision), [experiment, maxTries, originalCommittedRevision, paused, spending, title]);
+    const visitors = experiment?.visitors;
+    const view = React.useMemo(() => tried === null || visitors === undefined ? tried : readExperimentVisitorView(tried, visitors, EXPERIMENT_VISITOR_WORDS), [tried, visitors]);
     return { view, experiment, failure };
 }

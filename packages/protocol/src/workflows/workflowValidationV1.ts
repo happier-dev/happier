@@ -992,6 +992,9 @@ function validateNonAgentLeaf(
   }
   if (leaf.kind === 'wait') {
     validateDocumentInputs(state, leaf, path);
+    if (leaf.waitEndsAtFrom !== undefined) {
+      validateValueReference(state, leaf.waitEndsAtFrom, joinPath(path, 'waitEndsAtFrom'), leaf.id);
+    }
     return;
   }
   if (leaf.kind === 'action' && leaf.canvasDiscussionPublication) {

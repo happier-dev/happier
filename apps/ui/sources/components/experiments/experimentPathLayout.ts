@@ -75,6 +75,8 @@ const VALUE_INSETS_PX = 6;
 const VALUE_LINE_PX = 16;
 /** A target further away than this many times what was gained would flatten the picture. */
 const FAR_TARGET_RATIO = 2.4;
+/** A share of 100 visitors is never far away: its line stays longer, and with it how much is still to win. */
+const FAR_VISITORS_RATIO = 4;
 const BELOW_TARGET_PX = 5;
 /** The words of the target stand in this line right over it. */
 export const TARGET_WORDS_PX = 26;
@@ -103,7 +105,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     const highest = Math.max(...gains);
     const target = view.measure.target;
     const targetFar = target !== null && view.tries.length > 1 && highest > lowest
-        && gain(target) - lowest > FAR_TARGET_RATIO * (highest - lowest);
+        && gain(target) - lowest > (view.visitors ? FAR_VISITORS_RATIO : FAR_TARGET_RATIO) * (highest - lowest);
     const top = target === null || targetFar ? highest : Math.max(highest, gain(target));
     const span = top - lowest || 1;
 
@@ -144,7 +146,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         const own: ExperimentPathPost[] = [];
         items.forEach((item, index) => {
             const mark = drawn.find((other) => other.index === index);
-            const text = size.small || !mark || Math.abs(mark.y - fromY) < 1 ? null : view.measure.format(item.value!);
+            const text = size.small || !mark || Math.abs(mark.y - fromY) < 1 ? null : view.visitors ? view.measure.formatBare(item.value!) : view.measure.format(item.value!);
             let value: ExperimentPathPost['value'] = null;
             if (mark && text !== null) {
                 // A neighbour is in the way with its mark and with the line it hangs from.

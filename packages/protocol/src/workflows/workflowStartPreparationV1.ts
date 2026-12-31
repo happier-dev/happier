@@ -1,3 +1,6 @@
+import { WorkflowVisitorAddressInputV1Schema, WorkflowVisitorComparisonV1Schema,
+  WorkflowVisitorSharesV1Schema, WorkflowVisitorTimingV1Schema } from './workflowVisitorReleaseV1.js';
+import { planWorkflowVisitorTimingV1 } from './workflowVisitorRoundsV1.js';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from './workflowStarterOriginV1.js';
 import { WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -493,6 +496,30 @@ export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinit
       || (input.valueType === 'boolean' && typeof value !== 'boolean')
       || (input.enum !== undefined && (typeof value !== 'string' || !input.enum.includes(value)))) throw workflowInputErrorV1(input.name, 'invalid_input');
     inputs[input.name] = value;
+  }
+  if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN && known.has('answer')) {
+    if (inputs.answer === undefined) {
+      if (!(supplied && Object.hasOwn(supplied, 'measurement'))) throw workflowInputErrorV1('measurement', 'missing_reference');
+    } else {
+      if (!WorkflowVisitorAddressInputV1Schema.safeParse(inputs.answer).success) throw workflowInputErrorV1('answer', 'invalid_input');
+      if (!WorkflowVisitorSharesV1Schema.safeParse(inputs.shares).success) throw workflowInputErrorV1('shares', 'invalid_input');
+      if (!WorkflowVisitorComparisonV1Schema.safeParse(inputs.comparison).success) throw workflowInputErrorV1('comparison', 'invalid_input');
+      if (typeof inputs.maxRounds !== 'number' || !Number.isSafeInteger(inputs.maxRounds) || inputs.maxRounds < 1) {
+        throw workflowInputErrorV1('maxRounds', 'invalid_input');
+      }
+      for (const name of ['roundDays', 'readingAfterDays', 'endsAtMs'] as const) {
+        if (inputs[name] === undefined) throw workflowInputErrorV1(name, 'missing_reference');
+      }
+      const timing = WorkflowVisitorTimingV1Schema.safeParse({
+        roundDays: inputs.roundDays, readingAfterDays: inputs.readingAfterDays, endsAtMs: inputs.endsAtMs,
+      });
+      if (!timing.success) throw workflowInputErrorV1(timing.error.issues[0]?.path[0]?.toString() ?? 'endsAtMs', 'invalid_input');
+      const plan = planWorkflowVisitorTimingV1(timing.data, Date.now());
+      if (!plan.ok) {
+        const name = plan.reason === 'reading_before_enrollment_end' ? 'readingAfterDays' : plan.reason === 'invalid_duration' ? 'roundDays' : 'endsAtMs';
+        throw new WorkflowInputErrorV1(name, 'invalid_input', { message: plan.reason, blockId: 'visitor-plan' });
+      }
+    }
   }
   if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN && inputs.keepVersion) {
     const { keepVersion, mode, versions } = inputs;

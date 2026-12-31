@@ -1,4 +1,4 @@
-import { WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowRunStorageHttpOperationSchema } from '@/app/workflows/runs/workflowRunStorageHttpOperation';
 import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
 import { createDiscussionInTx, prepareDiscussionCreationMutationAccounts } from '@/app/discussions/mutations';
@@ -292,7 +292,10 @@ export function registerWorkflowRunStorageRoutes(
                 case "resume": return await resumeWorkflowRunBoundary({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, authentication: readArtifactAuthentication(), lifecyclePoolSelections });
                 case "cancel": {
                     const input = { accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, authentication: readArtifactAuthentication(), lifecyclePoolSelections };
-                    return body.machineId ? await cancelWorkflowRunAsMachineOwner({ ...input, machineId: body.machineId }) : await cancelWorkflowRun(input);
+                    if (body.machineId) return await cancelWorkflowRunAsMachineOwner({ ...input, machineId: body.machineId });
+                    const stopped = await cancelWorkflowRun({ ...input, stopAuthentication: authentication });
+                    if (request.headers.accept === WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1) return stopped;
+                    return { run: stopped.run, intent: stopped.intent };
                 }
                 case "list": return await listStoredWorkflowRuns(request.userId, body, readArtifactAuthentication(), body.retainedHistory);
                 case "summaries": return await readStoredWorkflowRunSummaries(request.userId, body.request, body.pageByteLimit, readArtifactAuthentication());
@@ -346,6 +349,7 @@ export function registerWorkflowRunStorageRoutes(
                         accountCurrentness: body.accountCurrentness, cancelCleanup: body.cancelCleanup, invocationId: body.invocationId,
                         invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), expectedLifecycle: body.expectedLifecycle,
                         lifecycle: body.lifecycle, contentEnvelope: body.contentEnvelope, waitEndsAt: body.waitEndsAt, waitDateOnly: body.waitDateOnly,
+                        ...(body.onStop === undefined ? {} : { onStop: body.onStop }),
                         ...(body.destinationWrites ? { destinationWrites: body.destinationWrites } : {}),
                         ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}) };
                     if (body.expectedRevision !== undefined && body.resolution !== undefined) {

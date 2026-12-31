@@ -1,5 +1,11 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import {
+  WorkflowVisitorPlanInputV1Schema, WorkflowVisitorPreviewsInputV1Schema, WorkflowVisitorReleaseInputV1Schema,
+  WorkflowVisitorSaveInputV1Schema, WorkflowVisitorStartInputV1Schema, WorkflowVisitorViewInputV1Schema,
+  WorkflowVisitorReadInputV1Schema, WorkflowVisitorQuestionInputV1Schema, WorkflowVisitorDecisionInputV1Schema,
+  WorkflowVisitorPermissionInputV1Schema, WorkflowVisitorRecordInputV1Schema, WorkflowVisitorFinishInputV1Schema, type VisitorPhase,
+} from './workflowVisitorReleaseV1.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import {
   WorkflowGoalConditionWithoutSourceV1Schema, WorkflowGoalVerdictV1Schema,
@@ -161,7 +167,19 @@ function selectForConfirmation(
     explicitlyChosen: chosenRevision !== undefined } };
 }
 
+export function isWorkflowVisitorPhaseV1(input: z.infer<typeof WorkflowExperimentInputV1Schema>):
+  input is VisitorPhase {
+  return input.phase === 'visitor_plan' || input.phase === 'visitor_previews' || input.phase === 'visitor_release'
+    || input.phase === 'visitor_save' || input.phase === 'visitor_start' || input.phase === 'visitor_view'
+    || input.phase === 'visitor_read' || input.phase === 'visitor_question' || input.phase === 'visitor_decision'
+    || input.phase === 'visitor_permission' || input.phase === 'visitor_record' || input.phase === 'visitor_finish';
+}
+
 export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
+  WorkflowVisitorPlanInputV1Schema, WorkflowVisitorPreviewsInputV1Schema, WorkflowVisitorReleaseInputV1Schema,
+  WorkflowVisitorSaveInputV1Schema, WorkflowVisitorStartInputV1Schema, WorkflowVisitorViewInputV1Schema,
+  WorkflowVisitorReadInputV1Schema, WorkflowVisitorQuestionInputV1Schema, WorkflowVisitorDecisionInputV1Schema,
+  WorkflowVisitorPermissionInputV1Schema, WorkflowVisitorRecordInputV1Schema, WorkflowVisitorFinishInputV1Schema,
   z.strictObject({
     phase: z.literal('rule'), ...recipe(), previous: earlier, starting: earlier, misses: count, strikes: positive,
     boldness: z.enum(['careful', 'big_steps', 'from_scratch']), note: z.optional(z.string()),
@@ -192,7 +210,7 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({ phase: z.literal('collect_compared_check'), index: count }),
   z.strictObject({ phase: z.literal('compare_index'), index: count, revision: WorkflowCommittedRevisionV1Schema }),
   z.strictObject({ phase: z.literal('finish'), mode: z.string(), outcome: z.optional(StrictJsonValueSchema),
-    baselineReason: z.optional(z.string()),
+    baselineReason: z.optional(z.string()), visitors: z.optional(StrictJsonValueSchema),
     keptVersion: z.optional(WorkflowExperimentKeepDecisionV1Schema), confirmationCommand: z.optional(z.nullable(z.string())), confirmationReason: z.optional(z.string()) }),
   z.strictObject({ phase: z.literal('sample'),
     reading1: z.optional(WorkflowRevisionAddressedReadingV1Schema), reading2: z.optional(WorkflowRevisionAddressedReadingV1Schema),
@@ -317,6 +335,7 @@ export async function executeWorkflowExperimentV1(
   readChecker: (id: string) => Promise<ExperimentInvocation | undefined>,
 ) {
   const readCheck = async (id: string) => readWorkflowExperimentCheckV1(await readChecker(id));
+  if (isWorkflowVisitorPhaseV1(input)) throw new Error('visitor_phase_requires_workflow_context');
   if (input.phase === 'collect_compared_check') {
     const check = await readCheck(checkBlocks.compared);
     return check ? { index: input.index, check } : null;

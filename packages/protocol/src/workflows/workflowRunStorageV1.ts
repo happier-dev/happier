@@ -15,6 +15,19 @@ import { RepositoryWorkflowLookupKeyV1Schema, WorkflowInvocationRecordIdSchema, 
 import { BinaryBlobContentKindV1Schema } from '../storage/binaryBlobV1.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 
+export const WorkflowRunOnStopV1Schema = lazyZodSchema(() => z.strictObject({
+  actionId: z.string().check(z.minLength(1)),
+  input: z.record(z.string(), StrictJsonValueSchema),
+}));
+export type WorkflowRunOnStopV1 = z.infer<typeof WorkflowRunOnStopV1Schema>;
+
+export const WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 = 'application/vnd.happier.workflow-run-stop+json';
+
+export function supportsWorkflowRunOnStopV1(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && 'workflowRunOnStop' in value && value.workflowRunOnStop === 1;
+}
+
+// This existing probe also carries additive Run storage wire capabilities.
 export const WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH = '/v3/workflow-runs/film-capability';
 export function supportsWorkflowRunFilmV1(value: unknown): boolean {
   return typeof value === 'object' && value !== null && 'workflowRunFilm' in value && value.workflowRunFilm === 1;

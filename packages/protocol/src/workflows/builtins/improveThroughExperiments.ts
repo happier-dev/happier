@@ -8,6 +8,8 @@ import type { WorkflowCondition, WorkflowValueReference } from '../workflowRefer
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '../workflowReportDeclarationV1.js';
 import { document, input, literal, result } from './definitionParts.js';
 
+import { visitorExperimentRoundsV1, workflowVisitorRequestedV1 } from './visitorExperimentRound.js';
+
 export const IMPROVE_THROUGH_EXPERIMENTS_BUILTIN_ID = IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
 
 const previous = { kind: 'previous_iteration', loopBlockId: 'trials' } as const;
@@ -130,7 +132,16 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
   inputs: [
     { name: 'objective', valueType: 'string', required: true },
     { name: 'conditions', valueType: 'json', required: true },
-    { name: 'measurement', valueType: 'string', required: true },
+    { name: 'measurement', valueType: 'string', required: false, default: '' },
+    { name: 'answer', valueType: 'json', required: false },
+    { name: 'winner', valueType: 'string', enum: ['person', 'results'], required: false, default: 'person' },
+    { name: 'nextRound', valueType: 'string', enum: ['ask', 'continue'], required: false, default: 'ask' },
+    { name: 'maxRounds', valueType: 'number', required: false, default: 1 },
+    { name: 'roundDays', valueType: 'number', required: false },
+    { name: 'readingAfterDays', valueType: 'number', required: false },
+    { name: 'endsAtMs', valueType: 'number', required: false },
+    { name: 'comparison', valueType: 'json', required: false },
+    { name: 'shares', valueType: 'json', required: false, default: [50, 25, 25] },
     { name: 'confirmation', valueType: 'string', required: false, default: '' },
     { name: 'confirmationReset', valueType: 'string', required: false, default: '' },
     { name: 'mode', valueType: 'string', enum: ['compare', 'try_one_change', 'keep_trying'], required: true },
@@ -150,6 +161,8 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { name: WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, valueType: 'json', required: false, default: null },
   ],
   blocks: [
+    ...visitorExperimentRoundsV1(),
+    ...([
     { kind: 'action', id: 'replacement-basis', name: 'Read the prior version’s commit', actionId, onlyWhen: hasRetainedBasis,
       input: { phase: literal('replacement_basis'),
         revision: input(WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1, ['continuation', 'revision']) } },
@@ -276,9 +289,12 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
       result('plan-confirmation-check', ['plan', 'revision'])),
     { kind: 'action', id: 'confirm', name: 'Confirm the chosen version', actionId,
       onlyWhen: exists(confirmationInputs.selection), input: { phase: literal('confirm'), ...confirmationInputs } },
+    ] satisfies WorkflowBlock[]).map(block => ({
+      ...block, onlyWhen: { kind: 'all' as const, conditions: [not(workflowVisitorRequestedV1), ...('onlyWhen' in block && block.onlyWhen ? [block.onlyWhen] : [])] },
+    })),
     { kind: 'action', id: 'experiment-result', name: 'Retain the experiment outcome', actionId, runWhen: 'always',
       input: { phase: literal('finish'), mode: input('mode'), outcome: optional(result('trials', ['outcome'])),
-        baselineReason: optional(result('read-baseline', ['reason'])),
+        baselineReason: optional(result('read-baseline', ['reason'])), visitors: optional(result('visitor-finish')),
         keptVersion: optional(result('confirm', ['keptVersion'])),
         confirmationCommand: optional(result('confirm', ['command'])), confirmationReason: optional(result('confirm', ['reason'])) } },
   ],

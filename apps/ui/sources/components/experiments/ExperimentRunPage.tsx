@@ -115,20 +115,21 @@ export function ExperimentRunPage(props: Readonly<{
     if (view === null) return failure === null ? <PageLoadingRows testID="experiment-loading" /> : <>{steps}</>;
     const bestId = view.bestId;
     const keptComparison = bestId === null ? undefined : reviewByTry.get(bestId)?.comparisonHref;
-    const openKeptReview = bestId !== null && keptComparison !== undefined ? () => onOpenReviewHref(keptComparison, bestId)
+    const openKeptReview = view.visitors ? undefined : bestId !== null && keptComparison !== undefined ? () => onOpenReviewHref(keptComparison, bestId)
         : !reviewProject && sessionId !== undefined ? () => hand('review', bestId) : undefined;
     return (
         <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={<NavigationTitleChromeProvider showsTitle>{stepsUnderTitle}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
             reviewByTry={reviewByTry} onOpenReviewHref={onOpenReviewHref} onReview={openKeptReview}
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             note={view.moved && movedFrom !== null ? <ExperimentRunMovedNote view={view} runId={movedFrom} accountLifetime={accountLifetime} /> : undefined}
-            question={question} more={onAnotherRound && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
-            {...(onMeasure === undefined ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
+            question={question} more={onAnotherRound && !view.visitors && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
+            {...(onMeasure === undefined || view.visitors ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             {...(sessionId === undefined ? { messageField: startStatus } : {
                 messageField: <>{startStatus}<ExperimentMessageField ref={field} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime}
-                    placeholder={view.end === null ? t('experiments.sayNext') : t('experiments.sayAfter')} /></>,
-                onKeepAnyway: keepAnyway,
+                    placeholder={view.end === null ? t(view.visitors ? 'experimentVisitors.round.say' : 'experiments.sayNext') : t('experiments.sayAfter')} /></>,
+                // With visitors, keeping is their site’s: the question of the round offers it.
+                ...(view.visitors ? {} : { onKeepAnyway: keepAnyway }),
                 onSeeChange: (id: string) => {
                     const revision = view.tries.find((item) => item.id === id)?.revision;
                     if (revision) onOpenCommit(sessionId, revision, id);

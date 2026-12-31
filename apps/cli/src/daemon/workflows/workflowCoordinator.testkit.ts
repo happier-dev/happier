@@ -153,6 +153,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
         progress: { kind: 'happier.workflow-progress.v1', invocationPath: record.path, blockKind,
           attempt: String(record.attempt), logicalInvocationRecordId: record.logicalInvocationRecordId ?? record.recordId,
           ...(record.answerRecording ? { answerRecording: record.answerRecording } : {}),
+          ...(record.wait ? { wait: record.wait } : {}),
           ...(record.execution ? { execution: record.execution } : {}),
           ...(record.workspace ? { workspace: record.workspace } : {}),
           ...(record.input ? { input: StrictJsonValueSchema.parse(record.input) } : {}),
@@ -222,7 +223,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
         } });
       }
     },
-    commitFact: async ({ key, lifecycle, result, reading, replyOutcome, usage, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, validationIssues, review, execution, sharedConversationInvocationRecordId, observationDeadline, input, discussionReplyTo, resultContract, workspace, container, containerResult, resultProvenance, alertConditionStates, checkReading, answerRecording }) => {
+    commitFact: async ({ key, lifecycle, result, reading, replyOutcome, usage, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, validationIssues, review, execution, sharedConversationInvocationRecordId, observationDeadline, input, discussionReplyTo, resultContract, wait, workspace, container, containerResult, resultProvenance, alertConditionStates, checkReading, answerRecording }) => {
       const existing = records.get(key);
       if (!existing) throw new Error('workflow_invocation_intent_missing');
       if (existing.lifecycle === 'completed' || existing.lifecycle === 'failed'
@@ -239,6 +240,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
       const committed = { ...existing, lifecycle, contentRevision: String(BigInt(existing.contentRevision ?? '0') + 1n),
         ...(resultProvenance ? { resultProvenance: mergeWorkflowResultProvenanceV1(existing.resultProvenance, resultProvenance) } : {}),
         ...(answerRecording ? { answerRecording } : {}),
+        ...(wait ? { wait } : {}),
         ...(alertConditionStates ? { alertConditionStates: { ...existing.alertConditionStates, ...alertConditionStates } } : {}),
         ...(checkReading ? { checkReading } : {}),
         ...(review ? { review } : {}), ...(result === undefined ? {} : { result }),

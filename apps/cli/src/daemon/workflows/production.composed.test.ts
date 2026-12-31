@@ -1,3 +1,7 @@
+import {
+  DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+  DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { serializeUsageCostUsd, usageMoneyFromNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { buildAutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -6116,6 +6120,43 @@ describe('production workflow coordinator', () => {
     expect(root?.workspace?.descriptor).toBeDefined();
     expect(inherited?.workspace).toEqual(root?.workspace);
     expect(explicit?.workspace).toEqual(root?.workspace);
+  });
+
+  it.each([true, false])('records the visitor Stop address only on the owner Machine (%s)', async canReportWorkflowOnStop => {
+    const rootId = 'visitor-root';
+    const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: rootId,
+        sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+        blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId },
+    }));
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope: 'accepted' });
+    await boundary.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: 'checkpoint',
+      rootInvocation: { id: rootId, contentEnvelope: rootEnvelope } });
+    const store = await DurableWorkflowCoordinatorStore.load({
+      accountId, runId, machineId, canReportWorkflowOnStop, parentAttempt: 0, rootRecordId: rootId, revision: boundary.run().revision,
+      encryption: { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } },
+      checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: rootId, nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false } },
+      storage: boundary,
+    });
+    const blockId = 'visitor-start';
+    const key = workflowInvocationKey({ runId, blockId, scope: [], attempt: 0 });
+    const intent = await store.ensureIntent({ blockKind: 'action', key, recordId: 'visitor-start-intent', runId,
+      blockId, path: { blockId, scope: [] }, memberOrdinal: '0', attempt: 0, acceptedAtMs: Date.now(), lifecycle: 'pending' });
+    const address = { serverId: 'home', environmentId: 'site', key: 'trial', expectedRevision: 17 };
+    const execution: WorkflowExecutionCorrespondenceV1 = { kind: 'action', actionId: DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+      actionRequestId: 'visitor-start-request', localInputId: 'visitor-start-request',
+      input: { ...address, shares: [{ versionId: 'original', percent: 50 }, { versionId: 'trial-b', percent: 50 }],
+        newVisitorsUntilMs: 100, resultOnMs: 200, endsAtMs: 300 } };
+
+    await expect(store.commitFact({ key, lifecycle: 'admitting', execution })).resolves.toMatchObject({ lifecycle: 'admitting' });
+    const sent = boundary.calls.find(op => op.operation === 'invocations.fact' && op.invocationId === intent.recordId);
+    if (!sent || sent.operation !== 'invocations.fact') throw new Error('Expected the retained Start fact');
+    if (canReportWorkflowOnStop) {
+      expect(sent.onStop).toEqual({ actionId: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, input: { ...address, allocationRevision: 18 } });
+    } else {
+      expect(sent).not.toHaveProperty('onStop');
+    }
   });
 
   it.each(['lost_response', 'pause_before_repeat'] as const)('never treats an admitting reload as release authority after %s', async (failure) => {

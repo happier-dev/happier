@@ -40,6 +40,29 @@ describe('workflow Run storage client', () => {
     });
   });
 
+  it('never starts a visitor test without its Stop address when the Home cannot be asked what it knows', async () => {
+    const client = createWorkflowRunStorageClient({ token: 'requester', machineId: 'machine-1',
+      serverHttpBaseUrl: 'https://home.test', createPublisherHeader: async () => 'signed-publisher' });
+    const onStop = { actionId: 'deployment.version.stop', input: { allocationRevision: 7 } };
+    get.mockRejectedValueOnce(new Error('connection lost'));
+    post.mockResolvedValue({ data: {} });
+    await client.execute({ operation: 'invocations.fact', runId: 'test-run', onStop });
+    expect(post.mock.calls[0]?.[1]).toMatchObject({ onStop });
+  });
+
+  it('sends a cleared Stop address only to a Home that knows it', async () => {
+    const client = createWorkflowRunStorageClient({ token: 'requester', machineId: 'machine-1',
+      serverHttpBaseUrl: 'https://home.test', createPublisherHeader: async () => 'signed-publisher' });
+    const operation = { operation: 'invocations.fact', runId: 'test-run', onStop: null } as const;
+    get.mockResolvedValueOnce({ data: { workflowRunFilm: 1 } });
+    get.mockResolvedValueOnce({ data: { workflowRunFilm: 1, workflowRunOnStop: 1 } });
+    post.mockResolvedValue({ data: {} });
+    await client.execute(operation);
+    await client.execute(operation);
+    expect(post.mock.calls[0]?.[1]).not.toHaveProperty('onStop');
+    expect(post.mock.calls[1]?.[1]).toHaveProperty('onStop', null);
+  });
+
   it('follows an explicit live Home binding when its carrier is replaced', async () => {
     let release = publishServerHttpRuntimeOrigin('https://first-home.test', 'https');
     const readHome = captureServerHttpBaseUrl();

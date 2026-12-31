@@ -2,6 +2,7 @@ import { t } from '@/text';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
 import { hasUnkeptBetterVersion, readExperimentBestValue, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
 import type { ExperimentReadingProblem } from './experimentViewFromRun';
+import type { ExperimentVisitorWords } from './experimentVisitorRun';
 
 type Kind = Pick<ExperimentView, 'compared' | 'chosen'>;
 
@@ -11,6 +12,7 @@ export function describeExperimentReason(item: ExperimentTry, view: Kind): strin
 
 /** Versions side by side are the best one or not; a path keeps a try or doesn't. */
 export function describeExperimentOutcome(item: ExperimentTry, view: Kind): string {
+    if (item.verdict) return item.verdict.word;
     if (view.compared && item.outcome === 'kept') return t(view.chosen ? 'experiments.chosenOne' : 'experiments.compareBest');
     if (view.compared && item.outcome === 'worse') return t(view.chosen ? 'experiments.notChosen' : 'experiments.compareNotBest');
     switch (item.outcome) {
@@ -36,6 +38,18 @@ export function describeExperimentReadingProblem(problem: ExperimentReadingProbl
         case 'revision_unavailable': return t('experiments.readingProblems.noVersion');
         default: return t('experiments.readingProblems.unknown');
     }
+}
+
+export const EXPERIMENT_VISITOR_WORDS: ExperimentVisitorWords = {
+    outcome: (outcome) => t(`experimentVisitors.outcome.${outcome}`), short: (kind) => t(`experimentVisitors.short.${kind}`), said: (kind) => t(`experimentVisitors.said.${kind}`),
+    numbers: (numbers) => t('experimentVisitors.question.numbers', numbers), few: (numbers) => t('experimentVisitors.said.few', numbers),
+};
+
+/** Where an experiment with visitors is, in the few words beside a name: its round, or that it waits for an answer. */
+export function describeExperimentVisitorRound(view: ExperimentView): string | null {
+    const { current, visitors } = view;
+    if (!visitors || view.end !== null) return null;
+    return visitors.now?.kind === 'question' ? t('experimentVisitors.round.asks') : current ? t('experimentVisitors.now.round', { count: current.order }) : null;
 }
 
 export function describeExperimentStage(current: Pick<ExperimentCurrentTry, 'stage' | 'readingsDone' | 'readingsTotal'>): string {
@@ -77,11 +91,13 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
         return { sentence: t('experiments.headlineUnmeasured'), tally: t('experiments.tallyUnmeasured', { count: view.tries.length }) };
     }
     const helped = view.tries.filter((item) => item.outcome === 'kept').length;
+    // A round is over once its versions were read.
+    const rounds = new Set(view.tries.map((item) => item.order)).size;
     return {
         sentence: before === null || best === null ? t('experiments.headlineMeasuring')
             : best !== before ? t(view.end ? 'experiments.headlineBetter' : 'experiments.headlineBetterSoFar', { now: measure.formatBare(best), before: measure.formatSpelled(before) })
             : view.end ? t('experiments.headlineStays', { value: measure.formatSpelled(before) }) : t('experiments.headlineSame', { value: measure.formatSpelled(before) }),
-        tally: view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : hasUnkeptBetterVersion(view) ? t('experiments.compareTallyNotKept', { count: view.tries.length }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
+        tally: view.visitors ? t('experimentVisitors.tally', { count: rounds, helped }) : view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : hasUnkeptBetterVersion(view) ? t('experiments.compareTallyNotKept', { count: view.tries.length }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
             // A try without a number of its own neither helped nor failed to.
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.tallyNotMeasured')
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured' || item.outcome === 'unresolved') ? t('experiments.rounds.tallyUnresolved')

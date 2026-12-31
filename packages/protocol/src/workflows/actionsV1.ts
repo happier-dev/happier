@@ -1069,8 +1069,18 @@ export const WorkflowRunControlResultV1Schema = lazyZodSchema(() => z.strictObje
   run: WorkflowRunSummaryV1Schema,
   intent: z.enum(['pause_requested', 'paused', 'resumed', 'recovery_required', 'unavailable', 'cancel_requested', 'cancelled']),
 }));
+export const WorkflowRunOwnerCancelResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowRunControlResultV1Schema.shape,
+  onStop: z.optional(z.discriminatedUnion('status', [
+    z.strictObject({ actionId: z.string(), status: z.literal('confirmed'), result: StrictJsonValueSchema }),
+    z.strictObject({ actionId: z.string(), status: z.literal('refused'), result: StrictJsonValueSchema }),
+    z.strictObject({ actionId: z.string(), status: z.literal('unconfirmed'), result: z.optional(StrictJsonValueSchema) }),
+  ])),
+}));
+export type WorkflowRunOwnerCancelResultV1 = z.infer<typeof WorkflowRunOwnerCancelResultV1Schema>;
+
 export const WorkflowRunCancelResultV1Schema = lazyZodSchema(() => z.union([
-  WorkflowRunControlResultV1Schema,
+  WorkflowRunOwnerCancelResultV1Schema,
   z.strictObject({ intent: z.enum(['cancel_requested', 'cancelled']) }),
 ]));
 

@@ -37,6 +37,7 @@ import {
   WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1,
   isWorkflowActionApprovalInvocationV1, isWorkflowAdmissionReviewInvocationV1, WorkflowPrAdmissionReviewFactsV1Schema, workflowAdmissionReviewIdV1, WorkflowRunObservationReservationResponseV1Schema,
 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { workflowActionClearsOnStop, workflowActionOnStop } from './workflowActionOnStop';
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
 
@@ -403,6 +404,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       runId: string;
       parentAttempt: number;
       machineId?: string;
+      canReportWorkflowOnStop?: boolean;
       originSessionId?: string;
       storage: Pick<StorageClient, 'execute'>;
       encryption: WorkflowRunEncryptionV1;
@@ -1355,6 +1357,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           }
         }
       }
+      const execution = fact.execution ?? current.execution;
+      const onStop = !this.params.canReportWorkflowOnStop || this.cancelCleanup || execution?.kind !== 'action' ? undefined
+        : fact.lifecycle === 'admitting' ? workflowActionOnStop(execution.actionId, execution.input)
+          : fact.lifecycle === 'completed' && workflowActionClearsOnStop(execution.actionId, fact.result) ? null : undefined;
       const { parentRevision, frontierCommitted, rootProgressCommitted, ...updated } = WorkflowInvocationFactResultV1Schema.parse(await this.params.storage.execute({
         operation: 'invocations.fact', runId: this.params.runId,
         ...(this.cancelCleanup && fact.lifecycle === 'admitting' ? { cancelCleanup: true } : {}),
@@ -1365,6 +1371,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         accountCurrentness: this.params.encryption.witness,
         invocationId: index.id, invocationAttempt: index.attempt, expectedLifecycle: index.lifecycle, expectedContentRevision: index.contentRevision,
         lifecycle: fact.lifecycle, contentEnvelope: fitted.contentEnvelope,
+        ...(onStop === undefined ? {} : { onStop }),
         ...(index.lifecycle === 'pending' && fact.lifecycle === 'waiting_for_review' && fact.wait?.waitEndsAt
           ? { waitEndsAt: fact.wait.waitEndsAt, ...(fact.wait.dateOnly ? { waitDateOnly: true as const } : {}) } : {}),
         ...(publication.destinationWrites.length ? { destinationWrites: publication.destinationWrites } : {}),
@@ -2621,6 +2628,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   accountId: string;
   machineId: string;
   machineOwnRuntime?: boolean;
+  canReportWorkflowOnStop?: boolean;
   resolveAccountEncryption: (signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness;
   waitForNewWorkAdmission?: (signal?: AbortSignal) => Promise<void>;
@@ -4473,6 +4481,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const durableStore = await DurableWorkflowCoordinatorStore.load({
       accountId: params.accountId, runId: claim.runId, parentAttempt: claim.attempt, machineId: params.machineId,
       storage, encryption, rootRecordId, checkpoint, revision,
+      canReportWorkflowOnStop: params.canReportWorkflowOnStop,
       originSessionId: accepted.origin?.originSessionId,
       authoredDefinition: accepted.authoredDefinition,
       definition: accepted.definition,

@@ -7,11 +7,14 @@ import {
     EMPTY_EXPERIMENT_START_DRAFT, listExperimentComparisonVersions, readExperimentAim, readExperimentAimTimes, readExperimentNumber,
     type ExperimentAim, type ExperimentStartDraft, type ExperimentStartSubject,
 } from './experimentStartDraft';
+import { initialExperimentVisitorDraft, type ExperimentVisitorDraft } from './experimentVisitorDraft';
 
 type Measured = Extract<WorkflowGoalConditionV1, { kind: 'measure' }>;
 type Inputs = Readonly<Record<string, unknown>>;
 
 const HOUR_MS = 3_600_000;
+/** Only a start whose answer comes from visitors has these. */
+const VISITOR_INPUTS: ReadonlySet<string> = new Set(['answer', 'winner', 'nextRound', 'maxRounds', 'roundDays', 'readingAfterDays', 'endsAtMs', 'shares']);
 
 /**
  * The parts of the starter's inputs that the window shows; the others travel through it unchanged. A place that knows
@@ -32,6 +35,15 @@ const inputsSchema = z.object({
     maxTries: z.optional(z.number()),
     maxElapsedMs: z.optional(z.number()),
     note: z.optional(z.string()),
+    /** The answer comes from the visitors of this site, in rounds. */
+    answer: z.optional(z.object({ kind: z.literal('visitors') })),
+    winner: z.optional(z.enum(['person', 'results'])),
+    nextRound: z.optional(z.enum(['ask', 'continue'])),
+    maxRounds: z.optional(z.number()),
+    roundDays: z.optional(z.number()),
+    readingAfterDays: z.optional(z.number()),
+    endsAtMs: z.optional(z.number()),
+    shares: z.optional(z.array(z.number()).check(z.minLength(2))),
     now: z.optional(z.object({ value: z.union([z.number(), z.string()]), unit: z.string() })),
 });
 
@@ -75,8 +87,17 @@ export function isExperimentStartRequest(request: unknown): boolean {
     return StartsExperiment.safeParse(request).success;
 }
 
+function readVisitors(data: z.output<typeof inputsSchema>, nowMs: number): ExperimentVisitorDraft {
+    const usual = initialExperimentVisitorDraft(nowMs);
+    const length = { roundDays: data.roundDays ?? usual.roundDays, laterDays: data.readingAfterDays ?? usual.laterDays };
+    const maxRounds = data.maxRounds ?? Number(usual.maxRounds);
+    return { ...length, winner: data.winner ?? usual.winner, next: data.nextRound ?? usual.next, maxRounds: String(maxRounds), shares: data.shares ?? usual.shares,
+        // The day a round before this one ended by is over: as many rounds as were agreed, from today.
+        endsAtMs: data.endsAtMs !== undefined && data.endsAtMs > nowMs ? data.endsAtMs : nowMs + maxRounds * (length.roundDays + length.laterDays) * 24 * HOUR_MS };
+}
+
 /** What a proposed, earlier or partly known start says, as the window shows it. Null when the window cannot show it whole. */
-export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?: string; now?: number }>):
+export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?: string; now?: number }>, nowMs = Date.now()):
     Readonly<{ subject: ExperimentStartSubject; draft: ExperimentStartDraft }> | null {
     const parsed = inputsSchema.safeParse(inputs);
     if (!parsed.success) return null;
@@ -90,7 +111,7 @@ export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?
     const versions = (data.versions ?? []).map((version) => ({ id: version.revision, name: version.name ?? version.revision.slice(0, 7) }));
     return {
         subject: { // Without a number that is good enough the window asks from the beginning; what is known already stands in it.
-            heading: goal === undefined ? null : known?.heading ?? (findTarget(objective, goal.target) < 0 ? objective : goal.name), now: known?.now ?? null, ...(data.now ? { stated: `${data.now.value} ${data.now.unit}`.trim() } : {}), ...(checks.length ? { checks } : {}), versions },
+            heading: goal === undefined ? null : known?.heading ?? (findTarget(objective, goal.target) < 0 ? objective : goal.name), now: known?.now ?? null, ...(data.now ? { stated: `${data.now.value} ${data.now.unit}`.trim() } : {}), ...(checks.length ? { checks } : {}), versions, ...(data.answer ? { visitors: {} } : {}) },
         draft: {
             ...EMPTY_EXPERIMENT_START_DRAFT, objective, unit, ...(goal ? { comparator: goal.comparator, goodEnough: goal.target } : {}),
             measurement: data.measurement ?? null, ...(data.aimFor === undefined ? {} : readAim(data.aimFor, unit)), ...(data.boldness ? { boldness: data.boldness } : {}), ...(data.mode ? { way: data.mode } : {}),
@@ -98,6 +119,7 @@ export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?
             ...(data.mode === 'compare' && versions[0] ? { baselineVersion: versions[0].id } : {}),
             mustStay: conditions.filter((condition) => condition.mustStay).map((condition) => condition.name),
             ...(data.afterRound ? { afterRound: data.afterRound } : {}), ...(data.maxTries === undefined ? {} : { maxTries: String(data.maxTries) }), ...(data.maxElapsedMs === undefined ? {} : { hours: data.maxElapsedMs / HOUR_MS }), note: data.note ?? '',
+            ...(data.answer ? { answerFrom: 'visitors', visitors: readVisitors(data, nowMs) } : {}),
         },
     };
 }
@@ -162,8 +184,11 @@ export function writeExperimentStartInputs(subject: ExperimentStartSubject, draf
         const known = subject.versions.find((version) => version.id === id);
         return kept !== undefined ? [kept] : known ? [{ revision: known.id, name: known.name }] : [];
     });
+    const visitors = draft.answerFrom === 'visitors' ? draft.visitors : undefined;
     return {
-        ...original,
+        ...Object.fromEntries(Object.entries(original).filter(([key]) => !VISITOR_INPUTS.has(key))),
+        ...(visitors ? { answer: original.answer, winner: visitors.winner, nextRound: visitors.next, maxRounds: Number(visitors.maxRounds), roundDays: visitors.roundDays,
+            readingAfterDays: visitors.laterDays, endsAtMs: visitors.endsAtMs, shares: visitors.shares } : {}),
         objective: at < 0 ? words : `${words.slice(0, at)}${goal.target}${words.slice(at + goalBefore!.target.length)}`,
         conditions: [goal, ...others, ...writeMustStay(draft, before?.conditions ?? [])],
         measurement: draft.measurement?.trim() ?? '',

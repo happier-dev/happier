@@ -53,7 +53,7 @@ import { InternalTaskSnapshotSchema, InternalTaskTransitionInputSchema } from '@
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvRow } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
-import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '@happier-dev/plugins-triage/manifest';
@@ -327,6 +327,7 @@ type Fixtures = {
   approvalsUpdate?: ActionExecutorDeps['approvalsUpdate'];
   workflowAction?: ActionExecutorDeps['workflowAction'];
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
+  homeDomainAction?: ActionExecutorDeps['homeDomainAction'];
   internalTaskAction?: ActionExecutorDeps['internalTaskAction'];
   sessionTranscriptGet?: ActionExecutorDeps['sessionTranscriptGet'];
   originalCommittedRevision?: string;
@@ -619,6 +620,7 @@ function harness(fixtures: Fixtures = {}) {
     ...(fixtures.approvalsGet ? { approvalsGet: fixtures.approvalsGet } : {}),
     ...(fixtures.approvalsUpdate ? { approvalsUpdate: fixtures.approvalsUpdate,
       isApprovalExecutionOriginCurrent: async () => true, resolveAgentStartContext: readReplayContext } : {}),
+    ...(fixtures.homeDomainAction ? { homeDomainAction: fixtures.homeDomainAction } : {}),
     ...(fixtures.reviewCounts ? {
       homeDomainAction: async ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) => {
         if (actionId !== 'review.get') throw new Error('Unexpected Home aggregate Action');
@@ -2200,6 +2202,35 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       await start({ runId: againId, source: again.source, inputs: again.inputs }, birth(newMachine, 'replacement-computer'));
       expect(h.openRetainedSnapshot(againId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]).toBeNull();
     }
+  });
+
+  it('refuses a visitor experiment without permission to publish before making versions', async () => {
+    const environment = createDeploymentEnvironmentHeaderV1({ id: 'visitor-env', serverId: 'home', projectSourceId: 'visitor-source' });
+    const h = harness({
+      deploymentAction: async (id, input) => {
+        if (id === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
+          expect(input).toMatchObject({ serverId: 'home', environmentId: environment.id });
+          return { ok: true, environment, targetLinks: [] };
+        }
+        throw new Error(`The visitor experiment attempted ${id} without permission`);
+      },
+      homeDomainAction: async ({ actionId, input }) => {
+        expect(actionId).toBe(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1);
+        expect(input).toMatchObject({ serverId: 'home', projectSourceId: environment.projectSourceId });
+        return { items: [{ environmentId: environment.id, mayChange: false }] };
+      },
+    });
+    const outcome = await h.run(builtin('improve-through-experiments'), {
+      objective: 'Increase sign-ups', conditions: [{ kind: 'measure', id: 'signup', name: 'Sign-ups',
+        measure: 'signup', unit: 'rate', subject: 'pricing', comparator: 'gt', target: '0.1', precision: 2,
+        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000,
+      answer: { kind: 'visitors', serverId: 'home', environmentId: environment.id, key: 'pricing' },
+      winner: 'person', nextRound: 'ask', shares: [50, 25, 25], roundDays: 1, readingAfterDays: 1, endsAtMs: Date.now() + 3 * 86_400_000,
+      comparison: { goal: { id: 'signup', kind: 'rate', direction: 'higher', unit: 'rate',
+        windowMs: 86_400_000, step: { event: 'signup' } }, furtherGoals: [], limits: [] },
+    });
+    expect(outcome).toMatchObject({ state: 'succeeded', finalOutput: { visitors: { startRefusal: 'may_not_publish' } } });
+    expect(h.sessionInputs).toHaveLength(0);
   });
 
   it.each([true, false])('starts a catalog experiment without a Session only with its role agents (selected: %s)', async (selected) => {

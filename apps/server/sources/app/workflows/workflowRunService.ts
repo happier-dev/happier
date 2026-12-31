@@ -1,6 +1,8 @@
 import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { BrokerDataViewSealedReadingV1Schema, projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
+import { executeWorkflowRunOnStop, readWorkflowRunOnStop } from './runs/workflowRunOnStop';
 import type { WorkflowRunReadingEntryV1, WorkflowRunReadingsRequestV1, WorkflowRunReadingsResultV1 } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
@@ -183,6 +185,7 @@ const workflowRunProjectionSelect = {
     cloudJobKind: true,
     workflowCustodyState: true,
     workflowHasCleanup: true,
+    workflowOnStop: true,
     originDeliveryAckRevision: true,
     replyHandoffState: true,
     attentionSeenFailureAt: true,
@@ -226,7 +229,8 @@ type NarrowedWorkflowRunRow<S extends Prisma.AutomationRunSelect> = Omit<
     state: WorkflowRunState;
 };
 type WorkflowRunProjectionRow = NarrowedWorkflowRunRow<typeof workflowRunProjectionSelect>;
-type WorkflowRunRow = WorkflowRunProjectionRow & { failedStepAt?: Date; invocationAttentionRequired: boolean; frontierContinuationAvailable?: boolean; hasFailedSteps?: boolean };
+type WorkflowRunRow = Omit<WorkflowRunProjectionRow, "workflowOnStop"> & {
+    workflowOnStop?: WorkflowRunProjectionRow["workflowOnStop"]; failedStepAt?: Date; invocationAttentionRequired: boolean; frontierContinuationAvailable?: boolean; hasFailedSteps?: boolean };
 type WorkflowRunListRow = NarrowedWorkflowRunRow<typeof workflowRunListSelect>;
 type WorkflowRunListCapturedRow = Omit<WorkflowRunListRow, "workflowAcceptedSnapshotEnvelope">
     & { workflowAcceptedSnapshotEnvelope?: string | null; workflowDisplaySummaryEnvelope?: string | null; repositoryWorkflowLookupKey?: string | null;
@@ -239,6 +243,7 @@ export function deriveWorkflowRunAvailability(input: Readonly<{
     workflowCustodyState: WorkflowCustodyState | null;
     hasExecution: boolean;
     frontierContinuationAvailable?: boolean;
+    pendingStop?: boolean;
 }>): WorkflowRunSummaryV1["availability"] {
     const { state, workflowCustodyState, hasExecution } = input;
     const terminal = AUTOMATION_RUN_TERMINAL_STATES.some((candidate) => candidate === state);
@@ -246,7 +251,7 @@ export function deriveWorkflowRunAvailability(input: Readonly<{
         && (state === "queued" || state === "claimed" || state === "running" || state === "waiting_for_review" && hasExecution);
     const resumeBoundary = state === "paused" || state === "interrupted" && input.frontierContinuationAvailable === true;
     const restoreWorkspace = state === "interrupted" && hasExecution;
-    const cancel = !terminal && workflowCustodyState === "pending";
+    const cancel = (!terminal && workflowCustodyState === "pending") || (state === "cancelled" && input.pendingStop === true);
     const disabledReasons: WorkflowRunSummaryV1["availability"]["disabledReasons"] = [];
     if (!pause) disabledReasons.push({ operation: "pause", code: terminal ? "run_terminal" : "ineligible_state" });
     if (!resumeBoundary) disabledReasons.push({ operation: "resume_boundary", code: "ineligible_state" });
@@ -269,6 +274,7 @@ function availability(row: WorkflowRunRow): WorkflowRunSummaryV1["availability"]
         workflowCustodyState: row.workflowCustodyState,
         hasExecution: row.workflowInvocations.length > 0,
         frontierContinuationAvailable: row.frontierContinuationAvailable,
+        pendingStop: row.state === "cancelled" && readWorkflowRunOnStop(row.workflowOnStop) !== undefined,
     });
 }
 
@@ -4394,6 +4400,7 @@ type WorkflowInvocationFactParams = Readonly<{
     accountId: string; runId: string; machineId: string; invocationId: string;
     invocationAttempt: bigint; expectedContentRevision: bigint; expectedLifecycle: WorkflowInvocationLifecycleV1;
     lifecycle: WorkflowInvocationLifecycleV1; contentEnvelope: string; waitEndsAt?: string; waitDateOnly?: true;
+    onStop?: import('@happier-dev/protocol/workflows/workflowRunStorageV1').WorkflowRunOnStopV1 | null;
     destinationWrites?: readonly WorkflowRunDestinationWriteV1[];
     discussionRound?: WorkflowDiscussionRoundProgressV1;
     frontier?: Readonly<{ expectedParentRevision: number; checkpointEnvelope: string }>;
@@ -4417,6 +4424,11 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
     prepareLifecyclePools?: () => Promise<WorkflowLifecyclePoolSelections>): Promise<ReturnType<typeof WorkflowInvocationFactResultV1Schema.parse>> {
     const observation = params.expectedRevision !== undefined;
     const inputAdmission = !observation && params.lifecycle === "admitting";
+    const onStop = params.onStop === null ? null : readWorkflowRunOnStop(params.onStop);
+    if (params.onStop !== undefined && (onStop === undefined || observation || params.cancelCleanup
+        || (onStop === null ? params.lifecycle !== "completed" : !inputAdmission))) {
+        throw new WorkflowRunServiceError("invalid_input");
+    }
     const isPreparationLifecycle = (state: WorkflowInvocationLifecycleV1) => state === "pending" || state === "admitting";
     const preparing = isPreparationLifecycle(params.expectedLifecycle) && isPreparationLifecycle(params.lifecycle);
     const enteringReview = params.expectedLifecycle === "pending" && params.lifecycle === "waiting_for_review";
@@ -4574,6 +4586,21 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
         } else {
             deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, run);
         }
+        const recordsStopAddress = onStop !== undefined && onStop !== null;
+        if (onStop !== undefined) {
+            if (!await isMachineOwnedByAccountInTx(tx, { actorAccountId: params.accountId, machineId: params.machineId })) {
+                throw new WorkflowRunServiceError("run_access_denied");
+            }
+            // Lock the Run before the invocation, in the same order as Stop. Neither
+            // this write nor the invocation fact authorizes work unless both commit.
+            const retained = await tx.automationRun.updateMany({
+                where: { ...parentWhere, revision: run.revision,
+                    ...(recordsStopAddress ? { state: { in: ["claimed", "running"] } } : {}) },
+                data: { workflowOnStop: onStop ?? prismaRuntime.DbNull,
+                    ...(recordsStopAddress ? { revision: { increment: 1 } } : {}) },
+            });
+            if (retained.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        }
         const changed = await tx.workflowRunInvocation.updateMany({
             where: { id: current.id, attempt: params.invocationAttempt, lifecycle: params.expectedLifecycle, contentRevision: params.expectedContentRevision },
             data: { lifecycle, ...(waitEndsAt === undefined ? {} : { waitEndsAt, waitDateOnly }), contentEnvelope: params.contentEnvelope, contentRevision: { increment: 1 }, updatedAt: now },
@@ -4617,7 +4644,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             ? await resumeAfterPersonHoldInTx(tx, { ...run, id: params.runId }, now)
             : null;
         const postUpdateRun: WorkflowRunMutationRow = resumedRun
-            ?? (frontierCommitted ? { ...run, revision: run.revision + 1 } : run);
+            ?? (frontierCommitted || recordsStopAddress ? { ...run, revision: run.revision + 1 } : run);
         let deliveryAfter: OriginDeliverySignal;
         if (resumedRun) {
             deliveryBefore = await resolveOriginDeliverySignalFromRowTx(tx, params.accountId, params.runId, run);
@@ -4917,6 +4944,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                 ? params.errorCode
                 : previous.state === "interrupted" ? null : undefined;
         const finished = !transitionsToTerminal ? {} : { finishedAt: now,
+            ...(params.state === "cancelled" ? {} : { workflowOnStop: prismaRuntime.DbNull }),
             // Only this Account answers its Run's questions, so the person who declined has seen this ending.
             ...(params.state === "failed" && isActionApprovalDeclinedErrorCode(errorCode) ? { attentionSeenFailureAt: now } : {}) };
         const updated = await tx.automationRun.updateMany({
@@ -5220,10 +5248,13 @@ export async function cancelWorkflowRunTx(
             revision: { gte: params.expectedRevision },
             OR: [
                 { state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
-                ...(!params.cause && !params.machineId ? [{
-                    state: 'failed' as const, claimedByMachineId: null, managedCreationId: { not: null },
-                    assignments: { none: {} },
-                }] : []),
+                ...(!params.cause && !params.machineId ? [
+                    { state: 'cancelled' as const, workflowOnStop: { not: prismaRuntime.DbNull } },
+                    {
+                        state: 'failed' as const, claimedByMachineId: null, managedCreationId: { not: null },
+                        assignments: { none: {} },
+                    },
+                ] : []),
             ],
         },
         select: {
@@ -5235,6 +5266,10 @@ export async function cancelWorkflowRunTx(
         },
     });
     if (!current) throw new WorkflowRunServiceError("currentness_conflict");
+    if (current.state === 'cancelled') {
+        if (!readWorkflowRunOnStop(current.workflowOnStop)) throw new WorkflowRunServiceError("currentness_conflict");
+        return { row: current, intent: "cancelled" as const };
+    }
     if (current.state === 'failed') {
         const ended = await applyManagedCreationScopeEndInTx(tx, {
             managedId: current.managedCreationId, accountId: params.accountId, endedAt: Date.now(),
@@ -5454,15 +5489,38 @@ export async function settleStoppedWorkflowRunsOnMachineOffline(machineId: strin
 }
 
 /** Stop using the caller's existing Run edit authority. */
-export async function cancelWorkflowRun({ accountId, runId, expectedRevision, authentication, lifecyclePoolSelections }: CancelWorkflowRunInput) {
-    return await inTx(async (tx) => {
+export async function cancelWorkflowRun({
+    accountId, runId, expectedRevision, authentication, stopAuthentication, lifecyclePoolSelections,
+}: CancelWorkflowRunInput & Readonly<{ stopAuthentication?: DeploymentAuthentication }>) {
+    const stopped = await inTx(async (tx) => {
         const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: accountId, runId, authentication });
         const accountEncryptionMode = await loadAccountModeTx(tx, access.ownerAccountId, runId);
         const stopped = await cancelWorkflowRunTx(tx, { accountId: access.ownerAccountId, runId, expectedRevision, accountEncryptionMode,
             lifecyclePoolSelections });
+        const onStop = readWorkflowRunOnStop(stopped.row.workflowOnStop);
         return { run: await projectRunInTx(tx, stopped.row, access.ownerAccountId,
-            'invocationAttention' in stopped ? stopped.invocationAttention : undefined), intent: stopped.intent };
+            'invocationAttention' in stopped ? stopped.invocationAttention : undefined), intent: stopped.intent,
+            onStop, revision: stopped.row.revision, requesterAccountId: access.ownerAccountId };
     }, workflowRunCancellationTransaction);
+    const onStop = stopped.onStop ? await executeWorkflowRunOnStop(
+        stopped.requesterAccountId, stopped.onStop, accountId === stopped.requesterAccountId ? stopAuthentication : undefined,
+    ) : undefined;
+    let run = stopped.run;
+    if (stopped.onStop && (onStop?.status === 'confirmed' || (onStop?.status === 'refused' && stopped.intent === 'cancelled'))) {
+        try {
+            // Recording a new address advances this revision in its admission transaction.
+            const cleared = await db.automationRun.updateMany({
+                where: { id: runId, accountId: stopped.requesterAccountId, revision: stopped.revision },
+                data: { workflowOnStop: prismaRuntime.DbNull },
+            });
+            if (cleared.count === 1 && run.state === "cancelled") run = { ...run, availability: deriveWorkflowRunAvailability({
+                state: run.state, workflowCustodyState: run.workflowCustodyState, hasExecution: run.availability.inspectExecution,
+            }) };
+        } catch (error) {
+            log({ module: 'workflows', runId, errorName: error instanceof Error ? error.name : 'unknown' });
+        }
+    }
+    return { run, intent: stopped.intent, ...(onStop ? { onStop } : {}) };
 }
 
 /** Stop a foreign Run on a Machine the caller owns and return only the intent. */

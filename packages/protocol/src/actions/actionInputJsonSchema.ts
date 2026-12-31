@@ -134,7 +134,7 @@ function projectPortableSchemaKeywords(value: unknown): void {
 
 // Zod 4.6 emits these check names as formats as well as their complete pattern
 // constraints. They are not JSON Schema formats; keep the patterns portable.
-const patternOnlyStringChecks = new Set(['starts_with', 'ends_with', 'includes', 'lowercase', 'uppercase', 'cidrv4', 'cidrv6']);
+const patternOnlyStringChecks = new Set(['starts_with', 'ends_with', 'includes', 'lowercase', 'uppercase', 'cidrv4', 'cidrv6', 'sha256_hex']);
 const projectedJsonSchemaCache = new WeakMap<z.core.$ZodType, Map<string, JsonSchemaObject>>();
 
 function deepFreezeJsonValue<T>(value: T): T {

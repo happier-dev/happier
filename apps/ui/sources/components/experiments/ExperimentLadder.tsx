@@ -6,8 +6,10 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
+import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
 
-import { describeExperimentReason, describeExperimentStage } from './experimentCopy';
+import { describeExperimentReason, describeExperimentStage, describeExperimentVisitorRound } from './experimentCopy';
+import type { ExperimentVisitorVersion } from './experimentVisitorView';
 import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
 
 const LONGEST_RISE_PX = 72;
@@ -32,7 +34,7 @@ export const ExperimentLadder = React.memo(function ExperimentLadder(props: Read
         <View testID="experiment-ladder">
             {view.current ? (
                 <Rung mark="open" first last={false} onPress={() => onOpen(view.current!.id)} testID={`experiment-rung-${view.current.id}`}
-                    name={view.current.name} line={view.paused ? t('experiments.paused') : describeExperimentStage(view.current)} />
+                    name={view.current.name} line={view.paused ? t('experiments.paused') : describeExperimentVisitorRound(view) ?? describeExperimentStage(view.current)} picture={view.visitors?.pictures[view.current.id]} />
             ) : null}
             {steps.slice().reverse().map((item, index) => {
                 const id = item?.id ?? EXPERIMENT_BEFORE_ID;
@@ -44,7 +46,7 @@ export const ExperimentLadder = React.memo(function ExperimentLadder(props: Read
                         {misses.slice().reverse().map((miss, missIndex) => (
                             <Miss key={miss.id} item={miss} view={view} first={!view.current && index === 0 && missIndex === 0} onPress={() => onOpen(miss.id)} />
                         ))}
-                        <Rung mark={id === (view.bestId ?? EXPERIMENT_BEFORE_ID) ? 'best' : 'step'} testID={`experiment-rung-${id}`}
+                        <Rung mark={id === (view.bestId ?? EXPERIMENT_BEFORE_ID) ? 'best' : 'step'} testID={`experiment-rung-${id}`} picture={view.visitors?.pictures[id]}
                             first={!view.current && index === 0 && misses.length === 0} last={item === null}
                             name={item?.name ?? (view.compared ? t('experiments.today') : t('experiments.before'))} line={value === null ? t('experiments.noMeasurements') : measure.format(value)}
                             change={item && from !== null && item.value !== null ? measure.formatChange(from, item.value) : undefined} changeColor={reached}
@@ -60,12 +62,13 @@ function Rail(props: Readonly<{ first: boolean; last: boolean }>) {
     return <View pointerEvents="none" style={[styles.rail, props.first ? styles.railFirst : null, props.last ? styles.railLast : null]} />;
 }
 
-function Rung(props: Readonly<{ mark: 'open' | 'best' | 'step'; first: boolean; last: boolean; name: string; line: string; change?: string; changeColor?: string; room?: number; onPress: () => void; testID: string }>) {
+function Rung(props: Readonly<{ mark: 'open' | 'best' | 'step'; first: boolean; last: boolean; name: string; line: string; change?: string; changeColor?: string; room?: number; picture?: ExperimentVisitorVersion; onPress: () => void; testID: string }>) {
     return (
         <HappierPressable testID={props.testID} accessibilityRole="button" onPress={props.onPress}
             accessibilityLabel={[props.name, props.line, props.change].filter(Boolean).join(', ')} style={[styles.row, { paddingBottom: 8 + (props.room ?? 0) }]}>
             <Rail first={props.first} last={props.last} />
             <View style={[styles.mark, props.mark === 'best' ? styles.markBest : props.mark === 'open' ? styles.markOpen : null]} />
+            {props.picture ? <View style={styles.picture}><VersionPicture version={props.picture} page /></View> : null}
             <View style={styles.words}>
                 <Text variant="label" emphasis="semiBold">{props.name}</Text>
                 <Text variant="body" style={styles.quiet}>{props.line}</Text>
@@ -104,6 +107,8 @@ const styles = StyleSheet.create((theme) => ({
     markBest: { backgroundColor: theme.colors.text.primary, borderColor: theme.colors.text.primary },
     markOpen: { borderWidth: 2 },
     missMark: { width: 16, height: 16, marginTop: 1, borderRadius: 8, borderWidth: 1.75, alignItems: 'center', justifyContent: 'center' },
+    /** Smaller than a card: its corners follow. */
+    picture: { width: 50, borderRadius: theme.borderRadius.sm, overflow: 'hidden' },
     words: { flex: 1, minWidth: 0 },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     figure: { fontVariant: ['tabular-nums'] },

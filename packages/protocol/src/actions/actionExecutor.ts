@@ -55,7 +55,7 @@ import { executeItemShareActionV1, type ItemShareRecordHost } from './executor/i
 import type { ItemShareKindV1 } from '../teams/itemShareRecordV1.js';
 import { admitDeploymentHomeInputV1 } from './executor/deploymentHomeAdmission.js';
 import { readSessionStopConfirmationFailure } from './executor/session/stopConfirmation.js';
-import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.js';
+import { createTodoLinkedEvidenceReaderV1, readPullRequestDeploymentEvidenceV1 } from './executor/taskLinkedEvidence.js';
 import { readTodoCompletionAcceptanceV1 } from '../todos/todoLinkedTaskV1.js';
 import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
@@ -518,7 +518,8 @@ import {
 } from './actionSurfaceAvailability.js';
 import { isComputerVoiceShareActionId, isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId, isSessionListActionId, SESSION_SPAWN_NEW_ACTION_ID_V1, ActionIdSchema, type ActionId, WorkflowActionIdV1Schema } from './actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetResultV1Schema, type WorkflowRunGetResultV1 } from '../workflows/actionsV1.js';
-import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from '../workflows/workflowExperimentV1.js';
+import { executeWorkflowExperimentV1, isWorkflowVisitorPhaseV1, WorkflowExperimentInputV1Schema } from '../workflows/workflowExperimentV1.js';
+import { executeWorkflowVisitorPhaseV1 } from '../workflows/workflowVisitorReleaseV1.js';
 import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflows/workflowEffectActionIdsV1.js';
 import { readActionWorkflowInvocationContextV1 } from './executor/workflowSessionScope.js';
 import { readWorkflowInvocationMembersV1 } from '../workflows/workflowInvocationMembersV1.js';
@@ -7456,6 +7457,21 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
 
       if (actionId === WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1) {
+        const input = WorkflowExperimentInputV1Schema.parse(parsed.data);
+        if (isWorkflowVisitorPhaseV1(input)) {
+          if (ctx.actionCaller?.kind !== 'workflowRun') return approvalContextUnavailable();
+          const result = await executeWorkflowVisitorPhaseV1(input, {
+            nowMs: Date.now(), runId: ctx.actionCaller.runId,
+            readRelease: address => readPullRequestDeploymentEvidenceV1((childId, childInput, sourceSessionId) => {
+              const childContext = ordinaryChildContext(ctx);
+              return executeHostChild(childId, childInput, sourceSessionId ? {
+                ...childContext, defaultSessionId: sourceSessionId, defaultSessionMachineId: undefined,
+                externalActionTarget: { kind: 'session', sessionId: sourceSessionId },
+              } : childContext);
+            }, address),
+          });
+          return { ok: true, result: projectNativeJsonValueForTransport(result) };
+        }
         const evidenceRuns = new Map<string, Promise<WorkflowRunGetResultV1>>();
         const readEvidenceRun = (runId: string) => {
           const existing = evidenceRuns.get(runId);
@@ -7467,7 +7483,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           evidenceRuns.set(runId, opened);
           return opened;
         };
-        const result = await executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(parsed.data), async address => {
+        const result = await executeWorkflowExperimentV1(input, async address => {
           const opened = await executeHostChild('workflow.run.invocations.get',
             { runId: address.runId, invocationId: address.invocationRecordId }, ctx);
           if (!opened.ok) throw createActionExecuteFailureError(opened);

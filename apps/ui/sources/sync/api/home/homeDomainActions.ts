@@ -2,6 +2,8 @@ import { ActionExecuteFailureSchema, isActionApprovalDeclinedErrorCode } from '@
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, leveledSessionSettingsHttpProjectionForOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -318,7 +320,8 @@ export function createHomeDomainActionExecutorForScope(
             batchableTeamRead = { kind: 'groups', query: request.body as TeamGroupsListInputV1 };
         }
         const outputSchema = homeDomainActionOutputSchemaV1(actionId, preparedRequest);
-        const accept = leveledSessionSettingsHttpProjectionForOutputSchemaV1(outputSchema);
+        const accept = actionId === WORKFLOW_RUN_CANCEL_ACTION_ID_V1
+            ? WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 : leveledSessionSettingsHttpProjectionForOutputSchemaV1(outputSchema);
         const result = await requestHomeDomain<unknown, string>({
             scope,
             method: request.method,

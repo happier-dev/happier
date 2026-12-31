@@ -1,0 +1,129 @@
+import { describe, expect, it } from 'vitest';
+import { executeWorkflowVisitorPhaseV1 } from './workflowVisitorReleaseV1.js';
+
+const list = { items: [{
+    environmentId: 'site', environmentName: 'Website', key: 'trial', production: true,
+    mayChange: true as const, revision: 12, content: null, changedAtMs: 1, lastAskedOnDay: null,
+    serving: {
+        test: null, originalVersionId: 'original', allowedOrigins: ['https://site.test'],
+        versions: [{ id: 'original', value: { kind: 'branch' as const, name: 'main' } }],
+        rules: [{ id: 'ordinary', kind: 'everyone' as const, off: false, versionId: 'original' }],
+    },
+}] };
+const address = { kind: 'visitors', serverId: 'home', environmentId: 'site', key: 'trial' } as const;
+
+describe('visitor round release', () => {
+    it('selects stable version names for one round, distinct from the next round', async () => {
+        const first = await executeWorkflowVisitorPhaseV1({
+            phase: 'visitor_plan', address, list, round: 1, shares: [50, 25, 25], maxRounds: 2,
+            timing: { roundDays: 1, readingAfterDays: 1, endsAtMs: 200_000_000 },
+        }, { nowMs: 0, runId: 'run-a' });
+        const next = await executeWorkflowVisitorPhaseV1({
+            phase: 'visitor_plan', address, list, round: 2, shares: [50, 25, 25], maxRounds: 2,
+            timing: { roundDays: 1, readingAfterDays: 1, endsAtMs: 200_000_000 },
+        }, { nowMs: 0, runId: 'run-a' });
+        expect(first).toMatchObject({ ok: true, versions: [
+            { id: 'run-a-1-1', branch: 'run-a-1-1' },
+            { id: 'run-a-1-2', branch: 'run-a-1-2' },
+        ] });
+        expect(next).toMatchObject({ ok: true, versions: [
+            { id: 'run-a-2-1', branch: 'run-a-2-1' },
+            { id: 'run-a-2-2', branch: 'run-a-2-2' },
+        ] });
+    });
+
+    it('preserves the release owner’s typed answer and refuses unchecked live code', async () => {
+        const commit = 'a'.repeat(40);
+        const release = { phase: 'visitor_release', address, sessionId: 'builder', projectSourceId: 'source',
+            pullRequestUrl: 'https://forge.test/owner/project/pull/42', checkedCommit: commit } as const;
+        const readRelease = async () => ({ kind: 'not_deployed' } as const);
+        await expect(executeWorkflowVisitorPhaseV1(release, { nowMs: 0, runId: 'run-a', readRelease }))
+            .resolves.toEqual({ ok: false, evidence: { kind: 'not_deployed' } });
+        await expect(executeWorkflowVisitorPhaseV1({
+            phase: 'visitor_previews', planned: [{ id: 'a', branch: 'a', share: 25 }],
+            baselineShare: 75, fallback: false, previews: [{ versionId: 'a', available: true }],
+        }, { nowMs: 0, runId: 'run-a' })).resolves.toMatchObject({ ok: false, reason: 'fallback_unverified' });
+    });
+
+    it('keeps only checked previews at their admitted shares and returns the remainder to the baseline', async () => {
+        const plan = [
+            { id: 'run-a-1-1', branch: 'run-a-1-1', share: 25 },
+            { id: 'run-a-1-2', branch: 'run-a-1-2', share: 25 },
+        ];
+        expect(await executeWorkflowVisitorPhaseV1({
+            phase: 'visitor_previews', planned: plan, baselineShare: 50, fallback: true,
+            previews: [
+                { versionId: plan[0]!.id, available: false },
+                { versionId: plan[1]!.id, available: true, picture: { uri: 'https://site.test/two.png' } },
+            ],
+        }, { nowMs: 0, runId: 'run-a' })).toEqual({
+            ok: true, versions: [plan[1]], checkedVersions: [plan[1]], shares: [75, 25],
+            ideas: [{ versionId: plan[0]!.id, fate: 'broken' },
+                { versionId: plan[1]!.id, picture: { uri: 'https://site.test/two.png' } }],
+        });
+    });
+});
+
+describe('visitor recorded view', () => {
+    it('reopens the named limits and the outcome of each non-qualifying version', async () => {
+        const split = { serverId: address.serverId, environmentId: address.environmentId, key: address.key,
+            testId: 'test', round: 1, allocationRevision: 15 };
+        const round = { round: split.round, previews: { ideas: [
+            { versionId: 'b', picture: { uri: 'https://site.test/b.png' }, fate: 'shown' as const },
+            { versionId: 'c', fate: 'shown' as const },
+        ] } };
+        const result = await executeWorkflowVisitorPhaseV1({
+            phase: 'visitor_finish', address, endsAtMs: 200_000_000, rounds: [{
+                'visitor-record': { ...round, reading: { state: 'settled', split, tries: [
+                    { versionId: 'b', assigned: 30, confirmed: null, outcome: 'broke',
+                        limits: [{ id: 'errors', name: 'Checkout still works', judgment: 'worse' }] },
+                    { versionId: 'c', assigned: 24, confirmed: null, outcome: 'worse', limits: [] },
+                ] } },
+            }],
+        }, { nowMs: 100_000_000, runId: 'run-a' });
+        expect(result).toMatchObject({ rounds: [{ round: 1, ideas: round.previews.ideas, results: [
+            { versionId: 'b', outcome: 'broke',
+                limits: [{ name: 'Checkout still works', judgment: 'worse' }] },
+            { versionId: 'c', outcome: 'worse', limits: [] },
+        ] }] });
+    });
+});
+
+describe('visitor answer', () => {
+    it('passes the acknowledged Keep forward to the live check of the next round', async () => {
+        const input = {
+            phase: 'visitor_permission', address, nextRound: 'ask', endsAtMs: 200_000_000,
+            planned: true, checked: true, askWinner: true, askNext: true, revision: 15,
+            decision: { show: true, keep: { expectedRevision: 15, versionId: 'b' } },
+        };
+        const context = { nowMs: 100_000_000, runId: 'run-a' };
+        await expect(executeWorkflowVisitorPhaseV1(input, context)).resolves.toEqual({ show: false });
+        await expect(executeWorkflowVisitorPhaseV1({
+            ...input, keep: { environmentId: address.environmentId, key: address.key, revision: 16 },
+        }, context)).resolves.toEqual({ show: true, revision: 16, keptVersionId: 'b' });
+    });
+
+    it.each([undefined, 'b'])('honours the chosen version when the favoured version is %s', async favouredVersionId => {
+        const published = { id: 'b', branch: 'b', share: 50 };
+        const before = await executeWorkflowVisitorPhaseV1({
+            phase: 'visitor_question', address, winner: 'person', nextRound: 'ask', endsAtMs: 200_000_000,
+            versions: [published], baselineVersionId: 'original', revision: 15,
+            ...(favouredVersionId === undefined ? {} : { favouredVersionId }),
+        }, { nowMs: 100_000_000, runId: 'run-a' });
+        expect(before).toMatchObject({ askWinner: true, eligibleVersions: ['original', 'b'] });
+        const question = { askWinner: true, askNext: true, eligibleVersions: ['original', 'b'] };
+        const decide = (versionId: string) => executeWorkflowVisitorPhaseV1({
+            phase: 'visitor_decision', address, revision: 15, question,
+            explicitAnswer: { choice: 'keep_and_show', versionId },
+        }, { nowMs: 100_000_000, runId: 'run-a' });
+        await expect(decide('original')).resolves.toMatchObject({
+            show: true, keep: { versionId: 'original', expectedRevision: 15 },
+        });
+        await expect(decide('b')).resolves.toMatchObject({ show: true, keep: { versionId: 'b' } });
+        await expect(decide('unshown')).resolves.toEqual({ show: false, reason: 'choice_unavailable' });
+        await expect(executeWorkflowVisitorPhaseV1({
+            phase: 'visitor_decision', address, revision: 15, question,
+            explicitAnswer: { choice: 'keep' },
+        }, { nowMs: 100_000_000, runId: 'run-a' })).resolves.toEqual({ show: false, reason: 'choice_unavailable' });
+    });
+});

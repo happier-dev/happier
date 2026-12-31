@@ -30,7 +30,7 @@ export function registerWorkflowRunFilmUpload(app: Fastify, dependencies: Automa
         scoped.addContentTypeParser(WORKFLOW_RUN_FILM_CONTENT_TYPE_V1, (_request, payload, done) => done(null, payload));
         const params = z.strictObject({ runId: z.string().check(z.minLength(1)), invocationId: z.string().check(z.minLength(1)) });
         scoped.get(WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH,
-            async () => ({ workflowRunFilm: 1 }));
+            async () => ({ workflowRunFilm: 1, workflowRunOnStop: 1 }));
         const stageSegment = async (target: Readonly<{ accountId: string; fileId: string; storedSizeBytes: number }>,
             chunks: AsyncIterable<Uint8Array>, capture: (bytes: StagedBytes) => void) => {
             const session = await lifecycle.openUploadTransferSession({ target: {

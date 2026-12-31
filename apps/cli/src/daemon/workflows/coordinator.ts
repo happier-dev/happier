@@ -8,6 +8,7 @@ import type { AccountNoticeListItemV1 } from '@happier-dev/protocol/activity/usa
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { declaresWorkflowReadingReportV1, omitWorkflowReadingReportInputV1, projectWorkflowReadingReportInputV1,
   WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
+import { workflowActionOnStop } from './workflowActionOnStop';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readWorkflowBrowserDefaultFieldsV1 } from '@happier-dev/protocol/actions/specs/browser';
@@ -28,7 +29,7 @@ import { workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWor
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, workflowCalledTestAncestors, workflowCallOwnsBrowser, WorkflowExecutionSeedError } from './executionSeed';
-import { projectWorkflowWaitMetadataV1, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1, type WorkflowAcceptedStepExecutionSelectionV1, type WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowWaitMetadataV1, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1, WorkflowWaitEndsAtV1Schema, type WorkflowAcceptedStepExecutionSelectionV1, type WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { completeActionSchemaConditionalInput } from '@happier-dev/protocol/actions/schemaInputHints';
@@ -1262,7 +1263,8 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
         || (record.blockKind === 'action' && code === 'code_step_timeout')) {
         return new WorkflowLeafFailure('failed', code, true, undefined, record.reasonMessage);
       }
-      if (code === 'invalid_reference_scope' || code === 'missing_reference') {
+      if (code === 'invalid_reference_scope' || code === 'missing_reference'
+        || (record.blockKind === 'wait' && code === 'invalid_input')) {
         return new WorkflowLeafFailure('failed', code);
       }
       if (record.execution?.kind === 'action' && record.execution.actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1) {
@@ -4092,11 +4094,17 @@ async function executeWaitBlock(
     }
   }
   if (row.lifecycle === 'pending') {
+    const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
     const input = leaf.input === undefined ? undefined : await materializeWorkflowStepInput({
-      document: leaf.document, references: leaf.input,
-      runtime: createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext),
+      document: leaf.document, references: leaf.input, runtime,
     });
-    const wait = projectWorkflowWaitMetadataV1(leaf);
+    let waitEndsAt = leaf.waitEndsAt;
+    if (leaf.waitEndsAtFrom !== undefined) {
+      const resolved = WorkflowWaitEndsAtV1Schema.safeParse(await resolveWorkflowValueReference(leaf.waitEndsAtFrom, runtime));
+      if (!resolved.success) throw new WorkflowInputResolutionError('invalid_input');
+      waitEndsAt = resolved.data;
+    }
+    const wait = projectWorkflowWaitMetadataV1(leaf, waitEndsAt);
     row = await enterReview({ key: row.key, lifecycle: 'waiting_for_review',
       input: { document: leaf.document, input: input ? [...input.values] : [], ...(input ? { renderedText: input.text } : {}) },
       ...(wait ? { wait } : {}),
@@ -5368,6 +5376,8 @@ async function executeActionBlock(
     // This CAS is the last asynchronous boundary before the one-shot effect.
     // Failure/lost acknowledgement never authorizes dispatch or replay.
     try {
+      // A Home Stop action is written with the admission fact, before effect dispatch.
+      if (!persisted && workflowActionOnStop(execution.actionId, execution.input)) await ensurePersisted();
       if (!persisted) {
         row = await context.deps.store.ensureIntent({
           ...actionIntent,

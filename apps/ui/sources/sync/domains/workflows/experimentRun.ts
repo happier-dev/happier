@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { WorkflowExperimentKeepDecisionV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { WorkflowRevisionAddressedReadingV1Schema, type WorkflowAddressedReadingV1, type WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import type { ExperimentVisitorRecord } from './experimentVisitorRecord';
 import { compareInvocationOrder } from '@/sync/store/domains/workflowRuns';
 
 type ExperimentBest = ExperimentReading['source']['invocation'];
@@ -96,6 +97,8 @@ export type ExperimentRun = Readonly<{
     best?: ExperimentBest;
     confirmation?: ExperimentConfirmation;
     endReason?: ExperimentEndReason;
+    /** What it records about visitors, when the answer comes from them. */
+    visitors?: ExperimentVisitorRecord;
 }>;
 
 const attemptStates = {
