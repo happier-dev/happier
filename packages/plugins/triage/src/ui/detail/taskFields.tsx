@@ -869,7 +869,7 @@ export function TriageCreateTaskFields(props: Readonly<{
     if (saved !== undefined) props.onCreated?.(saved);
   };
   const settleCreate: typeof write.settle = execution => {
-    const result = write.settle(execution, undefined, personToAsk !== null);
+    const result = write.settle(execution, personToAsk !== null);
     const worker = submittedParticipant.current;
     submittedParticipant.current = null;
     if (result?.kind === 'applied' && personToAsk !== null) {
@@ -1341,9 +1341,10 @@ export function TriageEditTaskScope(props: Readonly<{
   const discussionDirectory = useTriageTaskDiscussionDirectory(discussion, discussionLink);
   // A source that declares a directory but whose read carried none says so and reads the entry again on request.
   const happierTask = sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1);
+  const taskShareRef = readTriageTaskShareRefV1(props.row.entryRef, context.accountScope);
   const assigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
     happier: happierTask,
-    task: readTriageTaskShareRefV1(props.row.entryRef, context.accountScope),
+    task: taskShareRef,
     // The source's own name for a sole assignee needs no directory.
     ...(values?.assigneeIds === undefined || (values.assigneeIds.length === 1 && snapshot?.assigneeLabel) ? {} : { assignedIds: values.assigneeIds }),
     ...(capabilities?.fieldChoices === true && props.taskFieldChoices?.assigneeIds === undefined ? { otherwise: { status: 'unavailable' as const,
@@ -1400,23 +1401,43 @@ export function TriageEditTaskScope(props: Readonly<{
       && assignee && assigneeDirectory?.gainingPeople?.has(assignee) ? () => giveTask(assignee) : undefined;
   };
   const giveCurrentAssignee = offerAccess(soleAssigneeId);
-  let giveAssignee: (() => Promise<string | null>) | undefined;
-  /** One deliberate change, one `tasks/edit-v1` carrying only the changed fields; the source decides it. */
-  const prepareFields: Extract<PluginUiActionBinding<TriageTaskFieldsV1>, { action: unknown }>['prepare'] = async (fields, { signal }) => {
+  const changedFields = (fields: TriageTaskFieldsV1) => {
     if (!canEdit || disabled || values === null) return null;
     const changed = Object.fromEntries(Object.entries(fields).filter(([field, value]) => editable.includes(field as TriageTaskFieldV1)
       && !pluginJsonValuesEqual(value, values[field as TriageTaskFieldV1])));
     const parsed = TriageTaskFieldsV1Schema.safeParse(changed);
-    if (!parsed.success || Object.keys(parsed.data).length === 0) return null;
-    const move = parsed.data.parent !== undefined && sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1)
-      ? await prepareTriageTaskMove(host, props.row.entryRef, values.parent ?? null, parsed.data.parent, text,
+    return parsed.success && Object.keys(parsed.data).length > 0 ? parsed.data : null;
+  };
+  const commitAssignee = taskShareRef === null || props.taskFieldChoices?.assigneeIds !== undefined ? undefined
+    : async (fields: TriageTaskFieldsV1) => {
+      const changed = changedFields(fields);
+      if (changed === null) return;
+      const personId = changed.assigneeIds?.[0];
+      const person = personId !== undefined && personId !== taskShareRef.scope.accountId
+        ? personId : undefined;
+      setAccessWarning(null);
+      setSaidAtBlockers(false);
+      const result = await write.commitAssignee({ ...address, fields: changed }, person === undefined ? undefined : {
+        scope: taskShareRef.scope, address: { taskId: taskShareRef.taskId, ownerAccountId: taskShareRef.ownerAccountId },
+        personId: person, label: propertyAssigneeLabels?.get(person) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone'),
+        share: assigneeDirectory?.gainingPeople?.has(person) === true,
+        readAccessNote: async () => assigneeDirectory?.readTaskAccessNote?.(person),
+        expectedVersion: write.rebase === null ? props.taskVersion : write.rebase.version,
+      });
+      return result && { ...result, explained: true };
+    };
+  /** One deliberate change carries only the changed fields. */
+  const prepareFields: Extract<PluginUiActionBinding<TriageTaskFieldsV1>, { action: unknown }>['prepare'] = async (fields, { signal }) => {
+    const changed = changedFields(fields);
+    if (changed === null) return null;
+    const move = changed.parent !== undefined && sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1)
+      ? await prepareTriageTaskMove(host, props.row.entryRef, values?.parent ?? null, changed.parent, text,
         ref => candidates.get(triageEntryRowKey(ref))?.title, signal)
       : null;
     if (signal.aborted) return null;
-    const prepared = write.prepare(TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, { ...address, fields: parsed.data });
+    const prepared = write.prepare(TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, { ...address, fields: changed });
     if (prepared !== null) {
       preparedMove.current = move;
-      giveAssignee = offerAccess(parsed.data.assigneeIds?.[0]);
       setAccessWarning(null);
     }
     return prepared;
@@ -1425,12 +1446,7 @@ export function TriageEditTaskScope(props: Readonly<{
     onSettled: (execution: PluginUiActionControlExecution) => {
       const move = preparedMove.current;
       preparedMove.current = null;
-      const give = giveAssignee;
-      giveAssignee = undefined;
-      const result = write.settle(execution, give === undefined ? undefined : async (applied) => {
-        const message = await give();
-        if (message !== null) setAccessWarning({ result: applied, message });
-      });
+      const result = write.settle(execution);
       setSaidAtBlockers(false);
       if (result?.kind === 'applied') void move?.afterApplied();
       // `notice` below says every outcome of this write, so the control that made it stays quiet.
@@ -1497,7 +1513,7 @@ export function TriageEditTaskScope(props: Readonly<{
       readParentKeys: taskInventory?.failed ? null : props.readParentKeys ?? null,
     } : {}),
     finished: currentCategory === 'completed',
-    action: fieldAction, text, locale: context.locale, busy: write.busy, readRelated });
+    action: fieldAction, commitAssignee, text, locale: context.locale, busy: write.busy, readRelated });
   const canEditBlockers = editable.includes('blockedBy') && Object.hasOwn(propertyValues, 'blockedBy');
   const blockedBy = (canEditBlockers ? propertyValues.blockedBy : snapshot.relations?.blockedBy) ?? [];
   const openRelated = (ref: TriageEntryRefV1) => { void openTriageLinkedEntry(host, ref); };

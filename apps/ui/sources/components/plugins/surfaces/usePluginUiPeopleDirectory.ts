@@ -112,6 +112,11 @@ function useTaskReadinessNotes(
     current.current = roster;
     return () => { current.current = null; };
   }, [roster]);
+  const readTaskAccessNote = React.useCallback(async (recipient: string) => {
+    const latest = await readRoster();
+    if (latest && current.current?.key === key) setRead(latest);
+    return readinessNote(latest?.accounts.get(recipient));
+  }, [key, readRoster]);
   const giveTask = React.useCallback(async (recipient: string): Promise<string | null> => {
     const admitted = current.current;
     if (taskId === undefined || ownerAccountId === undefined || admitted?.key !== key
@@ -137,11 +142,10 @@ function useTaskReadinessNotes(
     if (ask?.success && ask.data.status === 'applied') return null;
     const code = failureCode(asked, ask?.success ? ask.data : null);
     // The access was given. Only the Home knows why they still can't open the Task.
-    const latest = code === 'task_share_required' ? await readRoster() : null;
-    if (latest && current.current?.key === key) setRead(latest);
-    return readinessNote(latest?.accounts.get(recipient)) ?? presentTaskShareFailure(code).message;
-  }, [context, execute, key, ownerAccountId, readRoster, scope, taskId]);
-  return { roster, giveTask };
+    const note = code === 'task_share_required' ? await readTaskAccessNote(recipient) : undefined;
+    return note ?? presentTaskShareFailure(code).message;
+  }, [context, execute, key, ownerAccountId, readTaskAccessNote, scope, taskId]);
+  return { roster, giveTask, readTaskAccessNote };
 }
 
 /**
@@ -170,7 +174,7 @@ export function usePluginUiPeopleDirectory(
     principalKinds: ACCOUNT_ONLY,
   });
   const viewerProfile = useShareViewerProfile(scope);
-  const { roster, giveTask: giveCurrentTask } = useTaskReadinessNotes(scope, task);
+  const { roster, giveTask: giveCurrentTask, readTaskAccessNote } = useTaskReadinessNotes(scope, task);
   const resolve = directory.sections.find(
     (section) => section.kind === 'account',
   )?.resolveCandidates;
@@ -233,9 +237,9 @@ export function usePluginUiPeopleDirectory(
     people,
     retry,
     searchable: true,
-    ...(taskPicker ? { giveTask } : {}),
+    ...(taskPicker ? { giveTask, readTaskAccessNote } : {}),
     ...(page?.nextCursor && !page.failed
       ? { continuation: { label: continuationLabel, loading: page.loadingMore === true, load: loadMore } }
       : {}),
-  }), [continuationLabel, giveTask, loadMore, page?.failed, page?.loadingMore, page?.nextCursor, people, retry, status, taskPicker]);
+  }), [continuationLabel, giveTask, loadMore, page?.failed, page?.loadingMore, page?.nextCursor, people, readTaskAccessNote, retry, status, taskPicker]);
 }

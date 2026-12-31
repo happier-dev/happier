@@ -1430,7 +1430,12 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   rereadFails?: boolean;
   holdNotesReread?: Promise<void>;
   recoveryValues?: TriageTaskFieldsV1;
+  exposeConflictDismissal?: true;
   writeTask?: (edit: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>) => Promise<Readonly<{ values: TriageTaskFieldsV1; version: number }>>;
+  readPersonDetail?: () => Readonly<{ ask?: Readonly<{ to: string; by: string; at: number }> }>;
+  personAction?: (action: string, input: unknown) => Promise<Readonly<{
+    value: unknown; values?: TriageTaskFieldsV1; version?: number;
+  }>>;
   version?: number;
   snapshotCapabilities?: TriageTaskCapabilitiesV1;
   /** Mount the detail as the PRs & Issues page does: a tabbed source's report story and the action row's ⋯. */
@@ -1484,6 +1489,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   let sourceValues = initialValues;
   let sourceVersion = options.version;
   let refresh!: () => Promise<void>;
+  let dismissConflict!: () => void;
   let setEditorVisible!: React.Dispatch<React.SetStateAction<boolean>>;
   await act(async () => {
     fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-edit', mountNonce: `edit-${mounted.length}` },
@@ -1495,6 +1501,8 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
           { observeTaskInventory: options.readRelations !== undefined });
         const jobRead = useTriageJob({ entryRef: options.jobStory ? entryRef : null, inventory: detail.taskInventory });
         refresh = detail.completePostMutation;
+        dismissConflict = useTriageTaskCommit(detail.completePostMutation, options.exposeConflictDismissal
+          ? { entryRef, sourceInstanceId: observation.sourceInstanceId } : undefined).dismissConflict;
         const [relationWindow, setWindow] = React.useState<Readonly<{ rows: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][]; loading: boolean }>>({
           rows: [row, ...(options.relationRows ?? [])],
           loading: options.relationRowsLoading === true,
@@ -1541,6 +1549,12 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
         }),
         notify: async ({ message }) => { notifications.push(message); }, executeAction: async ({ action, input }) => {
         if (typeof action === 'string') {
+          if ((action === 'tasks.internal.share' || action === 'tasks.internal.edit') && options.personAction) {
+            const answer = await options.personAction(action, input);
+            if (answer.values !== undefined) sourceValues = { ...sourceValues, ...answer.values };
+            if (answer.version !== undefined) sourceVersion = answer.version;
+            return answer.value;
+          }
           if (action === 'tasks.internal.list' && options.readRelations) return options.readRelations(input);
           if (action === 'tasks/check-write-v1') return checkTriageTaskWrite(scope, entryRef, fixture.context.hostApi,
             new AbortController().signal).then(resolved => ({ status: resolved ? 'applied' : 'unavailable' }));
@@ -1560,6 +1574,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
               outcome: { ...projected.outcome, snapshot: { ...projected.outcome.snapshot,
                 ...(sourceVersion === undefined ? {} : { version: sourceVersion }) } } }),
               taskFields: reads > 1 ? options.recoveryValues ?? sourceValues : sourceValues,
+              ...(options.readPersonDetail === undefined ? {} : { detailData: options.readPersonDetail() }),
               ...((input as { includeTaskFieldChoices?: true }).includeTaskFieldChoices === true && options.taskFieldChoices !== undefined
                 ? { taskFieldChoices: options.taskFieldChoices } : {}) };
           }
@@ -1607,6 +1622,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   };
   return { fixture, saved, transitioned, colored, opened, notifications, sourceUrl: observation.outcome.locator.webUrl,
     rereads: () => rereads, reads: () => reads, entryRef, settleRelationRows, sourceValues: () => sourceValues,
+    dismissConflict: () => act(async () => { dismissConflict(); }),
     showRow: () => act(async () => { setEditorVisible(false); }),
     async reopen() {
       await act(async () => { setEditorVisible(false); });
@@ -1632,83 +1648,120 @@ it('keeps a tabbed story\'s properties on its action row while the detail still 
   expect(verbs !== null && properties()[0]!.contains(verbs)).toBe(true);
 });
 
-it('replaces a Happier task owner in one edit and clears the replacement', async () => {
-  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
-    fields: ['assigneeIds'], values: { assigneeIds: ['grace-account'] }, version: 1,
-    peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
-      { accountId: 'grace-account', name: 'Grace' }, { accountId: 'lee-account', name: 'Lee' },
-    ] }),
-  });
-  const press = async (role: 'button' | 'menuitemradio' | 'menuitem', name: string) =>
-    act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
-  await press('button', 'Assignees, Grace');
-  await press('menuitemradio', 'Lee');
-  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['lee-account'] }]);
-  await press('button', 'Assignees, Lee');
-  await press('menuitem', 'Unassigned');
-  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['lee-account'] }, { assigneeIds: [] }]);
-});
-
-it('says in the picker who can’t open the Task, and asks for this Task at every opening', async () => {
-  const asked: HostPeopleDirectoryRequest['task'][] = [];
-  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
-    fields: ['assigneeIds'], values: { assigneeIds: [] }, version: 1,
-    peopleDirectory: ({ enabled, task }) => {
-      asked.push(task);
-      return { status: enabled ? 'ready' : 'idle', retry: () => undefined, people: enabled ? [
-        { accountId: 'grace-account', name: 'Grace', handle: '@grace' },
-        { accountId: 'mira-account', name: 'Mira', handle: '@mira', note: 'Can’t open it' }] : [] };
-    } });
-  const task = { taskId: '17', ownerAccountId: 'viewer-account' };
-  expect(asked.at(-1)).toEqual({ ...task, opened: 0 });
-  const picker = async () => act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
-  await picker();
-  expect(asked.at(-1)).toEqual({ ...task, opened: 1 });
-  await expect(fixture.getByRole('menuitemradio', { name: 'Grace \u00b7 @grace' })).resolves.toBeDefined();
-  await picker();
-  await picker();
-  expect(asked.at(-1)).toEqual({ ...task, opened: 2 });
-  // Said, never blocked: the Task can still be given.
-  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Mira \u00b7 @mira \u00b7 Can’t open it' })); });
-  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['mira-account'] }]);
-});
-
 it.each([
-  { name: 'new access', note: 'Gets the Task, with “Can edit”', gainsAccess: true },
-  { name: 'viewer upgrade', note: 'Gets “Can edit”', gainsAccess: true },
-  { name: 'editor cannot share', note: 'Can’t open this Task yet' },
-  { name: 'share refused', note: 'Gets “Can edit”', gainsAccess: true, warning: 'Only the owner can share this Task.' },
-] as const)('follows the access line shown at the picker press: $name', async scenario => {
+  { name: 'a person who can’t open an unassigned Task', old: undefined, grants: false, allowed: false },
+  { name: 'a person who can’t open a Task already given to Grace', old: 'grace-account', grants: false, allowed: false },
+  { name: 'a Home refusal to share', old: 'grace-account', grants: true, allowed: false },
+  ...(['pick again', 'dismiss', 'cancel title edit'] as const).map(conflict => ({
+    name: `a grant followed by a Home version conflict, then ${conflict}`, old: 'grace-account', grants: true, allowed: false, conflict,
+  })),
+  { name: 'a successful grant to an account that still cannot open it', old: 'grace-account', grants: true, allowed: false, granted: true },
+  { name: 'a grant followed by one assignment', old: undefined, grants: true, allowed: true },
+  { name: 'one assignment with existing access', old: 'grace-account', grants: false, allowed: true },
+])('gives an existing Task to $name', async ({ old, grants, allowed, ...scenario }) => {
   const calls: string[] = [];
-  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
-    fields: ['assigneeIds'], values: { assigneeIds: [] }, version: 1,
+  const scope = { serverId: 'fixture-home', accountId: 'viewer-account' };
+  const address = { taskId: '17', ownerAccountId: scope.accountId };
+  const locked = 'Can’t open it: uses Home-managed storage';
+  const label = grants ? 'Gets the Task, with “Can edit”' : allowed ? undefined : locked;
+  const retryStarted = Promise.withResolvers<void>();
+  const finishRetry = Promise.withResolvers<void>();
+  let owner = old;
+  let ask = old;
+  let version = 1;
+  const todo = () => ({ id: '17', title: 'The Task', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version,
+    ...(owner === undefined ? {} : { owner }), ...(ask === undefined ? {} : { ask: { to: ask, by: scope.accountId, at: 2 } }) });
+  const { fixture, sourceValues, saved, dismissConflict } = await mountEditor({ internal: true, viewerAccountId: scope.accountId,
+    fields: ['assigneeIds', 'title'], values: { title: 'The Task', assigneeIds: old ? [old] : [] }, version,
+    ...('conflict' in scenario && scenario.conflict === 'dismiss' ? { exposeConflictDismissal: true } : {}),
+    // Home applies an ordinary owner edit even when the recipient cannot receive an Ask.
     writeTask: async edit => {
-      calls.push('edit');
-      return { values: edit.fields, version: (edit.expectedVersion ?? 1) + 1 };
+      calls.push('ordinary edit');
+      if ('conflict' in scenario) {
+        retryStarted.resolve();
+        await finishRetry.promise;
+      }
+      owner = edit.fields.assigneeIds?.[0];
+      if (allowed) ask = owner;
+      return { values: edit.fields, version: ++version };
+    },
+    personAction: async (action, input) => {
+      calls.push(action);
+      if (action === 'tasks.internal.share') {
+        expect(input).toEqual({ scope, ...address, principal: { kind: 'account', accountId: 'mira-account' }, accessLevel: 'edit' });
+        if (!allowed && !('granted' in scenario) && !('conflict' in scenario)) return { value: { status: 'refused', reason: 'task_access_forbidden' } };
+        return { value: { status: 'applied', scope, todo: todo() } };
+      }
+      expect(InternalTaskEditInputSchema.parse(input)).toMatchObject({
+        ...address, expectedVersion: version, fields: { owner: 'mira-account' }, ask: { ask: 'mira-account' },
+      });
+      // A separate edit lands after Home returned the post-share task. The plain share did not change its version.
+      if ('conflict' in scenario) version++;
+      if (InternalTaskEditInputSchema.parse(input).expectedVersion !== version) {
+        return { value: { status: 'refused', reason: 'task_version_conflict' }, version };
+      }
+      if (!allowed) return { value: { status: 'refused', reason: 'task_share_required' } };
+      owner = 'mira-account';
+      ask = owner;
+      version++;
+      return { value: { status: 'applied', scope, todo: todo() }, values: { assigneeIds: [owner] }, version };
     },
     peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
-      { accountId: 'grace-account', name: 'Grace', note: scenario.note, ...('gainsAccess' in scenario ? { gainsAccess: true } : {}) },
-    ], async giveTask(accountId) {
-      calls.push(accountId);
-      return 'warning' in scenario ? scenario.warning : null;
-    } }),
+      { accountId: 'grace-account', name: 'Grace' },
+      { accountId: 'mira-account', name: 'Mira', ...(label === undefined ? {} : { note: label }), ...(grants ? { gainsAccess: true } : {}) },
+    ], async readTaskAccessNote() { return !allowed && (!grants || 'granted' in scenario) ? locked : undefined; },
+      async giveTask() { calls.push('offer access'); return null; } }),
   });
   const press = async (role: 'button' | 'menuitemradio' | 'menuitem', name: string) =>
     act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
-  await press('button', 'Assignees, Unassigned');
-  const label = `Grace · ${scenario.note}`;
-  expect(calls).toEqual([]);
-  await press('menuitemradio', label);
-  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['grace-account'] }]);
-  expect(calls).toEqual('gainsAccess' in scenario ? ['edit', 'grace-account'] : ['edit']);
-  const warnings = () => document.querySelectorAll('[data-testid="triage-task-access-refused"]');
-  if ('warning' in scenario) {
-    expect(warnings()).toHaveLength(1);
-    expect(warnings()[0]?.textContent).toBe(scenario.warning);
-    await press('button', 'Assignees, Grace');
+  await press('button', old ? 'Assignees, Grace' : 'Assignees, Unassigned');
+  await press('menuitemradio', label === undefined ? 'Mira' : `Mira · ${label}`);
+  await vi.waitFor(() => expect(owner).toBe(allowed ? 'mira-account' : old));
+  expect(ask).toBe(allowed ? 'mira-account' : old);
+  expect(sourceValues().assigneeIds).toEqual(allowed ? ['mira-account'] : old ? [old] : []);
+  expect(calls).toEqual([...(grants ? ['tasks.internal.share'] : []), 'tasks.internal.edit']);
+  const grantedHeadline = "Mira can now edit this task, but isn't on it yet.";
+  const refusedHeadline = "Mira wasn't put on this task.";
+  const newTaskHeadline = 'The task is saved, but Mira';
+  if ('conflict' in scenario) {
+    await vi.waitFor(() => expect(document.body.textContent).toContain('This task changed while you were editing.'));
+    expect.soft(document.body.textContent).toContain(grantedHeadline);
+    if (scenario.conflict === 'pick again') {
+      await press('button', 'Check again');
+      await press('button', 'Assignees, Grace');
+      await press('menuitem', 'Unassigned');
+      await retryStarted.promise;
+      try {
+        expect(document.body.textContent).not.toContain(grantedHeadline);
+        expect(document.body.textContent).not.toContain(newTaskHeadline);
+      } finally {
+        await act(async () => { finishRetry.resolve(); });
+      }
+      await vi.waitFor(() => expect(sourceValues().assigneeIds).toEqual([]));
+    } else {
+      if (scenario.conflict === 'dismiss') await dismissConflict();
+      else {
+        await press('button', 'Edit title');
+        await press('button', 'Cancel');
+      }
+      expect(document.body.textContent).not.toContain(grantedHeadline);
+      expect(document.body.textContent).not.toContain(newTaskHeadline);
+      expect(document.body.textContent).not.toContain('This task changed while you were editing.');
+    }
+  } else if (!allowed) {
+    await vi.waitFor(() => expect(document.body.textContent).toContain('granted' in scenario ? grantedHeadline : refusedHeadline));
+    expect(document.body.textContent).not.toContain(newTaskHeadline);
+    if (!grants || 'granted' in scenario) {
+      await vi.waitFor(() => expect(document.body.textContent).toContain(locked));
+    } else {
+      await vi.waitFor(() => expect(document.body.textContent).toContain(HOME_SHARE_FORBIDDEN));
+    }
+  } else {
+    await vi.waitFor(async () => expect((await fixture.getByRole('button', { name: 'Assignees, Mira' })).state?.disabled).not.toBe(true));
+    await press('button', 'Assignees, Mira');
     await press('menuitem', 'Unassigned');
+    await vi.waitFor(() => expect(saved.map(edit => edit.fields)).toEqual([{ assigneeIds: [] }]));
   }
-  expect(warnings()).toHaveLength(0);
 });
 
 it.each([
@@ -1732,41 +1785,81 @@ it.each([
   expect(banners.map(banner => banner.textContent)).toEqual(warning === null ? [] : [warning]);
 });
 
-it('gives access only for the assignee edit that applied when another row is pressed before settlement', async () => {
-  const started = Promise.withResolvers<void>();
-  const firstEdit = Promise.withResolvers<void>();
-  const share = Promise.withResolvers<string | null>();
-  const given: string[] = [];
-  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+it('holds another assignment while the grant is pending and reads the exact Ask after a lost edit answer', async () => {
+  const grantStarted = Promise.withResolvers<void>();
+  const finishGrant = Promise.withResolvers<void>();
+  const scope = { serverId: 'fixture-home', accountId: 'viewer-account' };
+  const actions: string[] = [];
+  let ask: { to: string; by: string; at: number } | undefined;
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: scope.accountId,
     fields: ['assigneeIds'], values: { assigneeIds: [] }, version: 1,
-    writeTask: async edit => {
-      started.resolve();
-      await firstEdit.promise;
-      return { values: edit.fields, version: 2 };
-    },
+    readPersonDetail: () => { actions.push('read'); return ask === undefined ? {} : { ask }; },
     peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
       { accountId: 'grace-account', name: 'Grace', gainsAccess: true },
       { accountId: 'lee-account', name: 'Lee', gainsAccess: true },
-    ], async giveTask(accountId) { given.push(accountId); return await share.promise; } }),
+    ] }),
+    personAction: async (action, input) => {
+      actions.push(action);
+      if (action === 'tasks.internal.share') {
+        grantStarted.resolve();
+        await finishGrant.promise;
+        return { value: { status: 'applied', scope, todo: { id: '17', title: 'The Task', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 1 } } };
+      }
+      const edit = InternalTaskEditInputSchema.parse(input);
+      expect(edit).toMatchObject({ fields: { owner: 'grace-account' }, ask: { ask: 'grace-account' }, expectedVersion: 1 });
+      ask = { to: 'grace-account', by: scope.accountId, at: 2 };
+      return { value: { status: 'uncertain', reason: 'server_unreachable' }, values: { assigneeIds: ['grace-account'] }, version: 2 };
+    },
   });
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
-  const grace = await fixture.getByRole('menuitemradio', { name: 'Grace' });
+  const press = async (role: 'button' | 'menuitemradio', name: string) =>
+    act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
+  await press('button', 'Assignees, Unassigned');
   const lee = await fixture.getByRole('menuitemradio', { name: 'Lee' });
-  await act(async () => {
-    await fixture.press(grace);
-    await started.promise;
-    await expect(fixture.press(lee)).rejects.toMatchObject({ code: 'stale_surface' });
-    expect(given).toEqual([]);
-    firstEdit.resolve();
-  });
-  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['grace-account'] }]);
+  await press('menuitemradio', 'Grace');
+  await grantStarted.promise;
   try {
-    expect(given).toEqual(['grace-account']);
-    const picker = await fixture.queryByRole('button', { name: 'Assignees, Unassigned' });
-    expect(picker?.state?.disabled ?? picker === undefined).toBe(true);
+    await act(async () => { await expect(fixture.press(lee)).rejects.toMatchObject({ code: 'stale_surface' }); });
+    expect(actions.filter(action => action !== 'read')).toEqual(['tasks.internal.share']);
   } finally {
-    await act(async () => { share.resolve(null); });
+    await act(async () => { finishGrant.resolve(); });
   }
+  await vi.waitFor(async () => expect(await fixture.getByRole('button', { name: 'Check again' })).toBeDefined());
+  expect(document.body.textContent).toContain('Grace can now edit this task.');
+  expect(document.body.textContent).not.toContain("isn't on it yet");
+  const before = actions.length;
+  await press('button', 'Check again');
+  expect(actions.slice(before)).toEqual(expect.arrayContaining(['read']));
+  expect(actions.filter(action => action !== 'read')).toEqual(['tasks.internal.share', 'tasks.internal.edit']);
+  expect(saved).toEqual([]);
+  await vi.waitFor(async () => expect(await fixture.queryByRole('button', { name: 'Check again' })).toBeUndefined());
+});
+
+it('keeps the existing assignment while Home holds approval to clear it', async () => {
+  const started = Promise.withResolvers<void>();
+  const approved = Promise.withResolvers<void>();
+  const { fixture, saved, sourceValues } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: ['grace-account'] }, version: 1,
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
+      { accountId: 'grace-account', name: 'Grace' },
+    ] }),
+    writeTask: async edit => {
+      started.resolve();
+      await approved.promise;
+      return { values: edit.fields, version: 2 };
+    },
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Grace' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Unassigned' })); });
+  await started.promise;
+  try {
+    expect(sourceValues().assigneeIds).toEqual(['grace-account']);
+    expect(saved.map(edit => edit.fields)).toEqual([{ assigneeIds: [] }]);
+  } finally {
+    await act(async () => { approved.resolve(); });
+  }
+  await vi.waitFor(async () => expect(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })).toBeDefined());
+  expect(sourceValues().assigneeIds).toEqual([]);
+  expect(saved).toHaveLength(1);
 });
 
 it('treats a source assignee with an Account-shaped id as an external assignee', async () => {
@@ -2923,8 +3016,11 @@ it('does not report an unsettled commit when its authoritative reread fails', as
 const HOME_UNREACHABLE = 'Can’t reach this Home';
 const FAILED_HOME_TRANSITION = { kind: 'failed', failure: { class: 'transient', code: 'server_unreachable' } } as const;
 
+const HOME_SHARE_FORBIDDEN = 'Only the owner can share this Task.';
+
 async function presentTestHomeFailure({ failure }: { failure: { errorCode: string } }) {
-  return { reason: failure.errorCode === 'server_unreachable' ? HOME_UNREACHABLE : null, nextStep: null, technicalDetails: [] };
+  return { reason: failure.errorCode === 'server_unreachable' ? HOME_UNREACHABLE
+    : failure.errorCode === 'task_access_forbidden' ? HOME_SHARE_FORBIDDEN : null, nextStep: null, technicalDetails: [] };
 }
 
 async function mountRowStatus(task: React.ComponentProps<typeof TriageTaskRowStatusControl>['task'], transitions: NonNullable<TriageTaskCapabilitiesV1['transitions']>, offline = false) {

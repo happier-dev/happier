@@ -690,7 +690,7 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
   });
 }
 
-function fieldsFrom(fields: TriageTaskFieldsV1): TaskFields | null {
+export function internalTaskEditFieldsV1(fields: TriageTaskFieldsV1): TaskFields | null {
   const supported: readonly string[] = INTERNAL_TASK_EDIT_FIELDS_V1;
   if (Object.keys(fields).some(field => !supported.includes(field)) || (fields.assigneeIds?.length ?? 0) > 1
     || (fields.parent != null && !isInternalTaskReferenceV1(fields.parent))) return null;
@@ -712,10 +712,10 @@ type HostWriteResult = PluginActionResultById['tasks.internal.create' | 'tasks.i
 type TaskWriteContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
 async function invokeWrite(operation: () => Promise<HostWriteResult | ActionApprovalRequestCreatedResult>,
   context: TaskWriteContext): Promise<InternalTaskWriteResult> {
-  try { return writeResult(await operation()); }
+  try { return projectInternalTaskWriteResultV1(await operation()); }
   catch (error) { if (context.signal.aborted) throw error; return triageTaskWriteInvocationFailureV1(error); }
 }
-function writeResult(result: HostWriteResult | ActionApprovalRequestCreatedResult): InternalTaskWriteResult {
+export function projectInternalTaskWriteResultV1(result: HostWriteResult | ActionApprovalRequestCreatedResult): InternalTaskWriteResult {
   if (isPluginActionApprovalRequestCreated(result)) return { kind: 'refused', reason: 'approvalRequired' };
   if (result.status === 'applied') return {
     kind: 'applied', observation: observation(result.todo, result),
@@ -739,7 +739,7 @@ export async function createInternalTask(input: TriageTaskCreateInputV1, context
   if (input.placeId !== undefined) return { kind: 'refused', reason: 'unsupportedField' };
   const state = INTERNAL_TASK_STATES_V1.find(candidate => candidate === input.initialStatusId);
   if (input.initialStatusId !== undefined && state === undefined) return { kind: 'refused', reason: 'unsupportedTransition' };
-  const fields = fieldsFrom(input.fields);
+  const fields = internalTaskEditFieldsV1(input.fields);
   if (!fields) return { kind: 'refused', reason: 'unsupportedField' };
   return invokeWrite(() => context.services.actions.execute('tasks.internal.create', { fields: {
     title: input.fields.title, ...(fields.notes == null ? {} : { notes: fields.notes }),
@@ -755,7 +755,7 @@ export async function createInternalTask(input: TriageTaskCreateInputV1, context
 export async function editInternalTask(input: TriageTaskEditInputV1, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'refused', reason: 'unsupportedKind' };
   const ownerAccountId = input.localRef.collisionScope === 'personal' ? undefined : internalTaskOwnerAccountIdV1(input.localRef, '')!;
-  const fields = fieldsFrom(input.fields);
+  const fields = internalTaskEditFieldsV1(input.fields);
   if (!fields) return { kind: 'refused', reason: 'unsupportedField' };
   return invokeWrite(() => context.services.actions.execute('tasks.internal.edit', { taskId: input.localRef.entryId,
     ...(ownerAccountId === undefined ? {} : { ownerAccountId }),

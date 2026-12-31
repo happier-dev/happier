@@ -258,6 +258,7 @@ export type TriageTaskPropertyInputV1 = Readonly<{
    * or why none can be listed. Absent, the picker says this source's people can't be listed. Never typed names.
    */
   assigneeDirectory?: Readonly<{ choices: readonly PropertyChoice[]; state: PropertyChoiceDirectory }>;
+  commitAssignee?: (fields: TriageTaskFieldsV1) => unknown;
   /** The Discussions this task can be linked to; absent, its link is not offered as a property (a draft, another source). */
   discussionDirectory?: TriageTaskDiscussionDirectoryV1;
   finished?: boolean;
@@ -329,7 +330,8 @@ export function projectTriageTaskPropertiesV1(
         ...(current.length === 0 ? agentMark : shown.length === 1 && input.assigneeFace !== undefined ? { valueLeading: input.assigneeFace(shown[0]!, accountOf(current)) } : {}),
         ...busy,
         editor: happier ? { ...picker, kind: 'choice', value: current[0] ?? null,
-          ...fieldCommit(input, (next: string | null) => ({ assigneeIds: next === null ? [] : [next] })),
+          ...fieldCommit(input.commitAssignee === undefined ? input : { commit: input.commitAssignee },
+            (next: string | null) => ({ assigneeIds: next === null ? [] : [next] })),
         } : { ...picker, kind: 'choices', value: current,
           ...fieldCommit(input, (next: readonly string[]) => ({ assigneeIds: [...next] })),
         },
