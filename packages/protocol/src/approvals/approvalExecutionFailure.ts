@@ -6,7 +6,8 @@ import { ApprovalRequestConflictFailureDetailsV1Schema, ActionFailureCauseV1Sche
 import * as z from '../zodRuntimePolicy.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { ActionIdSchema, REVIEW_APPLY_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
-import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { readSessionReplyReturnFailureDetailsV1, SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { SessionSendMessageInputSchema } from '../actions/specs/session/messages.js';
 import { SessionInputHandoffResultV1Schema } from '../sessions/messages/sessionInputHandoffV1.js';
 import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -125,6 +126,16 @@ function parseStrictApprovalFailure(input: Readonly<{
   }>;
   failure: ActionExecuteFailure;
 }>, storedRead = false, admittedReceipt = false): ActionExecuteFailure | null {
+  if (input.request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    const details = readSessionReplyReturnFailureDetailsV1(input.failure);
+    if (details) {
+      if (admittedReceipt) return { ...input.failure, details };
+      const args = SessionSendMessageInputSchema.safeParse(input.request.actionArgs).data;
+      return args && 'reply' in args && args.reply === 'return'
+        && (args.localId === undefined || args.localId === details.admission.localId)
+        ? { ...input.failure, details } : null;
+    }
+  }
   if (input.request.actionId === REVIEW_APPLY_ACTION_ID_V1 && input.failure.errorCode === REVIEW_APPLY_FINDINGS_CHANGED_V1) {
     const details = ReviewApplyFindingsChangedDetailsV1Schema.safeParse(input.failure.details);
     if (!details.success) return null;

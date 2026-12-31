@@ -125,13 +125,19 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const computerInput = vi.fn<(input: unknown) => unknown>(() => ({ ...SCREEN, status: 'dispatched' }));
     let beforeDecisionRead: (() => Promise<void>) | undefined;
     let beforeSend: (() => Promise<void>) | undefined;
+    let returnReleaseUnavailable = false;
     let decisionSignal: AbortSignal | null | undefined;
     const sentMessages: Array<{ sessionId: string; message: string; reply?: string; returnToSessionId?: string }> = [];
     const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
         sessionSendMessage: async ({ sessionId, message, reply, returnToSessionId, localId }) => {
             await beforeSend?.();
             sentMessages.push({ sessionId, message, reply, returnToSessionId });
-            return { status: 'accepted', localId };
+            const admission = { status: 'accepted', localId } as const;
+            if (reply === 'return' && returnReleaseUnavailable) {
+                return { ok: false, errorCode: 'session_reply_return_unavailable', error: 'session_reply_return_unavailable',
+                    details: { admission } };
+            }
+            return admission;
         },
         approvalsCreate: ({ request }) => createApprovalArtifact({ request, accountId, read, create: async (artifactId, header, body, idScope) =>
             (await account.createArtifactDocument({ artifactId, header, body, idScope })).artifact }),
@@ -193,6 +199,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const told: string[] = [];
     const continuingReports: string[] = [];
     const readBacks: string[] = [];
+    const continuationReadouts: string[] = [];
     const modelSpeech: string[] = [];
     let speaksExactWords = false;
     let duringReadBack: { spoken?: () => void; lastWords?: () => void } = {};
@@ -254,7 +261,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
             submitResults: async (_id, results) => { answer(results); },
             // The provider begins the next reply for the same person turn.
-            continueResponse: async (_id, _signal, turnOrigin, personTurnSeq) => {
+            continueResponse: async (_id, _signal, turnOrigin, personTurnSeq, hostText) => {
+                if (hostText) continuationReadouts.push(hostText);
                 await controller.sendClientControl({}, { turnOrigin, continuation: true, personTurnSeq });
                 continued();
             } })),
@@ -265,7 +273,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const artifacts = home.artifacts(serverId);
     const requests = () => artifacts.list().map(({ id }) => ({ id, ...ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(id)!)) }));
     return {
-        serverId, told, continuingReports, readBacks, modelSpeech, requests, sentMessages,
+        serverId, told, continuingReports, readBacks, continuationReadouts, modelSpeech, requests, sentMessages,
+        failReplyReturnRelease: () => { returnReleaseUnavailable = true; },
         pauseDecisionRead: (beforeRead: () => Promise<void>) => { beforeDecisionRead = beforeRead; },
         decisionSignal: () => decisionSignal,
         stopWork: () => feature.controlSharedWork('stop'),
@@ -976,6 +985,30 @@ describe('What Voice asks aloud before it does something', () => {
 
         expect(call.requests()).toContainEqual(expect.objectContaining({ id: artifactId, status: second ? 'executed' : 'canceled' }));
         expect(call.sentMessages).toEqual(second ? [{ sessionId: SESSION, message, reply: 'return', returnToSessionId: SESSION }] : []);
+    });
+
+    it('reports the queued message once when return release fails after an approved send', async () => {
+        await begin({}, SESSION, { boundSession: true });
+        call.failReplyReturnRelease();
+        const message = 'How is the review going?';
+        const send = { message, reply: 'return' };
+        const openSessionSend = { ...send, sessionTitle: null };
+        const sendSchema = getActionSpec('session.message.send').surfaceBindings!.voice!.inputSchema;
+        const asked = await call.calls('sendSessionMessage', sendSchema.safeParse(openSessionSend).success ? openSessionSend : send);
+        expect(asked.output).toMatchObject({ kind: 'approval_request_created' });
+        const { artifactId } = asked.output;
+        await call.reads({ text: asked.summary });
+        call.personSpeaks();
+        const beforeDecision = call.continuationReadouts.length;
+        const decision = await says(artifactId);
+
+        expect(call.requests()).toMatchObject([{ id: artifactId, status: 'failed',
+            execution: { errorCode: 'session_reply_return_unavailable', details: { admission: { status: 'accepted' } } } }]);
+        expect(decision.summary).toBe(t('voiceSurface.sessionSendQueued', {}));
+        publishHomeAccountChange(call.serverId, [artifactId]);
+        await vi.waitFor(() => expect(call.waiting()).toEqual([]));
+        expect([...call.continuationReadouts.slice(beforeDecision), ...call.readBacks, ...call.told]).toEqual([decision.summary]);
+        expect(call.sentMessages).toEqual([{ sessionId: SESSION, message, reply: 'return', returnToSessionId: SESSION }]);
     });
 
     it.each(['disconnect', 'stop'] as const)('handles an accepted spoken yes on %s', async close => {

@@ -1,6 +1,6 @@
 import fastify from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApprovalRequestV2Schema, ExternalActionExecutionAuthorizationV1Schema, SessionInputRequestV1Schema, type ApprovalRequest } from '@happier-dev/protocol';
+import { ApprovalRequestV2Schema, ExternalActionExecutionAuthorizationV1Schema, readApprovalExecutionFailure, SessionInputRequestV1Schema, type ApprovalRequest } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { clientActionAmbiguous } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -311,7 +311,10 @@ describe('CLI host Message admission', () => {
       context, serverId: 'foreign-home' })).toMatchObject({ ok: false, error: 'forbidden' });
     expect(writes).toHaveLength(1);
   });
-  it.each([false, true])('admits Voice later-return only through a current person approval (origin Machine changed:%s)', async originMachineChanged => {
+  it.each(['current Machine', 'replacement Machine', 'failed reply release'] as const)(
+    'admits Voice later-return through a current person approval (%s)', async scenario => {
+    const originMachineChanged = scenario === 'replacement Machine';
+    const releaseFailed = scenario === 'failed reply release';
     const receiverId = 'cmv3voiceapprovalaaaaaaa';
     const returnToSessionId = 'bound-voice-session';
     const localId = 'voice-approved-ask';
@@ -322,6 +325,7 @@ describe('CLI host Message admission', () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
     let currentMachineId = machineId;
+    const releases: unknown[] = [];
     const artifacts = new Map<string, ArtifactHttpReadV1>();
     const readApproval = () => {
       const artifact = [...artifacts.values()][0];
@@ -369,6 +373,8 @@ describe('CLI host Message admission', () => {
       }
       if (url.endsWith('/pending')) { writes.push(body); return { status: 200, data: { didWrite: true, terminal: false } }; }
       expect(body).toEqual({ kind: 'release' });
+      releases.push(body);
+      if (releaseFailed) return { status: 503, data: {} };
       return { status: 200, data: { v: 1, ok: true, progress: { v: 1, mode: 'return',
         humanOrigin: { sessionId: returnToSessionId }, disposition: 'return_pending' } } };
     });
@@ -409,10 +415,18 @@ describe('CLI host Message admission', () => {
         effectAttempted: false, details: { reason: 'machine_changed' } });
       expect(readApproval()).toMatchObject({ status: 'approved', decision: { kind: 'approve', authority: 'present_user' } });
       expect(readApproval()).not.toHaveProperty('execution');
+    } else if (releaseFailed) {
+      const expected = { ok: false, errorCode: 'session_reply_return_unavailable',
+        details: { admission: { status: 'accepted', localId } } };
+      expect(decision).toMatchObject({ ok: true, result: { status: 'failed' } });
+      const recorded = readApproval();
+      if (!recorded) throw new Error('Missing completed Voice approval');
+      expect(readApprovalExecutionFailure(recorded)).toMatchObject(expected);
     } else {
       expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true,
         result: { status: 'executed', execution: { ok: true, result: { status: 'accepted', localId } } } });
     }
+    expect(releases).toEqual(originMachineChanged ? [] : [{ kind: 'release' }]);
     expect(writes).toEqual(originMachineChanged ? [] : [expect.objectContaining({ reply: {
       mode: 'return', humanOrigin: { sessionId: returnToSessionId },
     }, content: { t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({

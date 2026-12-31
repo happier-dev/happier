@@ -223,6 +223,17 @@ describe('spoken Action owner outcomes', () => {
       result: { ok: true, result } })).toBe(says);
   });
 
+  it('reports the admission when returning the answer fails after queuing the message', () => {
+    const entry = { t: 'sendSessionMessage', args: { message: 'What happened?', reply: 'return' } };
+    const refusal = { ok: false, errorCode: 'session_reply_return_unavailable', error: 'session_reply_return_unavailable' };
+    const summary = resolveSpokenActionOutcome({ ...entry,
+      result: { ...refusal, details: { admission: { status: 'accepted', localId: 'message-1' } } },
+    });
+    expect(summary).toContain(t('voiceSurface.sessionSendQueued', {}));
+    expect(summary).not.toContain(t('session.askRecord.notSent'));
+    expect(resolveSpokenActionOutcome({ ...entry, result: refusal })).toBe(t('session.askRecord.notSent'));
+  });
+
   it('keeps the queued receipt when the Session failed to wake', () => {
     const entry = { t: 'sendSessionMessage', args: { message: 'Check the tests' } };
     for (const result of [

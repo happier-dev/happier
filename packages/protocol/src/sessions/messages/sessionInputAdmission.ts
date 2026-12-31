@@ -1,4 +1,5 @@
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { SentFromSchema } from '../../sentFrom.js';
 import * as zMini from '../../zodRuntimePolicy.js';
@@ -1290,6 +1291,18 @@ export const SessionInputEnqueueResultV1Schema = lazyZodSchema(() => z.discrimin
   SessionInputOutcomeUnknownV1Schema,
 ]));
 export type SessionInputEnqueueResultV1 = z.infer<typeof SessionInputEnqueueResultV1Schema>;
+
+const SessionReplyReturnFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  admission: SessionInputEnqueueResultV1Schema,
+}));
+
+/** This error also occurs before admission. Only a receipt establishes that the message was queued. */
+export function readSessionReplyReturnFailureDetailsV1(value: unknown) {
+  const failure = readRecord(value);
+  if (failure.ok !== false || failure.errorCode !== 'session_reply_return_unavailable' || failure.effectAttempted === false) return;
+  const admission = SessionReplyReturnFailureDetailsV1Schema.safeParse(failure.details).data?.admission;
+  if (admission?.status === 'accepted' || admission?.status === 'alreadyAccepted') return { admission };
+}
 
 /** An exact Home lookup established that the Session is missing or archived before sending. */
 export function buildUnavailableSessionInputTargetFailureV1() {
