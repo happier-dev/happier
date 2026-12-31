@@ -241,7 +241,7 @@ export function latestSucceededTriggerRunQuery(run: TriggerRunScope) {
 }
 
 const quietObservationOutcome = { state: "skipped", errorCode: "no_work" } as const;
-const completeObservationOutcomes = [{ state: "succeeded" }, quietObservationOutcome];
+const completeObservationOutcomes = [{ state: "succeeded" }, quietObservationOutcome] satisfies Prisma.AutomationRunWhereInput[];
 
 // A non-trigger comparison reuses the Run's reservation column. Its namespaced
 // key cannot be mistaken for a historical base64url trigger reservation.
