@@ -1,4 +1,4 @@
-import type { AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
+import type { AppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
 
 import type { AppFeature, AppFeatureState, AppMap } from './appMap.js';
 import type { QaOverview, QaProject } from './overview.js';

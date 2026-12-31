@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
+import type { AppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { buildAppMap } from './appMap.js';
 import { EMPTY_QA_OVERVIEW, repositoryTestKey, type QaOverview, type QaProject } from './overview.js';

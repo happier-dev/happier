@@ -1,4 +1,4 @@
-import { AppFeaturePageV1Schema } from '@happier-dev/protocol/qa/appFeaturePageV1';
+import { AppFeaturePageV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod/v4';
 
 export const AppMapReadInputSchema = z.strictObject({

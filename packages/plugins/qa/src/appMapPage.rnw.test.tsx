@@ -5,7 +5,7 @@ import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestki
 import type { RenderContext, UiHost } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
+import type { AppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
 
 import type { AppMapReadResult } from './appMapReadContract.js';
 import { renderSurface } from './QaPage.js';

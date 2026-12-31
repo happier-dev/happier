@@ -1,4 +1,4 @@
-import type { AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
+import type { AppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { isRed, repositoryTestKey, type QaProject } from './overview.js';
 import type { QaTest } from './qaTests.js';

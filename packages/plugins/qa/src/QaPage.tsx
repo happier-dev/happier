@@ -1,7 +1,7 @@
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { defineUiSurface, usePluginHostApi, usePluginSurfaceActivity, useSurfaceContext } from '@happier-dev/plugin-ui';
-import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/protocol/qa/appFeaturePageV1';
+import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/plugin-sdk/resources';
 
 import { buildAppMap, type AppFeature } from './appMap.js';
 import { PictureInView } from './AppPicture.js';
