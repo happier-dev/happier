@@ -2266,6 +2266,21 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `requestedCapabilities` (json): Requested capabilities
 - `expectedSha256` (text): Expected sha256
 
+## `artifact.revisions.accept`
+
+**Accept document version** — Record acceptance for this saved version of a returned document.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `rpc`, `agent`, `mcp`, `voice`, `api`.
+
+**Input guidance**
+
+- `artifactId` (text, required): Artifact id
+- `bodyVersion` (integer, required): Body version
+
 ## `artifact.revisions.list`
 
 **List document versions** — See the earlier versions of a document.
@@ -6852,6 +6867,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeAskable` (boolean): Include askable
 - `includeCountedDetails` (boolean): Include counted details
 - `includeSteps` (boolean): Include steps
+- `includeStepGuards` (boolean): Include step guards
 - `includeAskedBy` (boolean): Include asked by
 
 ## `deployment.version.pause`
@@ -7586,6 +7602,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `input.detail` (json): Detail
 - `input.savedEvidence` (json): Saved evidence
 - `input.withinMs` (json): Within ms
+- `admissionOnly` (boolean): Admission only
 
 ## `deployments.environments.controller.set`
 
@@ -28355,6 +28372,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `selection` (json): Selection
 - `parent` (json): Parent
 - `descendantsOf` (json): Descendants of
+- `includeAutomationReadiness` (boolean): Include automation readiness
 - `admitStarts` (json): Admit starts
 
 ## `tasks.internal.prepare`

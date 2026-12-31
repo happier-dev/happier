@@ -3626,6 +3626,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture': () => require('@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture'),
     '@happier-dev/protocol/testing/usageHistoryConversionFixture': () => require('@happier-dev/protocol/testing/usageHistoryConversionFixture'),
     '@happier-dev/protocol/themeCssLaunch': () => require('@happier-dev/protocol/themeCssLaunch'),
+    '@happier-dev/protocol/todos/acceptanceActorV1': () => require('@happier-dev/protocol/todos/acceptanceActorV1'),
     '@happier-dev/protocol/todos/taskResourceAddressV1': () => require('@happier-dev/protocol/todos/taskResourceAddressV1'),
     '@happier-dev/protocol/todos/taskResourceClientV1': () => require('@happier-dev/protocol/todos/taskResourceClientV1'),
     '@happier-dev/protocol/todos/taskResourceV1': () => require('@happier-dev/protocol/todos/taskResourceV1'),

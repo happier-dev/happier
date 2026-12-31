@@ -3625,6 +3625,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture',
     '@happier-dev/protocol/testing/usageHistoryConversionFixture',
     '@happier-dev/protocol/themeCssLaunch',
+    '@happier-dev/protocol/todos/acceptanceActorV1',
     '@happier-dev/protocol/todos/taskResourceAddressV1',
     '@happier-dev/protocol/todos/taskResourceClientV1',
     '@happier-dev/protocol/todos/taskResourceV1',
