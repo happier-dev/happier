@@ -481,6 +481,8 @@ export function namedExports(text) {
   ]);
 }
 
+const APP_CODE = /['"](?:\.\.\/)+ui\/sources\//u;
+
 function problems(repo, { base, tree, rows, message }) {
   const { git, root } = repo;
   const found = [];
@@ -518,6 +520,12 @@ function problems(repo, { base, tree, rows, message }) {
     const missing = new Map();
     const taken = [];
     const text = readBlobs(repo, sources.map(row => blobOf(row.to)));
+    // The Server's type check would read all of that code with the Server's settings: a thousand errors that are none.
+    sources.forEach(({ name, from }, i) => {
+      if (!/^apps\/server\/.*\.(?:test|spec)\.tsx?$/u.test(name) || name.includes('.composed.') || !APP_CODE.test(text[i])) return;
+      if (from && APP_CODE.test(git(['cat-file', 'blob', blobOf(from)]))) return;
+      found.push(`${name}: a Server test that imports App code needs .composed. in its name, like x.sqlite.composed.integration.spec.ts. Rename it.`);
+    });
     const pathsFrom = (name, specifier) => {
       const app = /^apps\/[^/]+\/(?:sources|src)\//u.exec(name)?.[0];
       const target = app && specifier.startsWith('@/') ? app + specifier.slice(2) : posix.join(posix.dirname(name), specifier);
