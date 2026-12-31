@@ -562,6 +562,7 @@ describe('author package boundary', () => {
           { from: './automations/AutomationsSection.js', names: ['HappierAutomationsSection', 'HappierAutomationsSectionBindings'], typeOnly: false },
           { from: './automations/AutomationSubjectPicker.js', names: ['HappierAutomationSubjectPicker', 'HappierAutomationSubjectPickerRow'], typeOnly: false },
           { from: './collection/MediaGrid.js', names: ['HAPPIER_MEDIA_GRID_METRICS', 'HappierMediaFolderTile', 'HappierMediaGridFootLine', 'HappierMediaGridHeading', 'HappierMediaGridRow', 'HappierMediaTile', 'HappierMediaTileSkeleton', 'buildHappierMediaGridLines', 'resolveHappierMediaGridGeometry', 'HappierMediaGridLine', 'HappierMediaGridSection'], typeOnly: false },
+          { from: './data/CountedGroups.js', names: ['HappierCountedGroupRequestState'], typeOnly: true },
         ] : []),
       ]);
     }
