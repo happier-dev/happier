@@ -7,6 +7,7 @@ import { buildWidgetAreaActionInputV1, PluginUiWidgetAreaResultV1Schema, pluginU
 import { WidgetSurfaceRefV1Schema, WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1, type WidgetAreaPresetV1, type WidgetAreaPresetUndoV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { widgetProvidedContext } from '@/components/widgets/surface/widgetSurfaceSetup';
+import { usePluginSurfaceFocusEligibilitySignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -56,6 +57,7 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
     liveSelection.current = selectionIdentity;
     const [readHandoff] = React.useState(() => createWidgetAreaSelectionReadHandoff<ActionExecuteResult>());
     const handoffBinding = React.useMemo(() => ({}), [input.context, input.preset, input.presets, lifetime]);
+    const inFront = usePluginSurfaceFocusEligibilitySignal();
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; readHandoff.cancel(); }; }, [readHandoff]);
     const binding = React.useMemo(() => {
@@ -83,6 +85,21 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
         };
         const executeLayoutAction = (actionId: Extract<ActionId, `widgets.area.layout.${string}`>, args: unknown, callerContext?: ActionExecutorContext) =>
             execute(actionId, args, callerContext?.signal, input.context, isSelectionCurrent, callerContext);
+        /** Leaving a deleted view names no other one: the page then shows its first view. */
+        const shownView = (target: WidgetSurfaceRefV1): WidgetSurfaceRefV1 => {
+            const defaultId = input.preset?.id ?? input.presets?.[0]?.id;
+            return target.owner.kind === 'corePage' && !target.owner.layoutId && defaultId
+                ? { ...target, owner: { ...target.owner, layoutId: defaultId } } : target;
+        };
+        const select = (requested: WidgetSurfaceRefV1) => {
+            const target = shownView(requested);
+            if (target.owner.kind !== 'corePage') return;
+            setSelected({ serverId: target.serverId, accountId: target.accountId,
+                pageId: input.pageId, area: input.area, layoutId: target.owner.layoutId, routeLayoutId: input.initialLayoutId });
+            const chosen = requested.owner.kind === 'corePage' && !!requested.owner.layoutId;
+            // Leaving a deleted view must not steer the address of another page or window on top.
+            if (target.owner.layoutId && (chosen || inFront.get())) input.onSelectLayout?.(target.owner.layoutId);
+        };
         const executeAreaOperation: WidgetAreaPort['execute'] = async (operation, signal, admitted) => {
             if (!surface) return failed();
             const target = admitted?.surface ?? surface;
@@ -102,6 +119,9 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
                 })
                 : await execute(operation.actionId, args, signal, admitted?.context, current, caller));
             if ((!current() || signal?.aborted) && !(result.ok && pluginUiWidgetAreaOperationHasOutwardEffectV1(operation))) return failed();
+            // An address can name a deleted view. On a plain Account the read reports any 404 this way, a proxy's too.
+            if (!admitted && operation.actionId === 'widgets.item.list' && !result.ok && result.errorCode === 'widget_area_not_found')
+                select(widgetAreaLayoutBaseSurface(surface));
             const parsed = PluginUiWidgetAreaResultV1Schema.safeParse(result);
             return parsed.success ? parsed.data : { ok: false, errorCode: 'invalid_widget_area_result', error: 'invalid_widget_area_result' };
         };
@@ -110,12 +130,6 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
                 const pending = executeAreaOperation(operation, signal, admitted);
                 return pluginUiWidgetAreaOperationHasOutwardEffectV1(operation) ? trackLayoutWrite(pending) : pending;
             } } : null;
-        /** Leaving a deleted view names no other one: the page then shows its first view. */
-        const shownView = (target: WidgetSurfaceRefV1): WidgetSurfaceRefV1 => {
-            const defaultId = input.preset?.id ?? input.presets?.[0]?.id;
-            return target.owner.kind === 'corePage' && !target.owner.layoutId && defaultId
-                ? { ...target, owner: { ...target.owner, layoutId: defaultId } } : target;
-        };
         const selectionOwner: WidgetAreaLayoutSelectionOwner | null = surface ? { surface, isCurrent: isSelectionCurrent, providedContext: widgetProvidedContext(input.context),
             read: (target, signal) => {
                 const destination = shownView(target);
@@ -127,13 +141,7 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
                 return readHandoff.offer(destination, handoffBinding, signal, readSignal =>
                     execute('widgets.item.list', { surface: destination }, readSignal, input.context, isSelectionCurrent));
             },
-            select: requested => {
-                const target = shownView(requested);
-                if (target.owner.kind === 'corePage') setSelected({ serverId: target.serverId, accountId: target.accountId,
-                    pageId: input.pageId, area: input.area, layoutId: target.owner.layoutId, routeLayoutId: input.initialLayoutId });
-                // Only a chosen view belongs in the address; a deletion elsewhere must not steer the page on top.
-                if (requested.owner.kind === 'corePage' && requested.owner.layoutId) input.onSelectLayout?.(requested.owner.layoutId);
-            },
+            select,
         } : null;
         const resetPreset = async (target = surface) => {
             const read = await execute('widgets.item.list', { surface: target });
@@ -152,7 +160,7 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
             },
             executeLayoutAction,
             undoReset: (capture: WidgetAreaPresetUndoV1) => trackLayoutWrite(executeLayoutAction('widgets.area.layout.undo', { capture })) };
-    }, [bindingIdentity, handoffBinding, readHandoff, selectionIdentity, input.area, input.authority, input.context, input.initialLayoutId, input.onSelectLayout, input.pageId, input.preset, input.presets, layoutWrites, lifetime, surface]);
+    }, [bindingIdentity, inFront, handoffBinding, readHandoff, selectionIdentity, input.area, input.authority, input.context, input.initialLayoutId, input.onSelectLayout, input.pageId, input.preset, input.presets, layoutWrites, lifetime, surface]);
     const currentLayoutAction = React.useRef(binding.executeLayoutAction);
     currentLayoutAction.current = binding.executeLayoutAction;
     // The inventory addresses the base area across selected views. Keep its executor

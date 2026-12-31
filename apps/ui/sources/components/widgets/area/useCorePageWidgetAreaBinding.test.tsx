@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, createUsageWidgetPresets, WidgetAreaPresetV1Schema, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
 import { renderHook, renderScreen } from '@/dev/testkit';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
@@ -603,7 +605,19 @@ it.each(['public-profile', 'usage'])('creates and selects a copied view through 
     } finally { await screen.unmount(); }
 });
 
-it('shows the first view after the view on screen is deleted', async () => {
+type PagePlace = 'in front' | 'beside another page' | 'under a window';
+let pagePlace: PagePlace = 'in front';
+/** The facts the workspace shell hands its page: a window on top takes input, never the pane's own focus. */
+function Destination(props: React.PropsWithChildren) {
+    const focused = pagePlace !== 'beside another page';
+    return <PluginSurfaceFocusEligibilityProvider active={pagePlace === 'in front'} presentationActive>
+        <DestinationInstanceContext.Provider value={{ tabId: 'usage', ref: { kind: 'settings', params: {} }, pathname: '/settings/usage',
+            visible: true, focused, isFocused: () => focused }}>{props.children}</DestinationInstanceContext.Provider>
+    </PluginSurfaceFocusEligibilityProvider>;
+}
+beforeEach(() => { pagePlace = 'in front'; });
+
+it.each(['in front', 'beside another page', 'under a window'] as const)('shows the first view after the view on screen is deleted (page %s)', async place => {
     setActionPolicy(normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
         'widgets.area.layout.create': ['ui'], 'widgets.area.layout.delete': ['ui'] } }));
     const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {}, presets: createUsageWidgetPresets(),
@@ -611,11 +625,13 @@ it('shows the first view after the view on screen is deleted', async () => {
     const hook = await renderHook(() => {
         const binding = useCorePageWidgetAreaBinding(input);
         return { binding, area: useWidgetAreaLayout(binding.port!, input.context) };
-    });
+    }, { wrapper: Destination });
     try {
         await act(async () => { expect(await hook.getCurrent().binding.createLayout('mine', 'Mine')).toMatchObject({ ok: true }); });
         await act(async () => { expect(await hook.getCurrent().binding.selectLayout('mine')).toMatchObject({ ok: true }); });
         await vi.waitFor(() => expect(hook.getCurrent().area.state).toMatchObject({ status: 'ready', surface: { owner: { layoutId: 'mine' } } }));
+        pagePlace = place;
+        await hook.rerender();
         const { binding } = hook.getCurrent();
         await act(async () => {
             const read = await binding.port!.execute({ actionId: 'widgets.item.list' });
@@ -625,8 +641,62 @@ it('shows the first view after the view on screen is deleted', async () => {
         });
         await vi.waitFor(() => expect(hook.getCurrent().area.state).toMatchObject({ status: 'ready',
             surface: { owner: { layoutId: 'overview' } }, items: input.presets[0]!.items }));
-        expect(input.onSelectLayout.mock.calls).toEqual([['mine']]);
+        // Otherwise the address belongs to the page or window on top.
+        expect(input.onSelectLayout.mock.calls).toEqual(place === 'in front' ? [['mine'], ['overview']] : [['mine']]);
     } finally { await hook.unmount(); }
+});
+
+it.each(['in front', 'beside another page', 'under a window'] as const)('shows the first view when the address names a view the Home no longer has (page %s)', async place => {
+    const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {}, presets: createUsageWidgetPresets(), onSelectLayout: vi.fn() };
+    pagePlace = place;
+    const hook = await renderHook(() => {
+        const [address, setAddress] = React.useState('deleted-elsewhere');
+        const binding = useCorePageWidgetAreaBinding({ ...input, initialLayoutId: address,
+            onSelectLayout: React.useCallback((id: string) => { input.onSelectLayout(id); setAddress(id); }, []) });
+        return useWidgetAreaLayout(binding.port!, input.context);
+    }, { wrapper: Destination });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().state).toMatchObject({ status: 'ready',
+            surface: { owner: { layoutId: 'overview' } }, items: input.presets[0]!.items }));
+        expect(input.onSelectLayout.mock.calls).toEqual(place === 'in front' ? [['overview']] : []);
+    } finally { await hook.unmount(); }
+});
+
+it.each([500, 503, 'unreachable'] as const)('stays on the view the address names while its read is held and after it fails (%s)', async failure => {
+    const surface = { serverId: runtime.serverId, accountId: 'account-a',
+        owner: { kind: 'corePage' as const, pageId: 'usage', area: 'main', layoutId: 'mine' } };
+    const layout = { v: 1 as const, surface, name: 'Mine', items: [] };
+    artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: buildWidgetSurfaceArtifactIdV1(surface), isDecrypted: true,
+        rawHeader: buildWidgetSurfaceArtifactHeaderV1(layout), header: { title: 'Mine' }, title: 'Mine',
+        body: JSON.stringify(layout), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'account-a'));
+    const entered = createDeferred<void>();
+    const held = createDeferred<void>();
+    beforeArtifactRead = async () => { entered.resolve(); await held.promise; };
+    if (failure === 'unreachable') artifactReadError = new TypeError('Failed to fetch');
+    else { artifactReadFails = true; artifactReadFailureStatus = failure; }
+    const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {}, presets: createUsageWidgetPresets(),
+        initialLayoutId: 'mine', onSelectLayout: vi.fn() };
+    const hook = await renderHook(() => {
+        const binding = useCorePageWidgetAreaBinding(input);
+        return { binding, area: useWidgetAreaLayout(binding.port!, input.context) };
+    }, { wrapper: Destination });
+    const named = () => {
+        expect(hook.getCurrent().binding.surface).toEqual(surface);
+        expect(input.onSelectLayout).not.toHaveBeenCalled();
+    };
+    try {
+        await entered.promise;
+        expect(hook.getCurrent().area.state.status).toBe('loading');
+        named();
+        held.resolve();
+        await vi.waitFor(() => expect(hook.getCurrent().area.state.status).toBe('unavailable'));
+        named();
+        artifactReadFails = false;
+        artifactReadError = undefined;
+        await act(async () => { await hook.getCurrent().area.reload(); });
+        await vi.waitFor(() => expect(hook.getCurrent().area.state).toMatchObject({ status: 'ready', surface: { owner: { layoutId: 'mine' } } }));
+        named();
+    } finally { held.resolve(); await hook.unmount(); }
 });
 
 it('reports the typed refusal when a new view is created but cannot be selected', async () => {
