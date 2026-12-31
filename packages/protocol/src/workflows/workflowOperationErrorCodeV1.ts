@@ -50,6 +50,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'workflow_interaction_capacity_exceeded',
   'continuation_unavailable',
   'review_reviewer_retry_unavailable',
+  'workflow_seed_cut_invalid',
   'workflow_workspace_restore_unavailable', 'workflow_workspace_restore_failed',
   // Home's arm refusals on an unattended trigger save: renew the arm, or bring its controller online.
   'automation_rearm_required', 'automation_controller_online_required', 'terms_acceptance_required',

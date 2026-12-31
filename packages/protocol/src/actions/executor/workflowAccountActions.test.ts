@@ -173,6 +173,15 @@ describe('workflow Action refusal classification', () => {
       failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null } });
     expect(WorkflowOperationErrorCodeV1Schema.parse(result.errorCode)).toBe('approval_required');
   });
+  it('preserves the earlier-step replay refusal through the strict Workflow start failure consumer', () => {
+    const refusal = Object.assign(new Error('The changed Role choices apply to an earlier step.'), {
+      code: 'workflow_seed_cut_invalid',
+    });
+    const result = normalizeWorkflowActionThrownError(refusal, undefined, true, 'workflow.run.start');
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({
+      ok: false, errorCode: 'workflow_seed_cut_invalid',
+    });
+  });
   it('preserves the typed wait refusal and its transport diagnostic through the strict Workflow consumer', async () => {
     const diagnostics: WorkflowActionFailureDiagnosticV1[] = [];
     const actions = executor(false, Object.assign(new Error('connection lost'), { code: 'ECONNRESET' }),

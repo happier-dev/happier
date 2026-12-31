@@ -1534,6 +1534,8 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   continuation_unavailable: workflowProblemCopy.conversationUnavailable,
   [WORKFLOW_PR_HEAD_UNAVAILABLE_V1]: workflowProblemCopy.pullRequestHeadUnavailable,
   review_reviewer_retry_unavailable: workflowProblemCopy.ineligible,
+  workflow_seed_cut_invalid: { key: 'workflows.problem.replayEarlierStepChanged',
+    text: 'An earlier step has changed since that Run, so its result can’t be reused. Start from that step or an earlier one, or run the Workflow from the beginning.' },
   workflow_workspace_restore_unavailable: workflowProblemCopy.workspaceRestore,
   workflow_workspace_restore_failed: workflowProblemCopy.workspaceRestore,
   workflow_step_preparation_failed: workflowProblemCopy.stepPreparation,

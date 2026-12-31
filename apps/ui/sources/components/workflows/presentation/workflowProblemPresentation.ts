@@ -243,6 +243,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     bot_paused: { repair: 'none', accessibilitySemantics: 'alert' },
     pull_request_link_required: { repair: 'none', accessibilitySemantics: 'alert' },
     present_user_required: { repair: 'none', accessibilitySemantics: 'alert' },
+    workflow_seed_cut_invalid: { repair: 'none', accessibilitySemantics: 'alert' },
     feature_disabled: { repair: 'none', accessibilitySemantics: 'status' },
 } as const satisfies Readonly<Record<WorkflowOperationErrorCodeV1, Omit<WorkflowProblemShape, 'messageKey'>>>;
 
@@ -869,7 +870,6 @@ export function describeWorkflowResultContractFailure(code: string | undefined):
 
 /** Why a Run started from a chosen step can't reuse what came before it, and what helps. */
 const REPLAY_REFUSAL_COPY: Readonly<Partial<Record<string, TranslationKeyNoParams>>> = {
-    workflow_seed_cut_invalid: 'workflows.problem.replayEarlierStepChanged',
     workflow_seed_input_changed: 'workflows.problem.replayValueChanged',
     workflow_seed_custody_unavailable: 'workflows.problem.replayStepNotContinuable',
 };
