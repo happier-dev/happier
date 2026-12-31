@@ -1453,7 +1453,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           authorization: admittedAuthorization!, effectActionId: actionId.data, target,
           ...(input.signal ? { signal: input.signal } : {}),
         })),
-      ...(input.signal ? { signal: input.signal } : {}),
+      // An admitted Review writes its round and its Run's result after its caller left. Each request still brings its own signal.
+      ...(input.signal && actionId.data !== REVIEW_START_ACTION_ID_V1 ? { signal: input.signal } : {}),
     }));
     trace('requester_http_projection.end');
     if (!projection.ok) {

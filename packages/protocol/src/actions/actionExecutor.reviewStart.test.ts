@@ -670,6 +670,65 @@ describe('createActionExecutor (review.start)', () => {
       expect.objectContaining({ state: 'cancelled', finishedAt: expect.any(Number), runs: [] }),
     ]);
   });
+  it('takes the result of a Workflow whose start answer was lost', async () => {
+    const controller = new AbortController();
+    const records = createInMemoryReviewRecordPortV1();
+    let started: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse> | undefined;
+    const executor = createActionExecutor({ reviewRecords: () => records,
+      workflowAction: async invocation => {
+        started = WorkflowRunStartRequestV1Schema.parse(invocation.input);
+        controller.abort();
+        throw controller.signal.reason;
+      },
+    } as ActionExecutorDeps);
+    expect(await executor.execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] },
+    { surface: 'ui', signal: controller.signal })).toMatchObject({ ok: false });
+    const reviewRound = ReviewRoundBindingV1Schema.parse(started?.inputs?.reviewRound);
+    const readRound = async () => (await records.read(reviewRound.reviewId))?.rounds[0];
+    const runs = [{ kind: 'workflow', runId: started?.runId }];
+    const between = await readRound();
+    const settled = await executor.execute('review.settle_round', { reviewRound, reviewerResults: [{ reviewRound, reviewedFingerprint: null,
+      commentIds: [], perEngineOutcome: between?.reviewerIds.map(key => ({ key, runId: `run-${key}`, outcome: 'completed',
+        materialization: { kind: 'complete' } })) }] }, { surface: 'ui', actionCaller: { kind: 'workflowRun', runId: started!.runId!,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } } });
+    expect({ settled, between, after: await readRound() }).toMatchObject({
+      settled: { ok: true }, between: { state: 'failed', runs }, after: { state: 'completed', runs },
+    });
+  });
+  it('links the started Workflow to its round after the caller left', async () => {
+    const controller = new AbortController();
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    let linkedRunId: string | undefined;
+    let startedRunId: string | undefined;
+    const records = createReviewRecordPortV1({
+      read: async () => row,
+      create: async input => row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } },
+      update: async input => {
+        input.signal?.throwIfAborted();
+        linkedRunId = input.reviewMetadata && 'workflowRunId' in input.reviewMetadata ? input.reviewMetadata.workflowRunId : undefined;
+        return { ok: true, revision: { headerVersion: 2, bodyVersion: 2 } };
+      },
+    });
+    const executor = createActionExecutor({ reviewRecords: () => records,
+      workflowAction: async invocation => {
+        startedRunId = (invocation.input as { runId: string }).runId;
+        controller.abort();
+        return WorkflowRunStartResultV1Schema.parse({ admission: 'created', run: { id: startedRunId, sourceArtifactId: null, ownerAccountId: 'account-1',
+          visibleTeamId: null, origin: { kind: 'direct', originSessionId: 's1' }, state: 'running', revision: 1, machineId: 'machine-1',
+          workflowCustodyState: 'pending', originDeliveryAckRevision: null, attentionSeenFailureAt: null, failureUnseen: false,
+          invocationAttentionRequired: false, attentionRequired: false, finishedAt: null,
+          availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: true, disabledReasons: [] },
+          createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z' } });
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] },
+    { surface: 'ui', signal: controller.signal });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(startedRunId).toBeTypeOf('string');
+    expect(linkedRunId).toBe(startedRunId);
+  });
   it.each(['direct', 'workflow', 'plugin', 'detached workflow'] as const)('links a composed Review to its creating run and source Session through %s admission', async caller => {
     const records = createInMemoryReviewRecordPortV1();
     const starts = vi.spyOn(records, 'start');

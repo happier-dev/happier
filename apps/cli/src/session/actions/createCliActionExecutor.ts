@@ -1027,7 +1027,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (localWorkflowAction && actionId === ACTION_INVOKE_ACTION_ID_V1) return prepared;
       if (prepared.kind !== 'ready') return prepared;
       return { ...prepared, invocation: { ...prepared.invocation,
-        run: () => awaitCliActionResult(() => prepared.invocation.run(), context?.signal),
+        run: () => awaitCliActionResult(() => prepared.invocation.run(), context?.signal, actionId === REVIEW_START_ACTION_ID_V1),
       } };
     },
     execute: async (actionId, input, context) => {
@@ -1038,8 +1038,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (!resolvedContext) return actionStartTargetUnavailableV1(context, 'cli_context', 'requester_projection_unavailable');
       const unread = unreadSettingsFailure(actionId, resolvedContext);
       if (unread) return unread;
-      return await awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext),
-        context?.signal, retainAutomaticPaidActionResultAfterStop(actionId, input, resolvedContext));
+      // An admitted Review settles its own round after its caller leaves, while the requester's custody is still held.
+      return await awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext), context?.signal,
+        actionId === REVIEW_START_ACTION_ID_V1 || retainAutomaticPaidActionResultAfterStop(actionId, input, resolvedContext));
     },
     continueConfidentialApprovalRequest: async (input, context) => {
       const resolvedContext = await measureActionStartPhaseV1(context, 'cli_context', () => resolveContext(context));

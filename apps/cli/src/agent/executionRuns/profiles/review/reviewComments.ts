@@ -30,7 +30,7 @@ import { createCliReviewCommentActionExecutorForReview, createCliReviewCommentAc
 import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createAdmittedWorkRequestHeaders, readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -67,9 +67,7 @@ export type RequesterReviewRunPorts = Readonly<{
 
 function reviewRunAuthorizationHeaders(authorization: ExternalActionExecutionAuthorizationV1) {
   return async (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
-    const headers = await authorization.requesterHttpProjection?.createRequestHeaders({
-      ...request, effectActionId: authorization.binding.actionId,
-    });
+    const headers = await createAdmittedWorkRequestHeaders(authorization, { ...request, effectActionId: authorization.binding.actionId });
     if (!headers) throw createReviewRunCustodyRefusal();
     return headers;
   };

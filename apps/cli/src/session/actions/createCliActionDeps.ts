@@ -98,7 +98,7 @@ import { createCliMachineInventoryActionDeps } from './cliActionDeps/machineInve
 import { createCliWorkflowRunStorage } from './workflowRunStorage';
 import { createCliWorkflowFamily, type CliWorkflowFamily, type CliWorkflowFamilyHost } from './workflowFamily';
 import { createCliReviewSessionSetupReader } from './cliActionDeps/reviewSessionSetup';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createAdmittedWorkRequestHeaders, readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { createCliAwarenessActionDeps } from './cliActionDeps/awareness';
 import { createCliFilesystemActionDeps } from './cliActionDeps/filesystem';
@@ -2661,17 +2661,30 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ? REVIEW_START_ACTION_ID_V1
         : resolveSignedChildEffectActionId(context, REVIEW_START_ACTION_ID_V1);
       const reviewId = sealedWorkflow && reviewCredentials ? deriveAdmittedDetachedReviewIdV1(sealedWorkflow) : undefined;
-      const headers = (artifactId: string | undefined) => reviewId !== undefined && artifactId === reviewId ? {}
-        : { authorizationHeaders: (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
-          requireAccountStorageHeaders(context, effectActionId, request) };
+      const headers = (artifactId: string | undefined, signal?: AbortSignal) => reviewId !== undefined && artifactId === reviewId ? {}
+        : { authorizationHeaders: async (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
+          try { return await requireAccountStorageHeaders(context, effectActionId, request); }
+          catch (error) {
+            // The caller left, but this operation doesn't carry their signal: the same admitted requester finishes it.
+            if (signal || !context.signal?.aborted) throw error;
+            const headers = authorization && await createAdmittedWorkRequestHeaders(authorization, { ...request, effectActionId });
+            if (!headers) throw error;
+            return headers;
+          }
+        } };
       const invoke = <T>(operation: () => Promise<T>) => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
       return createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport({
         withUpdate: (artifactId, operation, options) => invoke(() => store.withUpdate(artifactId, operation,
-          { ...options, ...headers(artifactId) })),
-        read: (artifactId, options) => invoke(() => store.read(artifactId, { ...options, ...headers(artifactId) })),
-        create: input => invoke(() => store.create({ ...input, ...headers(input.artifactId) })),
-        update: input => invoke(() => store.update({ ...input, ...headers(input.artifactId) })),
+          { ...options, ...headers(artifactId, options?.signal) })),
+        read: (artifactId, options) => invoke(() => store.read(artifactId, { ...options, ...headers(artifactId, options?.signal) })),
+        create: input => invoke(async () => {
+          const created = await store.create({ ...input, ...headers(input.artifactId, input.signal) });
+          const { acknowledgedUpdate } = created;
+          return acknowledgedUpdate ? { ...created, acknowledgedUpdate: (operation: Parameters<NonNullable<typeof acknowledgedUpdate>>[0]) =>
+            acknowledgedUpdate({ ...operation, ...headers(operation.artifactId, operation.signal) }) } : created;
+        }),
+        update: input => invoke(() => store.update({ ...input, ...headers(input.artifactId, input.signal) })),
       }));
     } } : {}),
     ...(loadReviewCommentAction ? {

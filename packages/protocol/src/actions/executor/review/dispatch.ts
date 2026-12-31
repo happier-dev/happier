@@ -869,6 +869,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           // Retain admitted ordinary reviewer prompts so Workflow leaves do not reread the source.
           const records = deps.reviewRecords?.(ctx);
           if (!records) return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
+          // The admitted round outlives its caller: settling or linking it below takes no caller signal.
           // Resolve display content once from each selected Session's own Home.
           // Later rounds retain these identities with the admitted roster in the Artifact.
           const sealedStart = isSealedLimitedTokenReviewBindingV1(signedStart) ? signedReviewId : undefined;
@@ -905,8 +906,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             if (!requested.ok) {
               try {
                 await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
-                  finishedAt: Date.now(), runs: [], unlaunchedWorkflowRunId: composedRunId, updateHandle,
-                  ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+                  finishedAt: Date.now(), runs: [], unlaunchedWorkflowRunId: composedRunId, updateHandle });
               } catch { /* Failure cleanup must preserve the human-request refusal. */ }
               return sealedStart ? { ...requested, details: { ...readRecord(requested.details), reviewRound } } : requested;
             }
@@ -951,19 +951,21 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           if (!started.ok) {
             const { ok: _ok, ...reason } = started;
             try {
-              await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
+              // Cancelled only when nothing began. A Workflow whose start answer was lost may still replace a failed round.
+              const nothingBegan = !workflowLaunchAttempted || started.effectAttempted === false;
+              const cancelled = ctx.signal?.aborted && nothingBegan;
+              await records.settle({ ...reviewRound, outcome: cancelled ? 'cancelled' : 'failed',
                 finishedAt: Date.now(), runs: [],
                 reviewerOutcomes: executableReviewerIds.map(key => ({ key, ...reason,
-                  outcome: ctx.signal?.aborted ? 'cancelled' as const : 'launch_failed' as const })),
-                ...(workflowLaunchAttempted && started.effectAttempted !== false ? {} : { unlaunchedWorkflowRunId: composedRunId }),
-                ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+                  outcome: cancelled ? 'cancelled' as const : 'launch_failed' as const })),
+                ...(nothingBegan ? { unlaunchedWorkflowRunId: composedRunId } : {}) });
             } catch { /* Failure cleanup must preserve the Workflow launch refusal. */ }
             return sealedStart ? { ...started, details: { ...readRecord(started.details), reviewRound } } : started;
           }
           try {
             await records.linkWorkflowRun({ ...reviewStart, ...reviewRound,
               workflowRunId: composedRunId, callingWorkflowRunId: creatingWorkflowRunId,
-              startedAt, signal: ctx.signal, updateHandle: updateHandle! });
+              startedAt, updateHandle: updateHandle! });
           } catch (error) {
             const failure = normalizeActionExecutorThrownError(error, 'action.review.link_workflow_run', ctx.signal?.aborted ? 'cancelled' : 'action_failed');
             // The Workflow has already committed. A failed link does not certify the start had no effect.
@@ -1200,8 +1202,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (linkHandle && runId && runMachineId) {
           try {
             await reviewRecords!.linkExecutionRun({ ...reviewRound, updateHandle: linkHandle,
-              run: { kind: 'execution', runId, machineId: runMachineId, ...(sessionId ? { sessionId } : {}) },
-              signal: ctx.signal });
+              run: { kind: 'execution', runId, machineId: runMachineId, ...(sessionId ? { sessionId } : {}) } });
           } catch (error) {
             try {
               deps.recordActionOutputDiagnostic?.({ source: 'action.review.link_execution_run', phase: 'action.review.link_execution_run',
@@ -1210,18 +1211,19 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           }
         }
         if (results.length > 0 && results.every(result => !result.ok)) {
-          if (workflowReviewRound && !ctx.signal?.aborted && results.every(result => !result.ok
-            && readExecutionRunStartRunCreation(result.details) === 'noRunCreated')) return completedLaunchRefusals(results);
+          const nothingBegan = results.every(result => !result.ok
+            && readExecutionRunStartRunCreation(result.details) === 'noRunCreated');
+          if (workflowReviewRound && !ctx.signal?.aborted && nothingBegan) return completedLaunchRefusals(results);
+          // The admitted round outlives its caller: settling or linking it takes no caller signal.
           // Whatever refused the start, nobody else ends this round. A Run that began although its answer was lost brings its own result.
           if (!reviewInput.reviewRound) {
             try {
+              const cancelled = ctx.signal?.aborted && nothingBegan;
               await reviewRecords!.settle({ ...reviewRound,
-                outcome: ctx.signal?.aborted ? 'cancelled' : 'failed', finishedAt: Date.now(), runs: [],
+                outcome: cancelled ? 'cancelled' : 'failed', finishedAt: Date.now(), runs: [],
                 reviewerOutcomes: collectReviewRoundOutcomes({ reviewRound, reviewerResults: [
                   reviewStartExecutionRunCompletion.terminal({ intent: 'review', sessionId, results, reviewRound }, []),
-                ] }).map(outcome => ctx.signal?.aborted
-                  ? { ...outcome, outcome: 'cancelled' as const } : outcome),
-                ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+                ] }).map(outcome => cancelled ? { ...outcome, outcome: 'cancelled' as const } : outcome) });
             } catch { /* Failure cleanup must preserve the per-reviewer typed launch refusals. */ }
           }
         }

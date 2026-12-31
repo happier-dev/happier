@@ -1479,6 +1479,11 @@ describe('admitted requester Action projection', () => {
         .toMatchObject({ actorAccountId: 'bob', custodianAccountId: 'ann' });
       await retained?.dispose();
     } finally { await prepared.dispose(); }
+    // Once the custody is gone, the caller keeps its own refusal.
+    const { createAdmittedWorkRequestHeaders } = await import('./requesterAccountActionContext');
+    await expect(createAdmittedWorkRequestHeaders(prepared.authorization, {
+      effectActionId: prepared.authorization.binding.actionId, method: 'GET', path: '/v1/artifacts/review',
+    })).resolves.toBeNull();
   });
 
   it.each(['own', 'foreign', 'foreign, steered from the own computer,'] as const)('uses installed custody when opening an E2EE archive on an %s receiver', async placement => {

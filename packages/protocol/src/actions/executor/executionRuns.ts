@@ -16,7 +16,7 @@ import { readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, Exec
 import { readActionFailureEnvelope, readFailureEnvelopeDetails } from './actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import type { ActionExecuteFailure } from './types.js';
-import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '../actionExecutionResult.js';
+import { createActionExecuteFailureError, projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '../actionExecutionResult.js';
 import { isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { type DelegateStartInputSchema, ExecutionRunActionInputSchema, ExecutionRunStartActionRequestSchema, ExecutionRunStartInputSchema } from '../specs/executionRuns.js';
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, resolveSessionControlTarget } from './sessionScope.js';
@@ -389,7 +389,11 @@ export async function startExecutionRunWithSelectionV1(
   const notReady = await refuseAgentStartWhenNotReadyV1(deps, {
     machineId: machineId ?? opts?.exactMachineId ?? resolved?.baseline.machineId ?? normalizeId(context.defaultSessionMachineId),
     backendTarget: input.backendTarget,
-  }, context);
+  }, context).catch((error: unknown) => {
+    // The caller left before the start was sent, so no Run began.
+    throw context.signal?.aborted ? createActionExecuteFailureError(classifyExecutionRunStartFailure({ ok: false,
+      ...normalizeActionExecutorThrownError(error, undefined, 'cancelled') }, 'noRunCreated', error)) : error;
+  });
   if (notReady) return notReady;
   const notGranted = refuseExecutionRunStartOutsideCallerGrantV1(admitted, context);
   if (notGranted) return notGranted;

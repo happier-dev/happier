@@ -3,7 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { RequestedSecretAnswerV1, RestrictedReviewBirthV1, ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -383,6 +383,22 @@ export type RequesterAccountAuthorizationHeaders = Readonly<Record<string, strin
 export function readRequesterAccountActionContext(authorization?: ExternalActionExecutionAuthorizationV1): RequesterAccountActionContext | null {
   const context = readRequesterAccountCarrierContext(authorization);
   return context && 'savedSecretOperationContext' in context ? context : null;
+}
+
+/** Signs what admitted work still writes after its caller left: the same requester, under this computer's own lifetime. */
+export async function createAdmittedWorkRequestHeaders(authorization: ExternalActionExecutionAuthorizationV1,
+  request: Parameters<NonNullable<ExternalActionExecutionAuthorizationV1['requesterHttpProjection']>['createRequestHeaders']>[0]) {
+  const headers = await authorization.requesterHttpProjection?.createRequestHeaders(request);
+  if (headers) return headers;
+  let retained: Awaited<ReturnType<NonNullable<RequesterAccountActionContext['retainForOperation']>>> | undefined;
+  try { retained = await readRequesterAccountActionContext(authorization)?.retainForOperation?.(); }
+  catch (error) {
+    // The custody is gone: each caller gives its own refusal.
+    if (parseActionExecuteFailure(error)?.errorCode === 'requester_account_context_unavailable') return null;
+    throw error;
+  }
+  try { return await retained?.authorization.requesterHttpProjection?.createRequestHeaders(request) ?? null; }
+  finally { await retained?.dispose(); }
 }
 
 /**
