@@ -139,15 +139,19 @@ values or verify that a previous key is unused. Keep every previous storage key
 in the keyring and preserve the original `HANDY_MASTER_SECRET` for legacy sealed
 values and tokens. Removing a key makes values sealed with it unreadable.
 
-### Private deployment broker recovery (0.3 development)
+### Private Broker
 
-The private broker pilot uses a dedicated database and an isolated
+The private Broker uses a dedicated database and an isolated
 `SERVER_ROLE=worker` deployment. Only that worker holds the X-Wing private seed.
 The installed Account client seals Vercel tokens and hosted database logins to
 the public key before sending anything to Home. Home relays the envelope and
 signed requests using a submission token. The broker executes enrolled Vercel
-inspections, deployments and rollbacks, as well as scheduled SQL and native
-analytics Data Views.
+inspections, deployments and rollbacks, starts cloud computers, and runs
+scheduled SQL and native analytics Data Views.
+
+Run exactly one private service: running work and sign-in renewal are guarded
+inside one process. When you update it, stop the old process before you start
+the new one.
 
 For SSH repair, the Broker derives the login key with the existing rental
 receipt seed. The derivation is scoped to the Broker, Home, owner Account, and
@@ -163,96 +167,203 @@ login public key. The Broker applies the existing outgoing-address rule and
 pins the host before authenticating. A legacy personal enrolment keeps its
 Home key until the first verified Broker connection succeeds.
 
-#### Provision and enroll
+#### Set up the private Broker
 
-1. Provision the broker database on the isolation host. Give the worker its own
-   PostgreSQL login. Each Broker startup runs the credential and provisioning
-   schema bootstrap. The login needs `CONNECT` on the database, `USAGE` and
-   `CREATE` on the Broker schema, and ownership of the Broker tables (or the
-   rights of their owning role) for `ALTER TABLE` and the foreign key
-   references. Keep these rights for restarts. Once connected, ordinary requests
-   use `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the Broker tables.
-   The current startup path uses the same login for both.
-   Deny Home API and ordinary worker identities network and database access
-   to this store and its backups.
-   Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_DB_URL` only on the broker worker.
-2. Start the server binary with `SERVER_ROLE=worker` and
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_WORKER=1`. Set
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ID`, `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_ID`,
-   and `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_FILE`. The file contains a
-   canonical unpadded base64url encoding of a 32-byte random X-Wing seed. Mount
-   it read-only for the broker service identity. Set
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PORT` for the worker's loopback listener.
-   Terminate HTTPS on the isolation host and allow private network access to
-   that HTTPS origin only for the broker submission services.
-3. Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ACCEPT_TOKENS` on the worker to the
-   space-separated `homeId=token` entries. Use each Home's verified server
-   identity and a distinct base64url token from 32 random bytes. Replace any
-   existing bare tokens with Home-bound entries before updating the broker.
-   Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN` and
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN` on the corresponding Home.
-   Use the private HTTPS origin without a path. Rotate service tokens
-   separately from the broker wrapping key and client Account signer.
-   Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_OPERATOR_SIGNING_PUBLIC_KEY`
-   to the operator's canonical base64url Account signing public key to let
-   their provider entries serve other Accounts. With the setting empty,
-   provider entries serve their owners only.
-   For signed rental Starts, set `rentalReceiptPublicKey` in the existing
-   `HAPPIER_CLOUD_BROKER_PIN_JSON` to the canonical unpadded base64url ML-DSA-65
-   public key. Use the same public pin JSON for the installed app build and the Broker
-   worker. The installed iOS, Android, and packaged Tauri desktop apps read the key
-   from their embedded pin. On desktop the plain Account's signing seed lies in the
-   OS-protected storage. Its commands are allowed only for the bundled app: adding a
-   remote address to `apps/ui/src-tauri/capabilities/default.json` would open the seeds
-   to that address.
-   On the worker, set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_RECEIPT_SEED_FILE`
-   to a file containing the separate canonical base64url 32-byte signing seed.
-   Startup checks that the pin names this Broker and that its public key matches
-   the seed. The worker serves without receipt signing if either setting is absent
-   or the pin omits `rentalReceiptPublicKey`.
-   For deployments also set `HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY=broker` on
-   that Home. Without it, new deployments use a key the person allowed this Home
-   to use.
-   To let the Broker make cloud computers, also set
-   `HAPPIER_COMPUTE_PROVIDERS` and `HAPPIER_COMPUTE_PROVIDER_KEYS` on the worker
-   with the same entry ids as on the Home. All entries must belong to the same
-   operator. The Home sends only an id. The Broker uses its own key for it.
-   The console's state and order apply to these starts too, but a provider
-   connected or a key replaced in the console reaches only the Home. Add a new
-   entry on the worker and restart it before you turn the entry on in the console.
-   When you replace a key, do the same with the new one before you revoke the old one.
-   This is all an encrypted Workflow with every device off needs. Steps 4 to 6 are
-   for deployments and Data Views.
-4. Verify the Account recovery public key, tenant and Project owner with the
-   operator channel. Run the same worker in one-shot mode by setting
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE` to a JSON file with `binding`,
-   `target`, `accountRecoveryPublicKey`, the
-   signed Account PQ `enrollment`, and the operator-selected `proofLifetimeMs`.
-   The operator sends the package printed by this invocation to the installed
-   Account client through the trusted channel. Use the same package and broker
-   pin for the proof lifetime. The worker checks issuance and expiry against
-   its clock, so keep the worker and enrolled client clocks synchronized.
-   For a plaintext Account scheduling a Data View, verify the Account and
-   the installed app’s public key through that same operator channel. Set
-   `dataViewSigningPublicKey` in place of `accountRecoveryPublicKey` and
-   `enrollment`. The app keeps the signing seed in OS-protected storage,
-   scoped to the Home and Account. The key authorizes only the pinned Data
-   View target. A replacement device needs a new operator enrollment.
-5. Pin the exact Vercel Source, repository, provider project and Environment.
-   For a SQL View, pin the qualified connection and verified saved query
-   revision and content digest. For a native analytics View, set `binding.projectId`
-   to the Project Source ID and `target.environmentId` to the exact Environment
-   ID. `binding.accountId` identifies the Account that owns and arms the View.
-   Configure `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL` on the isolated worker for
-   native analytics runs. Scheduled Data View delivery uses one Home’s
-   Analytics store. Configure that worker to accept submission tokens for
-   only that Home. The worker can accept multiple tokens for the same Home
-   during token rotation.
-6. Issue a replacement Vercel token or database login with the access needed
-   for the reviewed effect. Revoke the Home-readable credential at its
-   provider and remove the old Saved Secret. Enter the replacement through the
-   installed client's private enrollment. Keep old Home backups subject to
-   the handling required for their historical credential access.
+1. **Create the database.** Use a dedicated PostgreSQL database on the isolation
+   host, with a login only the Broker uses:
+
+   ```sql
+   CREATE ROLE happier_broker LOGIN;
+   \password happier_broker
+   CREATE DATABASE happier_broker OWNER happier_broker;
+   ```
+
+   The Broker creates and updates its tables with this login at every start, so
+   it keeps `CONNECT` on the database, `USAGE` and `CREATE` on the schema, and
+   ownership of the tables. Deny the Home and its workers network and database
+   access to this store and its backups.
+2. **Create the secrets.** Make two independent seeds and one submission token
+   per Home. Each is 32 random bytes in unpadded base64url. Files stay readable
+   by the service identity only:
+
+   ```bash
+   umask 077
+   for name in wrapping.seed receipt.seed submit.token; do
+     openssl rand 32 | basenc --base64url | tr -d '=\n' > "$name"
+   done
+   ```
+
+   Derive the two public keys from a source checkout:
+
+   ```bash
+   node --conditions=happier-source \
+     --import ./packages/cli-common/registerSourceRuntime.mjs \
+     --input-type=module -e "
+   import { readFileSync } from 'node:fs';
+   import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+   import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+   const seed = file => Buffer.from(readFileSync(file, 'utf8').trim(), 'base64url');
+   const show = key => Buffer.from(key).toString('base64url');
+   console.log('wrappingKey.publicKey', show((await createXWingDraft11Recipient(seed(process.argv[1]))).publicKey));
+   console.log('rentalReceiptPublicKey', show(await deriveAccountMlDsa65PublicKey(seed(process.argv[2]))));
+   " /path/to/wrapping.seed /path/to/receipt.seed
+   ```
+3. **Read the Home's identity.** `GET /v1/features` on the Home returns its ID in
+   `capabilities.serverIdentity.serverIdentityId` and its address in
+   `capabilities.server.canonicalServerUrl`. The pin and the token entry use
+   exactly these values.
+4. **Write the public pin.** It holds no secrets:
+
+   ```json
+   {
+     "v": 1,
+     "homeOrigin": "https://home.example.com",
+     "homeId": "<serverIdentityId>",
+     "brokerId": "broker_main",
+     "wrappingKey": { "keyId": "wrapping_1", "publicKey": "<X-Wing public key>" },
+     "rentalReceiptPublicKey": "<ML-DSA-65 public key>",
+     "proofLifetimeMs": 55000,
+     "callbackUrl": "https://broker-callback.example.com/v1/broker/oauth/callback",
+     "appCallbackUrl": "https://app.example.com/oauth/connected-account/callback"
+   }
+   ```
+
+   `proofLifetimeMs`, `callbackUrl` and `appCallbackUrl` belong together: the app
+   ignores a pin with only some of them. Set the pin as
+   `HAPPIER_CLOUD_BROKER_PIN_JSON` when you build the native app and on the Broker.
+   The iOS, Android and packaged Tauri desktop apps read it from the installed
+   build, never from an update.
+   On desktop the plain Account's signing seed lies in the OS-protected storage. Its
+   commands are allowed only for the bundled app: adding a remote address to
+   `apps/ui/src-tauri/capabilities/default.json` would open the seeds to that address.
+5. **Configure the Broker.** Keep this environment file at mode 0600, outside the
+   Home's configuration and backups:
+
+   ```bash
+   SERVER_ROLE=worker
+   RUN_MIGRATIONS=0
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_WORKER=1
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_DB_URL=postgresql://happier_broker:<password>@127.0.0.1:5432/happier_broker
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ID=broker_main
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_ID=wrapping_1
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_FILE=/run/broker/wrapping.seed
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_RECEIPT_SEED_FILE=/run/broker/receipt.seed
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ACCEPT_TOKENS=<serverIdentityId>=<submission token>
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PORT=3010
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PROOF_LIFETIME_MS=55000
+   HAPPIER_PRIVATE_BROKER_OAUTH_CALLBACK_URL=https://broker-callback.example.com/v1/broker/oauth/callback
+   HAPPIER_PRIVATE_BROKER_OAUTH_APP_CALLBACK_URL=https://app.example.com/oauth/connected-account/callback
+   HAPPIER_CLOUD_BROKER_PIN_JSON=<the pin on one line>
+   ```
+
+   - The IDs, the proof lifetime and both callback addresses match the pin. Without
+     the proof lifetime, the Broker doesn't serve sign-ins, schedules or cloud
+     computers. Keep the clocks of the Broker and the apps synchronized.
+   - `RUN_MIGRATIONS=0` keeps the image from preparing a Home database here.
+   - To offer sign-ins with the operator's own Google Search Console, Slack or
+     Discord app, set that app's credentials on the Broker too.
+   - Separate several `homeId=token` entries with spaces. Two tokens for one Home let
+     you rotate without a gap.
+   - Startup stops if the receipt seed doesn't match the pin. Without the seed file
+     or the pin's `rentalReceiptPublicKey`, the Broker runs without receipt signing.
+   - `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_OPERATOR_SIGNING_PUBLIC_KEY` is the
+     operator's base64url Account signing public key. It lets their provider entries
+     serve other Accounts. Without it, provider entries serve their owners only.
+6. **Start it under a supervisor.** With the [worker image](../apps/docs/content/docs/self-hosting/docker.mdx),
+   for example:
+
+   ```bash
+   docker run -d --name happier-broker --restart unless-stopped --network host \
+     --env-file /etc/happier/broker.env -v /etc/happier/broker:/run/broker:ro \
+     happier-server-worker
+   ```
+
+   The image runs as user ID 1000, which must be able to read the two seed files.
+   The Broker listens on `127.0.0.1` only. It is ready when the port answers;
+   a request without a token gets 403.
+7. **Put private HTTPS in front.** Terminate TLS on the isolation host with a
+   certificate for the exact Broker origin:
+
+   ```nginx
+   server {
+     listen 10.0.0.5:443 ssl;
+     server_name broker.internal.example.com;
+     ssl_certificate     /etc/happier/tls/broker.crt;
+     ssl_certificate_key /etc/happier/tls/broker.key;
+     client_max_body_size 100m;
+     location / {
+       proxy_pass http://127.0.0.1:3010;
+       proxy_buffering off;
+       proxy_read_timeout 1h;
+     }
+   }
+   ```
+
+   Only the Home's servers may reach this address. If a private authority issued the
+   certificate, set `NODE_EXTRA_CA_CERTS` to its certificate file on the Home.
+   The OAuth callback address is a different one: a person's browser opens it after
+   signing in at the provider, so it needs a publicly trusted certificate. Forward
+   only `GET /v1/broker/oauth/callback` and the paths below it to the Broker there.
+8. **Connect the Home.** Set these on every Home process, then restart it:
+
+   ```bash
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN=https://broker.internal.example.com
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN=<submission token>
+   HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY=broker
+   ```
+
+   The origin is HTTPS without a path or trailing slash. Without the custody setting,
+   a self-hosted Home's new deployments use a key the person allowed the Home to use.
+   Afterwards read `/v1/features` again and check that the ID and address still match
+   the pin.
+9. **Check it from the Home's host.** The first request must return 403, the second
+   200 with the pin's `brokerId`, `keyId` and `publicKey`. Keep the token out of the
+   command line:
+
+   ```bash
+   url=https://broker.internal.example.com/v1/private/managed-machines/key
+   curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$url"
+   (umask 077; printf 'Authorization: Bearer %s' "$(cat submit.token)" > auth.header)
+   curl -sS -w '\n%{http_code}\n' -X POST -H @auth.header "$url"
+   rm auth.header
+   ```
+
+   With a private authority, add `--cacert`. Then connect an account in an installed
+   app that carries the pin. Restart the Broker and the Home one after the other and
+   repeat both checks.
+
+#### Let the Broker make cloud computers
+
+In the installed app, connect the provider under **Cloud computers** in the Home's
+console. The app seals the key to the Broker, and the Home keeps only the signed
+entry without the key. Replace a key there too.
+
+If the Home's deployment environment sets the providers, the console can't change
+them. Then set `HAPPIER_COMPUTE_PROVIDERS` and `HAPPIER_COMPUTE_PROVIDER_KEYS` on the
+Broker as well, with the same entry IDs. The Home sends only an ID, and the Broker
+uses its own key for it. All entries must belong to the same operator. Give the
+Broker a new key and restart it before you revoke the old one.
+
+#### Move a credential to the Broker
+
+Issue a replacement Vercel token or database login with the access the work needs
+and enter it in the installed app. Revoke the Home-readable credential at its
+provider and remove the old Saved Secret. Treat old Home backups as copies of that
+earlier credential.
+
+An installed app without a pin for a self-hosted Home can use an operator package
+for one Vercel project:
+
+1. Verify the Account recovery public key, the tenant and the Project owner with the
+   person through a trusted channel.
+2. Write a JSON file with `binding`, `target`, `accountRecoveryPublicKey`, the signed
+   Account PQ `enrollment` and `proofLifetimeMs`. `target` pins the exact Project
+   Source and revision, repository, provider account, provider project and
+   Environment.
+3. Run the Broker command once with the same environment and
+   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE` set to that file. It registers the
+   binding, prints the package and exits.
+4. Send the package through the same channel. The person pastes it into the app.
 
 #### Move GitHub webhook verification to the private broker
 
@@ -290,7 +401,9 @@ Save the schedule in the installed Account client. The signed permission binds
 the trigger, schedule, View revision and exact query. No operator package is
 involved. For a SQL View the client asks for the database connection string and
 stores it in the broker as a separate saved secret for that schedule. The login
-of the connection itself stays where it is. A Product Analytics View needs a
+of the connection itself stays where it is. To let the Broker reach a database on a
+private network, set `HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST` there. A Product
+Analytics View needs `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL` on the Broker and a
 broker that serves a single Home; on a shared broker the client refuses it when
 the schedule is saved. For a funnel, open the View with its concrete ordered
 steps before saving.

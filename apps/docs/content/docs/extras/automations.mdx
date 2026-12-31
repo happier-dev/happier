@@ -285,12 +285,12 @@ machine from the preset approves its setup, so you aren't asked again. When the
 app itself creates the machine for a Workflow, it can't use a preset with setup steps.
 Use a preset managed by one of your computers or let your Home create the machine.
 
-If your Account uses end-to-end encryption, a new machine runs these steps when the
-Workflow is **Held by Happier**. The machine doesn't report them to your Home, so its
-page doesn't show that setup ran. If a step fails, or the machine restarts before the
-Workflow's first step, the run fails and its page says that setup failed. Run the
+If your Account uses end-to-end encryption, a new machine runs these steps when your
+Home starts it [while your computers are off](#unattended-encrypted-workflows). The
+machine doesn't report them to your Home, so its page doesn't show that setup ran. If a
+step fails, or the machine restarts before the Workflow's first step, the run fails and its page says that setup failed. Run the
 Workflow again to get a new machine. A machine that one of your own computers starts
-for the Workflow skips the setup steps for now.
+for the Workflow skips the setup steps.
 
 When the Agent chosen for a step isn't on that machine yet, the run installs it
 before the first step starts. If the install fails, the run fails with the reason.
@@ -306,7 +306,7 @@ wakes it, who pays and how to delete it, see
 
 #### A new computer for each Run
 
-In unreleased 0.3 development, every Run of a Workflow can start on a new cloud
+Every Run of a Workflow can start on a new cloud
 computer that no other Run uses. You also decide what happens to it afterwards.
 
 1. In the Workflow, open **How and where it runs** and the list beside **Machine**.
@@ -343,10 +343,23 @@ To choose differently later, choose a new computer in the Workflow again.
 
 ### Unattended encrypted Workflows
 
-In unreleased 0.3 development, saving an enabled trigger on an end-to-end
-encrypted machine preset arms the Workflow so it can run while you're offline.
-The arm lasts until you turn the Workflow off or change it. Presets without
-end-to-end encryption run without an arm.
+Saving an enabled trigger on an end-to-end encrypted machine preset arms the
+Workflow so it can run while you're offline. The arm lasts until you turn the
+Workflow off or change it. Presets without end-to-end encryption run without an arm.
+
+Who can start the Workflow, and who can read it, depends on the preset and on your
+Home. The trigger shows it under **Unattended access**:
+
+| Who starts it | What the trigger shows | Who can read what it needs |
+| --- | --- | --- |
+| The computer that manages the preset | **Your own computers** | That computer. Happier can't. |
+| A self-hosted Home | **Held by this Home** | The Home, and whoever runs it. |
+| Happier Cloud, for a schedule on a [cloud computer the Home provides](#schedule-on-a-cloud-computer-your-home-provides) | **Held by Happier** | The private Broker that Happier runs. The Home passes on a sealed copy it can't open. |
+
+On Happier Cloud, a preset for a provider account of your own needs one of your
+computers to manage it.
+
+#### Held by one of your computers
 
 When the preset's computer holds the arm, it uses the permission and encrypted
 material you provided when you saved the trigger. It can run without your
@@ -358,16 +371,23 @@ access to them, without the part that renews it. If an account is gone or can't
 be lent, the Run stops and says why; it never takes another account. A step
 that starts after that access ran out stops too.
 
-Choose **Held by Happier** if you want your own Home to run the armed Workflow while your computers are offline. The material for that Workflow is protected by TLS in transit. The Home can read it to run the Workflow and encrypts the stored copy with its server keyring, so the person who runs the Home can read it too. Happier Cloud doesn't offer this choice.
+#### Held by a self-hosted Home
+
+On a self-hosted Home, choose a preset that the Home manages to run the Workflow while
+your computers are offline. The material is protected by TLS in transit. The Home can
+read it to run the Workflow and encrypts the stored copy with its server keyring, so
+the person who runs the Home can read it too. The rest of this part is about such a
+Home. Happier Cloud holds no readable copy and hands no AI account or Provider key to
+the computer: a step that needs one ends the Run, and the Run says so.
 
 An AI account that a step uses, chosen or your default, has to be allowed once
-too. The trigger names the account and offers **Allow**. Happier can then read
+too. The trigger names the account and offers **Allow**. Your Home can then read
 that account's sign-in for these Workflows and your cloud Sessions, and sees
 which Workflows use it. You withdraw this on the account's page: the next Run
 that needs the account stops and names it. If you sign in again with another
 key, allow it again. Only API keys and tokens of your own can be used this way.
 A step with a subscription you signed in to, or an account a Team or somebody
-else shared with you, can't run held by Happier, and the trigger names it.
+else shared with you, can't run this way, and the trigger names it.
 Your default account is the one you had when you saved the trigger.
 
 A step can also use a model from one of your own Provider connections, such as
@@ -379,7 +399,7 @@ on for that computer by itself. The App updates the trigger when you change,
 turn off or delete the connection. If the connection or its key is missing when
 the step starts, the Run stops and names it.
 
-Held by Happier, each such key asks for its own **Allow**. Your computers keep
+When your Home holds the Workflow, each such key asks for its own **Allow**. Your computers keep
 using the encrypted key; the Home only gets a second, readable copy for these
 starts. A key your Home already manages needs no **Allow** and stays as it is.
 The key's page in **Settings → Secrets** shows an **Allow**, and you withdraw it there.
@@ -392,11 +412,13 @@ your computer or at a local address, one that signs in with a connected
 account, one you turned on only for named machines, and a key somebody else
 shared with you or that is linked to a vault.
 
-Such a Workflow can't use a private Session preset yet. The trigger
+Such a Workflow can't use a private Session preset. The trigger
 names the step that can't run and stays off there. Choose another computer to
 turn it on. The same holds for a preset whose setup uses saved secrets, also as
 an input of a setup recipe, or installs an app: that computer can't open the
-secrets, and it can't install apps yet.
+secrets or install apps.
+
+#### Changes and your permission
 
 The trigger keeps its own copy of the Workflow and of every Workflow inside it.
 When you save a newer version, the App updates that copy. If it can't do that by
@@ -404,9 +426,11 @@ itself, for example because somebody else changed a shared Workflow or the
 trigger runs on another person's computer, it keeps running the version it has
 and asks you to save it again.
 
-This is off for an end-to-end encrypted Account until you allow it. Choose
-**Allow** where you set the trigger, or turn on **Let Happier run encrypted
-workflows** in Workflows' **Run settings**. Until then, saving a trigger that
+Letting your Home or Happier hold a Workflow is off for an end-to-end encrypted
+Account until you allow it. Choose **Allow** where you set the trigger, or turn on the
+switch in Workflows' **Run settings**. It is called **Let this Home run encrypted
+workflows** on a self-hosted Home and **Let Happier run encrypted workflows** on
+Happier Cloud. Until then, saving a trigger that
 would run this way is refused and nothing is sent, and New Session offers **Allow**
 before it creates the schedule. Allowing it also sets up the triggers you had
 already saved to run this way. This includes Workflows shared with you. Turning it off deletes the
@@ -423,14 +447,17 @@ After you save, the Workflow editor shows who keeps that access under
 **Unattended access**. If nothing keeps it for a trigger that is on, it says so
 and **Save** there sets it up again.
 
-If you replace the cloud key such a preset uses in the app, the triggers held by
-Happier are saved again with the new key; if you replace it anywhere else, such as
-with the CLI or through an Agent, save those triggers again yourself.
+If you replace the cloud key such a preset uses in the app, the triggers your
+self-hosted Home holds are saved again with the new key; if you replace it anywhere
+else, such as with the CLI or through an Agent, save those triggers again yourself.
 
-In unreleased 0.3 development, a scheduled Workflow of an encrypted Account can
-also run on a cloud computer your Home provides, with all your own computers
-off. This uses the same **Held by Happier** choice. You allow it once for all your
-Workflows. Without it, saving is refused and nothing is sent.
+#### Schedule on a cloud computer your Home provides
+
+A scheduled Workflow of an encrypted Account can also run on a cloud computer your
+Home provides, with all your own computers off. This works on Happier Cloud and on a
+self-hosted Home with a private Broker, where the trigger shows **Held by this Home**.
+It uses the same permission, which you give
+once for all your Workflows. Without it, saving is refused and nothing is sent.
 
 Under **Runs on**, choose a preset for a computer your Home provides and set a
 schedule. Then set **Use a cloud computer from the Home** to **Yes** in the
@@ -443,7 +470,7 @@ repository or **No folder** to start without files.
 
 Actions, Agents and commands in the Workflow follow **Settings → Actions** there. One
 you switched off ends the Run. So does one set to ask you first, because you can't
-answer on such a computer yet. If you change the setting of something the Workflow
+answer on such a computer. If you change the setting of something the Workflow
 does, the app saves the trigger again for you. After changing any other Action that an
 Agent in it might use, save the trigger again yourself. If you change a setting from
 the command line with every app closed, starts keep the old one until you open an app,
@@ -454,7 +481,8 @@ you have to save it again.
 
 Your app signs the size of the computer, who pays for it, the longest time it may
 exist and its setup. The setup itself, with its name and files, is sealed so that
-only the operator's private Broker can open it. The Home chooses the provider. If a provider
+only the private Broker can open it. Whoever runs the Home runs that Broker; on Happier
+Cloud that is Happier. The Home chooses the provider. If a provider
 can't make the computer, the next one in the operator's order is asked, once. One Run
 gets one computer.
 
