@@ -303,106 +303,112 @@ export function acquireTriageListWindow(
           if (!next) return;
           const controller = new AbortController();
           observation = controller;
-          const selections: Parameters<AccountDataObserver['watchAccountData']>[0][] = [
-            { kind: 'internalTasks' },
-            { kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id },
-          ];
-          for (const selection of selections) void next.watchAccountData(selection, change => {
+          void next.watchAccountData({ kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id }, () => {
             if (controller.signal.aborted) return;
-            if (selection.kind === 'collection') {
-              const snapshot = store.observationSnapshot();
-              if (
-                (configuredSourceListeners.size > 0
-                  || (snapshot.window !== undefined && snapshot.configuredSourcesReady === true))
-                && typeof next.collection === 'function'
-              ) {
-                const read = startConfiguredSourcesRead(next, controller.signal)!;
-                // The shell uses the same rows for its source controls and roster
-                // reconciliation. Without a shell, reconcile the retained window here.
-                const listeners = [...configuredSourceListeners];
-                for (const listener of listeners) listener(read);
-                void read.then(records => {
-                  if (controller.signal.aborted) return;
-                  if (listeners.some(listener => configuredSourceListeners.has(listener))) return;
-                  const latest = store.observationSnapshot();
-                  if (latest.window === undefined || latest.configuredSourcesReady !== true) {
-                    store.refreshObservedRoster();
-                    return;
-                  }
-                  const accountDataSources = [...clients.values()].find(
-                    client => client.accountDataSources.length > 0,
-                  )?.accountDataSources ?? [];
-                  const result = projectActiveConfiguredSourceRows(records, { accountDataSources });
-                  const durableEntries: TriageDurableSourceRosterEntryV1[] = result.records.map(record => ({
-                    sourceInstanceId: record.value.configured.instance.sourceInstanceId,
-                    configurationRowId: record.rowId,
-                    configurationRevision: record.revision,
-                    source: record.value.configured.instance.source,
-                    removable: !result.automaticSourceInstanceIds.includes(
-                      record.value.configured.instance.sourceInstanceId,
-                    ),
-                  }));
-                  if (hasConfiguredSourceRosterChanged(latest.configuredSources, durableEntries)) {
-                    store.refreshObservedRoster();
-                  }
-                }).catch(() => {
-                  if (controller.signal.aborted) return;
+            const snapshot = store.observationSnapshot();
+            if (
+              (configuredSourceListeners.size > 0
+                || (snapshot.window !== undefined && snapshot.configuredSourcesReady === true))
+              && typeof next.collection === 'function'
+            ) {
+              const read = startConfiguredSourcesRead(next, controller.signal)!;
+              // The shell uses the same rows for its source controls and roster
+              // reconciliation. Without a shell, reconcile the retained window here.
+              const listeners = [...configuredSourceListeners];
+              for (const listener of listeners) listener(read);
+              void read.then(records => {
+                if (controller.signal.aborted) return;
+                if (listeners.some(listener => configuredSourceListeners.has(listener))) return;
+                const latest = store.observationSnapshot();
+                if (latest.window === undefined || latest.configuredSourcesReady !== true) {
                   store.refreshObservedRoster();
-                });
-              } else {
-                store.refreshObservedRoster();
-              }
-            } else if (change?.kind === 'internalTasks') {
-              const snapshot = store.observationSnapshot();
-              const source = snapshot.configuredSources.find(source => sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1));
-              if (source === undefined || change.tasks.length === 0) return;
-              if (change.tasks.length > 1) {
-                // Batch changes (reorder, bulk status change, reconnect catch-up) coalesce into
-                // one source refresh pass (1 list read, 1 settled publication) instead of 2N exact reads.
-                void store.refreshSources([source.sourceInstanceId]);
-                return;
-              }
-              const current = clients.entries().next().value;
-              if (current === undefined) return;
-              const [client, { scope: clientScope }] = current;
-              const task = change.tasks[0]!;
-              const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId,
-                task.ownerAccountId === change.accountId ? undefined : task.ownerAccountId) };
-              if (store.refreshTaskRelations(source.sourceInstanceId, entryRef)) return;
-              let taskEntry: ReturnType<typeof projectInternalTaskExactListEntryV1>;
-              void reobserveTriagePostMutationRow(client, { entryRef }, snapshot.window?.lanes ?? [], source.sourceInstanceId, {
-                // The retained window outlives its creator's mount facade.
-                // Exact reads borrow the same live client's scope as transport.
-                signal: controller.signal, sharedScope: clientScope,
-                onExactRead: (read, observation) => {
-                  taskEntry = projectInternalTaskExactListEntryV1(read, observation.entryRef, observation.sourceInstanceId);
-                },
-                publishObservation: observation => {
-                  // A Task the list had not loaded comes with its job's own read. Admitted alone it would stand
-                  // outside that job and push another row out.
-                  if (store.refreshTaskRelations(source.sourceInstanceId, observation.entryRef, observation)
-                    && store.getRow(triageEntryRowKey(observation.entryRef)) === null) return null;
-                  return store.publishObservation(observation, false, {
-                    reconcileMembership: true, ...(taskEntry === undefined ? {} : { taskEntry }),
-                  });
-                },
+                  return;
+                }
+                const accountDataSources = [...clients.values()].find(
+                  client => client.accountDataSources.length > 0,
+                )?.accountDataSources ?? [];
+                const result = projectActiveConfiguredSourceRows(records, { accountDataSources });
+                const durableEntries: TriageDurableSourceRosterEntryV1[] = result.records.map(record => ({
+                  sourceInstanceId: record.value.configured.instance.sourceInstanceId,
+                  configurationRowId: record.rowId,
+                  configurationRevision: record.revision,
+                  source: record.value.configured.instance.source,
+                  removable: !result.automaticSourceInstanceIds.includes(
+                    record.value.configured.instance.sourceInstanceId,
+                  ),
+                }));
+                if (hasConfiguredSourceRosterChanged(latest.configuredSources, durableEntries)) {
+                  store.refreshObservedRoster();
+                }
               }).catch(() => {
-                // Keep the retained row on transport failure; explicit Refresh remains recovery.
+                if (controller.signal.aborted) return;
+                store.refreshObservedRoster();
               });
-            } else void store.refreshSources(store.observationSnapshot().configuredSources
-              .filter(source => sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1))
-              .map(source => source.sourceInstanceId));
+            } else {
+              store.refreshObservedRoster();
+            }
           }, { signal: controller.signal }).then(watch => {
             if (controller.signal.aborted) watch.dispose();
             else controller.signal.addEventListener('abort', () => watch.dispose(), { once: true });
           }).catch((error: unknown) => {
-            if (controller.signal.aborted) return;
-            if (selection.kind === 'collection' && configuredSourceListeners.size > 0) {
-              const failedRead = Promise.reject(error);
-              for (const listener of configuredSourceListeners) listener(failedRead);
+            if (controller.signal.aborted || configuredSourceListeners.size === 0) return;
+            const failedRead = Promise.reject(error);
+            for (const listener of configuredSourceListeners) listener(failedRead);
+          });
+        };
+        let taskObservation: AbortController | null = null;
+        let tasksChangedWhileIdle = false;
+        const internalTaskSource = () => store.observationSnapshot().configuredSources
+          .find(source => sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1));
+        const observeTasks = (data: AccountDataObserver | null) => {
+          if (!data || taskObservation !== null) return;
+          const controller = new AbortController();
+          taskObservation = controller;
+          void data.watchAccountData({ kind: 'internalTasks' }, change => {
+            if (controller.signal.aborted || (change?.kind === 'internalTasks' && change.tasks.length === 0)) return;
+            const current = clients.entries().next().value;
+            if (current === undefined) {
+              tasksChangedWhileIdle = true;
+              return;
             }
-            // Retired/unavailable Data cannot admit a live observation; the
-            // incumbent read path remains available for explicit recovery.
+            const source = internalTaskSource();
+            if (source === undefined) return;
+            if (change?.kind !== 'internalTasks' || change.tasks.length > 1) {
+              // Batch changes coalesce into one source refresh pass.
+              void store.refreshSources([source.sourceInstanceId]);
+              return;
+            }
+            const snapshot = store.observationSnapshot();
+            const [client, { scope: clientScope }] = current;
+            const task = change.tasks[0]!;
+            const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId,
+              task.ownerAccountId === change.accountId ? undefined : task.ownerAccountId) };
+            if (store.refreshTaskRelations(source.sourceInstanceId, entryRef)) return;
+            let taskEntry: ReturnType<typeof projectInternalTaskExactListEntryV1>;
+            void reobserveTriagePostMutationRow(client, { entryRef }, snapshot.window?.lanes ?? [], source.sourceInstanceId, {
+              // The retained window outlives its creator's mount facade.
+              // Exact reads borrow the same live client's scope as transport.
+              signal: observation?.signal, sharedScope: clientScope,
+              onExactRead: (read, observation) => {
+                taskEntry = projectInternalTaskExactListEntryV1(read, observation.entryRef, observation.sourceInstanceId);
+              },
+              publishObservation: observation => {
+                // A Task the list had not loaded comes with its job's own read. Admitted alone it would stand
+                // outside that job and push another row out.
+                if (store.refreshTaskRelations(source.sourceInstanceId, observation.entryRef, observation)
+                  && store.getRow(triageEntryRowKey(observation.entryRef)) === null) return null;
+                return store.publishObservation(observation, false, {
+                  reconcileMembership: true, ...(taskEntry === undefined ? {} : { taskEntry }),
+                });
+              },
+            }).catch(() => {
+              // Keep the retained row on transport failure; explicit Refresh remains recovery.
+            });
+          }, { signal: controller.signal }).then(watch => {
+            if (controller.signal.aborted) watch.dispose();
+            else controller.signal.addEventListener('abort', () => watch.dispose(), { once: true });
+          }).catch(() => {
+            if (taskObservation === controller) taskObservation = null;
           });
         };
         const value: SharedMountedWindow = Object.freeze({
@@ -448,6 +454,12 @@ export function acquireTriageListWindow(
               accountDataSources: clientAccountDataSources ?? existingClient?.accountDataSources ?? [],
             });
             observeChanges();
+            observeTasks(observedClient);
+            if (tasksChangedWhileIdle) {
+              tasksChangedWhileIdle = false;
+              const source = internalTaskSource();
+              if (source !== undefined) void store.refreshSources([source.sourceInstanceId]);
+            }
             publishReadiness();
             let registered = true;
             return () => {
@@ -464,18 +476,18 @@ export function acquireTriageListWindow(
         });
         return Object.freeze({
           value,
-          // Kept by the host while no surface shows it, so Home ↔ page
-          // cycling draws the last rows at once and revalidates them. Idle
-          // holds no live work: every artifact unregisters its client on release,
-          // releasing the shared Data observation, and a read
-          // still in flight settles without a client and cannot page further.
-          // The host retires the value with its Account or plugin occurrence.
+          // The retained rows keep the Account's Task change watch while idle.
+          // Changes received with no live transport only mark the Task source
+          // stale. The next lease reads it once through its own transport.
+          // The host retires the watch with its Account or plugin occurrence.
           retainWhenIdle: true,
           onExecutionOriginChange() {
             executionOriginEpoch += 1;
             store.replaceReadTransport();
           },
           dispose() {
+            taskObservation?.abort();
+            taskObservation = null;
             clients.clear();
             observeChanges();
             readinessListeners.clear();

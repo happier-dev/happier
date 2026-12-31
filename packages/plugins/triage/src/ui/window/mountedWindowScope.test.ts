@@ -621,8 +621,9 @@ describe('the mounted PRs & Issues window is scoped by its host-owned lifetime',
 });
 
 
-it('pushes one external Task transition into both mounted projections with one read', async () => {
-  const scope = createTriageEphemeralSharedScopeFixture();
+it('pushes into both Task projections and defers idle changes until the next live lease', async () => {
+  const lifetime = createTriageEphemeralSharedScopeOriginFixture();
+  const scope = lifetime.forExecutionOrigin('fixture');
   let state: 'started' | 'canceled' = 'started';
   let reads = 0;
   let listener: (() => void) | undefined;
@@ -661,7 +662,19 @@ it('pushes one external Task transition into both mounted projections with one r
       .toMatchObject({ snapshot: { state: { completionReason: 'canceled' } } }));
     expect(readTriageListWindowSnapshot(otherHost, scope)).toBe(readTriageListWindowSnapshot(host, scope));
     expect(reads - before).toBe(1);
-  } finally { first.release(); second.release(); }
+    first.release();
+    second.release();
+    state = 'started';
+    listener?.();
+    expect(reads - before).toBe(1);
+
+    const reopened = acquireTriageListWindow(host, scope, undefined, data);
+    try {
+      await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).window?.rows[0]?.observations[0]?.outcome)
+        .toMatchObject({ snapshot: { state: { stage: 'started' } } }));
+      expect(reads - before).toBe(2);
+    } finally { reopened.release(); }
+  } finally { first.release(); second.release(); lifetime.retire(); }
   expect(listener).toBeUndefined();
 });
 

@@ -9,8 +9,8 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 vi.mock('react-native', async (importOriginal) => {
     const actual = await importOriginal<typeof import('react-native')>();
-    const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
-    return { ...actual, ...createCapturingFlatListMock().module };
+    const { createCapturingSectionListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    return { ...actual, ...createCapturingSectionListMock().module };
 });
 vi.mock('expo/fetch', async () => (await import('@/dev/testkit/mocks/expoFetch'))
     .createExpoFetchModuleMock((input, init) => account.home.request(input, init)));
@@ -22,6 +22,7 @@ const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/compo
 const { createBoundPluginSurfaceController } = await import('@/components/plugins/surfaces/boundPluginSurfaceController');
 const { getPluginUiEphemeralSharedScope } = await import('@/components/plugins/surfaces/pluginUiEphemeralSharedScope');
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
+const { createPluginUiDataClient } = await import('@/sync/api/plugins/data/pluginUiDataClient');
 const { createPluginUiProjectedActionResolver } = await import('@/sync/domains/plugins/ui/projection');
 const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
@@ -47,7 +48,7 @@ afterEach(async () => {
     storage.setState(storage.getInitialState(), true);
 });
 
-async function mountTasksWithHomeFailure(failure: 403 | 503 | 'disconnect' | Promise<void>) {
+async function mountTasksWithHomeFailure(failure?: 403 | 503 | 'disconnect' | Promise<void>) {
     const { Platform } = await import('react-native');
     const previousPlatform = Platform.OS;
     Object.assign(Platform, { OS: 'ios' });
@@ -88,7 +89,24 @@ async function mountTasksWithHomeFailure(failure: 403 | 503 | 'disconnect' | Pro
         interactionEnabled: true, daemonInteractionEnabled: false,
     }, binding: { executeHostAction: scopedHomeActionExecutor(scope) } });
     onTestFinished(controller.dispose);
+    const { INTERNAL_TASK_DESCRIPTOR_V1 } =
+        await import('../../../../../../../packages/plugins/triage/src/internalTasks/contribution');
+    const { INTERNAL_TASK_SOURCE_V1, TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
+        TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 } =
+        await import('@happier-dev/triage-protocol/v1');
+    const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
     const surface = createPluginSurfaceContextFixture({
+        ...(failure === undefined ? { targetedContributions: {
+            target: { pluginId: declaration.pluginId, occurrenceId: selected.custodyId, sourceCustody: selected.sourceCustody },
+            points: [{ pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocols: [{ protocol,
+                contributions: [{
+                    protocol, contributor: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId,
+                        contributionId: INTERNAL_TASK_SOURCE_V1.localId, occurrenceId: selected.custodyId,
+                        sourceCustody: selected.sourceCustody },
+                    descriptor: INTERNAL_TASK_DESCRIPTOR_V1, operations: [], surfaces: [],
+                }],
+            }] }],
+        } } : {}),
         mount: { kind: 'destination', destination: { pluginId: declaration.pluginId, localId: 'tasks' },
             container: 'appPage' },
         target, accountEncryptionMode: 'plain', accountScope: { serverId: scope.serverId, accountId: scope.accountId },
@@ -103,7 +121,9 @@ async function mountTasksWithHomeFailure(failure: 403 | 503 | 'disconnect' | Pro
     onTestFinished(() => lifetimeController.abort());
     const renderContext = Object.freeze({ plugin: { id: declaration.pluginId, version: selected.manifest.version },
         surface, hostApi: adapter.api, signal: lifetimeController.signal,
-        subPath: buildTriageRouteSubPathV1(TRIAGE_ROUTE_DEFAULT_LENS_V1) });
+        subPath: buildTriageRouteSubPathV1(failure === undefined ? {
+            ...TRIAGE_ROUTE_DEFAULT_LENS_V1, filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'everyone' },
+        } : TRIAGE_ROUTE_DEFAULT_LENS_V1) });
     const activeContext = Object.freeze({ ...renderContext, activity: { active: true } });
     const inactiveContext = Object.freeze({ ...renderContext, activity: { active: false } });
     const ephemeralSharedScope = getPluginUiEphemeralSharedScope({ accountLifetime: lifetime, pluginId: declaration.pluginId,
@@ -114,13 +134,18 @@ async function mountTasksWithHomeFailure(failure: 403 | 503 | 'disconnect' | Pro
         if (failure === 'disconnect') return { dispatchThenFail: true };
         return { status: 503, respondAfter: failure };
     });
-    account.home.answer(account.serverId, '/v1/account/encryption/currentness', { select: failedHomeRead });
-    invalidateAccountEncryptionModeCache({ serverId: account.serverId });
+    if (failure !== undefined) {
+        account.home.answer(account.serverId, '/v1/account/encryption/currentness', { select: failedHomeRead });
+        invalidateAccountEncryptionModeCache({ serverId: account.serverId });
+    }
+    const dataClient = createPluginUiDataClient({ pluginId: declaration.pluginId, accountLifetime: lifetime,
+        readAvailability: () => readPluginAccountAvailability(scope) });
     const page = (active: boolean) => (
         <AppShellPluginUiProjectionProvider>
             <PluginReactNativeSurface surfaceId={surfaceId} decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
                 renderContext={active ? activeContext : inactiveContext} module={tasksModule}
-                privateHostBindings={{ accountLifetime: lifetime, presentationActive: active, ephemeralSharedScope }} />
+                privateHostBindings={{ accountLifetime: lifetime, presentationActive: active, ephemeralSharedScope,
+                    dataClient: failure === undefined ? dataClient : undefined }} />
         </AppShellPluginUiProjectionProvider>
     );
     const screen = await renderMountedCurrentUiContext(page(true));
@@ -132,7 +157,8 @@ async function mountTasksWithHomeFailure(failure: 403 | 503 | 'disconnect' | Pro
     });
     const retry = () => screen.tree.root.findAll(node => node.props.title === 'Retry' && node.props.variant === 'secondary'
         && typeof node.props.onPress === 'function').at(-1);
-    return { screen, failedHomeRead, query, retry, setFocus, diagnostic };
+    const setPageOpen = async (open: boolean) => { await screen.update(<>{open ? page(true) : null}</>); };
+    return { screen, failedHomeRead, query, retry, setFocus, diagnostic, setPageOpen, accountId: scope.accountId };
 }
 
 const listFailure = 'The list could not be read';
@@ -181,4 +207,121 @@ it('does not present a cancelled read when the mounted Tasks page loses focus', 
         await waitForHomeGovernance(() => expect(screen.findHostByTestId('triage-tasks-first-run')).not.toBeNull());
         expect(screen.getTextContent()).not.toContain(listFailure);
     } finally { finishRead(); }
+});
+
+it('shows another client’s saved plan while Tasks is open and after leaving, with no reads on an unchanged return', async () => {
+    const { CHANGES_AFTER_CURSOR_HTTP_HEADER } = await import('@happier-dev/protocol/changes');
+    const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const { decodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
+    const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
+    const { TaskResourcesListResponseV1Schema, TaskResourceSelectionV1Schema } =
+        await import('@happier-dev/protocol/todos/taskResourceV1');
+    const { createPlainSessionByIdResponseFixture, createSessionFixture } =
+        await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createTodoAccountKvTransport } = await import('@/sync/domains/todos/todoAccountKvTransport');
+    const { sync } = await import('@/sync/syncEngine');
+    const runtime = sync as unknown as { handleUpdate(update: unknown): Promise<void>; changesCursor: string | null };
+    const { screen, setPageOpen, accountId, diagnostic } = await mountTasksWithHomeFailure();
+    await sync.awaitBootstrapForegroundAcquisition();
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('triage-tasks-first-run'), diagnostic()).not.toBeNull());
+
+    const rows = new Map<string, { key: string; version: number; value: string }>();
+    const kv = createAccountKvHttpFixture({ rows });
+    for (const route of ['GET /v1/kv/todo.index', 'GET /v1/kv', 'POST /v1/kv/bulk']) {
+        account.home.answer(account.serverId, route, { select: async (_body, { url, init }) => {
+            const response = await kv.handleFetch(url, init);
+            if (!response) throw new Error('Unrecognized Task storage route');
+            return { status: response.status, body: await response.json() };
+        } });
+    }
+    const listTasks = vi.fn();
+    account.home.answer(account.serverId, 'GET /v1/tasks', { select: (_body, { url }) => {
+        const query = new URL(url).searchParams.get('selection');
+        const selection = query === null ? null : TaskResourceSelectionV1Schema.parse(JSON.parse(query));
+        const selected = selection === null ? null : new Set(selection.tasks
+            .filter(task => task.ownerAccountId === accountId).map(task => `todo.${task.taskId}`));
+        if (selection === null) listTasks();
+        return { body: TaskResourcesListResponseV1Schema.parse({
+            ...(selection === null ? {} : { selectionApplied: true }),
+            tasks: [...rows.values()].flatMap(({ key, version, value }) =>
+                key === 'todo.index' || (selected !== null && !selected.has(key)) ? [] : [{
+                    ownerAccountId: accountId, taskId: key.slice('todo.'.length), version,
+                    content: decodeBase64StoredJsonContentEnvelope(value), access: 'owner', encryptionMode: 'plain', encryptedDataKey: null,
+                }]),
+        }) };
+    } });
+    const writerCredentials = { token: createAccountTokenForTests(accountId, {
+        currentAccount: true, signInId: 'other-device',
+    }) };
+
+    const changes: Array<{ kind: 'kv'; cursor: number; entityId: 'self'; changedAt: number; hint: { keys: string[] } }> = [];
+    account.home.answer(account.serverId, 'GET /v2/changes', { select: (_input, request) => {
+        const after = Number(new Headers(request.init?.headers).get(CHANGES_AFTER_CURSOR_HTTP_HEADER)
+            ?? new URL(request.url).searchParams.get('after') ?? 0);
+        return { body: { changes: changes.filter(change => change.cursor > after),
+            nextCursor: Math.max(after, changes.at(-1)?.cursor ?? 0) } };
+    } });
+    account.home.answer(account.serverId, 'POST /v1/kv', { select: async (_body, { url, init }) => {
+        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${writerCredentials.token}`);
+        const response = await kv.handleFetch(url, init);
+        if (!response?.ok) throw new Error('Task storage did not commit');
+        const receipt: { success: true; results: Array<{ key: string; version: number }> } = await response.json();
+        const cursor = 101 + changes.length;
+        changes.push({ kind: 'kv', cursor, entityId: 'self', changedAt: cursor, hint: { keys: receipt.results.map(row => row.key) } });
+        return { body: receipt };
+    } });
+    const serverUrl = account.home.requests[0]!.serverUrl;
+    const request = (path: string, init?: RequestInit) => account.home.request(new URL(path, serverUrl), init);
+    const scope = { accountId, serverId: account.serverId };
+    const port = createTodoAccountKvTransport({ credentials: writerCredentials, request, requireCurrent() {} });
+    async function savePlan(cursor: number, title: string) {
+        const sessionId = `lead-${cursor}`;
+        const runId = `run-${cursor}`;
+        account.home.answer(account.serverId, `GET /v2/sessions/${sessionId}`, {
+            body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId })),
+        });
+        const saved = await executeInternalTaskAction({
+            actionId: 'tasks.internal.create',
+            input: { plan: { source: { kind: 'session_work', id: runId }, sessionId,
+                title, tasks: [{ id: runId, title: 'First helper' }, { id: `${runId}-second`, title: 'Second helper' }] } },
+            scope, port, requireCurrent() {}, createId: () => 'unused',
+            resources: {
+                accountId, requireCurrent() {},
+                request: async ({ method, path, body }) => {
+                    const response = await request(path, { method, headers: { authorization: `Bearer ${writerCredentials.token}`,
+                        'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+                    return { status: response.status, body: await response.json() };
+                },
+                crypto: {
+                    randomBytes: length => new Uint8Array(length),
+                    async openAccount() { throw new Error('Plain Account'); },
+                    async sealAccount() { throw new Error('Plain Account'); },
+                    async openKey() { throw new Error('Plain Account'); },
+                    async open() { throw new Error('Plain Account'); },
+                    async seal() { throw new Error('Plain Account'); },
+                },
+            },
+        });
+        expect(saved, diagnostic()).toMatchObject({ status: 'plan_applied' });
+        await act(async () => runtime.handleUpdate({ id: `task-save-${cursor}`, seq: cursor, createdAt: cursor,
+            body: { t: 'account-change', changeKinds: ['kv'], entityIds: ['self'] } }));
+    }
+
+    await savePlan(101, 'Saved while the page is open');
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain('Saved while the page is open'));
+    expect(listTasks).toHaveBeenCalledTimes(1);
+
+    await setPageOpen(false);
+    await setPageOpen(true);
+    expect(screen.getTextContent()).toContain('Saved while the page is open');
+    expect(listTasks).toHaveBeenCalledTimes(1);
+
+    await setPageOpen(false);
+    await savePlan(102, 'Saved while the page is closed');
+    await waitForHomeGovernance(() => expect(runtime.changesCursor).toBe('102'));
+    expect(listTasks).toHaveBeenCalledTimes(1);
+    await setPageOpen(true);
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain('Saved while the page is closed'));
+    expect(listTasks).toHaveBeenCalledTimes(2);
 });
