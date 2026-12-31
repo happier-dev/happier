@@ -470,7 +470,7 @@ describe('Saved Secret catalog hydration', () => {
         loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
       isCurrent: async () => current,
     }));
-    const scopeKey = context.readSnapshot()!.scopeKey;
+    const scopeKey = context.readSnapshot()!.scopeKey!;
     const input = SharedSavedSecretPromoteInputV1Schema.parse({ resourceId: 'isolated-import', displayName: 'Imported', kind: 'token',
       encryptionMode: 'plain', storedContent: { t: 'plain', v: { v: 1, name: 'Imported', kind: 'token', value: 'private-fixture' } },
       expectedSettingsVersion: 4, nextSettings: { t: 'plain', v: {} },

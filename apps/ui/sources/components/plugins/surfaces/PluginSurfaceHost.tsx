@@ -938,7 +938,7 @@ function DeclarativePluginSurfaceWithDocumentSource(
             />
         );
     }
-    const documentResourceId = readOptionalString(props.documentSource.resourceId);
+    const documentResourceId = readOptionalString(readRecord(props.documentSource)?.resourceId);
     const accountDocument = documentResourceId !== undefined
         && props.controller.resourceStore?.requiresMachine?.(documentResourceId) === false;
     const readsActive = props.controller.isCurrent()

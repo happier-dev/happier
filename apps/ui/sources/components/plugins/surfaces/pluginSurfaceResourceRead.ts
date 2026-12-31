@@ -83,7 +83,7 @@ export type PluginSurfaceResourceBinding = Readonly<{
     onDeclaredNamespaceAdmission?: (listener: () => void) => () => void;
 }>;
 
-export function readExactAccountResourceStore(binding: PluginSurfaceResourceBinding | undefined,
+export function readExactAccountResourceStore(binding: Pick<PluginSurfaceResourceBinding, 'accountStore' | 'store'> | undefined,
     reference: Parameters<PluginDeclaredResourceStore['getEntry']>[0]): PluginDeclaredResourceStore | undefined {
     const store = binding?.accountStore ?? binding?.store;
     return store?.requiresMachine?.(reference) === false ? store : undefined;
