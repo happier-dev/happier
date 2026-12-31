@@ -7,16 +7,19 @@ import { projectWorkflowGoalCriterionV1, WorkflowGoalCheckConditionAnswerV1Schem
 import { WorkflowBlockIdProtocolSchema } from '../workflowBlockIdProtocol.js';
 import { WorkflowMetricPeriodV1Schema } from '../workflowMetricSeriesV1.js';
 import { prepareWorkflowReadingInvocationV1, WorkflowReadingMetadataV1Schema } from '../workflowReadingV1.js';
-import type { WorkflowActionLeafV1, WorkflowDefinitionV1 } from '../workflowV1.js';
+import type { WorkflowActionLeafV1, WorkflowDefinitionV1, WorkflowStep } from '../workflowV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1 } from '../../actions/actionIds.js';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../../actions/projectActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from '../../actions/workflowTriggerActionIds.js';
 import type { JsonValue } from '../../json/strictJsonValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { agent, input, literal, result, SECOND_OPINION_RESULT_V1 } from './definitionParts.js';
+import { SECOND_OPINION_RESULT_SCHEMA_V1 } from '../../prompts/roles/builtInRolesV1.js';
+import { agent, input, literal, result } from './definitionParts.js';
 
 const { $schema: _schema, ...conditionAnswerSchema } = z.toJSONSchema(WorkflowGoalCheckConditionAnswerV1Schema,
   { target: 'draft-07', io: 'input' });
+
+const conditionAnswers = { type: 'array', items: PluginJsonSchemaV2Schema.parse(conditionAnswerSchema) } as const;
 
 const KEEP_GOING_ROUND_BLOCK_ID = 'turns';
 export const KEEP_GOING_GOAL_SOURCES_BLOCK_ID = 'goal-sources';
@@ -32,6 +35,29 @@ export const KEEP_GOING_CHECK_PROMPT =
   + 'Use not_known for a condition you cannot establish from the evidence you have.';
 export const KEEP_GOING_OPINION_PROMPT =
   'Before this goal is marked complete, check whether it is really met, including each condition that requires independent proof. Agree only if you can establish all of them.';
+
+const checkCases = ' For a condition with fixed cases, include conditionId and caseId in each case answer.';
+const KEEP_GOING_CASE_CHECK_PROMPT = KEEP_GOING_CHECK_PROMPT + checkCases;
+const KEEP_GOING_CASE_OPINION_PROMPT = KEEP_GOING_OPINION_PROMPT
+  + ' In conditionAnswers, report each independently checked fixed case with its conditionId, caseId, verdict (met, not_met, or not_known), and a short reason.';
+
+const keepGoingOpinionResult = {
+  kind: 'json',
+  schema: PluginJsonSchemaV2Schema.parse({
+    ...SECOND_OPINION_RESULT_SCHEMA_V1,
+    properties: { ...SECOND_OPINION_RESULT_SCHEMA_V1.properties, conditionAnswers },
+  }),
+} satisfies WorkflowStep['result'];
+
+export function isKeepGoingCheckStepV1(step: Pick<WorkflowStep, 'id' | 'document'>): boolean {
+  return step.id === KEEP_GOING_CHECK_STEP_ID
+    && (step.document.text === KEEP_GOING_CASE_CHECK_PROMPT || step.document.text === KEEP_GOING_CHECK_PROMPT);
+}
+
+export function isKeepGoingOpinionStepV1(step: Pick<WorkflowStep, 'id' | 'document'>): boolean {
+  return step.id === KEEP_GOING_OPINION_STEP_ID
+    && (step.document.text === KEEP_GOING_CASE_OPINION_PROMPT || step.document.text === KEEP_GOING_OPINION_PROMPT);
+}
 
 /** Metadata retained by the check, with no executable input from the evidence-producing Actions. */
 export const KeepGoingGoalSourceSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
@@ -157,14 +183,14 @@ export const KEEP_GOING_WORKFLOW_V1: WorkflowDefinitionV1 = {
           input: [{ kind: 'session_context', recentTurns: 0 }], result: { kind: 'text' } },
         {
           ...agent(KEEP_GOING_CHECK_STEP_ID, 'Check progress', 'judge',
-            KEEP_GOING_CHECK_PROMPT,
+            KEEP_GOING_CASE_CHECK_PROMPT,
             [{ kind: 'session_context', recentTurns: 1 }], true),
           execution: { roleId: 'judge', executionTarget: { kind: 'detached_run' },
             conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
           result: { kind: 'json', schema: { type: 'object', required: ['verdict'], additionalProperties: false,
             properties: {
               verdict: { type: 'string', enum: ['progress', 'no_progress', 'done'] }, reason: { type: 'string' },
-              conditionAnswers: { type: 'array', items: PluginJsonSchemaV2Schema.parse(conditionAnswerSchema) },
+              conditionAnswers,
             } } },
         },
         {
@@ -175,14 +201,14 @@ export const KEEP_GOING_WORKFLOW_V1: WorkflowDefinitionV1 = {
           then: [
             {
               ...agent(KEEP_GOING_OPINION_STEP_ID, 'Ask for a second opinion', 'second_opinion',
-                KEEP_GOING_OPINION_PROMPT,
+                KEEP_GOING_CASE_OPINION_PROMPT,
                 [{ kind: 'session_context', recentTurns: 1 }], true),
               onlyWhen: { kind: 'any', conditions: [
                 { kind: 'compare', operator: 'eq', left: input('secondOpinion'), right: literal(true) },
                 pendingOpinion({ kind: 'outer', levels: 1 }),
               ] },
               execution: { roleId: 'second_opinion', executionTarget: { kind: 'detached_run' },
-                conversation: { kind: 'fresh' }, permissionMode: 'read-only' }, result: SECOND_OPINION_RESULT_V1,
+                conversation: { kind: 'fresh' }, permissionMode: 'read-only' }, result: keepGoingOpinionResult,
             },
             {
               kind: 'if', id: 'second-opinion-disagreed', name: 'If the second opinion disagrees', when: { kind: 'all', conditions: [

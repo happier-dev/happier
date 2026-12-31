@@ -104,6 +104,7 @@ export const WorkflowGoalConditionStatusV1Schema = z.enum(['met', 'not_met', 'no
 
 export const WorkflowGoalCheckConditionAnswerV1Schema = lazyZodSchema(() => z.strictObject({
   conditionId: WorkflowGoalConditionIdV1Schema,
+  caseId: z.optional(name),
   verdict: WorkflowGoalConditionStatusV1Schema,
   reason: z.string().check(z.trim(), z.minLength(1)),
 }));

@@ -62,7 +62,7 @@ const nextLook = { nextSample: z.optional(StrictJsonValueSchema) };
 
 export const WorkflowReadingV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('value'), ...readingMetadata, ...reportedContext, value: z.number(),
-    coverage: z.enum(['complete', 'partial']) }),
+    caseValues: z.optional(z.record(name, z.number())), coverage: z.enum(['complete', 'partial']) }),
   z.strictObject({ kind: z.literal('series'), ...readingMetadata, ...reportedContext, ...nextLook, series: WorkflowMetricSeriesV1Schema }),
   z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowReadingUnavailableReasonV1Schema, ...nextLook }),
 ]));

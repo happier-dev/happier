@@ -277,6 +277,11 @@ The three environment variables carry the names the experiment expects.
 For a [Project script that answers a Goal](/organize/projects-and-worktrees#project-command-definitions),
 write the reading to the report file instead.
 
+For a Goal with fixed cases, add a `caseValues` object to the reading, such as
+`{"order-1": 1.8, "order-2": 1.9}`. Use each case's exact ID and the same unit
+and period as the reading. Include each case you measured. Keep Going leaves a
+case open when its ID is missing from the report.
+
 ## Related
 
 - [Workflows](/extras/automations)

@@ -1,3 +1,4 @@
+import { parseWorkflowReadingReportV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
 import { GITHUB_COMMENT_CREATE_ACTION_REF_V1 } from '@happier-dev/plugins-scm-github/connected-account-service';
 import { readSpawnOutgoingAllowed } from '@/api/machine/rpcHandlers.mcpServers';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
@@ -342,6 +343,7 @@ type Fixtures = {
   triggeringPendingRequest?: NonNullable<import('@happier-dev/protocol/sessions/control/contract').SessionStatusResult['pendingRequests']>[number];
   sessionUserActionAnswer?: ActionExecutorDeps['sessionUserActionAnswer'];
   opinion?: 'agree' | 'disagree' | 'uncertain';
+  opinionConditionAnswers?: JsonValue;
   recentSessionTurn?: string;
   sessionContext?: ReturnType<typeof createProductionWorkflowSessionContextReader>;
   goalConditions?: SessionGoalSetRequestV1['conditions'];
@@ -755,7 +757,8 @@ function harness(fixtures: Fixtures = {}) {
           value = fixtures.agentResult;
         } else if (instructions.includes('Before this goal') || instructions.includes('Is this change ready')) {
           events.push('second-opinion');
-          value = { verdict: fixtures.opinion ?? 'agree', confidence: 0.8, risks: [], missingEvidence: [], nextStep: 'review' };
+          value = { verdict: fixtures.opinion ?? 'agree', confidence: 0.8, risks: [], missingEvidence: [], nextStep: 'review',
+            ...(fixtures.opinionConditionAnswers ? { conditionAnswers: fixtures.opinionConditionAnswers } : {}) };
         } else if (instructions.includes('Return a document explaining')) {
           events.push('synthesis'); value = { document: 'A plan', proposal: { invalid: true } };
         } else if (instructions.includes('Draft a read-only plan')) {
@@ -6616,6 +6619,97 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       reading: { kind: 'value', measure: 'p95', subject, unit: 's', period: { from: 0, to: 1 },
         value, coverage: 'complete' } },
   } as const);
+
+  const orderCases = Array.from({ length: 34 }, (_, index) => `order-${index + 1}`);
+  const orderSuite = { ...latencyCondition('checkout', 'check-orders'), caseIds: orderCases };
+  const orderReading = (cases: readonly string[], includeLast = true) => {
+    const command = commandMeasurement('checkout', 1.8);
+    const stdout = JSON.stringify({ ...command.report.reading,
+      caseValues: Object.fromEntries((includeLast ? cases : cases.slice(0, -1)).map(id => [id, 1.8])),
+    });
+    return { ...command, stdout, report: { ...command.report, reading: parseWorkflowReadingReportV1(stdout) } };
+  };
+
+  it.each([33, 34])('settles a fixed Goal from the command report with %i of 34 orders', async passed => {
+    const machineCommandRun = vi.fn(async () => orderReading(orderCases, passed === 34));
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true, goalConditions: [orderSuite],
+      checks: [{ verdict: 'done' }], rawAgentOutput: JSON.stringify, machineCommandRun });
+    await h.run(builtin('keep-going'), { maxRounds: 1 });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    const reading = h.store.list().find(row => row.reading !== undefined);
+    expect(machineCommandRun).toHaveBeenCalledTimes(1);
+    expect(goal).toMatchObject({
+      status: passed === 34 ? 'complete' : 'active',
+      conditionAnswers: [{
+        verdict: passed === 34 ? 'met' : 'not_known',
+        coverage: { passed, checked: passed, total: 34 },
+        evidence: expect.arrayContaining([{
+          kind: 'invocation', invocation: { runId: reading?.runId,
+            invocationRecordId: reading?.recordId, invocationAttempt: String(reading?.attempt) },
+        }]),
+      }],
+    });
+  });
+
+  it('keeps the original fixed Goal coverage and requires a fresh reading after removing an order', async () => {
+    const revised = { ...orderSuite, caseIds: orderCases.slice(0, -1) };
+    const reason = 'Order 34 was removed from the acceptance test.';
+    const machineCommandRun = vi.fn()
+      .mockImplementationOnce(async () => orderReading(orderCases, false))
+      .mockImplementationOnce(async () => {
+        const previous = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+        await h.saveGoal({ conditions: [revised], expectedRevision: previous?.revision, conditionChangeReason: reason });
+        return orderReading(orderCases);
+      })
+      .mockImplementationOnce(async () => orderReading(revised.caseIds));
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true, goalConditions: [orderSuite],
+      checks: [{ verdict: 'done' }, { verdict: 'done' }, { verdict: 'done' }],
+      rawAgentOutput: JSON.stringify, machineCommandRun });
+
+    await h.run(builtin('keep-going'), { maxRounds: 1 }, true, 'orders-short');
+    const original = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(original?.conditionAnswers).toMatchObject([{ coverage: { passed: 33, checked: 33, total: 34 } }]);
+
+    await h.run(builtin('keep-going'), { maxRounds: 1 }, true, 'orders-old-scope');
+    const beforeFreshCheck = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(beforeFreshCheck?.revision).not.toBe(original?.revision);
+    expect(beforeFreshCheck).toMatchObject({ status: 'active', conditions: [revised],
+      conditionHistory: [
+        { reason, answer: { condition: { caseIds: orderCases }, coverage: { passed: 33, checked: 33, total: 34 } } },
+        { answer: { revision: original?.revision, coverage: { passed: 34, checked: 34, total: 34 } } },
+      ],
+    });
+    expect(beforeFreshCheck?.conditionAnswers ?? []).toEqual([]);
+
+    await h.run(builtin('keep-going'), { maxRounds: 1 }, true, 'orders-new-scope');
+    const fresh = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(fresh).toMatchObject({ status: 'complete',
+      conditionAnswers: [{ revision: beforeFreshCheck?.revision, condition: { caseIds: revised.caseIds },
+        coverage: { passed: 33, checked: 33, total: 33 } }],
+    });
+    expect(machineCommandRun).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([33, 34])('requires the second opinion to address each fixed Goal order (%i of 34)', async passed => {
+    const condition = { ...goalConditions[0]!, proof: 'independent' as const, caseIds: orderCases };
+    const conditionAnswers = orderCases.map(caseId =>
+      ({ conditionId: condition.id, caseId, verdict: 'met', reason: 'The order passed.' }));
+    const h = harness({ happierGoal: true, goalConditions: [condition], checks: [{ verdict: 'done', conditionAnswers }],
+      opinionConditionAnswers: conditionAnswers.slice(0, passed), rawAgentOutput: JSON.stringify });
+    await h.run(builtin('keep-going'), { maxRounds: 1 });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    const opinion = h.store.list().find(row => row.blockId === 'second-opinion' && row.lifecycle === 'completed');
+    expect(h.events).toEqual(['check', 'second-opinion']);
+    expect(goal).toMatchObject({ status: passed === 34 ? 'complete' : 'active',
+      conditionAnswers: [{
+        coverage: { passed, checked: passed, total: 34 },
+        evidence: expect.arrayContaining([{
+          kind: 'invocation', invocation: { runId: opinion?.runId,
+            invocationRecordId: opinion?.recordId, invocationAttempt: String(opinion?.attempt) },
+        }]),
+      }],
+    });
+  });
 
   it.each([
     { count: 0, value: 1.8, verdict: 'not_known' },
