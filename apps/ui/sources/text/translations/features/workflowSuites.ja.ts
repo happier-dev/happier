@@ -72,7 +72,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => `${count}件はもうスイートにありません`,
     },
     settings: {
-        pullRequest: '結果をプルリクエストに投稿', pullRequestNote: '実行を開始したプルリクエストに結果を投稿します。テスト名がそこに表示されます。',
+        onPullRequest: 'プルリクエスト上', comment: '結果をコメント', commentNever: 'しない', commentOnFailure: '失敗したとき', commentAlways: '常に', statusOnly: 'テストに合格したかどうかは、引き続きプルリクエストに表示されます。',
+        pictures: '画像', picturesAll: 'すべて', picturesFailed: '失敗のみ', picturesNone: 'なし', picturesNote: 'リポジトリにアクセスできる人は画像を見られます。公開リポジトリでは誰でも見られます。画像はあなた自身のGitHub接続を使って投稿されます。',
         repair: '修復を探す', repairNote: 'テストがページの操作部品を見つけられないとき、代わりのものを探します。使うかどうかはあなたが決めます。フォークからのプルリクエストの実行では、自動では行いません。APIトークンで開始した実行では、フルアクセスのトークンが必要です。',
         repairAgent: '修復に使うエージェント', repairAgentTest: 'テストのエージェント', repairAgentTestNote: '失敗したテストが使うエージェントです。テストにない場合は、既定のエージェントを使います。', repairAgentStep: 'ステップまたはテストのエージェント',
         repairAgentWho: ({ section }) => `「${section}」で選んだエージェントを使います。選ばれていない場合は、ステップまたは失敗したテストのエージェント、それもなければ既定のエージェントを使います。`,

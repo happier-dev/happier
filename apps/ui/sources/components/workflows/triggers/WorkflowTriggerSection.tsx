@@ -75,7 +75,7 @@ import { TriggerSetOffCard } from './TriggerSetOffCard';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { TriggerCustodyAction, TriggerCustodyItem, TriggerSavedOlderLine, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
-import { bringsPullRequestFiles, WorkflowTriggerResultRow, WorkflowTriggerTestsRow } from './WorkflowTriggerTestsRow';
+import { bringsPullRequestFiles, WorkflowPullRequestStartContext, WorkflowTriggerResultRow, WorkflowTriggerTestsRow } from './WorkflowTriggerTestsRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { describeWorkflowOperationProblem, formatWorkflowVisibilityTeamFailure } from '../presentation/workflowProblemPresentation';
@@ -330,6 +330,7 @@ function useSavedFolderEditSeeds(set: WorkflowTriggerSetV1 | null, lifetime: Ser
  * (constant inputs, Roles, Visible to) follows the triggers.
  */
 export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): React.ReactElement {
+    const underPullRequestStart = React.useContext(WorkflowPullRequestStartContext);
     const router = useRouter();
     const readPreviewDefinition = useEventCallback(() => props.definitionSource?.get() ?? props.definition);
     const rows = React.useMemo(() => projectWorkflowTriggerRows(props.set, props.draft), [props.draft, props.set]);
@@ -923,6 +924,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 )}
                 {queryEstimates}
                 {scheduleEditor}
+                {rows.length > 0 && startWhens.some(bringsPullRequestFiles) ? underPullRequestStart : null}
             </View>
         );
     }
@@ -1109,7 +1111,9 @@ function WorkflowTriggerAudienceRow(props: WorkflowTriggerSectionProps): React.R
 /** Which of a suite's tests these triggers run, and that a pull request gets the result; an ordinary Workflow has neither row. */
 function WorkflowTriggerSetTests(props: WorkflowTriggerSectionProps & Pick<React.ComponentProps<typeof WorkflowTriggerTestsRow>, 'pullRequests' | 'otherStarts' | 'sharedByTriggers'>) {
     const definition = useTriggerSetDefinition(props);
-    const saysResult = props.pullRequests && definition?.purpose !== undefined && readWorkflowPullRequestPolicyV1(definition.pullRequests).posts;
+    // Where the choices themselves stand below, a line about them says nothing more.
+    const choicesBelow = React.useContext(WorkflowPullRequestStartContext) !== null;
+    const saysResult = !choicesBelow && props.pullRequests && definition?.purpose !== undefined && readWorkflowPullRequestPolicyV1(definition.pullRequests).posts;
     if (!definition || (definition.purpose !== 'suite' && !saysResult)) return null;
     return <View style={props.sharedByTriggers ? [styles.rule, styles.runsOn] : props.presentation === 'sentence' ? styles.sentenceTests : undefined}>
         {definition.purpose === 'suite' ? <WorkflowTriggerTestsRow {...props} definition={definition} /> : null}

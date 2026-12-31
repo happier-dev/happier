@@ -2230,7 +2230,12 @@ shows a pending status while the Run works and its result when it ends. If a tes
 failed or couldn't be set up, Happier also writes one comment. It names the tests,
 and everybody who can read the pull request can read it. A later Run updates the
 same comment. A result is only posted while its commit is still the newest one.
-To post nothing, turn off **Post result on pull requests** under **More settings**.
+Under **On the pull request**, choose whether Happier comments **Never**, **When
+something fails** or **Always**. **Never** posts nothing, not even the commit status.
+**Pictures** adds pictures of the failed tests or of all tests to the comment. It starts
+at **None**, because everybody with access to the repository can see them, and in a
+public repository that is everybody. A single test has the same choices under **More
+settings**.
 
 When a test fails in a browser, open the failed step to watch the test's recording.
 It stands a moment before the step broke. If you open another step of the test, the

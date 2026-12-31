@@ -72,7 +72,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => count === 1 ? '1 ne fait plus partie de la suite' : `${count} ne font plus partie de la suite`,
     },
     settings: {
-        pullRequest: 'Publier le résultat sur les pull requests', pullRequestNote: 'Publie le résultat sur la pull request qui a lancé l’exécution. Les noms des tests y deviennent visibles.',
+        onPullRequest: 'Sur la pull request', comment: 'Commenter avec le résultat', commentNever: 'Jamais', commentOnFailure: 'En cas d’échec', commentAlways: 'Toujours', statusOnly: 'La pull request indique toujours si les tests ont réussi.',
+        pictures: 'Images', picturesAll: 'Toutes', picturesFailed: 'Échecs seulement', picturesNone: 'Aucune', picturesNote: 'Les personnes ayant accès au dépôt peuvent voir les images. Si le dépôt est public, tout le monde le peut. Elles sont publiées avec votre propre connexion GitHub.',
         repair: 'Chercher une réparation', repairNote: 'Quand un test ne trouve plus un élément de la page, cherche celui qui l’a remplacé. Vous décidez de l’utiliser ou non. Les exécutions pour une pull request venant d’un fork ne le font pas d’elles-mêmes. Une exécution lancée avec un jeton d’API a besoin d’un jeton à accès complet.',
         repairAgent: 'Agent pour les réparations', repairAgentTest: 'L’agent du test', repairAgentTestNote: 'L’agent utilisé par le test en échec. S’il n’en a pas, votre agent par défaut.', repairAgentStep: 'Agent d’une étape ou d’un test',
         repairAgentWho: ({ section }) => `Utilise l’agent choisi sous « ${section} ». Si aucun n’y est choisi, celui d’une étape ou du test en échec, sinon votre agent par défaut.`,

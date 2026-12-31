@@ -72,7 +72,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => `${count} 個已不在測試組中`,
     },
     settings: {
-        pullRequest: '將結果發佈到拉取請求', pullRequestNote: '將結果發佈到啟動本次執行的拉取請求。測試名稱會在那裡可見。',
+        onPullRequest: '在拉取請求上', comment: '留言告知結果', commentNever: '永不', commentOnFailure: '有失敗時', commentAlways: '一律', statusOnly: '拉取請求上仍會顯示測試是否通過。',
+        pictures: '圖片', picturesAll: '全部', picturesFailed: '僅失敗的', picturesNone: '無', picturesNote: '有權存取該儲存庫的人都能看到這些圖片。若是公開儲存庫，所有人都能看到。圖片會透過你自己的 GitHub 連線發佈。',
         repair: '尋找修復', repairNote: '當測試在頁面上找不到某個控制項時，會尋找取代它的控制項。是否採用由你決定。來自分支複本的拉取請求的執行不會自動這樣做。以 API 權杖啟動的執行需要具有完整存取權的權杖。',
         repairAgent: '用於修復的代理', repairAgentTest: '測試自己的代理', repairAgentTestNote: '失敗的測試所用的代理。如果測試沒有指定，則使用你的預設代理。', repairAgentStep: '步驟或測試的代理',
         repairAgentWho: ({ section }) => `使用在「${section}」中選擇的代理。如果那裡沒有選擇，則使用步驟或失敗測試的代理，否則使用你的預設代理。`,

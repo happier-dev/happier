@@ -72,7 +72,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => `Больше нет в наборе: ${count}`,
     },
     settings: {
-        pullRequest: 'Публиковать результат в pull request', pullRequestNote: 'Публикует результат в pull request, который начал запуск. Там станут видны названия тестов.',
+        onPullRequest: 'В pull request', comment: 'Комментарий с результатом', commentNever: 'Никогда', commentOnFailure: 'При ошибке', commentAlways: 'Всегда', statusOnly: 'В pull request по-прежнему видно, пройдены ли тесты.',
+        pictures: 'Снимки', picturesAll: 'Все', picturesFailed: 'Только с ошибкой', picturesNone: 'Без снимков', picturesNote: 'Снимки видят все, у кого есть доступ к репозиторию. Если репозиторий открытый, их увидит любой. Они публикуются через ваше собственное подключение к GitHub.',
         repair: 'Искать исправления', repairNote: 'Если тест не находит элемент на странице, ищет тот, что его заменил. Использовать ли его, решаете вы. Запуски для pull request из форка не делают этого сами. Запуску, начатому с токеном API, нужен токен с полным доступом.',
         repairAgent: 'Агент для исправлений', repairAgentTest: 'Агент теста', repairAgentTestNote: 'Агент, которого использует упавший тест. Если его нет, ваш агент по умолчанию.', repairAgentStep: 'Агент шага или теста',
         repairAgentWho: ({ section }) => `Используется агент, выбранный в разделе «${section}». Если он там не выбран, агент шага или упавшего теста, иначе ваш агент по умолчанию.`,

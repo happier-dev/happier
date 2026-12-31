@@ -6,10 +6,12 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Text } from '@/components/ui/text/Text';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 
 import { WorkflowSettingsOpenerContext } from '../editor/workflowSettingsReveal';
+import { WorkflowPullRequestStartContext } from './WorkflowTriggerTestsRow';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
 import { EMPTY_WORKFLOW_TRIGGER_DRAFT, projectWorkflowTriggerRows, readWorkflowTriggerTestSelection, type WorkflowTriggerDraft } from './workflowTriggerDraft';
 
@@ -155,4 +157,15 @@ it('says nothing about the result for a schedule, an ordinary Workflow or a suit
     expect(readText(await openResult({ definition: suite('test') }))).toBe(t('workflowSuites.settings.postedWithNames'));
     // Only the status: no names appear.
     expect(readText(await openResult({ definition: { ...suite('suite'), pullRequests: { comment: 'off' } } }))).toBe(t('workflowSuites.settings.posted'));
+});
+
+it('shows what the page puts under a pull request start, instead of the line about the result, and only for such a start', async () => {
+    const show = async (draft: WorkflowTriggerDraft) => renderScreen(<WorkflowPullRequestStartContext.Provider value={<Text testID="choices">x</Text>}>
+        <WorkflowTriggerSection testIDPrefix="p" set={savedSet()} draft={draft} status="ready" presentation="sentence"
+            onRetry={() => {}} onChangeDraft={() => {}} whereSummary={null} whereTarget={project} inputs={[]} definition={suite('suite')} />
+    </WorkflowPullRequestStartContext.Provider>);
+    const started = await show({ ...EMPTY_WORKFLOW_TRIGGER_DRAFT, adds: [pullRequest] });
+    expect(started.findByTestId('choices')).not.toBeNull();
+    expect(readText(started)).toBeUndefined();
+    expect((await show(EMPTY_WORKFLOW_TRIGGER_DRAFT)).findByTestId('choices')).toBeNull();
 });

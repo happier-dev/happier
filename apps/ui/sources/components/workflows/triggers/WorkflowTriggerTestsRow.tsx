@@ -38,6 +38,9 @@ export function bringsPullRequestFiles(when: TriggerWhenValue | null): boolean {
     return eventRef?.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId && eventRef.localId.startsWith('automation/pull-request-');
 }
 
+/** What the page shows under these triggers while a pull request starts the Workflow: a suite's choices about its result. */
+export const WorkflowPullRequestStartContext = React.createContext<React.ReactNode>(null);
+
 /** Said where a pull request trigger is added or read: its result, with test names, appears on the pull request. */
 export function WorkflowTriggerResultRow(props: Readonly<{
     testIDPrefix: string;
@@ -54,7 +57,7 @@ export function WorkflowTriggerResultRow(props: Readonly<{
                     {comment === 'off' ? t('workflowSuites.settings.posted') : t('workflowSuites.settings.postedWithNames')}
                 </Text>
                 {openSettings === null ? null : <TextLinkButton testID={`${testID}-change`} size="meta" label={t('workflowSuites.settings.change')}
-                    accessibilityLabel={`${t('workflowSuites.settings.change')}: ${t('workflowSuites.settings.pullRequest')}`}
+                    accessibilityLabel={`${t('workflowSuites.settings.change')}: ${t('workflowSuites.settings.onPullRequest')}`}
                     onPress={() => openSettings('suite')} />}
             </View>
         </TrackRow>

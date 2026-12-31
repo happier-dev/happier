@@ -1,11 +1,9 @@
-import { readWorkflowPullRequestPolicyV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import * as React from 'react';
 import { View } from 'react-native';
 
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
-import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -19,16 +17,17 @@ import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { useWorkflowRunWindow, type WorkflowRunWindow } from '../library/workflowLibraryReads';
 import { isTerminalWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { WorkflowSentenceWhenHeadingContext } from '../sentence/WorkflowSentenceChip';
+import { WorkflowPullRequestStartContext } from '../triggers/WorkflowTriggerTestsRow';
 import { useWorkflowSuiteRunResults } from './useWorkflowSuiteRunResults';
 import { SHOWN_SUITE_RUNS, WorkflowSuiteLastRuns } from './WorkflowSuiteLastRuns';
 import type { SuitePlace } from './suiteStartingStateSources';
+import { WorkflowSuitePullRequestSection } from './WorkflowSuitePullRequestSection';
 import { WorkflowSuiteRepairsItem } from './WorkflowSuiteRepairsItem';
 import { WorkflowSuiteStartingState } from './WorkflowSuiteStartingState';
 import { WorkflowSuiteTests } from './WorkflowSuiteTests';
 
 const NO_ISSUES: ReadonlyMap<string, string> = new Map();
 const NO_RUNS: WorkflowRunWindow['rows'] = [];
-const readPosts = (draft: WorkflowEditorDraft) => readWorkflowPullRequestPolicyV1(draft.pullRequests).posts;
 const sameEntries = (left: ReadonlyMap<string, string>, right: ReadonlyMap<string, string>) => left.size === right.size
     && [...left].every(([id, text]) => right.get(id) === text);
 
@@ -75,7 +74,7 @@ export function WorkflowSuitePage(props: Readonly<{
     triggers: React.ReactNode;
     testIDPrefix: string;
 }>): React.ReactElement {
-    const { accountLifetime, currentWorkflowRef, draftStore, readValidation, revealIssues } = props;
+    const { accountLifetime, currentWorkflowRef, draftStore, editable, onChange, readValidation, revealIssues } = props;
     const prefix = `${props.testIDPrefix}-suite`;
     const readsOwnRuns = props.repositoryRuns === null && currentWorkflowRef != null;
     const ownRuns = useWorkflowRunWindow(readsOwnRuns ? `source:${currentWorkflowRef}` : 'all',
@@ -90,7 +89,8 @@ export function WorkflowSuitePage(props: Readonly<{
     }, [allRuns, finished, newest, runs?.rows]);
     const results = useWorkflowSuiteRunResults({ finishedRunIds: wanted, accountLifetime: runs?.accountLifetime ?? null });
     const issues = useWorkflowEditorSelector(draftStore, (draft) => revealIssues ? readBlockIssues(draft, readValidation(draft)) : NO_ISSUES, sameEntries);
-    const posts = useWorkflowEditorSelector(draftStore, readPosts);
+    const onPullRequest = React.useMemo(() => <WorkflowSuitePullRequestSection draftStore={draftStore} onChange={onChange} editable={editable} testIDPrefix={`${prefix}-pull-request`} />,
+        [draftStore, editable, onChange, prefix]);
     return (
         <View testID={prefix}>
             <ListPresentationProvider value="page" pageInsets="contained">
@@ -105,12 +105,12 @@ export function WorkflowSuitePage(props: Readonly<{
                 <ItemGroup title={t('workflowSuites.page.runsOn')} surface="none" constrainToContentWidth={false}>{props.place}</ItemGroup>
                 {props.triggers === undefined || props.triggers === null ? null : (
                     <ItemGroup title={t('workflowSuites.page.when')} surface="none" constrainToContentWidth={false}>
-                        <WorkflowSentenceWhenHeadingContext.Provider value>{props.triggers}</WorkflowSentenceWhenHeadingContext.Provider>
+                        <WorkflowPullRequestStartContext.Provider value={onPullRequest}>
+                            <WorkflowSentenceWhenHeadingContext.Provider value>{props.triggers}</WorkflowSentenceWhenHeadingContext.Provider>
+                        </WorkflowPullRequestStartContext.Provider>
                     </ItemGroup>
                 )}
                 <ItemGroup title={t('workflowSuites.page.afterwards')} constrainToContentWidth={false}>
-                    <Item testID={`${prefix}-pull-requests`} title={t('workflowSuites.settings.pullRequest')}
-                        detail={t(posts ? 'common.on' : 'common.off')} onPress={props.onOpenSuiteSettings} />
                     <WorkflowSuiteRepairsItem testID={`${prefix}-repairs`} draftStore={draftStore} authoringFacts={props.authoringFacts} onPress={props.onOpenSuiteSettings} />
                 </ItemGroup>
             </ListPresentationProvider>

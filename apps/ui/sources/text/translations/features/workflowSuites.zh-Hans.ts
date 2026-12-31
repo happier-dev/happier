@@ -72,7 +72,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => `${count} 个已不在测试集中`,
     },
     settings: {
-        pullRequest: '将结果发布到拉取请求', pullRequestNote: '将结果发布到启动本次运行的拉取请求。测试名称会在那里可见。',
+        onPullRequest: '在拉取请求上', comment: '评论结果', commentNever: '从不', commentOnFailure: '有失败时', commentAlways: '始终', statusOnly: '拉取请求上仍会显示测试是否通过。',
+        pictures: '图片', picturesAll: '全部', picturesFailed: '仅失败的', picturesNone: '无', picturesNote: '有权访问该代码库的人都能看到这些图片。如果是公开代码库，则所有人都能看到。图片通过你自己的 GitHub 连接发布。',
         repair: '查找修复', repairNote: '当测试在页面上找不到某个控件时，会查找替代它的控件。是否采用由你决定。来自复刻的拉取请求的运行不会自动这样做。用 API 令牌启动的运行需要具有完全访问权限的令牌。',
         repairAgent: '用于修复的智能体', repairAgentTest: '测试自己的智能体', repairAgentTestNote: '失败的测试所用的智能体。如果测试没有指定，则使用你的默认智能体。', repairAgentStep: '步骤或测试的智能体',
         repairAgentWho: ({ section }) => `使用在“${section}”中选择的智能体。如果那里没有选择，则使用步骤或失败测试的智能体，否则使用你的默认智能体。`,

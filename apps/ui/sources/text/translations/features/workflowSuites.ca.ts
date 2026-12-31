@@ -72,7 +72,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => count === 1 ? '1 ja no és al conjunt' : `${count} ja no són al conjunt`,
     },
     settings: {
-        pullRequest: 'Publica el resultat a les pull requests', pullRequestNote: 'Publica el resultat a la pull request que ha iniciat l’execució. Els noms de les proves hi queden visibles.',
+        onPullRequest: 'A la pull request', comment: 'Comenta-hi el resultat', commentNever: 'Mai', commentOnFailure: 'Quan alguna cosa falla', commentAlways: 'Sempre', statusOnly: 'La pull request continua mostrant si les proves s’han superat.',
+        pictures: 'Imatges', picturesAll: 'Totes', picturesFailed: 'Només les fallides', picturesNone: 'Cap', picturesNote: 'Qui té accés al repositori pot veure les imatges. Si el repositori és públic, les pot veure tothom. Es publiquen amb la teva pròpia connexió de GitHub.',
         repair: 'Cerca reparacions', repairNote: 'Quan una prova no troba un control de la pàgina, cerca el que l’ha substituït. Tu decideixes si es fa servir. Les execucions d’una pull request d’un fork no ho fan soles. Una execució iniciada amb un token d’API en necessita un amb accés complet.',
         repairAgent: 'Agent per a les reparacions', repairAgentTest: 'L’agent de la prova', repairAgentTestNote: 'L’agent que fa servir la prova fallida. Si no en té cap, el teu agent predeterminat.', repairAgentStep: 'Agent d’un pas o d’una prova',
         repairAgentWho: ({ section }) => `Fa servir l’agent triat a «${section}». Si no n’hi ha cap de triat, el d’un pas o el de la prova fallida; si no, el teu agent predeterminat.`,

@@ -72,7 +72,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         gone: ({ count }) => count === 1 ? '1 is no longer in the suite' : `${count} are no longer in the suite`,
     },
     settings: {
-        pullRequest: 'Post result on pull requests', pullRequestNote: 'Posts the result on the pull request that started the run. Test names become visible on the pull request.',
+        onPullRequest: 'On the pull request', comment: 'Comment with the result', commentNever: 'Never', commentOnFailure: 'When something fails', commentAlways: 'Always', statusOnly: 'The pull request still shows whether the tests passed.',
+        pictures: 'Pictures', picturesAll: 'All', picturesFailed: 'Failed only', picturesNone: 'None', picturesNote: 'People with access to the repository can see the pictures. In a public repository, that’s everybody. They are posted through your own GitHub connection.',
         repair: 'Look for repairs', repairNote: 'When a test can’t find a control on the page, looks for the one that replaced it. You decide whether to use it. Runs for a pull request from a fork don’t do this by themselves. A Run started with an API token needs one with full access.',
         repairAgent: 'Agent for repairs', repairAgentTest: 'The test’s own Agent', repairAgentTestNote: 'The Agent the failed test uses. If it has none, your default Agent.', repairAgentStep: 'Agent of a step or test',
         repairAgentWho: ({ section }) => `Uses the Agent chosen under “${section}”. If none is chosen there, that of a step or of the failed test, otherwise your default Agent.`,

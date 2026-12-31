@@ -1,4 +1,3 @@
-import { readWorkflowPullRequestPolicyV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -50,6 +49,7 @@ import { WorkflowTestFilesField } from './WorkflowTestFilesField';
 import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import { WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE } from './WorkflowStepInspector';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
+import { describeWorkflowPullRequestChoices } from './useWorkflowPullRequestChoices';
 
 /**
  * The long tail every step inherits, in the registry's order: every Session field beside the engine
@@ -135,11 +135,11 @@ function formatDispatchSummary(dispatch: WorkflowTriggerDispatchControl, only?: 
 
 const readDefaults = (draft: WorkflowEditorDraft) => draft.defaults;
 const readRoles = (draft: WorkflowEditorDraft) => draft.roles;
+const readPullRequests = (draft: WorkflowEditorDraft) => draft.purpose === undefined ? undefined : draft.pullRequests;
 /** The rows of More settings that read the draft itself, named while they hold a choice (one stable string). */
 const readChosenDraftFields = (draft: WorkflowEditorDraft): string => [
   ...(draft.observationFingerprint === undefined ? [] : ['observation']),
   ...(draft.purpose === 'test' && (draft.pathPatterns?.length ?? 0) > 0 ? ['testFiles'] : []),
-  ...(draft.purpose !== undefined && !readWorkflowPullRequestPolicyV1(draft.pullRequests).posts ? ['noResults'] : []),
   ...(draft.purpose === 'suite' && draft.automaticLocatorRepair === false ? ['noRepair'] : []),
   ...(readSuiteRepairAgentPlace(draft) === 'repairs' && workflowDefaultsChooseAgent(draft.defaults) ? ['repairAgent'] : []),
 ].join(' ');
@@ -164,6 +164,7 @@ export function useWorkflowMoreSettingsSummary(
   const defaults = useWorkflowEditorSelector(props.draftStore, readDefaults);
   const roles = useWorkflowEditorSelector(props.draftStore, readRoles);
   const chosenFields = useWorkflowEditorSelector(props.draftStore, readChosenDraftFields);
+  const pullRequests = useWorkflowEditorSelector(props.draftStore, readPullRequests);
   const values = React.useMemo(
     () => resolveWorkflowStepSelectionV1({ defaults, purpose: 'authoring' }).selection,
     [defaults],
@@ -185,7 +186,7 @@ export function useWorkflowMoreSettingsSummary(
     ...(names.length === 0 ? [] : [t('workflows.page.sections.rolesRow') + ': ' + names]),
     ...(chosenFields.includes('observation') ? [t('workflows.page.sections.observationFingerprint')] : []),
     ...(chosenFields.includes('testFiles') ? [t('workflows.page.sections.testFiles')] : []),
-    ...(chosenFields.includes('noResults') ? [`${t('workflowSuites.settings.pullRequest')}: ${t('common.off')}`] : []),
+    ...describeWorkflowPullRequestChoices(pullRequests),
     ...(chosenFields.includes('noRepair') ? [`${t('workflowSuites.settings.repair')}: ${t('common.off')}`] : []),
     ...(chosenFields.includes('repairAgent') ? [t('workflowSuites.settings.repairAgent')] : []),
     ...(props.description?.trim() ? [t('workflows.page.descriptionLabel')] : []),
