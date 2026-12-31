@@ -159,7 +159,7 @@ it.each(['plain', 'e2ee'] as const)('starts a captured private GitLab Review on 
   const owner = await home.createAccount('gitlab-review-owner', mode === 'plain' ? { encryptionMode: 'plain' } : undefined);
   await home.claimHomeOwner(owner);
   const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'agent'),
-    captureEnvironmentKeys: [], scenario: 'review-json' });
+    captureEnvironmentKeys: [], scenario: 'review-json', logFullStdin: false });
   const machine = await home.enrollDaemon(owner, { workspaceDir: checkout, env: {
     NODE_OPTIONS: `${home.sourceOptions} --import ${preload}`, GIT_CONFIG_GLOBAL: gitConfig,
     GIT_ALLOW_PROTOCOL: 'file:https', HAPPIER_CLAUDE_PATH: agent.executablePath,
@@ -282,7 +282,7 @@ it.each(['plain', 'e2ee'] as const)('starts a captured private GitLab Review on 
   const prepared = await prepareTriagePullRequestReviewContinuationV1({
     executeAction,
     selectActionInput: async selection => {
-      if (!('hostAction' in selection)) throw new Error('Expected the Review composition chooser');
+      if (!('draft' in selection)) throw new Error('Expected the Review composition chooser');
       return { kind: 'reviewComposition', input: ReviewStartInputSchema.parse(selection.draft) };
     },
   }, {
