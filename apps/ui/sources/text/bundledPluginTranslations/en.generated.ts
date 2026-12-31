@@ -5699,6 +5699,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.saveCopy": "Save a copy",
   "plugins.documentPreviews.typing.savedBy": "{name} saved this",
   "plugins.documentPreviews.typing.savedCopy": "Saved as {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "Saved as {name} in the Project’s top folder",
   "plugins.documentPreviews.typing.somebodySaved": "Somebody saved this",
   "plugins.documentPreviews.typing.tapPlace": "Tap what you want to change.",
   "plugins.documentPreviews.typing.totalBecomes": "The total becomes {value}.",
