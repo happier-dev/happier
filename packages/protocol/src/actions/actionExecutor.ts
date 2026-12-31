@@ -8199,8 +8199,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (workflowFailure.success) return workflowFailure.data;
         // Check now can carry a typed refusal from the Broker responsible for the saved check.
         if (workflowId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) return failure;
+        const projectedCode = failure.errorCode === 'invalid_parameters' ? 'invalid_parameters' : 'action_failed';
         return readProjectedExternalActionHttpFailureV1(failure) ?? {
-          ok: false, errorCode: 'action_failed', error: 'action_failed',
+          ok: false, errorCode: projectedCode, error: projectedCode,
           ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
           ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
           ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),

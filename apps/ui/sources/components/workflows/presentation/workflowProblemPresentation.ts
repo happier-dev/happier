@@ -878,6 +878,7 @@ export function describeKnownWorkflowRunFailure(
     if (code === WORKFLOW_TEST_EVENT_VALUE_MISSING) return present(code, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.testEventValueMissing',
     });
+    if (code === 'invalid_parameters') return present(null, { ...GENERIC_RUN_FAILURE, messageKey: 'pluginRuntime.invalidParameters' });
     if (code === 'claude_sdk_stream_error' || code === 'claude_error_during_execution') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'errors.agentStoppedWithError',
     });

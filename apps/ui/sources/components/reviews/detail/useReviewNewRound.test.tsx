@@ -203,6 +203,7 @@ it.each(['native', 'Workflow'] as const)('retains the Team resource when confirm
 it.each([
   ['starts it', null, null],
   ['refused for a reader', 'run_access_denied', null],
+  ['refused by an older Machine', 'invalid_parameters', 'pluginRuntime.invalidParameters'],
   ['refused for this round', 'review_reviewer_retry_unavailable', 'reviewWalkthrough.detail.tryIt.failedOnlyUnavailable'],
 ] as const)('tries again only what failed: %s', async (_case, errorCode, words) => {
   const scope = await restoreRoundAccount();

@@ -204,12 +204,12 @@ export function useReviewNewRound(input: Readonly<{
             const result = await execution.execute('review.new_round', { runId, continuedReviewId: attempt.reviewId, tryItScope },
                 { externalActionTarget: { kind: 'machine', machineId } });
             if (!result.ok) return { ok: false, message: result.errorCode === 'review_reviewer_retry_unavailable'
-                ? t('reviewWalkthrough.detail.tryIt.failedOnlyUnavailable') : resolveActionExecutionErrorMessage(result, describeKnownWorkflowRunFailure(result.errorCode, result.error)?.message ?? t('common.error')) };
+                ? t('reviewWalkthrough.detail.tryIt.failedOnlyUnavailable') : resolveActionExecutionErrorMessage(result, describeKnownWorkflowRunFailure(result.errorCode, result.error)?.message ?? t('common.requestFailed')) };
             const started = parseWorkflowRunStartActionResultReferenceV1(result);
             if (started && lifetime.isCurrent()) setStartAttempt({ ...attempt, outcome: { runId: started.runId } });
             return { ok: true };
         } catch (error) {
-            return { ok: false, message: resolveActionExecutionErrorMessage(error, t('common.error')) };
+            return { ok: false, message: resolveActionExecutionErrorMessage(error, t('common.requestFailed')) };
         } finally {
             retirement.dispose();
         }
