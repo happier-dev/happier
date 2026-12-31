@@ -8,6 +8,7 @@ import {
 import {
   HappierApprovalFields,
   type HappierApprovalFieldResolve,
+  type HappierApprovalFieldRow,
 } from '@happier-dev/plugin-ui/presentation';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import {
@@ -355,5 +356,32 @@ describe('HappierApprovalFields lists', () => {
     } finally {
       mounted.unmount();
     }
+  });
+
+  it('says what a list of names is once, whether its own label or its row says it', () => {
+    const name = (label: string, value: string, depth = 0) => ({ label, value, depth, source: value });
+    const read = (label: string, entries: Extract<HappierApprovalFieldRow<string>, { kind: 'entries' }>['entries']) => {
+      const mounted = mount(<HappierApprovalFields<string> testID="host" rows={[{ kind: 'entries', key: 'list', label, entries }]} />);
+      const text = mounted.container.querySelector('[data-testid="host.row:list"]')?.textContent;
+      mounted.unmount();
+      return text;
+    };
+    expect(read('Mentioned people', [name('Mentioned people', 'Ada'), name('Mentioned people', 'Bo')])).toBe('Mentioned peopleAda, Bo');
+    expect(read('Mentioned people', [name('Mentioned people', 'Ada')])).toBe('Mentioned peopleAda');
+    expect(read('Computers', [name('1', 'Studio'), name('2', 'Laptop')])).toBe('ComputersStudio, Laptop');
+    expect(read('Where', [name('Session', 'Oven'), name('Session', 'Menu'), name('Project', 'Kitchen')])).toBe('WhereSessionOven, MenuProjectKitchen');
+    // A run of names reads its label through the host, as one name does.
+    const Resolve: HappierApprovalFieldResolve<string> = props => <>{props.children({ label: props.label.replace(' id', ''), value: props.value })}</>;
+    const named = mount(<HappierApprovalFields<string> testID="host" Resolve={Resolve} rows={[{ kind: 'entries', key: 'list', label: 'Where',
+      entries: [name('Session id', 'Oven'), name('Session id', 'Menu')] }]} />);
+    expect(named.container.querySelector('[data-testid="host.row:list"]')?.textContent).toBe('WhereSessionOven, Menu');
+    named.unmount();
+    // What says more about one name stays with it.
+    expect(read('Participants', [name('Session', 'Oven'), { label: 'Answers', value: 'Always', depth: 1 }, name('Session', 'Menu')]))
+      .toBe('ParticipantsSessionOvenAnswersAlwaysSessionMenu');
+    expect(read('Defaults', [{ label: 'Permission', value: 'None', depth: 0 }, { label: 'Defaults', value: 'Cleared', depth: 0 }]))
+      .toBe('DefaultsPermissionNoneDefaultsCleared');
+    // Words that name nothing may be whole sentences: each keeps its own line.
+    expect(read('Comments', [{ label: 'Comments', value: 'First', depth: 0 }, { label: 'Comments', value: 'Second', depth: 0 }])).toBe('CommentsFirstSecond');
   });
 });

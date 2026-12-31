@@ -165,6 +165,8 @@ export type HappierApprovalFieldEntriesProps<TSource = never> =
        * anatomy): they step in one level so the nesting still reads.
        */
       stacked?: boolean;
+      /** The argument's name as its row already shows it: entries that all repeat it don't say it again. */
+      rowLabel?: string;
     }>;
 
 export type HappierApprovalFieldsProps<TSource = never> =
@@ -293,13 +295,23 @@ function ResolvedText<TSource>(
 
 type HappierApprovalFieldEntryLine<TSource> =
   | Readonly<{ kind: 'entry'; entry: HappierApprovalFieldEntry<TSource> }>
-  | Readonly<{ kind: 'list'; label: string; depth: number; items: readonly HappierApprovalFieldEntry<TSource>[] }>;
+  | Readonly<{ kind: 'list'; label: string | null; depth: number; source?: TSource; items: readonly HappierApprovalFieldEntry<TSource>[] }>;
 
-/** A key whose children are only numbered leaves is a list: it reads as one line of those values, not numbered rows. */
+/**
+ * A key whose children are only numbered leaves is a list: it reads as one line of those values, not numbered rows.
+ * Names that follow each other under one label are one too, and a label that only repeats the row's is not said again.
+ */
 function readApprovalFieldEntryLines<TSource>(
   entries: readonly HappierApprovalFieldEntry<TSource>[],
+  rowLabel: string | undefined,
 ): readonly HappierApprovalFieldEntryLine<TSource>[] {
   const lines: HappierApprovalFieldEntryLine<TSource>[] = [];
+  const isName = (index: number) => entries[index]!.value !== null && entries[index]!.source !== undefined
+    && (entries[index + 1]?.depth ?? 0) <= entries[index]!.depth;
+  if (entries.length > 0 && entries.every((entry, index) => entry.depth === 0 && /^\d+$/u.test(entry.label) && isName(index)))
+    return [{ kind: 'list', label: null, depth: 0, items: entries }];
+  // Beside other entries the label still tells which of them it is.
+  const said = entries.every(entry => entry.depth === 0 && entry.value !== null && entry.label === rowLabel);
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index]!;
     let end = index + 1;
@@ -308,6 +320,14 @@ function readApprovalFieldEntryLines<TSource>(
     if (entry.value === null && children.length > 0 && children.every(child =>
       child.depth === entry.depth + 1 && child.value !== null && /^\d+$/u.test(child.label))) {
       lines.push({ kind: 'list', label: entry.label, depth: entry.depth, items: children });
+      index = end - 1;
+      continue;
+    }
+    end = index + 1;
+    if (isName(index)) while (end < entries.length && entries[end]!.depth === entry.depth
+      && entries[end]!.label === entry.label && isName(end)) end += 1;
+    if (said || end > index + 1) {
+      lines.push({ kind: 'list', label: said ? null : entry.label, depth: entry.depth, source: entry.source, items: entries.slice(index, end) });
       index = end - 1;
     } else lines.push({ kind: 'entry', entry });
   }
@@ -321,12 +341,12 @@ export function HappierApprovalFieldEntries<TSource = never>(
   const { styles, space, text } = useApprovalFieldsLook(props);
   const page = props.density === 'page';
   if (props.entries.length === 0) return null;
-  const lines = readApprovalFieldEntryLines(props.entries);
+  const lines = readApprovalFieldEntryLines(props.entries, props.rowLabel);
   return (
     <View style={{ gap: space.s4, ...(props.stacked ? { paddingLeft: HAPPIER_APPROVAL_FIELDS_METRICS.entryIndentPx } : null) }}>
       {lines.map((line, index) => line.kind === 'list' ? (
         <View
-          key={`${index}:${line.label}`}
+          key={`${index}:${line.label ?? ''}`}
           style={{
             flexDirection: 'row',
             alignItems: 'baseline',
@@ -334,7 +354,11 @@ export function HappierApprovalFieldEntries<TSource = never>(
             paddingLeft: line.depth * HAPPIER_APPROVAL_FIELDS_METRICS.entryIndentPx,
           }}
         >
-          {text('entryLabel', line.label, page ? styles.pageEntryLabel : styles.entryLabel)}
+          {line.label === null ? null : (
+            <ResolvedText Resolve={props.Resolve} source={line.source} label={line.label} value="">
+              {(resolved) => text('entryLabel', resolved.label, page ? styles.pageEntryLabel : styles.entryLabel)}
+            </ResolvedText>
+          )}
           <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap' }}>
             {line.items.map((item, itemIndex) => (
               <ResolvedText key={`${itemIndex}:${item.label}`} Resolve={props.Resolve} source={item.source}
@@ -437,6 +461,7 @@ export function HappierApprovalFields<TSource = never>(
         <HappierApprovalFieldEntries<TSource>
           {...look}
           entries={row.entries}
+          rowLabel={row.label}
           density={page ? 'page' : 'card'}
           stacked
         />

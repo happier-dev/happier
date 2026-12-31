@@ -466,7 +466,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
                         key={row.key}
                         title={<FieldLayout label={row.label} columns={columns}>
                             {/* Its values read in the same role and ink as every other fact here and on the card. */}
-                            <HappierApprovalFieldEntries {...look} entries={row.entries} stacked={!columns} />
+                            <HappierApprovalFieldEntries {...look} entries={row.entries} rowLabel={row.label} stacked={!columns} />
                         </FieldLayout>}
                         mode="info"
                         showChevron={false}
