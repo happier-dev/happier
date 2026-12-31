@@ -11,6 +11,8 @@ import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationCheck
   type MatchingActionAutomationPortV1, type NotEvaluatedActionAutomationPortV1,
   type WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { isReviewRecordStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { readPlainRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
@@ -55,7 +57,9 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
       const binding = args.context.externalActionExecutionAuthorization?.binding;
       // The Home keeps the Account's index from a computer made for one Run. The signed step start names no Before
       // automation, so it goes on like that Run's other Actions, with the notice that they weren't checked.
-      if (binding?.enrolledWorkflowRunStep && args.actionId === binding.actionId) {
+      // Review preparation carries the pressed start before there is a step proof to spend.
+      if ((binding?.enrolledWorkflowRunStep && args.actionId === binding.actionId)
+        || (isReviewRecordStepActionIdV1(args.actionId) && readPlainRestrictedWorkflowReviewStartBindingV1(binding))) {
         return { ...await notEvaluatedActionAutomationPortV1.select(args), status: 'ready' };
       }
       return binding && args.actionId === binding.actionId && (isProtectedForeignApiTokenSessionSendV1(binding)

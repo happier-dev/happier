@@ -16,7 +16,7 @@ import { isWorkflowProjectFilesCopyRefusalV1 } from '@happier-dev/protocol/workf
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { isPlainRestrictedBackgroundStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
-import { isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { RestrictedWorkflowBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { WorkflowRunProviderSignInsV1, WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -87,6 +87,7 @@ type PrivateFirstStartTransport = RegisteredInstallation & Readonly<{
 export type PressedRestrictedWorkflowStart = Readonly<{
   machineAdmission: SocketRpcMachineAdmissionContextV1;
   birth: RestrictedWorkflowBirthV1 | null;
+  plainReviewStart?: ExternalActionExecutionAuthorizationV1;
   providerSignIns?: WorkflowRunProviderSignInsV1;
   signIns?: WorkflowRunSignInsV1;
   kept?: Readonly<{ mode: 'plain'; signIns?: WorkflowRunSignInsV1; launchFacts: RestrictedWorkflowFirstStart['launchFacts'];
@@ -289,11 +290,12 @@ export async function openPressedWorkflowClaim(claim: AutomationClaimedRunPayloa
     const birth = await openClaimedRestrictedWorkflowBirth(opening);
     return birth ? { machineAdmission, birth } : null;
   }
+  const plainReviewStart = binding.workflowStartRuns?.reviewId === undefined ? undefined : pressedWorkflowStart;
   if (pressedWorkflowStart.requesterAccountContext) {
     const signIns = await openClaimedPlainWorkflowSignIns(opening);
-    return signIns ? { machineAdmission, birth: null, signIns } : null;
+    return signIns ? { machineAdmission, birth: null, signIns, plainReviewStart } : null;
   }
-  return { machineAdmission, birth: null, ...(workflowRunProviderSignIns
+  return { machineAdmission, birth: null, plainReviewStart, ...(workflowRunProviderSignIns
     ? { providerSignIns: workflowRunProviderSignIns } : {}),
     ...(isPlainRestrictedBackgroundStartBindingV1(binding) ? { signIns: {
       defaultsByAgentTargetKey: {}, accounts: [], ...workflowRunProviderSignIns,

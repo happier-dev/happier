@@ -331,7 +331,7 @@ async function startReview(request: ReviewRequest = {}) {
       reviewers: review.reviewers, tryIt: { app: { url: 'https://ledger.example.test' },
         targets: [{ targetId: 'ledger-browser', kind: 'browser' }] } }] } : {};
     const plainEnvelope = { v: 1 as const, requestId: 'review-request', target,
-      ...(!request.encrypted && request.provider ? { workflowRunProviderSignIns: request.provider.signIns } : {}),
+      ...(!request.encrypted && !request.restrictedInstallation && request.provider ? { workflowRunProviderSignIns: request.provider.signIns } : {}),
       input: request.newRoundOf ? { runId: retainedRunId,
         ...(request.newRoundOf.sessionId ? { sessionId: request.newRoundOf.sessionId } : { target: { kind: 'detached' as const } }) }
         : request.attachedEngine
@@ -425,6 +425,16 @@ async function startReview(request: ReviewRequest = {}) {
       executorKeyPin: request.executorKeyPin === 'missing' ? null : { machineId,
         installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(request.executorKeyPin === 'mismatched'
           ? randomBytes(32) : installationKey) },
+    }) : request.restrictedInstallation && request.provider ? sealManagedControllerActionCodecV1({
+      authorization: { ...accountAuthorization, binding: { ...accountAuthorization.binding,
+        restrictedTarget: true, admittedMachineRole: 'manage' } },
+      material: { type: 'dataKey', machineKey: randomBytes(32) },
+      backgroundStartMode: 'plain',
+      runSignIns: { ...request.provider.signIns, defaultsByAgentTargetKey: {}, accounts: [] },
+      ...recipient,
+      installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId: installation.installationId,
+        installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') }, installationPrivateKey),
+      randomBytes,
     }) : request.restricted || request.restrictedInstallation ? { v: 1 as const, token: 'review-root', binding: {
       ...accountAuthorization.binding, restrictedTarget: true as const, admittedMachineRole: 'manage' as const,
     } } : accountAuthorization;

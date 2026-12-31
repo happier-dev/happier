@@ -9,7 +9,7 @@ import type { ActionExecuteFailure, ActionExecutorContext, ActionPrepareResult }
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { doesRestrictedWorkflowStepNeedRequesterAccountV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ActionIdSchema, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isReviewRecordStepActionIdV1, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -34,6 +34,8 @@ export type PressedWorkflowRunAdmission = Readonly<{
   runId: string;
   accountCurrentness: AutomationAccountCurrentnessWitnessV1;
   recipientFingerprint?: string;
+  /** Home's accepted start, projected for the named Plain Review's record. */
+  reviewAuthorization?: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
 }>;
 export type EnrolledRunAdmission = Required<Pick<ActionExecutorContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'>> &
   Readonly<{ pressed?: PressedWorkflowRunAdmission }>;
@@ -83,8 +85,13 @@ review?: WorkflowActionStepReview): Promise<ActionPrepareResult | null> {
     const prepared = await deps.prepare(signed);
     return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
   };
+  const reviewAuthorization = isReviewRecordStepActionIdV1(actionId) ? pressed?.reviewAuthorization : undefined;
   const approval = await prepareWorkflowRunActionApproval({
-    runId: deps.runId, actionId, input, context, review, plain, pin, pressed: Boolean(pressed), prepareAction: deps.prepare,
+    runId: deps.runId, actionId, input, context, review, plain, pin, pressed: Boolean(pressed),
+    // Preparation can read the Review before Home issues the recorded invocation's own step proof.
+    prepareAction: reviewAuthorization ? (preparation, options) => deps.prepare({
+      ...preparation, externalActionExecutionAuthorization: reviewAuthorization,
+    }, options) : deps.prepare,
   });
   if (approval.kind === 'settled') return approval;
   context = approval.context;

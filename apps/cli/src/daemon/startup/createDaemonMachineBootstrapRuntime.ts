@@ -998,7 +998,7 @@ export function createDaemonMachineBootstrapRuntime(
       };
       const coordinatePressed = async (claim: import('../workflows/worker').WorkflowClaimForCoordination,
         start: import('../workflows/runInstalledRestrictedWorkflowFirstStart').PressedRestrictedWorkflowStart) => {
-        const { machineAdmission, birth, providerSignIns, signIns } = start;
+        const { machineAdmission, birth, providerSignIns, signIns, plainReviewStart } = start;
         let { kept } = start;
         const { bindPressedRestrictedStartToCredentials, bindKeptStartToCredentials } = await import('../workflows/restrictedWorkflowRunClaimPlaintext');
         if (kept?.mode === 'e2ee' && claim.acceptedEnvelope !== undefined) {
@@ -1031,11 +1031,22 @@ export function createDaemonMachineBootstrapRuntime(
           namedSessions = (await Promise.all(kept.namedSessions.map(session => openKeptWorkflowSession({ session, home, place }))))
             .filter(opened => typeof opened === 'object');
         }
+        const verifyMachineAdmissionCurrent = async () => !claim.signal?.aborted && isCurrent();
+        const installation = plainReviewStart && readInstallationIdentityIfExistsSync();
+        const reviewAuthorization = plainReviewStart && installation
+          ? await (await import('@/api/externalActionExecutionAuthorization')).projectExternalActionRequesterHttpAuthorization({
+            authorization: plainReviewStart, target: plainReviewStart.binding.target, serverId: automationHomeId,
+            serverIdentityId: plainReviewStart.binding.serverIdentityId, serverHttpBaseUrl: readMachineSkillHomeUrl(),
+            installationId: installation.installationId, privateKey: installation.privateKey,
+            rootAdmitted: true, isCurrent: verifyMachineAdmissionCurrent,
+          })
+          : undefined;
         const enrolledRunAdmission = {
           machineAdmission,
-          verifyMachineAdmissionCurrent: async () => !claim.signal?.aborted && isCurrent(),
+          verifyMachineAdmissionCurrent,
           pressed: { runId: claim.runId, accountCurrentness: claim.accountCurrentness,
-            ...(recipientFingerprint ? { recipientFingerprint } : {}) },
+            ...(recipientFingerprint ? { recipientFingerprint } : {}),
+            ...(reviewAuthorization ? { reviewAuthorization } : {}) },
         };
         return await coordinateEnrolled(claim, enrolledRunAdmission, makeEnrolledRunCredentials(enrolledRunAdmission,
           kept ? bindKeptStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, kept, namedSessions)

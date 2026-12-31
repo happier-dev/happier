@@ -76,6 +76,12 @@ function isSessionTeamKeyDelivery(binding: Readonly<{ managedAdmission?: Readonl
   return release || binding.nativeCredentialSpawnChild !== undefined;
 }
 
+/** A pressed Plain Workflow start can carry authority for the Review named by Home. */
+export function readPlainRestrictedWorkflowReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined) {
+    return binding?.accountEncryptionMode === 'plain' && isRestrictedWorkflowStartBindingV1(binding)
+        && binding.workflowStartRuns?.reviewId !== undefined ? binding : undefined;
+}
+
 export function isRestrictedWorkflowStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1):
   binding is ExternalActionExecutionAuthorizationBindingV1 & {
     restrictedWorkflowStart: true;

@@ -6038,10 +6038,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       // closes in it, and independent accepted inputs or review holds keep
       // custody pending for the existing terminal recovery path.
       const reviewOutcome = readWorkflowReviewEndOutcome(result.state);
+      const reviewAuthorization = params.execution.enrolledRunAdmission?.pressed?.reviewAuthorization;
       const reviewFailure = reviewOutcome
         ? await settleWorkflowReviewRound({ runId: claim.runId, accepted, outcome: reviewOutcome,
           readInvocations: () => durableStore.listByLifecycle({ runId: claim.runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }),
           resolveReviewServices: params.execution.detachedRun.actionExecutor.resolveReviewServices,
+          reviewAuthorization,
           requesterWorkAttributionV1: params.requesterWorkAttributionV1,
         })
         : undefined;

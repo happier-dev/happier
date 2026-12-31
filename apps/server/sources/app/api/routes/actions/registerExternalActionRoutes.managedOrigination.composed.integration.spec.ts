@@ -337,6 +337,73 @@ describe('composed CLI managed Action origination', () => {
         return instance;
     }
 
+    it('takes a plain guest Review carrier through Home and the installed RPC gate for its requester only', async () => {
+        const owner = await fixture(true);
+        const requester = await fixture(true);
+        const other = await fixture(true);
+        const { machineId, installationId } = owner.controller;
+        for (const guest of [requester, other]) {
+            await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: guest.account.id,
+                accessLevel: 'view', accessClass: 'restricted', createdByAccountId: owner.account.id } });
+        }
+        const actionId = 'review.start';
+        const target = { kind: 'machine' as const, machineId };
+        const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target,
+            input: { target: { kind: 'detached' }, instructions: 'Review the repository',
+                reviewers: [{ kind: 'engine', engineId: 'codex' }] } };
+        const serverHttpBaseUrl = 'http://guest-review.test';
+        const ownerCredentials = { token: owner.token, credentialProvenance: 'stored_session' as const, encryption: null };
+        let receive: RpcHandler | undefined;
+        const executor = createActionExecutor({});
+        const execute = vi.spyOn(executor, 'execute');
+        registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
+            receivingCustody: testAccountActionCustody, executor,
+            machineId, resolveAccountId: async () => owner.account.id, resolveInstallationId: () => installationId,
+            currentServerId: homeId, currentServerHttpBaseUrl: serverHttpBaseUrl,
+            resolveRestrictedMachineScope: () => undefined,
+            externalActionMachineRequestPrivateKey: owner.keys.secretKey,
+            resolveTarget: createDaemonExternalActionTargetResolver({ credentials: ownerCredentials }),
+            verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({
+                ...request, serverHttpBaseUrl, installationId, privateKey: owner.keys.secretKey,
+            }),
+        });
+        const instance = await app(async request => {
+            if (!receive) throw new Error('Missing daemon RPC handler');
+            const socket = { id: 'guest-review-socket', data: { clientType: 'machine-scoped', userId: owner.account.id, machineId,
+                [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId },
+                timeout: () => ({ emitWithAck: async () => { throw new Error('Socket delivery is the substituted boundary'); } }) };
+            const machineAdmission = request.machineAdmission ?? await request.createMachineAdmission?.({ target: socket });
+            return { ok: true, result: await receive(request.callParams, { authorization: request.authorization,
+                signal: new AbortController().signal, ...(machineAdmission ? { machineAdmission } : {}) }) };
+        }, registerAccountEncryptionRoutes, []);
+        const restoreHttp = installAxiosFastifyAdapter({ app: instance, origin: serverHttpBaseUrl });
+        try {
+            const minted = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${requester.token}` },
+                payload: { v: 1, machineId, envelope, startsWithoutSignIn: true } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(authorization.binding).toMatchObject({ accountId: requester.account.id, custodianAccountId: owner.account.id,
+                restrictedTarget: true, accountEncryptionMode: 'plain' });
+            expect(authorization.binding).not.toHaveProperty('restrictedReviewStartCodec');
+            const carrier = sealManagedControllerActionCodecV1({ authorization, backgroundStartMode: 'plain',
+                material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) }, ...installationRecipientFixture(owner.keys),
+                runSignIns: { defaultsByAgentTargetKey: {}, accounts: [] }, randomBytes: tweetnacl.randomBytes });
+            const relay = (token: string) => instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope, executionAuthorization: carrier } });
+            const refused = await relay(other.token);
+            expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
+            expect(execute).not.toHaveBeenCalled();
+            const accepted = await relay(requester.token);
+            expect(execute.mock.calls, accepted.body).toHaveLength(1);
+            expect(execute.mock.calls[0]).toEqual([actionId, expect.objectContaining({ instructions: envelope.input.instructions }),
+                expect.objectContaining({ runtimeAccountId: requester.account.id })]);
+        } finally {
+            restoreHttp();
+            await instance.close();
+        }
+    });
+
     it('admits requester operation reads with one Machine carrier read and distinct signed HTTP purposes', async () => {
         const owner = await fixture(true);
         const { machineId, installationId } = owner.controller;

@@ -48,6 +48,7 @@ import { isFilesystemActionId } from '@happier-dev/protocol/actions/filesystemAc
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isScmRefineSavedSessionScopeV1, readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readPlainRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { prepareDeploymentSaveApprovalKeyEvidence } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { prepareNestedApprovalKeyEvidence } from '@/daemon/externalActions/approvalRootKeyEvidence';
@@ -996,11 +997,14 @@ export function createCliActionHost(params: CliActionExecutorParams):
       return await quote(input, resolved, budget);
     },
     resolveReviewServices: async context => {
-      const reviewKey = await resolveReviewKey(context?.externalActionExecutionAuthorization);
-      if (!reviewKey && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) return {};
+      const authorization = context?.externalActionExecutionAuthorization;
+      const reviewKey = await resolveReviewKey(authorization);
+      const signedPlainReview = authorization?.requesterHttpProjection
+        && readPlainRestrictedWorkflowReviewStartBindingV1(authorization.binding);
+      if (!reviewKey && !signedPlainReview && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) return {};
       const resolvedContext = await resolveContext(context);
       if (!resolvedContext) return {};
-      const comments = reviewKey ? undefined : harness.deps.reviewCommentAction;
+      const comments = reviewKey || signedPlainReview ? undefined : harness.deps.reviewCommentAction;
       const invoke = <T>(operation: () => T): T => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
       const boundComments: ActionExecutorDeps['reviewCommentAction'] = comments ? Object.assign(

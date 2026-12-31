@@ -8936,7 +8936,60 @@ describe("external Action execution authorization", () => {
                     readsOther: await read(otherReviewId, step, 'review.prepare_round'), changesOther: await change(otherReviewId, review, 1, step, 'review.prepare_round'),
                 }).toEqual({ reads: 200, settles: 200, readsOwn: 200, readsEarlier: 200, readsOther: 401, changesOther: 401 });
 
-                // A direct Review: Home names the Project of its folder, and its computer lists none.
+                // This is the proof Home stores in a pressed Run's assignment. The installed executor
+                // can prepare the first Review step with it before that step is individually admitted.
+                const { prepareEnrolledRunAction } = await import('../../../../../../cli/src/daemon/workflows/heldWorkflowAction');
+                const { projectExternalActionRequesterHttpAuthorization } = await import('../../../../../../cli/src/api/externalActionExecutionAuthorization');
+                const origin = 'https://pressed-guest-review.test';
+                const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+                try {
+                    const verifyMachineAdmissionCurrent = async () => true;
+                    const reviewAuthorization = await projectExternalActionRequesterHttpAuthorization({
+                        authorization: workflow.authorization, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin,
+                        target: workflow.binding.target, installationId, privateKey: shared.fixture.keyPair.secretKey,
+                        rootAdmitted: true, isCurrent: verifyMachineAdmissionCurrent,
+                    });
+                    if (!reviewAuthorization) throw new Error('Expected the pressed Review authorization');
+                    const accountCurrentness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+                    const machineAdmission = { actorAccountId: guest.id, custodianAccountId: shared.fixture.account.id,
+                        machineId, installationId, encryptionMode: 'plain' as const, role: 'use' as const };
+                    const pressed = { runId, accountCurrentness, reviewAuthorization };
+                    const credentials = { token: computerBearer, encryption: null };
+                    const executor = createCliActionExecutor({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain',
+                        ctx: null, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin, runtimeActionMachineId: machineId,
+                        externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: shared.fixture.keyPair.secretKey });
+                    const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+                        serverId: homeId, serverIdentityId: homeId, executionRunWorkflowRunId: runId,
+                        workflowSessionInput: { purpose: 'invocation' as const, runId, invocationRecordId: recordId },
+                        machineAdmission, verifyMachineAdmissionCurrent, runtimeAccountId: guest.id,
+                        actionCaller: { kind: 'workflowRun' as const, runId, authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } },
+                        externalActionTarget: { kind: 'machine' as const, machineId },
+                        requesterWorkAttributionV1: { serverId: homeId, accountId: guest.id, machineId, installationId } };
+                    const prepareInput = { reviewRound: { reviewId: startedReviewId, roundOrdinal: 1 },
+                        reviewInput: { target: { kind: 'detached' }, instructions: 'Review the repository', reviewers: [{ kind: 'engine', engineId: 'codex' }] } };
+                    const preparation = await prepareEnrolledRunAction({
+                        credentials, runId, machineId, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin,
+                        admission: { pressed, machineAdmission, verifyMachineAdmissionCurrent },
+                        isAcceptedStep: () => true,
+                        prepare: (stepContext, options) => executor.prepare('review.prepare_round', prepareInput, stepContext, options),
+                    }, 'review.prepare_round', prepareInput, context);
+                    expect.soft(preparation, JSON.stringify(preparation)).toMatchObject({ kind: 'ready' });
+                    const services = await executor.resolveReviewServices({ ...context, externalActionExecutionAuthorization: reviewAuthorization });
+                    expect.soft(services.records).toBeDefined();
+                    expect(services.comments).toBeUndefined();
+                    const body = { v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null,
+                        reviewerIds: ['codex'], runs: [{ kind: 'workflow', runId }] }] };
+                    expect(await change(startedReviewId, { ...linked,
+                        header: encodePlainArtifactStoredContent({ v: 1, kind: REVIEW_ARTIFACT_KIND_V1, title: 'Review', reviewId: startedReviewId }),
+                        body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }),
+                    }, 3)).toBe(200);
+                    if (services.records) {
+                        await services.records.settle({ reviewId: startedReviewId, roundOrdinal: 1, outcome: 'failed',
+                            reviewerOutcomes: [], finishedAt: 2, runs: [{ kind: 'workflow', runId }] });
+                        expect((await services.records.read(startedReviewId))?.rounds[0]).toMatchObject({ state: 'failed' });
+                    }
+                } finally { restoreHttp(); }
+
                 const reviewInput = { target: { kind: 'detached' }, instructions: 'Review the repository', reviewers: [{ kind: 'engine', engineId: 'codex' }] };
                 const inProject = await start('review.start', { ...reviewInput, cwd: '/work/app' }, { startsWithoutSignIn: true });
                 const unnamed = await start('review.start', { ...reviewInput, cwd: '/work/unknown' }, { startsWithoutSignIn: true });
