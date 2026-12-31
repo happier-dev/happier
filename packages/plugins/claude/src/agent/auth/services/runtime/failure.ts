@@ -1,4 +1,3 @@
-import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readClaudeOauthCredentialOrganizationId } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readClaudeNativeAccountIdentity, reconcileClaudeNativeAccountConfig } from '../native/accountIdentity.js';
 import type {
@@ -6,7 +5,7 @@ import type {
     TokenCredentialRecord,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { parseCredentialRecord } from '@happier-dev/plugin-sdk/connected-accounts';
-import { projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
+import { buildUsageLimitIssueFingerprint, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import type {
   AgentConnectedAccountNativeAuthCodecV1,
   AgentConnectedAccountRuntimeAuthAdapterResultV1,
