@@ -1,5 +1,5 @@
 import { changeTodoAskV1, hasTodoEarlierWorkV1, createTodoItemV1, handoverTodoSavedLeadV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
-  isTodoBlockerFinishedV1, transitionTodoClaimV1, readTodoBeforeTakeV1, isTodoGiveBackTakeKeyV1, selectTodoOutsideTakeV1, readTodoOutsideTakeWorkBlockV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
+  isTodoBlockerFinishedV1, transitionTodoClaimV1, readTodoBeforeTakeV1, readTodoClaimedSessionIdV1, isTodoGiveBackTakeKeyV1, selectTodoOutsideTakeV1, readTodoOutsideTakeWorkBlockV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, isTodoResponsibleOrAskedV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
   buildTodoSessionLinkKeyV1, buildTodoSessionLinkValueV1, TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
@@ -99,21 +99,27 @@ function withReadState<T extends TodoItemV1>(todo: T, projected: ReturnType<Awai
 }
 async function removePersonFromTaskPieces(
   resources: TaskResourceClientV1, address: TaskResourceAddressV1,
-  principal: Extract<PrincipalRefV1, { kind: 'account' }>, requireCurrent: () => void,
+  principal: Extract<PrincipalRefV1, { kind: 'account' }>, preserveResponsibleOrAskedPieces: boolean, requireCurrent: () => void,
 ) {
   const inventory = await resources.list({ ownerAccountId: address.ownerAccountId }).catch(() => {
     requireCurrent();
     return null;
   });
-  if (!inventory) return { remaining: 0, unchecked: 0, inventoryUnavailable: true as const };
+  if (!inventory) return { pieceRemoval: { remaining: 0, unchecked: 0, inventoryUnavailable: true as const } };
   const root = inventory.tasks.find(({ todo }) => todo.id === address.taskId);
-  if (root && !root.todo.group) return undefined;
+  if (root && !root.todo.group) return {};
   const pieceIds = readTodoDescendantIdsV1(address.taskId, indexTodoChildrenV1(inventory.tasks));
+  const keptPieceIds: string[] = [];
   let remaining = 0;
   // A Task whose content cannot be opened could be a piece or an intermediate group.
   let unchecked = inventory.unavailableTasks.filter(task => task.taskId !== address.taskId).length;
-  for (const taskId of pieceIds) {
-    const piece = { ownerAccountId: address.ownerAccountId, taskId };
+  for (const { todo } of inventory.tasks) {
+    if (!pieceIds.has(todo.id)) continue;
+    if (preserveResponsibleOrAskedPieces && isTodoResponsibleOrAskedV1(todo, principal.accountId)) {
+      keptPieceIds.push(todo.id);
+      continue;
+    }
+    const piece = { ownerAccountId: address.ownerAccountId, taskId: todo.id };
     try {
       await resources.unshare(piece, principal);
     } catch (error) {
@@ -131,7 +137,10 @@ async function removePersonFromTaskPieces(
         grantee.kind === 'account' && grantee.accountId === principal.accountId)) remaining++;
     }
   }
-  return remaining || unchecked ? { remaining, unchecked } : undefined;
+  return {
+    ...(remaining || unchecked ? { pieceRemoval: { remaining, unchecked } } : {}),
+    ...(keptPieceIds.length > 0 ? { keptPieceIds } : {}),
+  };
 }
 
 const toVersionedJob = ({ todo, resource }: OpenedTaskResourceV1): VersionedTodoV1 => ({ todo, version: resource.version });
@@ -454,8 +463,18 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         const placeOf = (todo: { id: string; ownerAccountId?: string }) =>
           ((todo.ownerAccountId ?? args.scope.accountId) === args.scope.accountId ? place.get(todo.id) : undefined) ?? undoneOrder.length;
         const ordered = [...displayed].sort((left, right) => placeOf(left) - placeOf(right));
+        let descendantSummary;
+        if (descendantsOf && descendants) {
+          const { ownerAccountId, taskId } = descendantsOf;
+          const ask = inventory.rows.find(row => row.ownerAccountId === ownerAccountId && row.todo.id === taskId)?.todo.ask;
+          const claimedByOfferRecipient = ask?.by === args.scope.accountId && ask.answer === 'taken'
+            && inventory.rows.some(row => row.todo.takeReceipt?.requester === ask.to
+              && readTodoClaimedSessionIdV1(row.todo) !== undefined && descendants.includes(row));
+          descendantSummary = { ownerAccountId, taskId, complete: descendants.complete,
+            ...(claimedByOfferRecipient ? { claimedByOfferRecipient: true as const } : {}) };
+        }
         return { status: 'ok' as const, scope: args.scope, todos: ordered, undoneOrder, completedOrder, labelCatalog,
-          ...(descendantsOf && descendants ? { descendantsOf: { ownerAccountId: descendantsOf.ownerAccountId, taskId: descendantsOf.taskId, complete: descendants.complete } } : {}),
+          ...(descendantSummary ? { descendantsOf: descendantSummary } : {}),
           ...(unknownSpendingLimits.length ? { unknownSpendingLimits } : {}),
           ...(notReadyTasks.length ? { notReadyTasks } : {}),
           ...(manualStartOnlyTasks.length ? { manualStartOnlyTasks } : {}) };
@@ -882,14 +901,15 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (unshare) {
           writing = true;
           await resources.unshare(address, unshare.principal);
-          const pieceRemoval = unshare.principal.kind === 'account'
-            ? await removePersonFromTaskPieces(resources, address, unshare.principal, args.requireCurrent) : undefined;
+          const pieces = unshare.principal.kind === 'account'
+            ? await removePersonFromTaskPieces(resources, address, unshare.principal,
+              unshare.preserveResponsibleOrAskedPieces === true, args.requireCurrent) : {};
           const roster = await resources.grants(address).catch(error => {
             if (error instanceof TaskResourceClientErrorV1 && error.code === 'task_not_found') return { ...address, access: null, grants: [] };
             throw new TaskResourceClientErrorV1(failureReason(error), 'uncertain');
           });
           writing = false;
-          return { status: 'access', ...roster, ...(pieceRemoval ? { pieceRemoval } : {}) };
+          return { status: 'access', ...roster, ...pieces };
         }
         if (prepare) { writing = true; const result = await resources.prepare(address, admissions); writing = false; return { status: 'prepared', ...result }; }
         if (share) { writing = true; const result = await resources.share(address, share.principal, share.accessLevel, admissions); writing = false; return { status: 'applied', scope: args.scope, todo: await projectVisibleResource(result) }; }
@@ -932,7 +952,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         const next = await applyMutation(current.todo, current.resource.version, true);
         if (!next.ok) return refuseTransition(next.reason, current.todo);
         const changesBucket = current.todo.done !== next.todo.done;
-        const askEvent = projectTaskResourceAskEventV1(current.todo.ask, next.todo.ask);
+        const askEvent = projectTaskResourceAskEventV1(current.todo.ask, next.todo.ask, ordinaryEdit?.ask === 'take_back');
         writesAsk = askEvent !== undefined;
         if (current.resource.ownerAccountId !== args.scope.accountId || current.dataKey
           || writesAsk || (expectedVersion !== undefined && !changesBucket)) {
@@ -940,7 +960,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           writing = true;
           let result: OpenedTaskResourceV1;
           try {
-            result = await resources.save(current, next.todo, expectedVersion);
+            result = await resources.save(current, next.todo, expectedVersion, askEvent ?? null);
           } catch (error) {
             if (ordinaryEdit?.ask !== undefined || askEvent?.kind !== 'asked' || !(error instanceof TaskResourceClientErrorV1)
               || error.outcome !== 'refused' || error.code !== 'task_share_required') throw error;

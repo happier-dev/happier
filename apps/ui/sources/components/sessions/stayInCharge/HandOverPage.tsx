@@ -351,13 +351,16 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
         <Text style={styles.needsWords}>{t('stayInCharge.personNeedsTasks')}</Text>
         {saveAsTasks ? <RoundButton testID="hand-over-save-tasks" size="small" display="secondary" title={t('session.planOutput.saveWorkAsTasks')} onPress={saveAsTasks} /> : null}
     </View> : null;
+    const takeBack = <RoundButton testID="hand-over-take-back" size="normal" display="secondary" title={t('stayInCharge.takeItBack')} disabled={person.busy} onPress={() => { void person.takeBack(); }} />;
     const actions = <View style={[styles.actions, phone ? styles.actionsPhone : null, phone && asked && person.canRetry ? styles.actionsWrap : null]}>
-        {taken ? <RoundButton testID="hand-over-old" size="normal" display="inverted" title={t('stayInCharge.openOldChat', { agent })} onPress={close} />
-            : asked && somebody ? <>
+        {taken ? <>
+            <RoundButton testID="hand-over-old" size="normal" display="inverted" title={t('stayInCharge.openOldChat', { agent })} onPress={close} />
+            {person.canTakeBackAccepted ? takeBack : null}
+        </> : asked && somebody ? <>
                 <Text style={[styles.waits, phone && person.canRetry ? styles.waitsAbove : null]}>{t('stayInCharge.waitsForPerson', { agent, person: somebody.name })}</Text>
                 {person.canRetry ? <RoundButton testID="hand-over-retry-share" size="normal" style={phone ? styles.wide : undefined} display="secondary" title={t('stayInCharge.givePerson', { person: somebody.name })}
                     disabled={person.busy || !person.ready} onPress={askPerson} /> : null}
-                <RoundButton testID="hand-over-take-back" size="normal" display="secondary" title={t('stayInCharge.takeItBack')} disabled={person.busy} onPress={() => { void person.takeBack(); }} />
+                {takeBack}
             </> : !begun ? <>
             <RoundButton testID="hand-over-close" size="normal" display="inverted" title={t('common.cancel')} onPress={close} />
             {toPerson ? <RoundButton testID="hand-over-ask" size="normal" style={phone ? styles.wide : undefined} title={t('stayInCharge.givePerson', { person: somebody.name })}

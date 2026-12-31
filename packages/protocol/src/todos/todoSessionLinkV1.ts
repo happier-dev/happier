@@ -713,6 +713,11 @@ export function readTodoResponsibleAccountIdV1(todo: Pick<TodoItemV1, 'assignee'
   return todo.assignee?.kind === 'person' ? todo.assignee.accountId : todo.owner;
 }
 
+export function isTodoResponsibleOrAskedV1(todo: Readonly<Pick<TodoItemV1, 'assignee' | 'owner' | 'ask'>>, accountId: string): boolean {
+  return readTodoResponsibleAccountIdV1(todo) === accountId
+    || (todo.ask?.to === accountId && todo.ask.answer === undefined);
+}
+
 function normalizeTodoResponsiblePerson(todo: TodoItemV1): TodoItemV1 {
   if (todo.assignee?.kind !== 'person') return todo;
   const { assignee, ...rest } = todo;
@@ -734,10 +739,14 @@ export function changeTodoAskV1(todo: TodoItemV1, change: TodoAskChangeV1, accou
     return { ok: true, todo: openTodoAsk(todo, change.ask, accountId, now, change.accessBefore, change.reviewHandover) };
   }
   const ask = todo.ask;
-  if (!ask || (ask.answer !== undefined && !(change === 'take_back' && ask.answer === 'not_now'))) return { ok: false, reason: 'task_ask_not_open' };
+  if (!ask) return { ok: false, reason: 'task_ask_not_open' };
+  const isAsker = accountId === ask.by;
+  if (ask.answer !== undefined && !(change === 'take_back' && (
+    ask.answer === 'not_now' || (ask.answer === 'taken' && isAsker && todo.owner === ask.to)
+  ))) return { ok: false, reason: 'task_ask_not_open' };
   const updated = { ...normalizeTodoResponsiblePerson(todo), updatedAt: now };
   if (change === 'take_back') {
-    if (accountId !== ask.by) return { ok: false, reason: 'task_ask_not_asker' };
+    if (!isAsker) return { ok: false, reason: 'task_ask_not_asker' };
     if (updated.owner === ask.to) updated.owner = ask.by;
     delete updated.ask;
     return { ok: true, todo: updated };

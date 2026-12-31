@@ -119,7 +119,7 @@ const ManagedComputerNoticeSourceV1Schema = lazyZodSchema(() => {
 });
 export type ManagedComputerNoticeSourceV1 = z.infer<typeof ManagedComputerNoticeSourceV1Schema>;
 const TaskAskNoticeSourceV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('host'), topic: z.literal('task_ask'), event: z.enum(['asked', 'taken', 'not_now']),
+  kind: z.literal('host'), topic: z.literal('task_ask'), event: z.enum(['asked', 'taken', 'not_now', 'taken_back']),
   actorAccountId: TaskResourceAddressV1Schema.shape.ownerAccountId,
   actorName: z.nullable(z.string()),
   task: TaskResourceAddressV1Schema,

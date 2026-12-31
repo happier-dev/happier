@@ -15,13 +15,14 @@ export async function readTaskJob(execute: TaskJobActions, address: TaskResource
 }
 
 export async function readTaskJobPieces(execute: TaskJobActions, address: TaskResourceAddressV1, group: boolean) {
-    if (!group) return { addresses: [], complete: true };
+    if (!group) return { addresses: [], complete: true, claimedByOfferRecipient: false };
     const reply = await execute('tasks.internal.list', { descendantsOf: { ...address, includeGroups: true } }).catch(() => null);
     const list = reply?.ok ? InternalTaskListOutputSchema.safeParse(reply.result) : null;
     if (!list?.success || list.data.status !== 'ok' || !list.data.descendantsOf) return null;
     return {
         addresses: list.data.todos.map(task => ({ ownerAccountId: address.ownerAccountId, taskId: task.id })),
         complete: list.data.descendantsOf.complete,
+        claimedByOfferRecipient: list.data.descendantsOf.claimedByOfferRecipient === true,
     };
 }
 
@@ -63,6 +64,7 @@ export async function readTaskJobPersonAccess(
         job: access[0] ?? null,
         addresses: addresses.filter((_, index) => access[index]?.grant !== undefined),
         fullyShared: pieces?.complete === true && access.every(hasReadyTaskEditAccess),
+        piecesAllowTakeBack: pieces?.complete === true && !pieces.claimedByOfferRecipient,
         canStillOpen: access.some(row => row?.canOpen === true) ? true
             : pieces?.complete && access.every(row => row?.canOpen === false) ? false : undefined,
     };

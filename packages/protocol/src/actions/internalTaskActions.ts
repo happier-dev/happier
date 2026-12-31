@@ -123,7 +123,11 @@ export const InternalTaskReadInputSchema = lazyZodSchema(() => z.strictObject({
 export const InternalTaskReadActionInputSchema = lazyZodSchema(() => z.union([InternalTaskReadInputSchema, InternalTaskPlanCreateInputSchema]));
 export const InternalTaskShareInputSchema = lazyZodSchema(() => z.strictObject({ scope: InternalTaskScopeSchema, ...taskAddress,
   principal: PrincipalRefV1Schema, accessLevel: ResourceAccessLevelV1Schema }));
-export const InternalTaskUnshareInputSchema = lazyZodSchema(() => z.strictObject({ scope: InternalTaskScopeSchema, ...taskAddress, principal: PrincipalRefV1Schema }));
+export const InternalTaskUnshareInputSchema = lazyZodSchema(() => z.strictObject({
+  scope: InternalTaskScopeSchema, ...taskAddress, principal: PrincipalRefV1Schema,
+  /** Leaves the person's access to pieces they are responsible for or asked about; the answer lists them in keptPieceIds. */
+  preserveResponsibleOrAskedPieces: z.optional(z.literal(true)),
+}));
 export const InternalTaskGrantsInputSchema = lazyZodSchema(() => z.strictObject(taskAddress));
 export const InternalTaskPrepareInputSchema = lazyZodSchema(() => z.strictObject({ scope: InternalTaskScopeSchema, ...taskAddress }));
 const unavailable = z.strictObject({ status: z.literal('unavailable') });
@@ -131,7 +135,7 @@ const failed = z.strictObject({ status: z.literal('failed'), reason: z.string() 
 const refused = z.strictObject({ status: z.literal('refused'), reason: z.string() });
 export const InternalTaskListOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ok'), scope: InternalTaskScopeSchema, todos: z.array(InternalTaskSnapshotSchema), undoneOrder: z.array(z.string()), completedOrder: z.array(z.string()),
-    descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { complete: z.boolean() })),
+    descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { complete: z.boolean(), claimedByOfferRecipient: z.optional(z.literal(true)) })),
     unavailableTasks: z.optional(z.array(TaskResourceUnavailableV1Schema)), labelCatalog: z.optional(z.array(TodoLabelColorV1Schema)),
     unknownSpendingLimits: z.optional(z.array(TaskResourceAddressV1Schema)),
     manualStartOnlyTasks: z.optional(z.array(TaskResourceAddressV1Schema)),
@@ -218,7 +222,9 @@ export const InternalTaskAccessOutputSchema = lazyZodSchema(() => z.discriminate
     pieceRemoval: z.optional(z.strictObject({
       remaining: z.int().check(z.nonnegative()), unchecked: z.int().check(z.nonnegative()),
       inventoryUnavailable: z.optional(z.literal(true)),
-    })) }),
+    })),
+    /** Pieces left alone on purpose, because the person is responsible for them or asked about them. */
+    keptPieceIds: z.optional(z.array(z.string())) }),
   unavailable, failed, refused, z.strictObject({ status: z.literal('uncertain'), reason: z.string() }),
 ]));
 export const InternalTaskPrepareOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [

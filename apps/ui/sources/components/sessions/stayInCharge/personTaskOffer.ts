@@ -2,6 +2,7 @@ import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonValue';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { isTodoResponsibleOrAskedV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import {
     hasReadyTaskEditAccess, parseTaskAccessRoster, readTaskJob, readTaskJobPersonAccess, readTaskJobPieces, readTaskPersonAccess,
@@ -60,10 +61,6 @@ function activeAsk(task: PersonOfferTask) {
     return ask && (ask.answer === undefined || (ask.answer === 'taken' && task.owner === ask.to)) ? ask : undefined;
 }
 
-function recipientStillHasAccess(task: PersonOfferTask, accountId: string) {
-    return task.owner === accountId || activeAsk(task)?.to === accountId;
-}
-
 /** Ends recorded access after checking the current Task and preserving any later direct grant. */
 export async function endPersonTaskOfferAccess({ execute, address, accountId, scope, accessBefore }: Readonly<{
     execute: PersonTaskActions;
@@ -73,13 +70,13 @@ export async function endPersonTaskOfferAccess({ execute, address, accountId, sc
     accessBefore: AccessBefore;
 }>): Promise<{ kind: 'ended' | 'kept'; task?: PersonOfferTask }> {
     const current = await readPersonOfferTask(execute, address);
-    if (!current || recipientStillHasAccess(current, accountId)) return { kind: 'kept', ...(current ? { task: current } : {}) };
+    if (!current || isTodoResponsibleOrAskedV1(current, accountId)) return { kind: 'kept', ...(current ? { task: current } : {}) };
     const access = await readTaskPersonAccess(execute, address, accountId);
     if (!access || access.grant?.accessLevel === 'admin') return { kind: 'kept', task: current };
     // The job grant can be gone or changed to view while pieces still carry the offer's edit: end those, then put view back.
     const keepsView = accessBefore === 'view' || access.grant?.accessLevel === 'view';
     const result = parseTaskAccessRoster(await execute('tasks.internal.unshare', {
-        ...address, scope, principal: { kind: 'account', accountId },
+        ...address, scope, principal: { kind: 'account', accountId }, preserveResponsibleOrAskedPieces: true,
     }).catch(() => null));
     if (result.kind !== 'ready') return { kind: 'kept', task: current };
     const restored = !keepsView || await share(execute, address, accountId, scope, 'view');
@@ -133,7 +130,14 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
         || current.state === 'completed' || current.state === 'canceled') return { kind: 'changed', task: current };
     const oldAsk = current.ask?.by === accountId ? current.ask : undefined;
     const previous = oldAsk?.accessBefore === undefined ? undefined : { accountId: oldAsk.to, accessBefore: oldAsk.accessBefore };
-    if (change === 'take_back') return finish(await takeBack(current, previous));
+    if (change === 'take_back') {
+        if (oldAsk?.answer === 'taken') {
+            const pieces = await readTaskJobPieces(execute, address, current.group === true);
+            if (pieces?.claimedByOfferRecipient) return { kind: 'changed', task: current };
+            if (!pieces?.complete) return { kind: 'piecesUnavailable' };
+        }
+        return finish(await takeBack(current, previous));
+    }
 
     const recipient = change.ask;
     const retrying = oldAsk?.answer === undefined && oldAsk?.to === recipient;
@@ -188,7 +192,7 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
     const latestAsk = latest.ask;
     const declined = latestAsk?.answer === 'not_now' && latestAsk.to === recipient
         && latestAsk.by === accountId && latestAsk.at === savedAsk?.at && latestAsk.accessBefore === accessBefore;
-    if (!recipientStillHasAccess(latest, recipient) && !declined) {
+    if (!isTodoResponsibleOrAskedV1(latest, recipient) && !declined) {
         await endSavedAccess(entry);
         return withAccess({ kind: 'changed', task: latest });
     }

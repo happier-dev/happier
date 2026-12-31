@@ -19,9 +19,10 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { WorkPiece } from '@/components/sessions/work/workPieces';
 import { stayInChargeWorkSources } from '@/components/dev/stayInCharge/stayInChargeFixture';
-import { changeTodoAskV1, TodoAskChangeV1Schema, type TodoItemV1, updateTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { changeTodoAskV1, createTodoItemV1, handoverTodoSavedLeadV1, readTodoLeadSessionIdV1, TodoAskChangeV1Schema, TodoItemV1StoredSchema, type TodoItemV1, updateTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { InternalTaskListOutputSchema, TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { Modal } from '@/modal';
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
@@ -604,29 +605,57 @@ it.each([['a helper alone', false], ['a saved job', true]])('keeps one line in t
 });
 
 /** The Home's side of the saved job: who may open it, who was asked and what they said. */
-function homeWithJob({ shared = false, jobId = 'job' }: { shared?: boolean; jobId?: string } = {}) {
+function homeWithJob({ shared = false, jobId = 'job', group = false }: { shared?: boolean; jobId?: string; group?: boolean } = {}) {
     work = withSavedJob(work);
     let todo: TodoItemV1 = { id: jobId, title: 'Gift cards', done: false, state: 'unstarted', createdAt: 1, updatedAt: 1, linkedSessions: {}, owner: 'account_a' };
+    let piece = group ? createTodoItemV1({ id: 'build', title: 'Build', parentId: jobId }, 1) : undefined;
+    if (group) todo.group = true;
     let version = 4;
     let loseEdit = false;
     let failRead = false;
     let loseNext = false;
     let refuseUnshare = false;
+    let chooseBeforeSave: (() => void) | undefined;
+    const chooseLead = (sessionId: string) => {
+        todo = handoverTodoSavedLeadV1(todo, { kind: 'session', sessionId }, false, ++version);
+    };
     const change = (input: unknown, by: string) => {
         const updated = changeTodoAskV1(todo, TodoAskChangeV1Schema.parse(input), by, ++version);
         if (updated.ok) todo = updated.todo;
         return updated;
     };
     const calls: unknown[] = [];
-    let lead = 'lead';
-    const applied = () => ({ ok: true, result: { status: 'applied', scope: { serverId: account.home.id, accountId: 'account_a' }, todo: { ...todo, savedLeadSessionId: lead, version } } });
+    const applied = () => ({ ok: true, result: { status: 'applied', scope: { serverId: account.home.id, accountId: 'account_a' }, todo: { ...todo, savedLeadSessionId: readTodoLeadSessionIdV1(todo) ?? 'lead', version } } });
     /** Who the job is shared with. */
     const open = new Set(shared ? ['sam'] : []);
     const viewers = new Set<string>();
+    const homeScope = { serverId: account.home.id, accountId: 'account_a' };
+    let pieceVersion = 0;
+    const taskRows = () => [
+        { key: `todo.${jobId}`, value: todo, version },
+        ...(piece ? [{ key: `todo.${piece.id}`, value: piece, version: pieceVersion }] : []),
+    ];
+    const taskPort: AccountJsonKvCollectionPort = {
+        read: async key => taskRows().find(row => row.key === key) ?? { value: null, version: -1 },
+        list: async prefix => taskRows().filter(row => row.key.startsWith(prefix)),
+        mutate: async ([next]) => {
+            if (!piece || !next || next.key !== `todo.${piece.id}` || next.version !== pieceVersion) {
+                throw new Error('Expected the current piece mutation');
+            }
+            piece = TodoItemV1StoredSchema.parse(next.value);
+            return { success: true, results: [{ key: next.key, version: ++pieceVersion }] };
+        },
+    };
+    const taskContext = { port: taskPort, requireCurrent() {}, createId: () => 'unused' };
     homeTask = async (action, input) => {
         if (action === 'tasks.internal.read') {
             if (failRead) throw new Error('Home is temporarily unavailable');
             return applied();
+        }
+        if (action === 'tasks.internal.list' && piece) {
+            return { ok: true, result: await executeInternalTaskAction({
+                ...taskContext, actionId: action, input, scope: homeScope,
+            }) };
         }
         if (action === 'tasks.internal.grants') return { ok: true, result: { status: 'access', ownerAccountId: 'account_a', taskId: jobId, access: 'owner', grants: [...open].map(accountId => ({ principal: { kind: 'account', accountId }, accessLevel: viewers.has(accountId) ? 'view' : 'edit', createdByAccountId: 'account_a', createdAt: 1, display: { name: null } })) } };
         if (action === 'tasks.internal.unshare') {
@@ -648,6 +677,10 @@ function homeWithJob({ shared = false, jobId = 'job' }: { shared?: boolean; jobI
         calls.push(['edit', input.ask ?? input.fields]);
         if (loseNext) { failRead = true; throw new Error('The answer got lost, and the Home with it'); }
         if (!open.size) return { ok: true, result: { status: 'refused', reason: 'task_share_required' } };
+        if (input.ask === 'take_back' && chooseBeforeSave) {
+            chooseBeforeSave();
+            chooseBeforeSave = undefined;
+        }
         if (input.expectedVersion !== version) return { ok: true, result: { status: 'refused', reason: 'task_version_conflict' } };
         const changed = change(input.ask, 'account_a');
         if (!changed.ok) return { ok: true, result: { status: 'refused', reason: changed.reason } };
@@ -670,7 +703,20 @@ function homeWithJob({ shared = false, jobId = 'job' }: { shared?: boolean; jobI
         loseEdit: () => { loseEdit = true; },
         /** Sam says yes; later Sam lets a chat of their own lead, and this chat's Work no longer has the job. */
         accept: () => { change({ ask: 'sam' }, 'account_a'); change('take', 'sam'); },
-        lead: (sessionId: string) => { lead = sessionId; version++; },
+        claimPiece: async (accountId: string, sessionId: string) => {
+            if (!piece) throw new Error('Expected a piece');
+            const result = await executeInternalTaskAction({
+                ...taskContext, actionId: 'tasks.internal.transition', scope: { ...homeScope, accountId },
+                input: { taskId: piece.id, expectedVersion: pieceVersion, state: 'started', claim: { kind: 'take', takeKey: sessionId } },
+                claimant: { sessionId },
+            });
+            expect(result).toMatchObject({ status: 'applied', todo: { attemptBinding: { sessionId } } });
+        },
+        readPiece: () => piece,
+        lead: chooseLead,
+        chooseLeadBeforeTakeBackSave: (sessionId: string) => { chooseBeforeSave = () => chooseLead(sessionId); },
+        read: applied,
+        canOpen: (accountId: string) => open.has(accountId),
         /** On the Task page `by` makes somebody else responsible, or nobody. */
         passOn: (owner: string | null, by: string) => { todo = updateTodoItemV1(todo, { owner }, ++version, by); },
         notNow: (accessBefore?: 'none') => {
@@ -932,6 +978,78 @@ it('writes who leads into the old chat only once the person chose a chat, and sa
     await vi.waitFor(() => expect(written).toHaveLength(1), SLOW);
     expect(JSON.stringify(written[0]!.content)).toContain('sams-chat');
     expect(screen.getTextContent()).toContain('chose who leads');
+    expect(screen.findByTestId('hand-over-take-back')).toBeNull();
+});
+
+async function openAcceptedOffer() {
+    const home = homeWithJob();
+    const before = await openPage();
+    await before.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(before.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    await before.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(before.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    expect(home.change('take', 'sam')).toMatchObject({ ok: true, todo: { owner: 'sam', ask: { answer: 'taken' } } });
+    await before.unmount();
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('and chooses who leads.'), SLOW);
+    return { screen, home };
+}
+
+it('hides Take it back when Sam’s chat has claimed a piece', async () => {
+    const home = homeWithJob({ shared: true, group: true });
+    home.accept();
+    const before = await openPage();
+    await vi.waitFor(() => expect(before.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    await home.claimPiece('sam', 'sams-chat');
+    await before.pressByTestIdAsync('hand-over-take-back');
+    await vi.waitFor(() => expect(before.getTextContent()).toContain('Something else changed these tasks at the same time.'), SLOW);
+    await vi.waitFor(() => expect(before.findByTestId('hand-over-take-back')).toBeNull(), SLOW);
+    expect(home.calls).toEqual([]);
+    await before.unmount();
+
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('and chooses who leads.'), SLOW);
+    expect(screen.findByTestId('hand-over-take-back')).toBeNull();
+    expect(screen.findByTestId('hand-over-old')).not.toBeNull();
+});
+
+it('offers Take it back while Nora’s helper keeps its piece', async () => {
+    const home = homeWithJob({ shared: true, group: true });
+    home.accept();
+    await home.claimPiece('account_a', 'noras-helper');
+
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    await screen.pressByTestIdAsync('hand-over-take-back');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-choose')).not.toBeNull(), SLOW);
+    expect(home.read().result.todo.ask).toBeUndefined();
+    expect(home.readPiece()).toMatchObject({ attemptBinding: { sessionId: 'noras-helper' } });
+});
+
+it('takes the job back from the accepted offer before Sam chooses who leads', async () => {
+    const { screen, home } = await openAcceptedOffer();
+    expect(screen.getTextContent()).toContain('Take it back');
+    await screen.pressByTestIdAsync('hand-over-take-back');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-choose')).not.toBeNull(), SLOW);
+    expect(screen.findByTestId('hand-over-take-back')).toBeNull();
+    expect(screen.getTextContent()).not.toContain('and chooses who leads.');
+    expect(home.read().result.todo).toMatchObject({ owner: 'account_a', savedLeadSessionId: 'lead' });
+    expect(home.read().result.todo.ask).toBeUndefined();
+    expect(home.canOpen('sam')).toBe(false);
+});
+
+it.each(['before the press', 'before the save'] as const)('shows the changed job and keeps Sam’s access when Sam chooses a lead %s', async when => {
+    const { screen, home } = await openAcceptedOffer();
+    expect(screen.findByTestId('hand-over-take-back')).not.toBeNull();
+    if (when === 'before the press') home.lead('sams-chat');
+    else home.chooseLeadBeforeTakeBackSave('sams-chat');
+    await screen.pressByTestIdAsync('hand-over-take-back');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Something else changed these tasks at the same time.'), SLOW);
+    expect(screen.getTextContent()).toContain('chose who leads');
+    expect(screen.findByTestId('hand-over-take-back')).toBeNull();
+    expect(screen.findByTestId('hand-over-old')).not.toBeNull();
+    expect(home.read().result.todo).toMatchObject({ owner: 'sam', savedLeadSessionId: 'sams-chat', ask: { answer: 'taken' } });
+    expect(home.canOpen('sam')).toBe(true);
 });
 
 it('asks for the chosen job by address when the chat leads two titled jobs', async () => {

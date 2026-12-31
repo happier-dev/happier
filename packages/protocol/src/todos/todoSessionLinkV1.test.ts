@@ -5,7 +5,7 @@ import {
   TodoSessionLinkInputV1Schema, type TodoItemV1,
   bindTodoClaimV1, createTodoItemV1, digestTodoWorkerSessionIdV1, matchTodoFormerWorkerSessionsV1, updateTodoItemV1, changeTodoAskV1, transitionTodoItemV1, transitionTodoClaimV1, resolveTodoStateV1,
   projectTodoSessionLinkFailureV1,
-  readTodoLeadSessionIdV1, resolveTodoSessionLinkInputV1,
+  handoverTodoSavedLeadV1, readTodoLeadSessionIdV1, resolveTodoSessionLinkInputV1,
   hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1,
 } from './todoSessionLinkV1.js';
 
@@ -374,10 +374,47 @@ it('records access before an offer and lets its asker take back an answered not-
   expect(takenBack).toMatchObject({ ok: true, todo: { owner: 'nora' } });
   if (!takenBack.ok) throw new Error(takenBack.reason);
   expect(takenBack.todo).not.toHaveProperty('ask');
-  const accepted = changeTodoAskV1(opened.todo, 'take', 'sam', 4);
-  if (!accepted.ok) throw new Error(accepted.reason);
-  expect(changeTodoAskV1(accepted.todo, 'take_back', 'nora', 5)).toEqual({ ok: false, reason: 'task_ask_not_open' });
+});
 
+describe('taking back an accepted offer on a job', () => {
+  const change = (...input: Parameters<typeof changeTodoAskV1>) => {
+    const result = changeTodoAskV1(...input);
+    if (!result.ok) throw new Error(result.reason);
+    return result.todo;
+  };
+  const noraLeads = () => handoverTodoSavedLeadV1(
+    createTodoItemV1({ id: 'job', title: 'Saved job', owner: 'nora', group: true, state: 'started' }, 1),
+    { kind: 'session', sessionId: 'nora-chat' }, true, 2,
+  );
+  const askSam = (task: TodoItemV1, at: number) => change(task, { ask: 'sam', accessBefore: 'view' }, 'nora', at);
+
+  it('lets the asker take it back before the recipient chooses a lead', () => {
+    const opened = askSam(noraLeads(), 3);
+    const accepted = change(opened, 'take', 'sam', 4);
+    expect(changeTodoAskV1(accepted, 'take_back', 'nora', 5)).toEqual(changeTodoAskV1(opened, 'take_back', 'nora', 5));
+  });
+
+  it('leaves the selected lead alone when the asker changes responsibility back', () => {
+    const accepted = change(askSam(noraLeads(), 3), 'take', 'sam', 4);
+    const chosen = handoverTodoSavedLeadV1(accepted, { kind: 'session', sessionId: 'sam-chat' }, false, 5);
+    // The handover flow decides whether the lead changed in changePersonTaskOffer, using
+    // the giving chat and the expected version. This rule only changes responsibility.
+    const takenBack = change(chosen, 'take_back', 'nora', 6);
+    expect(takenBack.owner).toBe('nora');
+    expect(takenBack.ask).toBeUndefined();
+    expect(readTodoLeadSessionIdV1(takenBack)).toBe('sam-chat');
+  });
+
+  it('keeps an accepted offer closed to other actors and answers', () => {
+    const accepted = change(askSam(noraLeads(), 3), 'take', 'sam', 4);
+    const closed = { ok: false, reason: 'task_ask_not_open' };
+    expect(changeTodoAskV1(accepted, 'take_back', 'sam', 5)).toEqual(closed);
+    expect(changeTodoAskV1(accepted, 'take_back', 'eve', 5)).toEqual(closed);
+    expect(changeTodoAskV1(accepted, 'take', 'sam', 5)).toEqual(closed);
+    expect(changeTodoAskV1(accepted, 'not_now', 'sam', 5)).toEqual(closed);
+    const reassigned = updateTodoItemV1(accepted, { owner: 'eve' }, 5, 'nora');
+    expect(changeTodoAskV1(reassigned, 'take_back', 'sam', 6)).toEqual({ ok: false, reason: 'task_ask_not_asker' });
+  });
 });
 
 describe('giving back a refused Take', () => {

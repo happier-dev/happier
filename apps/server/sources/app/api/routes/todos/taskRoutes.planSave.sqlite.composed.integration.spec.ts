@@ -4,9 +4,9 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { getUsageQueryKey, usageQueryToAnalyticsRequest, type UsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
-import { InternalTaskCreateOutputSchema, InternalTaskListOutputSchema, InternalTaskReadOutputSchema, type InternalTaskActionId } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskCreateOutputSchema, InternalTaskListOutputSchema, InternalTaskReadOutputSchema, InternalTaskTransitionOutputSchema, type InternalTaskActionId } from '@happier-dev/protocol/actions/internalTaskActions';
 import { UsageAnalyticsQueryBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { checkWorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { createAccountKvCipher, type AccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
@@ -42,6 +42,7 @@ import { PLUGIN_MANIFEST, TRIAGE_PLUGIN } from '../../../../../../../packages/pl
 import { qualifySourceObservation } from '../../../../../../../packages/plugins/triage/src/corpus/fold/qualify.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../../../../../../packages/plugins/triage/src/projection/listWindow.js';
 import { planTriageListItemsV1 } from '../../../../../../../packages/plugins/triage/src/ui/list/sections.js';
+import { artifactsRoutes } from '../artifacts/artifactsRoutes';
 import { kvRoutes } from '../kv/kvRoutes';
 import { taskRoutes } from './taskRoutes';
 
@@ -192,6 +193,7 @@ describe('Saved plan through the Home', () => {
 
     async function withPersonOffer(run: (fixture: {
         address: { ownerAccountId: string; taskId: string };
+        pieces: readonly { ownerAccountId: string; taskId: string }[];
         nora: Awaited<ReturnType<typeof signedInAccount>>;
         sam: Awaited<ReturnType<typeof signedInAccount>>;
         eve: Awaited<ReturnType<typeof signedInAccount>>;
@@ -199,10 +201,11 @@ describe('Saved plan through the Home', () => {
         recipient: ReturnType<typeof device>;
         read: (viewer: ReturnType<typeof device>) => Promise<Extract<ReturnType<typeof InternalTaskReadOutputSchema.parse>, { status: 'applied' }>['todo']>;
         offer: (change: { ask: string } | 'take_back') => ReturnType<typeof changePersonTaskOffer>;
-    }) => Promise<void>) {
+    }) => Promise<void>, accessBefore: 'none' | 'view' = 'none') {
         const [nora, sam, eve] = await Promise.all([signedInAccount('plain'), signedInAccount('plain'), signedInAccount('plain')]);
         await makeShareEligibleForTest(nora.id, [sam.id, eve.id]);
-        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+        await db.account.update({ where: { id: nora.id }, data: { name: 'Nora' } });
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); artifactsRoutes(app); }, async app => {
             const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
             const author = device(baseUrl, nora);
             const recipient = device(baseUrl, sam);
@@ -218,10 +221,15 @@ describe('Saved plan through the Home', () => {
             const execute: PersonTaskActions = async (action, input) => ({ ok: true, result: await author.run(action, input) });
             const offer = async (change: { ask: string } | 'take_back') =>
                 changePersonTaskOffer({ execute, address, shown: await read(author), lead: 'lead', scope, change });
+            if (accessBefore === 'view') {
+                expect(await author.run('tasks.internal.share', { ...address, scope,
+                    principal: { kind: 'account', accountId: sam.id }, accessLevel: 'view' })).toMatchObject({ status: 'applied' });
+            }
             expect(await offer({ ask: sam.id })).toMatchObject({
-                kind: 'applied', task: { ask: { by: nora.id, to: sam.id, accessBefore: 'none' } },
+                kind: 'applied', task: { ask: { by: nora.id, to: sam.id, accessBefore } },
             });
-            await run({ address, nora, sam, eve, author, recipient, read, offer });
+            const pieces = saved.tasks.map(piece => ({ ownerAccountId: nora.id, taskId: piece.taskId }));
+            await run({ address, pieces, nora, sam, eve, author, recipient, read, offer });
         }, { authentication: 'real' });
     }
 
@@ -249,6 +257,170 @@ describe('Saved plan through the Home', () => {
 
             expect(await offer(choice === 'offer to Eve' ? { ask: eve.id } : 'take_back')).toMatchObject({ kind: 'applied' });
             expect(await recipient.run('tasks.internal.read', address)).toMatchObject({ status: 'applied', todo: { access: 'view' } });
+        });
+    });
+
+    it.each(['none', 'view'] as const)('takes back the accepted job and restores prior access (%s)', async accessBefore => {
+        await withPersonOffer(async ({ address, nora, sam, author, recipient, read, offer }) => {
+            const opened = await read(author);
+            const response = await recipient.run('tasks.internal.edit', { ...address, expectedVersion: opened.version, ask: 'take' });
+            expect(response).toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+            expect(await read(author)).toMatchObject({ savedLeadSessionId: opened.savedLeadSessionId });
+            expect(await read(recipient)).toMatchObject({ access: 'edit' });
+
+            const accepted = await read(recipient);
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: accepted.version, ask: 'take_back' }))
+                .toMatchObject({ status: 'refused', reason: 'task_ask_not_open' });
+            expect(await read(recipient)).toMatchObject({ owner: sam.id, access: 'edit', ask: { answer: 'taken' } });
+
+            const withdrawn = await offer('take_back');
+            expect(withdrawn.kind, JSON.stringify(withdrawn)).toBe('applied');
+            expect(withdrawn.accessEnded).toEqual([sam.id]);
+            const restored = await read(author);
+            expect(restored).toMatchObject({ owner: nora.id, savedLeadSessionId: opened.savedLeadSessionId });
+            expect(restored).not.toHaveProperty('ask');
+            expect(await recipient.run('tasks.internal.read', address)).toMatchObject(accessBefore === 'view'
+                ? { status: 'applied', todo: { access: 'view' } }
+                : { status: 'refused', reason: 'task_not_found' });
+        }, accessBefore);
+    });
+
+    it.each(['accepted', 'unanswered'] as const)('withdraws an %s offer and only notifies Sam after acceptance', async answer => {
+        await withPersonOffer(async ({ address, nora, sam, author, recipient, read, offer }) => {
+            if (answer === 'accepted') {
+                expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'take' }))
+                    .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+            }
+            const before = await read(author);
+            expect(await offer('take_back')).toMatchObject({ kind: 'applied' });
+            expect(await recipient.run('tasks.internal.read', address)).toMatchObject({ status: 'refused', reason: 'task_not_found' });
+            expect(await author.run('tasks.internal.edit', { ...address, expectedVersion: before.version, ask: 'take_back' }))
+                .toMatchObject({ status: 'refused', reason: 'task_version_conflict' });
+
+            const notices = await db.artifact.findMany({ where: { accountId: sam.id, deletedAt: null }, select: { id: true } });
+            expect(notices).toHaveLength(answer === 'accepted' ? 1 : 0);
+            if (answer === 'accepted') {
+                const notice = await recipient.send('GET', `/v1/artifacts/${notices[0]!.id}`);
+                expect(notice.status).toBe(200);
+                const header = decodePlainArtifactStoredContent((notice.body as { header: string }).header);
+                expect(header).toMatchObject({ type: 'update',
+                    source: { topic: 'task_ask', event: 'taken_back', actorName: 'Nora', actorAccountId: nora.id, task: address },
+                });
+                expect(JSON.stringify(header)).not.toContain('Move the project');
+            }
+        });
+    });
+
+    it('offers and takes back the job while Nora’s helper keeps its claim', async () => {
+        await withPersonOffer(async ({ address, pieces, nora, sam, author, recipient, read, offer }) => {
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+            const piece = pieces[0]!;
+            const attemptBinding = { sessionId: 'noras-helper' };
+            expect(await author.run('tasks.internal.transition',
+                { ...piece, expectedVersion: 0, state: 'started', claim: { kind: 'take', takeKey: 'noras-take' } }, attemptBinding))
+                .toMatchObject({ status: 'applied', todo: { attemptBinding } });
+
+            const scope = { serverId: 'home', accountId: nora.id };
+            const execute: PersonTaskActions = async (action, input) => ({ ok: true, result: await author.run(action, input) });
+            const descendants = await readTaskJobPieces(execute, address, true);
+            expect.soft((await readTaskJobPersonAccess(execute, address, sam.id, descendants)).piecesAllowTakeBack).toBe(true);
+            expect(await offer('take_back')).toMatchObject({ kind: 'applied' });
+            expect(await author.run('tasks.internal.read', piece)).toMatchObject({ status: 'applied', todo: { attemptBinding } });
+        });
+    });
+
+    it('ordinary unshare removes Sam from a piece Sam is responsible for', async () => {
+        await withPersonOffer(async ({ address, pieces, nora, sam, author, recipient }) => {
+            const piece = pieces[0]!;
+            expect(await author.run('tasks.internal.edit', { ...piece, expectedVersion: 0, ask: { ask: sam.id } }))
+                .toMatchObject({ status: 'applied', todo: { ask: { to: sam.id } } });
+            const offered = InternalTaskReadOutputSchema.parse(await recipient.run('tasks.internal.read', piece));
+            if (offered.status !== 'applied') throw new Error(JSON.stringify(offered));
+            expect(await recipient.run('tasks.internal.edit', { ...piece, expectedVersion: offered.todo.version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+
+            const removal = await author.run('tasks.internal.unshare', { ...address,
+                scope: { serverId: 'home', accountId: nora.id }, principal: { kind: 'account', accountId: sam.id },
+            });
+            expect(removal).toMatchObject({ status: 'access', grants: [] });
+            expect(removal).not.toHaveProperty('pieceRemoval');
+            expect(removal).not.toHaveProperty('keptPieceIds');
+            expect(await recipient.run('tasks.internal.read', piece)).toMatchObject({ status: 'refused', reason: 'task_not_found' });
+        });
+    });
+
+    it('names the piece Sam keeps when an unshare leaves Sam’s own pieces alone', async () => {
+        await withPersonOffer(async ({ address, pieces, nora, sam, author, recipient }) => {
+            const [piece, otherPiece] = pieces;
+            expect(await author.run('tasks.internal.edit', { ...piece, expectedVersion: 0, ask: { ask: sam.id } }))
+                .toMatchObject({ status: 'applied', todo: { ask: { to: sam.id } } });
+
+            const removal = await author.run('tasks.internal.unshare', { ...address,
+                scope: { serverId: 'home', accountId: nora.id }, principal: { kind: 'account', accountId: sam.id },
+                preserveResponsibleOrAskedPieces: true,
+            });
+            expect(removal).toMatchObject({ status: 'access', grants: [], keptPieceIds: [piece!.taskId] });
+            expect(removal).not.toHaveProperty('pieceRemoval');
+            expect(await recipient.run('tasks.internal.read', piece)).toMatchObject({ status: 'applied' });
+            expect(await recipient.run('tasks.internal.read', otherPiece)).toMatchObject({ status: 'refused', reason: 'task_not_found' });
+        });
+    });
+
+    it('refuses to take back a job after Sam’s chat claims a piece', async () => {
+        await withPersonOffer(async ({ address, pieces, sam, author, recipient, read, offer }) => {
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+            const accepted = await read(author);
+            const piece = pieces[0]!;
+            const claimed = InternalTaskTransitionOutputSchema.parse(await recipient.run('tasks.internal.transition',
+                { ...piece, expectedVersion: 0, state: 'started', claim: { kind: 'take', takeKey: 'sams-take' } }, { sessionId: 'sams-chat' }));
+            expect(claimed).toMatchObject({ status: 'applied', claimOwnedByCall: true, todo: { attemptBinding: { sessionId: 'sams-chat' } } });
+            expect((await read(author)).version).toBe(accepted.version);
+
+            expect(await offer('take_back')).toMatchObject({ kind: 'changed', task: accepted });
+            expect(await read(author)).toEqual(accepted);
+            expect(await read(recipient)).toMatchObject({ owner: sam.id, access: 'edit', ask: { answer: 'taken' } });
+            expect(await recipient.run('tasks.internal.read', piece)).toMatchObject({
+                status: 'applied', todo: { access: 'edit', attemptBinding: { sessionId: 'sams-chat' } },
+            });
+        });
+    });
+
+    it('takes the job back when Sam’s unkeyed claim cannot be attributed', async () => {
+        await withPersonOffer(async ({ address, pieces, sam, author, recipient, read, offer }) => {
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+            const piece = pieces[0]!;
+            const attemptBinding = { sessionId: 'sams-chat' };
+            expect(await recipient.run('tasks.internal.transition',
+                { ...piece, expectedVersion: 0, state: 'started', claim: { kind: 'take' } }, attemptBinding))
+                .toMatchObject({ status: 'applied', todo: { attemptBinding } });
+
+            expect(await offer('take_back')).toMatchObject({ kind: 'applied' });
+            expect(await author.run('tasks.internal.read', piece)).toMatchObject({ status: 'applied', todo: { attemptBinding } });
+        });
+    });
+
+    it.each(['responsible', 'asked'] as const)('keeps Sam’s access to a piece where Sam was separately %s', async involvement => {
+        await withPersonOffer(async ({ address, pieces, sam, author, recipient, read, offer }) => {
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+            const [piece, otherPiece] = pieces;
+            const readPiece = async () => {
+                const result = InternalTaskReadOutputSchema.parse(await recipient.run('tasks.internal.read', piece));
+                if (result.status !== 'applied') throw new Error(JSON.stringify(result));
+                return result.todo;
+            };
+            expect(await author.run('tasks.internal.edit', { ...piece, expectedVersion: (await readPiece()).version, ask: { ask: sam.id } }))
+                .toMatchObject({ status: 'applied', todo: { ask: { to: sam.id } } });
+            if (involvement === 'responsible') {
+                expect(await recipient.run('tasks.internal.edit', { ...piece, expectedVersion: (await readPiece()).version, ask: 'take' }))
+                    .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+            }
+            expect(await offer('take_back')).toMatchObject({ kind: 'applied' });
+            expect(await recipient.run('tasks.internal.read', otherPiece)).toMatchObject({ status: 'refused', reason: 'task_not_found' });
+            expect(await readPiece()).toMatchObject({ access: 'edit', ask: { to: sam.id } });
         });
     });
 
@@ -408,13 +580,32 @@ describe('Saved plan through the Home', () => {
                 fields: { owner: null } })).toMatchObject({ status: 'applied' });
             expect(await choose(sam, newLead.id), 'the accepted person after being taken off').toMatchObject(refused);
             await trySelfAssignedLead('self-asked after being taken off');
-            expect(await offer(await read(author), { ask: sam.id })).toMatchObject({ kind: 'applied' });
+            expect(await author.run('tasks.internal.share', { ...address, scope,
+                principal: { kind: 'account', accountId: sam.id }, accessLevel: 'view' })).toMatchObject({ status: 'applied' });
+            expect(await offer(await read(author), { ask: sam.id })).toMatchObject({
+                kind: 'applied', task: { ask: { accessBefore: 'view' } },
+            });
             expect(await change(recipient, 'take')).toMatchObject({ status: 'applied', todo: { owner: sam.id } });
             expect(await choose(sam, oldLead.id), 'chooses a Session that belongs to someone else')
                 .toMatchObject({ ok: false, errorCode: 'session_access_denied' });
-            expect(await choose(sam, newLead.id)).toMatchObject({ ok: true, result: { status: 'applied' } });
-            expect(await read(device(baseUrl, owner))).toMatchObject({ owner: sam.id, savedLeadSessionId: newLead.id });
-            expect(await read(device(baseUrl, sam))).toMatchObject({ owner: sam.id, ask: { answer: 'taken' }, assignee: { sessionId: newLead.id } });
+            const changed = await changePersonTaskOffer({
+                execute: async (action, input) => {
+                    if (action === 'tasks.internal.edit') {
+                        expect(await choose(sam, newLead.id)).toMatchObject({ ok: true, result: { status: 'applied' } });
+                    }
+                    return execute(action, input);
+                },
+                address, shown: await read(author), lead: oldLead.id, scope, change: 'take_back',
+            });
+            expect(changed).toMatchObject({
+                kind: 'changed', task: { owner: sam.id, savedLeadSessionId: newLead.id },
+                accessKept: [{ accountId: sam.id, accessBefore: 'view' }],
+            });
+            const chosen = await read(author);
+            expect(await offer(chosen, 'take_back')).toMatchObject({ kind: 'changed', task: { savedLeadSessionId: newLead.id } });
+            expect(await read(recipient)).toMatchObject({
+                owner: sam.id, access: 'edit', ask: { answer: 'taken' }, assignee: { sessionId: newLead.id },
+            });
             for (const { taskId } of saved.tasks) {
                 const piece = await read(device(baseUrl, sam), { ...address, taskId });
                 expect(piece).toMatchObject({ access: 'edit', parentId: address.taskId });
@@ -468,6 +659,10 @@ describe('Saved plan through the Home', () => {
             }
             expect((await helperAccess()).status).toBe(initialHelperAccess);
             expect((await machineAccess()).status).toBe(initialMachineAccess);
+
+            expect(await author.run('tasks.internal.edit', { ...address, expectedVersion: (await read(author)).version,
+                fields: { owner: owner.id } }))
+                .toMatchObject({ status: 'applied', todo: { owner: owner.id, savedLeadSessionId: newLead.id } });
         }, { authentication: 'real' });
     });
 

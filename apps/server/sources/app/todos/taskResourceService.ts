@@ -289,7 +289,7 @@ async function mutateLockedTaskResourceInTx(
     if (!admitted.ok) return admitted;
     const { ask, content, expectedVersion } = input.request;
     if (context.row.version !== expectedVersion) return { ok: false, error: 'task_version_conflict' };
-    const recipient = ask && ask.kind !== 'taken_back' ? await readTaskResourceInTx(tx, {
+    const recipient = ask && (ask.kind !== 'taken_back' || ask.wasTaken) ? await readTaskResourceInTx(tx, {
         ownerAccountId: input.ownerAccountId, taskId: input.taskId,
         actorAccountId: ask.accountId, authentication: backgroundDeliveryAuthentication(),
     }) : undefined;
@@ -330,7 +330,7 @@ async function mutateLockedTaskResourceInTx(
             await retireAccountNoticeInTx(tx, ask.replacesAccountId, replacedNoticeId, noticeKind);
         }
         await retireAccountNoticeInTx(tx, askedAccountId, openNoticeId, noticeKind);
-        if (ask.kind !== 'taken_back' && recipient?.ok) {
+        if (recipient?.ok) {
             const profile = input.actorAccountId === input.ownerAccountId ? context.row.account
                 : await tx.account.findUnique({ where: { id: input.actorAccountId }, select: ACCOUNT_DISPLAY_PROFILE_SELECT });
             const actorName = profile ? resolveAccountDisplayLabelV1(projectAccountDisplayProfileV1(profile, false)) : null;

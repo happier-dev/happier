@@ -784,7 +784,7 @@ export default {
       title: 'Whatever you do together,<br>it’s in the same place.',
       items: [
         { icon: 'chat', title: 'Talk', text: 'People, agents and Bots in one conversation. Say a name, and only that one answers.', href: '/features/discussions' },
-        { icon: 'check', title: 'Give it to somebody', text: 'To a colleague or to an agent, and you always see who has it. Take it back whenever you like.', href: '/features/tasks#hand-over' },
+        { icon: 'check', title: 'Give it to somebody', text: 'To a colleague or to an agent, and you always see who has it. Take it back until their agent starts on it.', href: '/features/tasks#hand-over' },
         { icon: 'sessions', title: 'Hand over in the middle', text: 'Somebody goes home, somebody else goes on in the same session, with everything that was said.', href: '/features/teams#team-sessions' },
         { icon: 'review', title: 'Read it together', text: 'Colleagues and agents from several makers look at one change, round after round, until nothing is open.', href: '/features/reviews' },
         { icon: 'team', title: 'See who works on what', text: 'Every shared session, with its person, before two people start the same thing.', href: '#together' },

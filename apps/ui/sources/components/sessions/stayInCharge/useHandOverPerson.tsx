@@ -176,7 +176,8 @@ export function useHandOverPerson({ lifetime, job, leads, lead, onChanged }: Rea
             setBusy(false);
         }
     };
-    const theirLead = answer === 'taken' && task?.savedLeadSessionId !== lead ? task?.savedLeadSessionId : undefined;
+    const leadsHere = task?.savedLeadSessionId === lead;
+    const theirLead = answer === 'taken' && !leadsHere ? task?.savedLeadSessionId : undefined;
     // The line keeps the name it was written with, so it waits for the name.
     const theirName = theirLead && other ? (chosen?.accountId === other && chosen.name) || resolveAccountActorWrittenName(accounts.get(other) ?? { profile: null }) : null;
     const newLead = React.useMemo(() => theirLead && theirName ? { name: theirName, sessionId: theirLead, key: `${taskId}:${theirLead}` } : null, [taskId, theirLead, theirName]);
@@ -197,13 +198,14 @@ export function useHandOverPerson({ lifetime, job, leads, lead, onChanged }: Rea
         },
         gaveBack: answer === 'gaveBack' && ask ? { name: nameOf(ask.to), line: person?.kind === 'givenBack' ? person.line : undefined, endsAccess: ask.accessBefore !== undefined } : null,
         canStillOpen: effectiveAccess?.canStillOpen,
+        canTakeBackAccepted: answer === 'taken' && leadsHere && (!group || effectiveAccess?.piecesAllowTakeBack === true),
         canRetry: answer === 'asked' && ask?.by === scope.accountId && effectiveAccess?.fullyShared === false,
         accessKept: kept.map(entry => ({ accountId: entry.accountId, name: nameOf(entry.accountId), accessBefore: entry.accessBefore })),
         /** Others who may edit the job, such as somebody who had it and passed it on. */
         othersWhoEdit: othersWhoEdit.map(nameOf),
         endAccess(entry: AccessKept) { void endAccess(entry); },
         openSharing() { if (job && lifetime.isCurrent()) showTaskShareSheet({ ...address, scope, onAccessChanged: refreshAccess }); },
-        ready: (chosen !== null || (answer === 'asked' && ask?.by === scope.accountId)) && task !== null && !(openAsk && openAsk.by !== scope.accountId) && task.savedLeadSessionId === lead,
+        ready: (chosen !== null || (answer === 'asked' && ask?.by === scope.accountId)) && task !== null && !(openAsk && openAsk.by !== scope.accountId) && leadsHere,
         async choose() {
             if (!job) return false;
             const { result } = presentTaskParticipantSelection(lifetime, { people: [], includeAccountPeople: true, anotherPersonOnly: true });

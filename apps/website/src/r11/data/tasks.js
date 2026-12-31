@@ -114,7 +114,7 @@ export default {
     {
       id: 'hand-over',
       title: 'You always know<br>who has it.',
-      lede: 'Give a task to an agent, to a colleague or to a conversation you already have open. Take it back whenever you like. Press somebody to pass it on.',
+      lede: 'Give a task to an agent, to a colleague or to a conversation you already have open. Take it back until their agent starts on it. Press somebody to pass it on.',
       ...scene(cat, [
         ['Everything goes along', 'The request, the earlier result, what the review found and the links. You can change the request before you hand it over.'],
         ['Never two at once', 'If somebody was faster, your message isn’t sent, and your draft is still there.'],

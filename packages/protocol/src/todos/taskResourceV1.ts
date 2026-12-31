@@ -49,11 +49,12 @@ export const TaskResourcesListResponseV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type TaskResourcesListResponseV1 = z.infer<typeof TaskResourcesListResponseV1Schema>;
 const taskResourceWriteFields = { expectedVersion: TaskResourceVersionV1Schema, content: TaskResourceContentV1Schema };
-export const TaskResourceAskEventV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.enum(['asked', 'taken', 'not_now', 'taken_back']),
-  accountId: TaskResourceAddressV1Schema.shape.ownerAccountId,
-  replacesAccountId: z.optional(TaskResourceAddressV1Schema.shape.ownerAccountId),
-}));
+export const TaskResourceAskEventV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.enum(['asked', 'taken', 'not_now']), accountId: TaskResourceAddressV1Schema.shape.ownerAccountId,
+    replacesAccountId: z.optional(TaskResourceAddressV1Schema.shape.ownerAccountId) }),
+  z.strictObject({ kind: z.literal('taken_back'), accountId: TaskResourceAddressV1Schema.shape.ownerAccountId,
+    wasTaken: z.optional(z.literal(true)) }),
+]));
 export type TaskResourceAskEventV1 = z.infer<typeof TaskResourceAskEventV1Schema>;
 export const TaskResourceMutateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...taskResourceWriteFields, ask: z.optional(TaskResourceAskEventV1Schema),
