@@ -730,7 +730,8 @@ describe('limited API token input to a held Session', () => {
         await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
         expect(await spawn()).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
         await engine.vendor.finishTurn();
-        await vi.waitFor(() => expect(conversation.readActiveTurnAdmissionWitness()).toBeNull());
+        // The choice counts only when it is newer than the turn the Home has seen end.
+        await vi.waitFor(async () => expect((await stored.client.readSessionTurnsProjection())?.turns?.at(-1)?.status).toBe('completed'), { timeout: 10_000 });
 
         // The App stores its Build as the mode "default".
         await conversation.chooseMode('default');
