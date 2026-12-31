@@ -207,7 +207,8 @@ function useSharingPress(losesView: readonly VisibleTaskRecipient[], onStop: Sto
     const stop = async () => {
         const people = losesView.map(({ principal, name }) => {
             const { key, displayName } = presentSharePrincipal({ ref: principal, name });
-            return { id: key, name: displayName };
+            // The dialog draws the face of this id: the same one as on the page.
+            return { id: principal.kind === 'account' ? principal.accountId : key, name: displayName };
         });
         if (await Modal.confirm(t('sessionWork.cameBack.person.stopAsk'), t('sessionWork.cameBack.person.stopAskWhy'), {
             destructive: true, confirmText: t('sessionWork.cameBack.person.stopNow'),

@@ -194,7 +194,7 @@ it('names who loses View before it stops sharing, offers it again, and says when
         work={{ worker: { kind: 'open', session: SESSION }, followers, followersUnread: followers === null, losesView: followers ? [NORA_VIEW] : [], onStopSharing: stop, onShareAgain: again }} />;
     const screen = await renderScreen(page([NORA]));
     await pressTestInstanceAsync(screen.findHostByTestId('task-person:stop-sharing'));
-    expect(confirm.mock.calls[0]![2]?.people).toEqual([expect.objectContaining({ people: [expect.objectContaining({ name: 'Nora' })] })]);
+    expect(confirm.mock.calls[0]![2]?.people).toEqual([expect.objectContaining({ people: [expect.objectContaining({ id: 'nora', name: 'Nora' })] })]);
     expect(stop).not.toHaveBeenCalled();
     await pressTestInstanceAsync(screen.findHostByTestId('task-person:stop-sharing'));
     expect(stop.mock.calls).toEqual([[[NORA_VIEW.principal]]]);
