@@ -23,6 +23,8 @@ import { isWorkspaceSyncStopAction, prepareWorkspaceSyncStopPlacement } from '@/
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { isSettingsDeclarationActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { TeamActionIdV1Schema } from '@happier-dev/protocol/teams/actionsV1';
 import { MACHINE_ACTIVITY_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { readPluginActionExecutionReference } from '@/session/actions/createDaemonPluginActionExecutor';
 import { blocksPublicProviderComment, INTERNAL_DISCUSSION_REPLY_MESSAGE, INTERNAL_DISCUSSION_REPLY_REQUIRED }
@@ -903,6 +905,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       ? external.authorization.binding.sessionActionSource : undefined;
     const sessionFolder = admitted.sessionStart?.machineId === params.machineId ? admitted.sessionStart?.path : undefined;
     const readsUsageAppCalls = isUsageAppCallsReadParentActionIdV1(operation.actionId);
+    const runsSettingsOwner = isSettingsDeclarationActionIdV1(operation.actionId);
     const runsManagedUpdates = isManagedUpdatesParentActionIdV1(operation.actionId);
     const executionContext: RpcActionExecutorContext = {
       ...context,
@@ -982,7 +985,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         },
       } : {}),
       ...(operation.actionId === WORKFLOW_AUTHORING_ACTION_ID.draftSave || readsUsageAppCalls
-        || runsManagedUpdates || waitsForOperation
+        || runsManagedUpdates || waitsForOperation || runsSettingsOwner
         || operation.actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID ? {
         executeOrdinaryChildAction: (actionId, input, options) => {
           const parsed = StrictJsonValueSchema.safeParse(input);
@@ -998,6 +1001,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             : operation.actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
               ? pinnedTarget !== undefined || isMountedTeamCredentialUsageChildActionV1(operation.actionId, actionId)
             : runsManagedUpdates ? isManagedUpdatesChildActionV1(operation.actionId, actionId)
+            : runsSettingsOwner ? TeamActionIdV1Schema.safeParse(actionId).success
               : setupRead || isWorkflowHostAdmittedChildActionIdV1(actionId);
           if (!allowed || !options?.actionRequestId || !parsed.success) {
             return Promise.resolve({ ok: false, errorCode: 'invalid_action_input', error: 'invalid_action_input' });

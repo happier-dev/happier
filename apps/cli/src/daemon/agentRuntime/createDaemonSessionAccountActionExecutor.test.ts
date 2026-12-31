@@ -1,3 +1,5 @@
+import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -17,6 +19,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { AgentRuntimeDaemonServiceRequestV1Schema, type AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createCliSettingsDeclarationAction } from '@/session/actions/settingsDeclarationAction';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonSessionAccountActionExecutor } from './createDaemonSessionAccountActionExecutor';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from '../startup/createDaemonSessionAccountActionAuthorizationPreparer';
@@ -348,6 +351,83 @@ describe('daemon Session Account authority', () => {
     await read('owner', 'second-computer');
     await read('guest', 'session-computer');
     expect(signed).toEqual([[actionId, 'second-computer'], [actionId, 'session-computer']]);
+  });
+
+  it('admits a Session Agent’s Team setting read and write as the same requester on Home', async () => {
+    const requesterId = 'team-settings-person';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: requesterId })).toString('base64url')}.signature`;
+    const { credentials, readAccountEncryptionMode } = plainSessionAdmission(token);
+    const machineId = 'team-settings-machine';
+    const teamId = 'team-settings';
+    const serverId = 'team-settings-home';
+    const target = { kind: 'machine' as const, machineId };
+    const settings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
+      'settings.set': ['agent'],
+      'teams.policy.set': ['agent'],
+    } } });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: settings }, version: 1 } };
+      if (path === '/v1/account/profile') return { status: 200, data: AccountProfileResponseSchema.parse({ id: requesterId }) };
+      if (path.endsWith('/sessions/bob-session')) return { status: 200, data: { session: ownedSessionRecord({}, token, machineId) } };
+      throw new Error(`Unexpected Home read ${path}`);
+    });
+    let team = TeamSummaryV1Schema.parse({ id: teamId, name: 'Team Settings', description: null, logo: null,
+      archivedAt: null, recovery: null, viewerRole: 'owner', capabilities: { ...NO_TEAM_CAPABILITIES_V1, manageSettings: true },
+      counts: null, admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } },
+      policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
+        defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null } });
+    const execute = createDaemonSessionAccountActionExecutor({ token, credentials, readAccountEncryptionMode,
+      serverId, serverHttpBaseUrl: 'https://team-settings.test', machineId,
+      prepareExternalActionAuthorization: async ({ operation: action, sessionActionOrigin }) => {
+        expect(sessionActionOrigin.caller).toEqual(operation.witness.agentStartCaller);
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: action.requestId, target, input: action.input });
+        return { target, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'proof', binding: {
+          accountId: requesterId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: serverId,
+          machineId, custodianAccountId: 'installed-account', installationId: 'installation', target,
+          accountEncryptionMode: 'plain', actionId: action.actionId, requestId: action.requestId, sessionActionOrigin,
+          sessionActionSource: { machineId, installationId: 'installation' },
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        } }) };
+      },
+      createExecutor: () => createActionExecutor({
+        settingsDeclarationAction: createCliSettingsDeclarationAction({ credentials, serverId }),
+        readActionsSettings: () => settings.actionsSettingsV1,
+        actionAutomations: createEmptyActionAutomationPort(requesterId),
+        // The Home HTTP boundary requires the exact action and retains Team access control.
+        homeDomainAction: async ({ actionId, input, context }) => {
+          const binding = context.externalActionExecutionAuthorization?.binding;
+          if (binding?.actionId !== actionId) return { ok: false, errorCode: 'action_forbidden',
+            error: 'action_forbidden (home_signed_authorization_rejected:effect_family)' };
+          expect(binding?.accountId).toBe(requesterId);
+          expect(input).toMatchObject({ teamId: expect.any(String) });
+          const targetTeam = (input as { teamId: string }).teamId;
+          if (targetTeam !== teamId) {
+            expect(targetTeam).toBe('member-team');
+            if (actionId === 'teams.policy.set') return { ok: false, errorCode: 'team_forbidden', error: 'team_forbidden' };
+            expect(actionId).toBe('teams.get');
+            return { ...team, id: targetTeam, viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1 };
+          }
+          if (actionId === 'teams.policy.set') {
+            expect(input).toMatchObject({ teamId, admissionMode: 'jit' });
+            team = { ...team, policy: { ...team.policy, admissionMode: 'jit' } };
+          } else {
+            expect(actionId).toBe('teams.get');
+          }
+          return team;
+        },
+      }),
+    });
+    const authority = { sessionId: 'bob-session', isCurrent: async () => true };
+    const write = (targetTeam: string) => execute({ ...operation, requestId: `write-${targetTeam}`, surface: 'agent',
+      actionId: 'settings.set', input: { anchor: 'teams.authentication.admissionJit', value: true,
+        target: { kind: 'team', serverId, teamId: targetTeam } } }, authority);
+    const written = await write(teamId);
+    expect(written, JSON.stringify(written)).toMatchObject({ ok: true, result: { value: true } });
+    expect(team.policy.admissionMode).toBe('jit');
+    await expect(write('member-team')).resolves.toMatchObject({ ok: false, errorCode: 'team_forbidden' });
   });
 
   it('has Home sign the Run id it gives a Workflow start of an Agent that named none', async () => {

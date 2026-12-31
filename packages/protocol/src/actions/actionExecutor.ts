@@ -9134,8 +9134,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!deps.settingsDeclarationAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
+        const target = readRecord(readRecord(parsed.data).target);
+        const executeTeamChild = typeof target.teamId === 'string' ? ctx.executeOrdinaryChildAction : undefined;
         const result = await deps.settingsDeclarationAction({ actionId, input: parsed.data, context: withOrdinaryChildAction(ctx),
-          executeOwnerAction: request => executeInvocation(request.actionId, request.input, { ...request.context, bypassApprovals: false }),
+          executeOwnerAction: request => executeTeamChild
+            ? executeChild(request.actionId, request.input, request.context, false, (id, input, child) =>
+              executeTeamChild(id, input, { actionRequestId: child.actionRequestId, signal: child.signal }))
+            : executeInvocation(request.actionId, request.input, { ...request.context, bypassApprovals: false }),
         });
         return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
