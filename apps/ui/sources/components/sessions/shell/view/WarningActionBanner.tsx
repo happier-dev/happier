@@ -154,7 +154,8 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
         && typeof props.actionTestID === 'string';
     const secondaryActions = props.secondaryActions ?? [];
     const inlineActions = !actionsBelow && availableWidth >= INLINE_ACTIONS_MIN_WIDTH;
-    const actionsInTitle = props.actionsPlacement === 'title' && inlineActions && Boolean(props.title);
+    const actionsInTitle = props.actionsPlacement === 'title' && inlineActions && Boolean(props.title)
+        && (hasPrimaryAction || secondaryActions.length > 0);
 
     const actionsNode = hasPrimaryAction || secondaryActions.length > 0 ? (
         <View
@@ -261,6 +262,8 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
                         // The composer stack's radius: a notice and the panel below it round alike.
                         borderRadius: bannerRadius,
                     },
+                // Details that open below a title without a body keep the mark on the title's line.
+                props.content ? { alignItems: 'flex-start' } : null,
                 props.style,
             ]}
             titleContent={props.title ? (

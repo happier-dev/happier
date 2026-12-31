@@ -548,6 +548,17 @@ export function getPendingDeliveryBlockedReasonPresentation(
     };
 }
 
+/** Whether a message's own row already says this start failure in the same words. */
+export function pendingMessagesStateStartFailure(
+    messages: readonly PendingMessage[], startFailureMessage: string, options: PendingMessageQueuedStateOptions,
+): boolean {
+    return messages.some(message => {
+        if (message.pendingDeliveryStatus !== 'blocked' || message.recipient) return false;
+        const state = getPendingMessageVisualState(message, options);
+        return pendingMessageStatesBlockedReason(state) && state.deliveryBlockedPresentation?.message === startFailureMessage;
+    });
+}
+
 /** The queued message whose refusal the Session answers for: its cause and step are the Session's, not its own. */
 export function findSessionDeliveryFailureMessage(
     messages: readonly PendingMessage[],

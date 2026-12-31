@@ -928,24 +928,37 @@ describe('closed startup-failure recovery copy', () => {
         expect(presentSessionRuntimeIssue({ ...failure, failureCause: { phase: 'client_start', failureReason: 'unknown' } }).message)
             .toBe(invalidMessage);
     });
-    it('shows the retained safe attachment reason through the existing preparation presentation', async () => {
-        await useLanguage('en');
-        const failure = issue({ code: 'preparation_pending', sanitizedPreview: 'Prompt context could not be prepared.',
-            failureCause: { phase: 'turn_start', failureReason: 'unknown',
-                preparationCause: { code: 'triage_account_storage_unavailable', stage: 'dispatch' } } });
-        const expected = t('errors.errorWithCode', { message: failure.sanitizedPreview!,
-            code: 'triage_account_storage_unavailable' });
-        expect(presentSessionRuntimeIssue(failure).message).toBe(expected);
-        expect(resolveSessionStartFailureNotice({ issue: failure, sessionActive: false })?.message).toBe(expected);
+    it.each([
+        ['preparation_pending', undefined, 'triage_account_storage_unavailable', 'settingsProviders.errors.preparationFaultDescription'],
+        ['attachment_unavailable', 'composer_attachment_resolution_failed', 'plugin_account_execution_artifact_unavailable',
+            'session.runtimeFailure.composerAttachmentPluginUnavailable'],
+        ['attachment_unavailable', 'composer_attachment_resolution_failed', 'triage_account_storage_unavailable',
+            'session.runtimeFailure.composerAttachmentUnreadable'],
+        ['project_source_unavailable', undefined, 'triage_account_storage_unavailable', 'session.startFailure.cause.project_source_unavailable'],
+    ] as const)('says what failed and what to do, with its code only in Technical details (%s, %s, %s)', async (code, causeCode, preparationCode, key) => {
+        for (const language of ['en', 'de'] as const) {
+            await useLanguage(language);
+            const failure = issue({ code, sanitizedPreview: 'Provider dependency failed', agentId: 'opencode',
+                failureCause: { phase: 'turn_start', failureReason: 'unknown', ...(causeCode ? { code: causeCode } : {}),
+                    preparationCause: { code: preparationCode, stage: 'dispatch' } } });
+            const presented = presentSessionRuntimeIssue(failure);
+            expect(presented).toMatchObject({ message: t(key), summary: t(key) });
+            expect(resolveSessionStartFailureNotice({ issue: failure, sessionActive: false })?.message).toBe(t(key));
+            expect(resolveTranscriptMessageDisplayText({ kind: 'agent-text', id: 'failure', localId: null, createdAt: 1,
+                text: 'OpenCode turn failed: Provider dependency failed',
+                meta: { source: 'runtime', runtimeIssueCode: code, runtimeIssueSource: 'dependency_failure', runtimeIssueV1: failure } }).text).toBe(t(key));
+            expect(presented.technicalLines.map(line => line.value)).toContain(preparationCode);
+        }
     });
-    it('shows the preparation request identity on the settled Session failure', async () => {
+    it('keeps the preparation request identity in the settled failure\'s Technical details', async () => {
         await useLanguage('en');
         const failure = issue({ code: 'preparation_pending', sanitizedPreview: 'Prompt context could not be prepared.',
             failureCause: { phase: 'turn_start', failureReason: 'unknown', preparationCause: {
                 code: 'plugin_action_handler_missing', stage: 'dispatch', requestId: 'preparation-request-132',
             } } });
-        expect(presentSessionRuntimeIssue(failure).message).toContain('preparation-request-132');
-        expect(resolveSessionStartFailureNotice({ issue: failure, sessionActive: false })?.message).toContain('preparation-request-132');
+        expect(presentSessionRuntimeIssue(failure).technicalLines).toContainEqual(
+            expect.objectContaining({ key: 'request-id', value: 'preparation-request-132' }));
+        expect(resolveSessionStartFailureNotice({ issue: failure, sessionActive: false })?.message).not.toContain('preparation-request-132');
     });
     it('distinguishes missing machine support from an unsupported Agent API without prescribing account sign-in', async () => {
         await useLanguage('en');

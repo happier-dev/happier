@@ -7,9 +7,9 @@ import {
     type SessionStartFailureSpecimenCause,
 } from '@/components/dev/sessions/SessionStartFailureSpecimen';
 
-const CAUSES: readonly SessionStartFailureSpecimenCause[] = ['retry', 'blocked', 'plugin', 'model', 'teamRefusal', 'teamCode'];
+const CAUSES: readonly SessionStartFailureSpecimenCause[] = ['retry', 'blocked', 'plugin', 'model', 'computer', 'attachment', 'attachmentOnMessage', 'teamRefusal', 'teamCode'];
 
-/** Dev-only: the Session start-failure notice. `?cause=retry|blocked|plugin|model|teamRefusal` (default: all). */
+/** Dev-only: the Session start-failure notice. `?cause=retry|blocked|plugin|model|computer|attachment|attachmentOnMessage|teamRefusal` (default: all). */
 export default function SessionStartFailureDevScreen() {
     const params = useLocalSearchParams<{ cause?: string }>();
     if (params.cause === 'catalog' || params.cause === 'launch' || params.cause === 'workspace' || params.cause === 'teamModel'

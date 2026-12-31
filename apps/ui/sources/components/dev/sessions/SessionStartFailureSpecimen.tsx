@@ -18,12 +18,21 @@ import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alert
  * Dev-only: the start-failure notice an inactive Session shows above its composer, mounted through the
  * real notice owner and banner for each closed-cause shape a QA Machine cannot produce on demand:
  * a retryable startup refusal, a non-retryable one, a disabled Agent plugin and a model that must be
- * chosen. `?cause=retry|blocked|plugin|model|all` (default all). `?cause=teamCode` opens the alert for a failed Start operation that carries only the Team credential code (the real projector and presenter). `?cause=teamRefusal` instead opens the real alert
+ * chosen, and a computer that couldn't get the Agent or an attachment ready. `?cause=retry|blocked|plugin|model|computer|attachment|attachmentOnMessage|all` (default all). `?cause=teamCode` opens the alert for a failed Start operation that carries only the Team credential code (the real projector and presenter). `?cause=teamRefusal` instead opens the real alert
  * New Session shows when the Home refuses its Team model binding (an older shared-model revision). No RPC is issued.
  */
-export type SessionStartFailureSpecimenCause = 'retry' | 'blocked' | 'plugin' | 'model' | 'teamRefusal' | 'teamCode';
+export type SessionStartFailureSpecimenCause = 'retry' | 'blocked' | 'plugin' | 'model' | 'computer' | 'attachment' | 'attachmentOnMessage' | 'teamRefusal' | 'teamCode';
+
+const ATTACHMENT = { code: 'attachment_unavailable', source: 'dependency_failure', sanitizedPreview: 'The agent stopped with an error.',
+    failureCause: { phase: 'turn_start', failureReason: 'unknown', code: 'composer_attachment_resolution_failed', retryable: false,
+        preparationCause: { code: 'plugin_account_execution_artifact_unavailable', stage: 'dispatch', requestId: 'req-7f3a' } } } as const;
 
 const ISSUES = {
+    computer: { code: 'preparation_pending', source: 'dependency_failure', sanitizedPreview: 'The agent stopped with an error.',
+        failureCause: { phase: 'turn_start', failureReason: 'unknown',
+            preparationCause: { code: 'triage_account_storage_unavailable', stage: 'dispatch', requestId: 'req-7f3a' } } },
+    attachment: ATTACHMENT,
+    attachmentOnMessage: ATTACHMENT,
     retry: { code: 'agent_startup_model_reconciliation_failed', source: 'agent_session_error',
         failureCause: { phase: 'client_start', failureReason: 'unknown', requestId: 'req-7f3a' } },
     blocked: { code: 'codex_refresh_free_auth_unsupported', source: 'auth_error', agentId: 'codex' },
@@ -35,7 +44,9 @@ const ISSUES = {
 function noticeFor(cause: Exclude<SessionStartFailureSpecimenCause, 'teamRefusal' | 'teamCode'>) {
     const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
         occurredAt: Date.UTC(2026, 10, 17, 9, 40), ...ISSUES[cause] });
-    return resolveSessionStartFailureNotice({ issue, sessionActive: false });
+    const notice = resolveSessionStartFailureNotice({ issue, sessionActive: false });
+    // The message above the notice already says the cause.
+    return notice && cause === 'attachmentOnMessage' ? { ...notice, causeStatedByMessage: true as const } : notice;
 }
 
 const noop = () => {};
@@ -87,7 +98,7 @@ function NoticeScene(props: Readonly<{ cause: Exclude<SessionStartFailureSpecime
     );
 }
 
-const ALL: readonly SessionStartFailureSpecimenCause[] = ['retry', 'blocked', 'plugin', 'model'];
+const ALL: readonly SessionStartFailureSpecimenCause[] = ['retry', 'blocked', 'plugin', 'model', 'computer', 'attachment', 'attachmentOnMessage'];
 
 export function SessionStartFailureSpecimen(props: Readonly<{ cause: SessionStartFailureSpecimenCause | 'all' }>) {
     const causes = props.cause === 'all' ? ALL : [props.cause];

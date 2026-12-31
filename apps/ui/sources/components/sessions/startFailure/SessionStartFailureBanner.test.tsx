@@ -235,6 +235,16 @@ describe('SessionStartFailureBanner', () => {
         expect(run).toHaveBeenCalledTimes(1);
     });
 
+    it('leaves a cause its message already says to that message, and keeps its own title, step and Technical details', async () => {
+        const screen = await renderScreen(<SessionStartFailureBanner notice={{ ...notice, causeStatedByMessage: true }}
+            retry={{ run: vi.fn(), busy: false }} />);
+        expect(screen.getTextContent()).toContain(t('session.startFailure.title'));
+        expect(screen.getTextContent()).not.toContain(notice.message);
+        expect(screen.findByTestId('session-start-failure-retry')).not.toBeNull();
+        await pressTestInstanceAsync(screen.findByTestId('transcript-event-runtime-issue-details-toggle'));
+        expect(screen.getTextContent()).toContain(notice.code);
+    });
+
     it('offers no action that cannot run', async () => {
         const screen = await renderScreen(<SessionStartFailureBanner notice={notice} retry={null} />);
         expect(screen.getTextContent()).toContain('Runner daemon authority is unavailable');

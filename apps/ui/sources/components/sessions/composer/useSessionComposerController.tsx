@@ -57,7 +57,7 @@ import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type Permission
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
 import { resendNewSessionFirstTurn } from '@/components/sessions/pending/resendNewSessionFirstTurn';
 import { isRetainedContinuationRefusal, readWaitingMessagesForNewSession } from '@/components/sessions/pending/waitingMessagesForNewSession';
-import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, isPendingMessageBlockedUntilRestart, isUnacknowledgedLocalPendingMessage, offersPendingDeliverAndResume, pendingDeliveryWaitsForOwnerInEmbed, readQueuedInputDeliverable, resolvePendingMessageContentPresentation, resolvePendingMessageEditMode } from '@/components/sessions/pending/pendingMessageVisualState';
+import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, isPendingMessageBlockedUntilRestart, isUnacknowledgedLocalPendingMessage, offersPendingDeliverAndResume, pendingDeliveryWaitsForOwnerInEmbed, pendingMessagesStateStartFailure, readQueuedInputDeliverable, resolvePendingMessageContentPresentation, resolvePendingMessageEditMode } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
 import { useComposerTextStore, type ComposerTextSource } from "@/components/sessions/agentInput/composerTextStore";
@@ -6961,7 +6961,7 @@ export function useSessionComposerController({
             // Wait for the queue to settle so the notice points to the appropriate way to retry.
             const queuedInputDeliverable = readQueuedInputDeliverable(pendingMessages, session,
                 pendingMessagesLoaded === true || pendingReadState === 'error');
-            return queuedInputDeliverable === null ? null : resolveSessionStartFailureNotice({
+            const notice = queuedInputDeliverable === null ? null : resolveSessionStartFailureNotice({
                 issue: session.lastRuntimeIssue,
                 sessionActive: session.active === true,
                 session,
@@ -6972,8 +6972,10 @@ export function useSessionComposerController({
                 conversationGoneIssue: pendingMessages.reduce<ReturnType<typeof readConversationGoneIssue>>((found, message) =>
                     found ?? readConversationGoneIssue(message.pendingDeliveryRuntimeIssue), null),
             });
+            return notice && pendingMessagesStateStartFailure(pendingMessages, notice.message,
+                { session, machineAccessRemoved: sessionMachineAccessRemoved }) ? { ...notice, causeStatedByMessage: true as const } : notice;
             // The catalog can bring the name of the person who shares the Session's model.
-        }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session, teamCredentialCatalog.resources]);
+        }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session, sessionMachineAccessRemoved, teamCredentialCatalog.resources]);
         const continuationIssueAt = startFailureCandidate?.continuesWithHistory === true
             && transcriptSource.kind === 'app' && pendingMessagesLoaded === true && !pendingReadState && pendingMessages.length === 0
             ? startFailureCandidate.issue.occurredAt : null;

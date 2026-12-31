@@ -19,6 +19,8 @@ export type SessionStartFailureNotice = Readonly<{
     title?: string;
     providerRecovery?: ProviderConnectionReviewRecovery;
     recovery?: 'choose_account' | 'choose_model';
+    /** A queued message above the notice already says `message`; the notice then only says that the Session didn't start. */
+    causeStatedByMessage?: true;
     /** The stored issue the notice states; its raw cause stays one press away under the notice. */
     issue: SessionRuntimeIssueV1;
 }>;

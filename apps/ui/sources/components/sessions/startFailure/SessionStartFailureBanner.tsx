@@ -39,7 +39,7 @@ export const SessionStartFailureBanner = React.memo(function SessionStartFailure
                 testID="session-start-failure"
                 tone="warning"
                 title={notice.title ?? t('session.startFailure.title')}
-                body={chosenAccount ? t('connectedServices.authChip.armedNote', { source: chosenAccount }) : notice.message}
+                body={chosenAccount ? t('connectedServices.authChip.armedNote', { source: chosenAccount }) : notice.causeStatedByMessage ? undefined : notice.message}
                 // Its one action stays on the title's line, where it is not moved by Technical details opening below.
                 actionsPlacement="title"
                 // The transcript row for this failure defers to the notice, so its raw cause moves here.

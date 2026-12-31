@@ -70,11 +70,14 @@ export const SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE = {
   usage_limit: 'Usage limit reached',
   team_credential: TEAM_CREDENTIAL_FAILURE_PREVIEW,
   auth_error: 'Authentication failed',
-  dependency_failure: 'Provider dependency failed',
+  dependency_failure: AGENT_STOPPED_WITH_ERROR_MESSAGE,
   stream_error: 'Provider stream failed',
   permission_blocked: 'Permission blocked',
   unknown: 'Session runtime failed',
 } as const satisfies Record<SessionRuntimeIssueSourceV1, string>;
+
+const ATTACHMENT_UNREADABLE_PREVIEW = 'Couldn’t read the attachment. Check that you can open it, then try again.';
+const PREPARATION_FAILED_PREVIEW = 'Happier couldn’t get the Agent ready on the Session’s computer. Try again. If it happens again, update or reinstall Happier there.';
 
 /** What a refused message says when nothing more specific is known. */
 export const INPUT_REFUSED_PREVIEW = 'This message was not accepted. Change it, then send again.';
@@ -111,12 +114,16 @@ export function readSessionSpendLimitPreview(
 /** The closed line for an issue without a more specific one. */
 export function presentSessionRuntimeIssueSourcePreview(
   source: SessionRuntimeIssueSourceV1,
-  failureCause?: Pick<NonNullable<SessionRuntimeIssueV1['failureCause']>, 'httpStatus' | 'phase' | 'providerErrorCode' | 'failureReason'>,
+  failureCause?: Pick<NonNullable<SessionRuntimeIssueV1['failureCause']>, 'httpStatus' | 'phase' | 'providerErrorCode' | 'failureReason' | 'code' | 'preparationCause'>,
   inputRejected?: true,
   usageLimit?: SessionRuntimeIssueV1['usageLimit'],
 ): string {
   const refusal = readProviderRuntimeRefusalV1({ source, failureCause, inputRejected, usageLimit });
   if (refusal?.kind === 'capacity') return refusal.text;
+  if (source === 'dependency_failure') {
+    if (failureCause?.code?.startsWith('composer_attachment_resolution_')) return ATTACHMENT_UNREADABLE_PREVIEW;
+    if (failureCause?.preparationCause) return PREPARATION_FAILED_PREVIEW;
+  }
   if (source === 'agent_session_error' || source === 'agent_status_error') {
     const terminalPreview = failureCause?.phase === 'turn' && readAcpTerminalPreview(failureCause.providerErrorCode);
     if (terminalPreview) return terminalPreview;

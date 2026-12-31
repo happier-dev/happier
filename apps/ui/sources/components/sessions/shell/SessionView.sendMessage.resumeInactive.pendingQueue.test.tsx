@@ -1139,6 +1139,29 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([true, false])('says an unreadable attachment once: on its message while that waits (%s), else on the notice', async (waiting) => {
+        setMachineOnline(true);
+        const failureCause = { phase: 'turn_start', failureReason: 'unknown', code: 'composer_attachment_resolution_failed', retryable: false,
+            preparationCause: { code: 'plugin_account_execution_artifact_unavailable', stage: 'dispatch' } } as const;
+        const failed = { v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure', failureCause } as const;
+        updateSession({ activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: {
+            ...failed, occurredAt: 301, code: 'attachment_unavailable', sanitizedPreview: 'Provider dependency failed' } });
+        if (waiting) storage.getState().applyPendingSnapshot('s1', { messages: [{ ...durablePendingRow('refused'),
+            pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+            pendingDeliveryRuntimeIssue: { ...failed, occurredAt: 302, code: 'composer_attachment_resolution_failed', inputRejected: true },
+        }], discarded: [] });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('session-start-failure')).not.toBeNull());
+            await flushHookEffects();
+            const { t } = await import('@/text');
+            const card = screen.getTextContent(screen.findByTestId('session-start-failure')!);
+            expect(card).toContain(t('session.startFailure.title'));
+            expect(card.includes(t('session.runtimeFailure.composerAttachmentPluginUnavailable'))).toBe(!waiting);
+            expect(card).not.toContain(t('errors.errorWithCode', { message: 'Provider dependency failed', code: 'plugin_account_execution_artifact_unavailable' }));
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps failed-start Retry available offline and opens the same Session after reconnect', async () => {
         setMachineOnline(true);
         const firstInput = durablePendingRow('first-input', 'enqueue');
