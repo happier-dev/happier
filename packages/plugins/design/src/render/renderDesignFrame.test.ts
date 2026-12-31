@@ -909,8 +909,9 @@ it('opens a set of photos on its first photo, without the empty frame it started
     nodes: { 'frame-1': { kind: 'frame', title: 'Frame 1', children: [] },
       first: { kind: 'frame', title: 'First', children: [] }, second: { kind: 'frame', title: 'Second', children: [] } },
     roots: ['frame-1', 'first', 'second'],
-    frames: { 'frame-1': starter, first: { ...frame(photo), frameId: 'first' }, second: { ...frame(photo), frameId: 'second' } },
-    viewports: [{ id: 'desktop', name: 'Desktop', width: 640, height: 480 }],
+    frames: { 'frame-1': starter, first: { ...frame(photo), frameId: 'first', viewportId: 'small' }, second: { ...frame(photo), frameId: 'second', viewportId: 'large' } },
+    viewports: [{ id: 'desktop', name: 'Desktop', width: 640, height: 480 },
+      { id: 'small', name: 'First', width: 320, height: 320 }, { id: 'large', name: 'Second', width: 960, height: 480 }],
   });
   const dispose = designPreviewBrowser.mount(root, {
     title: 'Album', header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
@@ -918,7 +919,7 @@ it('opens a set of photos on its first photo, without the empty frame it started
     networkOff: true, signal: new AbortController().signal,
   });
   try {
-    expect(root.querySelector('.design-preview__label')?.textContent).toContain('First');
+    expect(root.querySelector('.design-preview__label')?.textContent).toBe('First320 × 320');
     expect([...root.querySelectorAll('select option')].map(option => option.textContent)).toEqual(['First', 'Second']);
   } finally {
     dispose?.();

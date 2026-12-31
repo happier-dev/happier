@@ -212,7 +212,8 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             ? [...bySize].sort((left, right) => Math.abs(left.width - screenWidth) - Math.abs(right.width - screenWidth))[0]
             : bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
         let viewportId = initialViewportId;
-        let frameId = frameIds.find(id => { const locked = work.frames[id]!.viewportId; return !locked || locked === viewportId; }) ?? frameIds[0]!;
+        // Photos have a size each, so none of them stands for a breakpoint: a set opens on its first.
+        let frameId = photos ? frameIds[0]! : frameIds.find(id => { const locked = work.frames[id]!.viewportId; return !locked || locked === viewportId; }) ?? frameIds[0]!;
         const preferredModeId = work.themeModes.find(mode => mode.kind === preferredTheme)?.id ?? work.themeModes[0]?.id;
         // Each frame opens in the mode it was saved with; the guest's own pick then holds for every frame.
         let chosenModeId: string | undefined;
@@ -237,7 +238,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
 
         setOptions(framePicker, frameIds.map(id => {
             const locked = viewports.find(viewport => viewport.id === work.frames[id]!.viewportId);
-            return { id, label: locked ? `${work.nodes[id]!.title} · ${locked.name}` : work.nodes[id]!.title };
+            return { id, label: locked && !photos ? `${work.nodes[id]!.title} · ${locked.name}` : work.nodes[id]!.title };
         }), frameId);
         framePicker.hidden = frameIds.length === 1;
         function drawThemes(modeId: string | undefined) {
@@ -369,7 +370,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             dimensions = scene.viewport;
             const viewport = available.find(entry => entry.id === viewportId);
             labelTitle.textContent = work.nodes[frameId]!.title;
-            labelMeta.textContent = `${album ? '' : `${viewport?.name ?? ''} · `}${dimensions.width} × ${dimensions.height}`;
+            labelMeta.textContent = `${photos ? '' : `${viewport?.name ?? ''} · `}${dimensions.width} × ${dimensions.height}`;
             frameHost.style.width = `${dimensions.width}px`;
             frameHost.style.height = `${dimensions.height}px`;
             renderer.render({ frame, ...dimensions, tokens: scene.tokens, fonts: frameMedia?.fonts });

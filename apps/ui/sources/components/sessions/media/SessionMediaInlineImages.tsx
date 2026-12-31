@@ -75,7 +75,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         gap: theme.space.s8,
     },
-    squares: { maxWidth: 420 },
+    squares: { maxWidth: 420, marginTop: theme.space.s10 },
     // A third of the row; a fourth starts the next one.
     square: { width: '31%' },
     tile: {
