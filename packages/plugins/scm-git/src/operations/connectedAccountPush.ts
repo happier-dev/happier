@@ -1,11 +1,11 @@
 import { isAbsolute } from 'node:path';
-import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+import { mapGitScmErrorCode, readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { ScmHostingProviderKindSchema } from '@happier-dev/plugin-sdk/scm/hosting';
 import { readCurrentHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
 import { GIT_INSTALLABLE_DEP_ID } from '../installables/gitInstallable.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
-import { runScmCommand, type ScmExecResult } from '../runtime.js';
+import { getScmCommandIndeterminateErrorCode, runScmCommand, type ScmExecResult } from '../runtime.js';
 import { resolveDefaultPullRequestStatusProjectionRegistry } from './pullRequestStatusProjection.js';
 
 function normalizeRemoteUrl(raw: string): string | null {
@@ -89,7 +89,14 @@ export async function runVerifiedGitFetch(input: Readonly<{
     const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
     if (!input.useConnectedAccount && (!transport?.requesterAccountOnly || isLocalRepositoryUrl(input.cloneUrl))) {
         const remote = await input.resolveRemote();
-        return { remote, result: await runScmCommand(input.commandFor(remote)) };
+        const result = await runScmCommand(input.commandFor(remote));
+        if (result.success || !transport || !input.cloneUrl.startsWith('https://')
+            || (result.errorCode ?? getScmCommandIndeterminateErrorCode(result) ?? mapGitScmErrorCode(result.stderr || result.stdout)) !== SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED) return { remote, result };
+        // This computer's own Git has no sign-in for the host: the account connected for it reads, as it did for the clone.
+        const access = await resolveRemoteAccess(remote, input.cloneUrl);
+        return { remote, result: access ? await transport.run({
+            repositories: [{ url: input.cloneUrl, authorizationHeader: access.authorizationHeader }],
+            command: { ...input.commandFor(input.cloneUrl), command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } }) : result };
     }
     const connectedRemote = input.useConnectedAccount ? await input.resolveRemote() : undefined;
     const access = transport && input.cloneUrl.startsWith('https://')
