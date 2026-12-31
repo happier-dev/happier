@@ -23,6 +23,7 @@ import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } fr
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, projectResourceRecipientEnvelope,
     readResourceGrantPrincipalAudienceInTx, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccess, type ResourceGrantAccessDecision } from '@/app/teams/resourceGrantAccess';
 import type { Prisma } from '@prisma/client';
+import { readTodoResponsibleAccountIdV1, TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
@@ -223,6 +224,27 @@ export async function lockTaskMutationDetailsInTx(
 /** Lock the existing owner row under the Account conversion boundary, without a second CAS implementation. */
 export async function lockTaskMutationInTx(tx: Tx, input: TaskActorInput, additionalPrincipal?: PrincipalRefV1): Promise<boolean> {
     return (await lockTaskMutationDetailsInTx(tx, input, additionalPrincipal)) !== null;
+}
+
+/** Called with the Task mutation lock held and edit access already admitted. */
+export async function allowsTaskReturnAtVersionInTx(
+    tx: Tx,
+    input: TaskActorInput,
+    encryptionMode: NonNullable<ResourceGrantAccess['encryptionMode']>,
+    expectedVersion: number | undefined,
+): Promise<boolean> {
+    if (expectedVersion === undefined) return false;
+    const row = await tx.userKVStore.findUnique({
+        where: { accountId_key: { accountId: input.ownerAccountId, key: `todo.${input.taskId}` } },
+        select: { version: true, key: true, value: true },
+    });
+    if (!row?.value || row.version !== expectedVersion) return false;
+    // The App verifies the responsible person in sealed Tasks against this revision.
+    if (encryptionMode === 'e2ee') return true;
+    const content = projectTaskContent({ row, access: { encryptionMode } })?.content;
+    if (content?.t !== 'plain') return false;
+    const task = TodoItemV1StoredSchema.safeParse(content.v);
+    return task.success && readTodoResponsibleAccountIdV1(task.data) === input.actorAccountId;
 }
 
 async function writeTaskContentInTx(

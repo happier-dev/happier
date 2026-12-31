@@ -61,9 +61,9 @@ describe('Discussion resource equality', () => {
     const content = { v: 1 as const, parts: [buildReturnedTaskEditionPart(artifactId)] };
     const firstMessage = { localId: 'first', content, mentionedAccountIds: [] };
     const key = new Uint8Array(32).fill(1);
-    const evidence = (kind: 'create' | 'post', accountId: string) => {
+    const evidence = (kind: 'create' | 'post', accountId: string, expectedTaskVersion?: number) => {
       const message = { ...firstMessage, returnedEdition: {
-        artifactId, recipients: [{ kind: 'account' as const, accountId }],
+        artifactId, recipients: [{ kind: 'account' as const, accountId }], expectedTaskVersion,
       } };
       const canonicalIntent = equality.serializeDiscussionMutationEqualityIntentV1(kind === 'post'
         ? { kind, ...message }
@@ -71,7 +71,8 @@ describe('Discussion resource equality', () => {
       return equality.deriveDiscussionMutationEqualityTagV1({ dataKey: key, canonicalIntent });
     };
     for (const kind of ['create', 'post'] as const) {
-      expect(evidence(kind, 'reader')).toBe(evidence(kind, 'reader'));
+      expect(evidence(kind, 'reader', 2)).toBe(evidence(kind, 'reader'));
+      expect(evidence(kind, 'reader', 3)).toBe(evidence(kind, 'reader', 2));
       expect(evidence(kind, 'other')).not.toBe(evidence(kind, 'reader'));
     }
   });

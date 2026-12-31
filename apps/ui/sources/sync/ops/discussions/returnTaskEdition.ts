@@ -37,6 +37,7 @@ type ReturnFailure = Readonly<{
     kind: 'refused' | 'unknown';
     failure: ActionExecuteFailure;
     postMayHaveReachedHome: boolean;
+    expectedTaskVersion?: number;
 }> & (
     | Readonly<{ copied?: never; edition?: never }>
     | Readonly<{ copied: 'saved'; edition: Edition }>
@@ -55,7 +56,7 @@ type ReturnInput = Readonly<{
     localId: string;
     copyId: string;
     /** A replay of this submission after an uncertain post. */
-    retry?: true;
+    retry?: Readonly<{ expectedTaskVersion: number }>;
 }>;
 
 export function readReturnedTaskEdition(content: DiscussionOpenedMessageV1['content']): (Edition & { title: string }) | null {
@@ -313,24 +314,23 @@ export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal
     const { scope, task, edition, copyId, localId } = input;
     const context = editionContext(scope, signal);
     const anchorTask = taskReturnAnchor(task);
-    const post = DiscussionPostActionInputV1Schema.safeParse({
+    let expectedTaskVersion = input.retry?.expectedTaskVersion;
+    const post = {
         anchorTask, localId, reviewedAudience: input.reviewedAudience,
-        returnedEdition: { artifactId: copyId, recipients: input.recipients },
         content: { v: 1, parts: [
             { t: 'text', text: input.text.normalize('NFC') },
             buildReturnedTaskEditionPart(copyId, edition.shown.title ?? undefined),
         ] },
-    });
+    };
     const copy: Edition = { artifactId: copyId, bodyVersion: RETURN_BODY_VERSION };
     let copied: 'saved' | undefined = input.retry ? 'saved' : undefined;
-    let postMayHaveReachedHome = input.retry === true;
+    let postMayHaveReachedHome = input.retry !== undefined;
     function failed(failure: ActionExecuteFailure): ReturnFailure {
         const kind = postMayHaveReachedHome || isActionOutcomeUnknownErrorCodeV1(failure.errorCode) ? 'unknown' : 'refused';
-        const result = { kind, failure, postMayHaveReachedHome } as const;
+        const result = { kind, failure, postMayHaveReachedHome, expectedTaskVersion } as const;
         return copied ? { ...result, copied, edition: copy } : result;
     }
     const refused = (code: string) => failed(refusal(code));
-    if (!post.success) return refused('discussion_invalid_content');
     if (!ArtifactCreateIdV1Schema.safeParse(copyId).success || copyId === edition.artifactId) {
         return refused('artifact_invalid_id');
     }
@@ -357,6 +357,8 @@ export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal
             const current = InternalTaskReadOutputSchema.parse(read.result);
             if (current.status !== 'applied') return refused('reason' in current ? current.reason : 'task_storage_unavailable');
             if (readTodoResponsibleAccountIdV1(current.todo) !== scope.accountId) return refused('task_not_responsible');
+            expectedTaskVersion = current.todo.version;
+            if (expectedTaskVersion === undefined) return refused('task_storage_unavailable');
 
             const readers = await readTaskReturnAudience(scope, task, signal, input.reviewedAudience);
             if (readers.kind === 'failed') {
@@ -367,6 +369,13 @@ export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal
             if (matches === false) return refused('discussion_audience_changed');
             if (matches !== true) return refused('discussion_publication_context_unavailable');
 
+        }
+
+        const request = DiscussionPostActionInputV1Schema.safeParse({
+            ...post, returnedEdition: { artifactId: copyId, recipients: input.recipients, expectedTaskVersion },
+        });
+        if (!request.success) return refused('discussion_invalid_content');
+        if (!input.retry) {
             const saved = await createArtifactEditionShare({ ...edition, copyId, scope })
                 .share({ recipients: [], signedInLink: false }, signal);
             copied = saved.kind === 'shared' || saved.copied ? 'saved' : undefined;
@@ -386,7 +395,7 @@ export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal
             }
         }
 
-        const sent = await sendEditionMessage({ scope, post: post.data, localId, copyId, retry: input.retry === true }, signal);
+        const sent = await sendEditionMessage({ scope, post: request.data, localId, copyId, retry: input.retry !== undefined }, signal);
         if (sent.kind === 'failed') {
             postMayHaveReachedHome = sent.postMayHaveReachedHome;
             return failed(sent.failure);

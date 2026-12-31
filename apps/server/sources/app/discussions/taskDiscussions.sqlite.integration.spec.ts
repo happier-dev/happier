@@ -18,10 +18,10 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import { createTodoItemV1, readTodoResponsibleAccountIdV1, type TodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { createTodoItemV1, updateTodoItemV1, type TodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { admitTeamMemberInTx } from '@/app/teams/memberships/membershipService';
-import { deleteTaskResource } from '@/app/todos/taskResourceService';
+import { deleteTaskResource, mutateTaskResource } from '@/app/todos/taskResourceService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -101,7 +101,9 @@ describe('Task Discussion first comment', () => {
         expect(await getDiscussion({ discussionId, actorAccountId: member.id, authentication })).toEqual({ ok: false, error: 'discussion_not_found' });
     });
 
-    it.each(['plain', 'e2ee'] as const)('commits a reviewed %s Task return and its edition grants together, and rejoins the same result', async mode => {
+    it.each([
+        ['plain', 'first'], ['e2ee', 'first'], ['plain', 'append'], ['e2ee', 'append'],
+    ] as const)('checks reassignment on a %s Task at %s publication and rejoins a committed return', async (mode, stage) => {
         const account = () => mode === 'plain' ? db.account.create({ data: { encryptionMode: 'plain' } }) : createEnrolledE2eeFixtureAccount();
         const owner = await account();
         const editor = await account();
@@ -134,12 +136,26 @@ describe('Task Discussion first comment', () => {
         await db.account.update({ where: { id: owner.id }, data: { name: 'Task owner' } });
         await db.account.update({ where: { id: reader.id }, data: { name: 'Task reader' } });
         const taskId = crypto.randomUUID();
-        const todo = createTodoItemV1({ id: taskId, title: 'Reviewed Task', owner: reader.id }, 1);
-        const task = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`,
-            value: new TextEncoder().encode(JSON.stringify(mode === 'plain'
-                ? { t: 'plain', v: todo }
-                : { t: 'encrypted', k: 'task', c: 'opaque-task' })) } });
+        const todo = createTodoItemV1({ id: taskId, title: 'Reviewed Task', owner: editor.id }, 1);
         const taskKey = mode === 'e2ee' ? tweetnacl.randomBytes(32) : undefined;
+        const taskContent = async (item: TodoItemV1) => taskKey
+            ? { t: 'encrypted' as const, k: 'task' as const, c: encodeBase64(await sealSessionDataKeyBundleV0(item, taskKey)) }
+            : { t: 'plain' as const, v: item };
+        const task = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`,
+            value: new TextEncoder().encode(JSON.stringify(await taskContent(todo))) } });
+        if (taskKey) {
+            const envelope = await sealEnrolledRecipientKey(owner.id, taskKey, 'task');
+            await db.taskKeyEnvelope.create({ data: { taskId: task.id, recipientAccountId: owner.id,
+                encryptedDataKey: decodeBase64(envelope.encryptedDataKey),
+                recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
+        }
+        let taskVersion = task.version;
+        const assign = async (accountId: string) => {
+            const changed = await mutateTaskResource({ ownerAccountId: owner.id, taskId, actorAccountId: owner.id, authentication,
+                request: { expectedVersion: taskVersion, content: await taskContent(updateTodoItemV1(todo, { owner: accountId }, taskVersion + 2)) } });
+            expect(changed).toMatchObject({ ok: true, value: { version: taskVersion + 1 } });
+            taskVersion += 1;
+        };
         const grant = async (accountId: string, accessLevel: 'edit' | 'view') => {
             await db.taskGrant.create({ data: { taskId: task.id, principalKind: 'account', accountId, accessLevel, createdByAccountId: owner.id } });
             if (taskKey) {
@@ -152,7 +168,7 @@ describe('Task Discussion first comment', () => {
         await grant(editor.id, 'edit');
         const anchor = { kind: 'task' as const, entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) } };
         const evidence = () => ({ kind: 'e2eeTag' as const, tag: createHash('sha256').update(crypto.randomUUID()).digest('base64url') });
-        const plain = requestFor(anchor, readTodoResponsibleAccountIdV1(todo));
+        const plain = requestFor(anchor, reader.id);
         const firstContent = DiscussionTextMessageContentV1Schema.parse(plain.firstMessage.content.t === 'plain' && plain.firstMessage.content.v);
         const authoredReturn = { ...firstContent, parts: [...firstContent.parts, buildReturnedTaskEditionPart(artifactId)] };
         const body = mode === 'plain' ? { ...plain,
@@ -181,8 +197,9 @@ describe('Task Discussion first comment', () => {
                 expect(audiencePreview.homeReadable).toBe(mode === 'plain');
                 return { ...audiencePreview, reviewedAudience: audiencePreview.reviewedAudience };
             };
-            const post = (reviewedAudience: string) => app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection, headers,
-                payload: { ...body, firstMessage: { ...body.firstMessage, reviewedAudience } } });
+            const post = (reviewedAudience: string, expectedTaskVersion = taskVersion) => app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection, headers,
+                payload: { ...body, firstMessage: { ...body.firstMessage, reviewedAudience,
+                    returnedEdition: { ...returnedEdition, expectedTaskVersion } } } });
             const initial = await preview();
             expect(initial.hasUnnamedReaders).toBe(false);
             expect(initial.namedReaders).toContainEqual({ accountId: owner.id, name: 'Task owner' });
@@ -197,6 +214,21 @@ describe('Task Discussion first comment', () => {
             expect(current.namedReaders).toContainEqual({ accountId: reader.id, name: 'Task reader' });
             const readOnly = await app.inject({ method: 'GET', url: previewUrl, headers: { 'x-test-user-id': reader.id } });
             expect(readOnly.json()).toEqual({ error: 'discussion_publication_read_only' });
+            if (stage === 'first') {
+                const reviewedTaskVersion = taskVersion;
+                await assign(owner.id);
+                const reassigned = await post(current.reviewedAudience, reviewedTaskVersion);
+                expect(reassigned.statusCode, reassigned.body).toBe(409);
+                expect(reassigned.json()).toEqual({ error: 'task_version_conflict' });
+                expect(await grantsOf(artifactId)).toEqual([ownerGrant]);
+                expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+                if (mode === 'plain') {
+                    const stillReassigned = await post(current.reviewedAudience, taskVersion);
+                    expect(stillReassigned.json()).toEqual({ error: 'task_version_conflict' });
+                }
+                await assign(editor.id);
+            }
+            const committedTaskVersion = taskVersion;
             const created = await post(current.reviewedAudience);
             expect(created.statusCode, created.body).toBe(200);
             const { discussion, firstMessage } = DiscussionCreateResponseV1Schema.parse(created.json());
@@ -214,7 +246,8 @@ describe('Task Discussion first comment', () => {
             expect(existing.namedReaders).toContainEqual({ accountId: reader.id, name: 'Task reader' });
             await grant(laterReader.id, 'view');
             await db.artifactGrant.deleteMany({ where: { artifactId, accountId: reader.id } });
-            const replay = await post(current.reviewedAudience);
+            if (stage === 'first') await assign(owner.id);
+            const replay = await post(current.reviewedAudience, committedTaskVersion);
             expect(replay.statusCode, replay.body).toBe(200);
             const result = DiscussionCreateResponseV1Schema.parse(replay.json());
             expect(result.discussion.id).toBe(discussion.id);
@@ -236,14 +269,26 @@ describe('Task Discussion first comment', () => {
                 });
             }
 
+            if (stage === 'first') {
+                const comment = await app.inject({ method: 'POST', headers,
+                    url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', discussion.id),
+                    payload: { localId: crypto.randomUUID(), mentionedAccountIds: [],
+                        content: mode === 'plain' ? { t: 'plain', v: firstContent } : { t: 'encrypted', c: 'opaque-comment' },
+                        ...(mode === 'e2ee' ? { requestEqualityEvidenceV1: evidence() } : {}) },
+                });
+                expect(comment.statusCode, comment.body).toBe(200);
+                expect(DiscussionPostResponseV1Schema.parse(comment.json()).message.seq).toBe(2);
+                return;
+            }
+
             const localId = crypto.randomUUID();
             const authoredContent = { v: 1 as const, parts: [buildReturnedTaskEditionPart(followUpArtifactId)] };
             const requestEqualityEvidenceV1 = mode === 'e2ee' ? evidence() : undefined;
-            const append = (reviewedAudience: string, selected = recipients) => app.inject({ method: 'POST', headers,
+            const append = (reviewedAudience: string, selected = recipients, expectedTaskVersion = taskVersion) => app.inject({ method: 'POST', headers,
                 url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', discussion.id),
                 payload: buildDiscussionMutationRequestBodyV1({
                     kind: 'post', localId, reviewedAudience, requestEqualityEvidenceV1, authoredContent,
-                    returnedEdition: { artifactId: followUpArtifactId, recipients: selected },
+                    returnedEdition: { artifactId: followUpArtifactId, recipients: selected, expectedTaskVersion },
                     content: mode === 'e2ee' ? { t: 'encrypted', c: 'opaque-follow-up' } : { t: 'plain', v: authoredContent },
                     mentionedAccountIds: [],
                 }),
@@ -260,6 +305,15 @@ describe('Task Discussion first comment', () => {
             expect(refusedGrant.json()).toEqual({ error: 'discussion_subject_not_found' });
             expect(await grantsOf(followUpArtifactId)).toEqual([]);
             expect(await db.discussionMessage.count({ where: { discussionId: discussion.id } })).toBe(1);
+            const reviewedTaskVersion = taskVersion;
+            await assign(owner.id);
+            const reassigned = await append(refreshed.reviewedAudience, recipients, reviewedTaskVersion);
+            expect(reassigned.statusCode, reassigned.body).toBe(409);
+            expect(reassigned.json()).toEqual({ error: 'task_version_conflict' });
+            expect(await grantsOf(followUpArtifactId)).toEqual([]);
+            expect(await db.discussionMessage.count({ where: { discussionId: discussion.id } })).toBe(1);
+            await assign(editor.id);
+            const appendedTaskVersion = taskVersion;
             const appended = await append(refreshed.reviewedAudience);
             expect(appended.statusCode, appended.body).toBe(200);
             const followUp = DiscussionPostResponseV1Schema.parse(appended.json()).message;
@@ -267,7 +321,8 @@ describe('Task Discussion first comment', () => {
             expect(await grantsOf(followUpArtifactId)).toEqual(expect.arrayContaining([
                 { accountId: owner.id, accessLevel: 'view' }, readerGrant,
             ]));
-            const appendReplay = await append(refreshed.reviewedAudience);
+            await assign(owner.id);
+            const appendReplay = await append(refreshed.reviewedAudience, recipients, appendedTaskVersion);
             expect(appendReplay.statusCode, appendReplay.body).toBe(200);
             expect(DiscussionPostResponseV1Schema.parse(appendReplay.json()).message.id).toBe(followUp.id);
             expect(await db.discussionMessage.count({ where: { discussionId: discussion.id } })).toBe(2);

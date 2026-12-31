@@ -13,6 +13,7 @@ import {
 } from './content.js';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from './replyTargets.js';
 import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from './participants.js';
+import { TaskResourceVersionV1Schema } from '../todos/taskResourceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { DiscussionAttachmentBindingsV1Schema, type DiscussionAttachmentBindingV1 } from './attachments.js';
 
@@ -61,6 +62,7 @@ export function deriveDiscussionMutationEqualityTagV1(params: Readonly<{
 export const DiscussionReturnedEditionV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: ArtifactCreateIdV1Schema,
   recipients: z.array(PrincipalRefV1Schema),
+  expectedTaskVersion: z.optional(TaskResourceVersionV1Schema),
 }));
 export type DiscussionReturnedEditionV1 = z.infer<typeof DiscussionReturnedEditionV1Schema>;
 
@@ -83,6 +85,13 @@ export type DiscussionCreateEqualityIntentV1 = Readonly<{
 
 function normalizeMentionedIds(ids: readonly string[]): string[] {
   return Array.from(new Set(ids)).sort();
+}
+
+function normalizeReturnedEdition(edition: DiscussionReturnedEditionV1 | undefined) {
+  if (edition === undefined) return {};
+  const { artifactId, recipients } = edition;
+  // The Task version admits a new effect; it is not part of the authored post.
+  return { returnedEdition: { artifactId, recipients } };
 }
 
 function normalizeAttachments(bindings: readonly DiscussionAttachmentBindingV1[] | undefined) {
@@ -128,7 +137,7 @@ export function serializeDiscussionMutationEqualityIntentV1(
         localId: params.firstMessage.localId,
         content,
         ...normalizeAttachments(params.firstMessage.attachments),
-        ...(params.firstMessage.returnedEdition === undefined ? {} : { returnedEdition: params.firstMessage.returnedEdition }),
+        ...normalizeReturnedEdition(params.firstMessage.returnedEdition),
         mentionedAccountIds: normalizeMentionedIds(params.firstMessage.mentionedAccountIds),
         ...(params.firstMessage.mentionedSessionIds?.length ? { mentionedSessionIds: normalizeMentionedIds(params.firstMessage.mentionedSessionIds) } : {}),
         ...(replyTarget === undefined ? {} : { replyTarget }),
@@ -142,7 +151,7 @@ export function serializeDiscussionMutationEqualityIntentV1(
     content,
     ...(params.guestPassOnSource === undefined ? {} : { guestPassOnSource: DiscussionGuestPassOnSourceV1Schema.parse(params.guestPassOnSource) }),
     ...normalizeAttachments(params.attachments),
-    ...(params.returnedEdition === undefined ? {} : { returnedEdition: params.returnedEdition }),
+    ...normalizeReturnedEdition(params.returnedEdition),
     mentionedAccountIds: normalizeMentionedIds(params.mentionedAccountIds),
     ...(params.mentionedSessionIds?.length ? { mentionedSessionIds: normalizeMentionedIds(params.mentionedSessionIds) } : {}),
     ...(params.replyTarget === undefined ? {} : { replyTarget: DiscussionReplyTargetV1Schema.parse(params.replyTarget) }),

@@ -48,7 +48,7 @@ export const DISCUSSION_ERROR_CODES_V1 = [
   'discussion_participant_launch_unavailable',
   'discussion_audience_changed', 'discussion_guest_comment_changed', 'discussion_guest_comment_deleted',
   'discussion_guest_pass_on_different_home', 'discussion_invalid_mention', 'discussion_invalid_reply_target', 'discussion_idempotency_conflict',
-  'discussion_task_share_required', 'discussion_task_thread_exists',
+  'discussion_task_share_required', 'discussion_task_thread_exists', 'task_version_conflict',
   'discussion_read_cursor_invalid', 'discussion_owner_transfer_required', 'discussion_subject_not_found',
   'discussion_subject_ineligible', 'discussion_invalid_recipient_envelope', 'discussion_data_key_changed',
   'recipient_key_unavailable', 'data_key_not_required',

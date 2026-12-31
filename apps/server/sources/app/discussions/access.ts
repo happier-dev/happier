@@ -35,7 +35,8 @@ import { resourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGr
 import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx, type TeamActorContext } from '@/app/teams/actorContext';
 import { DiscussionWrappedKeyV1Schema, type DiscussionArtifactKeyContextV1, type DiscussionTaskKeyContextV1 } from '@happier-dev/protocol/discussions/models';
 import { taskGrantStorageAdapter, resolveTaskAnchorsInTx, resolveTaskGrantAccessForAccountsInTx, type TaskAnchorAdmission } from '@/app/todos/taskGrantStorageAdapter';
-import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { acquireUserKvRowLockInTx } from '@/app/kv/kvMutate';
+import { internalTaskAddressFromRefV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from './taskDiscussionIdentity';
 import { discussionFailure, type DiscussionFailure } from './serviceTypes';
 import { DISCUSSION_SELECT, type DiscussionRow } from './discussionRow';
@@ -95,11 +96,13 @@ async function readDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMutat
         for (const artifactId of artifactIds) additionalAccountIds.push(...artifactAudiences.get(artifactId) ?? []);
     }
     const audience = await readSessionAccountCursorAudienceInTx(tx, sessionIds, additionalAccountIds);
-    return { ownerAccountId: discussion?.ownerAccountId, sessionIds, additionalAccountIds, artifactIds, audience };
+    const returnTask = input.returnedEdition && discussion && taskRowIdForDiscussion(input.discussionId) !== null
+        && anchor?.success && anchor.data.kind === 'task' ? internalTaskAddressFromRefV1(anchor.data.entry, discussion.ownerAccountId) : null;
+    return { ownerAccountId: discussion?.ownerAccountId, sessionIds, additionalAccountIds, artifactIds, audience, returnTask };
 }
 
 async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMutationAudienceInput,
-    { ownerAccountId, sessionIds, additionalAccountIds, artifactIds, audience }: Awaited<ReturnType<typeof readDiscussionMutationAudienceInTx>>) {
+    { ownerAccountId, sessionIds, additionalAccountIds, artifactIds, audience, returnTask }: Awaited<ReturnType<typeof readDiscussionMutationAudienceInTx>>) {
     // Quoted Artifact admission must be selected before Session/resource locks;
     // asking for stronger quota admission later would replay every attempt.
     await fenceSessionAccountCursorAudienceInTx(tx, audience, sessionIds, additionalAccountIds, {
@@ -128,6 +131,8 @@ async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMuta
             } : {}),
         });
     }
+    // Task deletion locks the same rows in this order.
+    if (returnTask) await acquireUserKvRowLockInTx(tx, { accountId: returnTask.ownerAccountId, key: `todo.${returnTask.taskId}` });
     const provider = await lockDiscussionRowInTx(tx, input.discussionId);
     // An invite can commit while this attempt waits for the parent. Replay
     // before domain admission can discover and lock a new Session after it.

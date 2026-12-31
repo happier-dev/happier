@@ -51,12 +51,12 @@ import type { WorkflowDiscussionOriginV1 } from '@happier-dev/protocol/workflows
 import { workflowInvocationObservationRunWhere } from '@/app/workflows/workflowRunAccess';
 import { SessionMessageDiscussionReplyReturnV1Schema, type SessionMessageDiscussionReplyReturnV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { admitDiscussionAttachmentsInTx, bindDiscussionAttachmentsInTx, type PreparedDiscussionAttachmentWrite } from './attachmentService';
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskAddressFromRefV1, internalTaskLocalRefV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import * as privacyKit from 'privacy-kit';
 import { resolveTaskAnchorInTx, resolveTaskGrantAccessForAccountsInTx, type TaskAnchorAdmission, type TaskAnchorContext } from '@/app/todos/taskGrantStorageAdapter';
 import { promoteTaskResourceInTx } from '@/app/todos/taskAccessService';
-import { lockTaskMutationInTx } from '@/app/todos/taskResourceService';
+import { allowsTaskReturnAtVersionInTx, lockTaskMutationInTx } from '@/app/todos/taskResourceService';
 import { deriveDiscussionIdV1, personalExternalTaskDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { isManagedTaskDiscussionId, readTaskDiscussionIdForAnchorInTx, taskDiscussionId } from './taskDiscussionIdentity';
 
@@ -580,6 +580,8 @@ export async function createDiscussionInTx(
             adapter: newDiscussionContextStorageAdapter({ resourceId: request.creationLocalId, ownerAccountId,
                 encryptionMode: mode, participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId) }) } });
     if (!sourceQuote.ok) return sourceQuote;
+    if (returnedEdition && task && !await allowsTaskReturnAtVersionInTx(tx, { ...task.address, actorAccountId: input.actorAccountId },
+        mode, returnedEdition.expectedTaskVersion)) return discussionFailure('task_version_conflict');
     let taskPromoted = false;
     if (task && mode === 'e2ee') {
         const key = request.taskKey;
@@ -1085,7 +1087,13 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const at = new Date();
     const anchor = DiscussionAnchorV1Schema.safeParse(discussion.anchorV1);
     if (returnedEdition) {
-        if (!isManagedTaskDiscussionId(discussion.id)) return discussionFailure('discussion_post_denied');
+        const address = anchor.success && anchor.data.kind === 'task' && isManagedTaskDiscussionId(discussion.id)
+            ? internalTaskAddressFromRefV1(anchor.data.entry, context.ownerAccountId) : null;
+        if (!address) return discussionFailure('discussion_post_denied');
+        const taskActor = { ...address, actorAccountId: input.actorAccountId };
+        if (!await allowsTaskReturnAtVersionInTx(tx, taskActor, context.storageMode, returnedEdition.expectedTaskVersion)) {
+            return discussionFailure('task_version_conflict');
+        }
         const refusal = await grantReturnedEditionInTx(tx, input, returnedEdition);
         if (refusal) return discussionFailure(refusal);
     }

@@ -335,7 +335,7 @@ it.each([
                 return Response.json({ error: 'discussion_idempotency_conflict' }, { status: 409 });
             }
             if (storedReturn) throw new Error('Return already committed');
-            expect(body.firstMessage.returnedEdition?.artifactId).toBe(copyId);
+            expect(body.firstMessage.returnedEdition).toMatchObject({ artifactId: copyId, expectedTaskVersion: taskVersion });
             expect(boundary.readGrants(copyId)).toEqual([]);
             for (const principal of body.firstMessage.returnedEdition?.recipients ?? []) {
                 const response = await boundary.handle(`/v1/artifacts/${copyId}/access/grants`, {
@@ -593,7 +593,8 @@ it.each([
             expect(storedReturn).toBeUndefined();
             submission.reviewedAudience = reviewedAudience;
         }
-        const attempt = (retry?: true) => returnTaskEdition({ ...submission, ...(retry ? { retry } : {}) });
+        const attempt = (retry?: true) => returnTaskEdition({ ...submission,
+            ...(retry ? { retry: { expectedTaskVersion: taskVersion } } : {}) });
         if (scenario === 'return and archived refusal') {
             personAssignee = reader;
             const refused = { kind: 'refused', failure: { errorCode: 'task_not_responsible' }, postMayHaveReachedHome: false };

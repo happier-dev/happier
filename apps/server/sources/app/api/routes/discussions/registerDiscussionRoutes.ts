@@ -80,6 +80,7 @@ export function statusForDiscussionFailure(error: DiscussionFailureCode): Discus
         case "discussion_guest_comment_deleted":
         case "discussion_task_share_required":
         case "discussion_task_thread_exists":
+        case "task_version_conflict":
         case "discussion_owner_transfer_required":
         case "discussion_data_key_changed":
         case "discussion_content_unavailable":

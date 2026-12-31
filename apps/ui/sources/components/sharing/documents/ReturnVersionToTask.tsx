@@ -93,7 +93,7 @@ type Submission = Readonly<{
     localId: string;
     copyId: string;
     sent?: string;
-    uncertainReceipt?: string;
+    uncertainReceipt?: Readonly<{ reviewedAudience: string; expectedTaskVersion: number }>;
     copied?: 'saved';
 }>;
 const newSubmission = (): Submission => ({ localId: randomUUID(), copyId: randomUUID() });
@@ -135,7 +135,7 @@ export function ReturnVersionToTask(props: Readonly<{
         const sent = sentTo(people);
         // Replay the reviewed intent before asking for a new review. The previous post may be on the Task already.
         const replayReceipt = submission.sent === sent ? submission.uncertainReceipt : undefined;
-        const reviewedAudience = replayReceipt ?? readyReceipt;
+        const reviewedAudience = replayReceipt?.reviewedAudience ?? readyReceipt;
         if (reviewedAudience === undefined) return { failure: t('session.collaboration.discussion.reviewedAudience.unavailable') };
         // Reuse a private copy after a refusal. A changed submission gets its own copy if the earlier one may have gone out.
         const current: Submission = submission.sent === undefined || submission.sent === sent ? submission
@@ -145,10 +145,11 @@ export function ReturnVersionToTask(props: Readonly<{
         try {
             const result = await returnTaskEdition({ scope, task: { taskId: task.taskId, ownerAccountId: task.ownerAccountId },
                 edition: { artifactId: version.artifact.id, bodyVersion: version.bodyVersion, shown: version.artifact },
-                text, recipients, reviewedAudience, localId: current.localId, copyId: current.copyId, ...(replayReceipt ? { retry: true } : {}) });
+                text, recipients, reviewedAudience, localId: current.localId, copyId: current.copyId, ...(replayReceipt ? { retry: { expectedTaskVersion: replayReceipt.expectedTaskVersion } } : {}) });
             if (result.kind === 'returned') { setReturned(result.edition); return undefined; }
-            const { failure, postMayHaveReachedHome, copied } = result;
-            setSubmission({ ...current, sent, uncertainReceipt: postMayHaveReachedHome ? reviewedAudience : undefined,
+            const { failure, postMayHaveReachedHome, copied, expectedTaskVersion } = result;
+            setSubmission({ ...current, sent, uncertainReceipt: postMayHaveReachedHome && expectedTaskVersion !== undefined
+                ? { reviewedAudience, expectedTaskVersion } : undefined,
                 ...(copied ? { copied } : {}) });
             if (postMayHaveReachedHome) return { failure: t('sessionWork.cameBack.toTask.unknown') };
             if (failure.errorCode === 'discussion_audience_changed') {
