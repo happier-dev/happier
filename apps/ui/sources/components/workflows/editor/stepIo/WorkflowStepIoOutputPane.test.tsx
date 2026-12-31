@@ -278,6 +278,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
   it.each([
     { code: 'approval_required', message: 'Action requires explicit approval', headline: 'Action requires explicit approval' },
     { code: 'invalid_result_contract', message: 'not_json', headline: 'workflows.recovery.stepAnswerWrongFormat' },
+    { code: 'schema_mismatch', message: undefined, headline: 'workflows.recovery.stepResultWrongForm' },
   ])('shows the readable reason for $code in the step output', async ({ code, message, headline }) => {
     mockFactRef.current = {
       id: 'inv-fail',

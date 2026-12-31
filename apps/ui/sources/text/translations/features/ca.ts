@@ -27790,6 +27790,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         codeTimedOutBeforeAnswer: 'Aquest pas s’ha quedat sense temps abans de poder respondre res. Torna-ho a provar o defineix un límit de temps més llarg i torna a executar el flux de treball.',
         answerCameTooLate: 'Aquesta resposta ha arribat massa tard i s’ha omès: la seva pregunta ja no estava oberta. Si una pregunta nova l’ha substituïda, aquesta encara espera una resposta.',
         stepAnswerWrongFormat: 'La resposta de l’agent no tenia el format que demana aquest pas.',
+        stepResultWrongForm: 'El resultat no tenia la forma definida per a aquest pas.',
         selfTarget: 'Aquest flux de treball continuaria la sessió que el va iniciar i, per tant, es podria tornar a iniciar tot sol.',
         deploymentVersionsChanged: 'Mentrestant, les versions d’aquest entorn han canviat i aquest pas necessita les actuals. Torna a executar el flux de treball per fer-les servir.',
         starterAccessEnded: 'L’inici de sessió o el token d’API que va iniciar aquesta execució no té permís per a aquest pas. Inicia l’execució amb un que en tingui o canvia el pas.',

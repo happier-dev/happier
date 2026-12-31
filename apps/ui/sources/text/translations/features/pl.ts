@@ -27801,6 +27801,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         codeTimedOutBeforeAnswer: 'Czas tego kroku minął, zanim zdążył na cokolwiek odpowiedzieć. Spróbuj ponownie albo ustaw dłuższy limit czasu i uruchom przepływ pracy jeszcze raz.',
         answerCameTooLate: 'Ta odpowiedź przyszła za późno i została pominięta: jej pytanie nie było już otwarte. Jeśli zastąpiło je nowe pytanie, nadal czeka ono na odpowiedź.',
         stepAnswerWrongFormat: 'Odpowiedź agenta nie była w formacie wymaganym w tym kroku.',
+        stepResultWrongForm: 'Wynik nie miał postaci określonej dla tego kroku.',
         selfTarget: 'Ten przepływ pracy kontynuowałby sesję, która go uruchomiła, więc mógłby sam uruchomić się ponownie.',
         deploymentVersionsChanged: 'Wersje tego środowiska w międzyczasie się zmieniły, a ten krok wymaga aktualnych. Uruchom przepływ pracy ponownie, aby ich użyć.',
         starterAccessEnded: 'Logowanie lub token API, który uruchomił to wykonanie, nie ma uprawnień do tego kroku. Uruchom wykonanie z takim, który je ma, albo zmień krok.',

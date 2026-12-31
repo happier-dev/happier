@@ -873,6 +873,7 @@ export function describeWorkflowEnvironmentOwnerChange(code: string | null, mess
 }
 
 export function describeWorkflowResultContractFailure(code: string | undefined): string | null {
+    if (code === 'schema_mismatch') return t('workflows.recovery.stepResultWrongForm');
     return code === 'invalid_result_contract' ? t('workflows.recovery.stepAnswerWrongFormat') : null;
 }
 

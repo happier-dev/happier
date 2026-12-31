@@ -27850,6 +27850,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         codeTimedOutBeforeAnswer: 'Le temps imparti à cette étape s’est écoulé avant qu’elle puisse répondre à quoi que ce soit. Réessayez, ou définissez une limite de temps plus longue et relancez le workflow.',
         answerCameTooLate: 'Cette réponse est arrivée trop tard et a été ignorée : sa question n’était plus ouverte. Si une nouvelle question l’a remplacée, celle-ci attend toujours une réponse.',
         stepAnswerWrongFormat: 'La réponse de l’agent n’était pas dans le format attendu pour cette étape.',
+        stepResultWrongForm: 'Le résultat n’avait pas la forme définie pour cette étape.',
         selfTarget: 'Ce workflow continuerait la session qui l’a lancé et pourrait ainsi se relancer tout seul.',
         deploymentVersionsChanged: 'Entre-temps, les versions de cet environnement ont changé et cette étape a besoin des versions actuelles. Relance le workflow pour les utiliser.',
         starterAccessEnded: 'La connexion ou le jeton d’API qui a lancé cette exécution n’a pas le droit d’effectuer cette étape. Lance l’exécution avec un accès qui l’autorise ou modifie l’étape.',

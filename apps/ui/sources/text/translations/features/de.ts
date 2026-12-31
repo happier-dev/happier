@@ -27281,6 +27281,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         codeTimedOutBeforeAnswer: 'Die Zeit für diesen Schritt lief ab, bevor er etwas beantworten konnte. Versuche es erneut oder stelle ein längeres Zeitlimit ein und führe den Workflow noch einmal aus.',
         answerCameTooLate: 'Diese Antwort kam zu spät und wurde übersprungen: Ihre Frage war nicht mehr offen. Falls eine neue Frage sie ersetzt hat, wartet diese noch auf eine Antwort.',
         stepAnswerWrongFormat: 'Die Antwort des Agenten hatte nicht das für diesen Schritt erforderliche Format.',
+        stepResultWrongForm: 'Das Ergebnis hatte nicht die Form, die für diesen Schritt festgelegt ist.',
         selfTarget: 'Dieser Workflow würde die Sitzung fortsetzen, die ihn gestartet hat, und könnte sich dadurch erneut auslösen.',
         deploymentVersionsChanged: 'Die Versionen dieser Umgebung haben sich inzwischen geändert, und dieser Schritt braucht die aktuellen. Führe den Workflow erneut aus, um sie zu verwenden.',
         starterAccessEnded: 'Die Anmeldung oder das API-Token, mit dem dieser Lauf gestartet wurde, darf diesen Schritt nicht ausführen. Starte den Lauf mit einem Zugang, der das darf, oder ändere den Schritt.',

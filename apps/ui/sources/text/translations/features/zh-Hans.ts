@@ -27649,6 +27649,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         codeTimedOutBeforeAnswer: '此步骤在能够回答任何内容之前就已超时。请重试，或设置更长的时间限制后重新运行工作流。',
         answerCameTooLate: '这个回答来得太晚，已被跳过：对应的问题已不再开放。如果有新问题取代了它，新问题仍在等待回答。',
         stepAnswerWrongFormat: '智能体的回答不符合此步骤要求的格式。',
+        stepResultWrongForm: '结果与此步骤设定的形式不符。',
         selfTarget: '此工作流会继续启动它的会话，因此可能再次触发自身。',
         deploymentVersionsChanged: '此环境的版本在此期间已更改，而此步骤需要当前版本。再次运行工作流即可使用它们。',
         starterAccessEnded: '启动此次运行的登录或 API 令牌无权执行此步骤。请使用有权限的登录或令牌启动运行，或更改此步骤。',

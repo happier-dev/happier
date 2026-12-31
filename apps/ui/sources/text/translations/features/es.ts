@@ -27712,6 +27712,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         codeTimedOutBeforeAnswer: 'Este paso se quedó sin tiempo antes de poder responder nada. Inténtalo de nuevo o define un límite de tiempo mayor y vuelve a ejecutar el flujo de trabajo.',
         answerCameTooLate: 'Esta respuesta llegó demasiado tarde y se omitió: su pregunta ya no estaba abierta. Si una pregunta nueva la reemplazó, esa sigue esperando una respuesta.',
         stepAnswerWrongFormat: 'La respuesta del agente no tenía el formato que pide este paso.',
+        stepResultWrongForm: 'El resultado no tenía la forma definida para este paso.',
         selfTarget: 'Este flujo de trabajo continuaría la sesión que lo inició, así que podría volver a iniciarse por sí solo.',
         deploymentVersionsChanged: 'Mientras tanto, las versiones de este entorno han cambiado y este paso necesita las actuales. Vuelve a ejecutar el flujo de trabajo para usarlas.',
         starterAccessEnded: 'El inicio de sesión o el token de API que inició esta ejecución no tiene permiso para este paso. Inicia la ejecución con uno que lo tenga o cambia el paso.',
