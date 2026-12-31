@@ -3213,6 +3213,7 @@ export async function startDaemon(
       retryTemporaryThrottleNow,
       cancelTemporaryThrottleRecovery,
       readInputContinuation,
+      registerWorkflowSessionInputRecovery,
       cancelWorkflowSessionInput,
       restoreReattachedSessionTargetRelays,
       reconcileReattachedConnectedServiceCredentialProjection,
@@ -5585,8 +5586,10 @@ export async function startDaemon(
               },
             }
           : {}),
-        prepareApiMachineForSessions:
-          machineRpcRouteAttachments.prepareApiMachineForSessions,
+        prepareApiMachineForSessions: client => {
+          machineRpcRouteAttachments.prepareApiMachineForSessions(client);
+          registerWorkflowSessionInputRecovery(client);
+        },
         persistedTakeoverAdmissionWaiter,
         attachPersistedTakeoverAdmissionOwner,
         ...(externalActionIngressOwner

@@ -19,6 +19,7 @@ import { createScopedSessionFollowTransport } from '../agentRuntime/createScoped
 import { type createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { createSessionAttachFile } from '../sessionAttachFile';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
+import { createWorkflowSessionInputRecoveryReceiver, createWorkflowSessionInputRecoveryTransport, readWorkflowSessionMachine } from '@/daemon/workflows/sessionInputRecoveryTransport';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import type { HostExternalSessionActionHandler } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -1762,7 +1763,8 @@ export async function startDaemonSessionControlRuntime(
         attemptId: string;
       }>,
     ) => Promise<unknown>;
-    readInputContinuation: RuntimeAuthRecoveryScheduler['readInputContinuation'];
+    readInputContinuation: import('@/daemon/workflows/sessionInputRecoveryTransport').ReadAddressedSessionRecovery;
+    registerWorkflowSessionInputRecovery: (apiMachine: ApiMachineClient) => void;
     cancelWorkflowSessionInput: (input: Parameters<typeof cancelSessionInput>[0]) => ReturnType<typeof cancelSessionInput>;
     checkRuntimeAuthUsageLimitRecovery: (
       input: Readonly<{ sessionId: string; attemptId: string; resumePromptMode?: SessionContinuationResumePromptModeV1 }>,
@@ -20632,6 +20634,9 @@ export async function startDaemonSessionControlRuntime(
       await params.cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop?.({ sessionId, recovery }),
   });
 
+  const workflowInputRecovery = createWorkflowSessionInputRecoveryTransport({
+    machineId: () => params.machineId, read: sessionInputRecovery.readInputContinuation, cancel: sessionInputRecovery.cancel,
+  });
   return {
     executeGuardLeftBehindAction,
     materializeMemberRunConnectedServices: executionRunConnectedServicesBridge.materializeForMember,
@@ -20863,8 +20868,12 @@ export async function startDaemonSessionControlRuntime(
       attemptId,
     }) =>
       await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId, keepPendingQueue: true }),
-    readInputContinuation: sessionInputRecovery.readInputContinuation,
-    cancelWorkflowSessionInput: input => cancelSessionInput(input, sessionInputRecovery.cancel, async sessionId => {
+    readInputContinuation: workflowInputRecovery.read,
+    registerWorkflowSessionInputRecovery: apiMachine => apiMachine.registerWorkflowSessionInputRecovery(
+      createWorkflowSessionInputRecoveryReceiver({ credentials: params.credentials, machineId: params.machineId,
+        read: sessionInputRecovery.readInputContinuation, cancel: sessionInputRecovery.cancel })),
+    cancelWorkflowSessionInput: input => cancelSessionInput(input, request =>
+      workflowInputRecovery.cancel(request, readWorkflowSessionMachine(input.resolvedSessionTarget, input.credentials)), async sessionId => {
       // The Run's signed step admission and Pending retirement precede this callback.
       // A scoped runner keeps its Stop locally instead of using the installed Account.
       const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);

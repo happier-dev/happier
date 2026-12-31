@@ -1081,7 +1081,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (delivery && delivery.status !== 'discarded') return true;
       let taken = false;
       const observed = await sessionInput.observe({ credentials: deps.credentials, sessionId: input.sessionId, localId: input.localId,
-        deadlineMs: Date.now(), onInputMaterialized: async () => { taken = true; },
+        snapshotAtMs: Date.now(), onInputMaterialized: async () => { taken = true; },
         ...(params.signal ? { signal: params.signal } : {}) });
       // Home still held it a moment ago, or its turn is still open.
       return taken && (outcome === 'delivery_unknown' || (observed.ok && observed.result.kind === 'pending'));
@@ -1137,7 +1137,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         sessionId, localId, initial, signal: params.signal, readDeadlineMs: () => clock?.readExpiresAt(),
         readContinuation: async request => {
           try {
-            return await readContinuation(request);
+            return await readContinuation(request, stopTarget.readOwner(request.sessionId));
           } catch (error) {
             if (error instanceof Error && error.name === 'AbortError' && !request.signal.aborted) {
               throw new WorkflowRuntimeInterruption();

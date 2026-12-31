@@ -43,7 +43,13 @@ import {
 } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, type WorkflowStepExecutionResult } from './coordinator';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
+import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { createWorkflowSessionInputRecoveryReceiver, createWorkflowSessionInputRecoveryTransport, readWorkflowSessionMachine } from './sessionInputRecoveryTransport';
 import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
 import { DurableWorkflowCoordinatorStore } from './production';
 import { createWorkflowRunRecoveryReader } from './recovery';
@@ -89,7 +95,7 @@ import { reopenEndedScopedSession, reopenWaitingScopedSessions } from '@/daemon/
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { bindHeldWorkflowRun, writeDaemonState } from '@/persistence';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createDaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import * as daemonControl from '@/daemon/controlClient';
@@ -221,12 +227,21 @@ async function createPersistedWorkflow(encrypted: boolean, definition: WorkflowD
 
 async function createWorkflow({
   local = true, failFirst = true, durable = false, encrypted = false, refuseBeforeAcceptance = false,
+  observeRemotePublisher = false, leadSessionId = undefined as string | undefined,
   timeoutMs = 0, nested = false, hasPool = local, initialIssue = quota,
-  continuedStatus = 'completed' as 'completed' | 'in_progress',
+  continuedStatus = 'completed' as 'completed' | 'in_progress', remotePool = false,
 } = {}) {
   const authored = timeoutMs ? { ...definition, blocks: definition.blocks.map(block =>
     block.kind === 'step' && block.id === 'first' ? { ...block, timeoutMs } : block) } : definition;
   const activeServerDir = await mkdtemp(join(tmpdir(), 'workflow-pool-'));
+  const coordinatorHome = remotePool ? await mkdtemp(join(tmpdir(), 'workflow-coordinator-')) : undefined;
+  const coordinatorPool = coordinatorHome ? createRuntimeAuthRecoverySchedulerForDaemon({
+    activeServerDir: coordinatorHome, recover: async () => ({ status: 'pool_used_up' }),
+  }) : undefined;
+  onTestFinished(async () => {
+    coordinatorPool?.dispose();
+    if (coordinatorHome) await rm(coordinatorHome, { recursive: true, force: true });
+  });
   const processSource = {};
   let waitingForReport = Promise.withResolvers<string>();
   const open = () => createRuntimeAuthRecoverySchedulerForDaemon({
@@ -239,6 +254,16 @@ async function createWorkflow({
     recover: async () => ({ status: 'pool_used_up' }),
   });
   let scheduler = open();
+  if (observeRemotePublisher) {
+    const coordinatorHome = await mkdtemp(join(tmpdir(), 'workflow-coordinator-'));
+    const coordinatorPool = createRuntimeAuthRecoverySchedulerForDaemon({
+      activeServerDir: coordinatorHome, recover: async () => ({ status: 'pool_used_up' }),
+    });
+    onTestFinished(async () => {
+      coordinatorPool.dispose();
+      await rm(coordinatorHome, { recursive: true, force: true });
+    });
+  }
   onTestFinished(async () => {
     scheduler.dispose();
     await rm(activeServerDir, { recursive: true, force: true });
@@ -329,6 +354,25 @@ async function createWorkflow({
     sockets.add(socket);
     return socket;
   });
+  let publisherLost = false;
+  const restorePublisher = () => {
+    publisherLost = false;
+    for (const socket of sockets) socket.emit('connect');
+  };
+  const hostLost = SessionRuntimeIssueV1Schema.parse({
+    v: 1, scope: 'primary_session', status: 'failed', source: 'stream_error',
+    code: 'session_host_lost', occurredAt: 1234,
+  });
+  const disconnectPublisher = () => {
+    for (const socket of sockets) socket.emit('disconnect', 'transport close');
+  };
+  const expirePublisher = () => {
+    publisherLost = true;
+    for (const socket of sockets) socket.emit('update', {
+      id: 'expired-publisher', seq: 10, createdAt: 1234,
+      body: { t: 'update-session', id: sessionId, active: false, activeAt: 1234 },
+    });
+  };
   const finishInput = (localId: string, text: string) => {
     addInput(localId, 'completed', text);
     for (const socket of sockets) socket.emit('connect');
@@ -365,9 +409,42 @@ async function createWorkflow({
       return () => { nativeChanges.off('updated', notify); };
     },
   });
+  const remoteWait = Promise.withResolvers<string>();
+  let machineReachable = true;
+  let recoveryMethodRegistered = true;
+  let recoveryActorAccountId = accountId;
+  const remoteRecovery = coordinatorPool ? createWorkflowSessionInputRecoveryTransport({
+    machineId: () => workspace.machineId,
+    read: input => coordinatorPool.readInputContinuation(input),
+    cancel: async () => { throw new Error('Coordinator Machine cannot cancel the Session Machine’s wait'); },
+  }) : undefined;
+  if (remoteRecovery) {
+    const receive = createWorkflowSessionInputRecoveryReceiver({
+      credentials, machineId: 'other-machine', read: recovery.readInputContinuation, cancel: recovery.cancel,
+    });
+    vi.spyOn(machineRpcTransport, 'callExactMachineRpc').mockImplementation(async ({ method, machineId, request, signal }) => {
+      expect(method).toBe(RPC_METHODS.DAEMON_SESSION_INPUT_USAGE_LIMIT_RECOVERY_V1);
+      expect(machineId).toBe('other-machine');
+      if (!machineReachable) throw createRpcCallError({ error: 'RPC target unavailable', errorCode: 'target_unavailable' });
+      if (recoveryActorAccountId !== accountId) throw createRpcCallError({
+        error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+        failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 },
+      });
+      if (!recoveryMethodRegistered) throw createRpcCallError({
+        error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
+      });
+      if (request && typeof request === 'object' && 'waitingKnown' in request) remoteWait.resolve(machineId);
+      return await receive(request, { authenticatedHomeSocket: true, signal: signal ?? new AbortController().signal,
+        machineAdmission: { actorAccountId: recoveryActorAccountId, custodianAccountId: accountId, machineId,
+          installationId: 'session-daemon', role: 'manage', encryptionMode: encrypted ? 'e2ee' : 'plain' } });
+    });
+  }
   const queuedStops: string[] = [];
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const path = new URL(url).pathname;
+    if (observeRemotePublisher && path.endsWith(`/pending/${encodeURIComponent(sent[0]?.localId ?? '')}/withdraw`)) {
+      return { status: 200, data: { outcome: 'already_delivered' } };
+    }
     if (nativeRunner && path === `/v2/sessions/${sessionId}/pending`) {
       const pending = body as Parameters<typeof enqueuePendingQueueV2MessageViaHttp>[0]['body'];
       if (!('content' in pending)) throw new Error('Expected the authored continuation');
@@ -388,7 +465,10 @@ async function createWorkflow({
     throw Object.assign(new Error('not-found'), { isAxiosError: true, response: { status: 404, data: { error: 'not-found' } } });
   });
   const cancelSession: typeof cancelSessionInput = async request => {
-    if (request.failureIssue) return await cancelSessionInput(request, recovery.cancel);
+    if (request.failureIssue) return await cancelSessionInput(request, input => {
+      if (!remoteRecovery) return recovery.cancel(input);
+      return remoteRecovery.cancel(input, readWorkflowSessionMachine(request.resolvedSessionTarget, request.credentials));
+    });
     const { localId } = request;
     stopped.push(localId);
     const input = inputs.get(localId);
@@ -405,6 +485,16 @@ async function createWorkflow({
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const { pathname, searchParams } = new URL(url);
     if (pathname === '/v1/account/encryption/currentness') return await readCurrentness();
+    if (leadSessionId && pathname === `/v2/sessions/${leadSessionId}`) {
+      return { status: 200, data: { session: createSessionRecordFixture({
+        id: leadSessionId, active: true, encryptionMode: 'plain',
+        metadata: JSON.stringify({ machineId: workspace.machineId }),
+      }) } };
+    }
+    if (leadSessionId && pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
+    if (leadSessionId && pathname.endsWith('/messages/reply-capability')) {
+      return { status: 200, data: { v: 1, protocolVersions: [1] } };
+    }
     if (pathname === `/v2/sessions/${sessionId}`) {
       if (!sessionSummaryAvailable) {
         return { status: 503, data: {} };
@@ -413,11 +503,23 @@ async function createWorkflow({
       const metadata = { machineId: local ? workspace.machineId : 'other-machine', path: workspace.directory };
       return { status: 200, data: { session: createSessionRecordFixture({
         id: sessionId, encryptionMode: encrypted ? 'e2ee' : 'plain',
+        ...(leadSessionId ? { manager: { sessionId: leadSessionId } } : {}),
         metadata: encrypted ? encryptForAccount(metadata) : JSON.stringify(metadata), active: true,
       }) } };
     }
     if (pathname.endsWith('/reply')) {
       const id = decodeURIComponent(pathname.split('/').at(-2)!);
+      if (observeRemotePublisher && id === sent[0]?.localId) {
+        const input = inputs.get(id)!;
+        reading.resolve(id);
+        const outcome = input.status === 'completed'
+          ? { kind: 'answer', result: { sessionId, messageId: `row-${input.seq + 2}` } }
+          : publisherLost && searchParams.get('observe') === 'publisher-loss'
+            ? { kind: 'failed', runtimeIssueV1: hostLost } : undefined;
+        return { status: 200, data: { v: 1, status: 'available', progress: {
+          v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: `turn-${input.seq}`, outcome,
+        } } };
+      }
       if (!refuseBeforeAcceptance || id !== sent[0]?.localId) return { status: 200, data: { v: 1, status: 'none' } };
       const input = inputs.get(id)!;
       return { status: 200, data: { v: 1, status: 'available',
@@ -428,6 +530,12 @@ async function createWorkflow({
               : input.issue ? { outcome: { kind: 'failed', runtimeIssueV1: input.issue } } : {}) }),
         },
       } };
+    }
+    if (observeRemotePublisher && pathname.endsWith('/pending') && searchParams.has('includeDiscarded')) {
+      // Home retains the provider-accepted Pending row with the original reply's custody.
+      return { status: 200, data: { pending: sent.slice(0, 1).map(({ localId }) => ({
+        localId, status: 'discarded', discardedReason: 'provider_accepted',
+      })) } };
     }
     if (pathname.endsWith('/pending')) return { status: 200, data: { pending: sent.filter(({ localId }) => awaitingFirstRelease(localId))
       .map(({ localId }) => ({ localId, status: 'queued', requestedAction: { v: 1, kind: 'enqueue' },
@@ -478,11 +586,13 @@ async function createWorkflow({
     } };
     throw new Error(`Unexpected Home read: ${url}`);
   });
+  const readOwnedContinuation: ReadWorkflowSessionInputContinuation = remoteRecovery
+    ? remoteRecovery.read : recovery.readInputContinuation;
   const run = async (onQuestion?: (inputLocalId: string) => void | Promise<void>, signal?: AbortSignal) => {
-    const readInputContinuation: ReadWorkflowSessionInputContinuation = async input => {
+    const readInputContinuation: ReadWorkflowSessionInputContinuation = async (input, owner) => {
       questions.push(input.inputLocalId);
       if (onQuestion) await onQuestion(input.inputLocalId);
-      return await recovery.readInputContinuation(input);
+      return await readOwnedContinuation(input, owner);
     };
     const executeStep = createWorkflowSessionStepExecutor({
       credentials,
@@ -495,7 +605,8 @@ async function createWorkflow({
       sessionInput: {
         enqueue: async request => {
           const localId = deriveWorkflowSessionInputLocalIdV2(request.workflow);
-          addInput(localId, failFirst && sent.length === 0 ? 'failed' : 'completed', 'second answer');
+          addInput(localId, sent.length === 0 && observeRemotePublisher ? 'in_progress'
+            : failFirst && sent.length === 0 ? 'failed' : 'completed', 'second answer');
           sent.push({ localId, text: request.text });
           return { status: 'accepted', localId };
         },
@@ -531,7 +642,7 @@ async function createWorkflow({
     if (!persisted) throw new Error('Expected persisted Workflow storage');
     const { home, accountEncryption } = persisted;
     const dependencies = { credentials, machineId: workspace.machineId, cancelSession,
-      readInputContinuation: recovery.readInputContinuation,
+      readInputContinuation: readOwnedContinuation,
       actionExecutor: { execute: async () => { throw new Error('Unexpected Action'); } },
     };
     return createWorkflowRunRecoveryReader({ accountId, machineId: workspace.machineId,
@@ -541,7 +652,9 @@ async function createWorkflow({
       reconcileInvocation: createWorkflowInvocationRecoveryObserver(dependencies),
     });
   };
-  return { persisted, createRecovery, queuedStops, finishInput, failAcceptedInput, addInput, admitContinuation, reserveContinuation, settleRecovery, restart,
+  return { persisted, createRecovery, queuedStops, remoteWait: remoteWait.promise, disconnectMachine: () => { machineReachable = false; },
+    setRecoveryActor: (id: string) => { recoveryActorAccountId = id; },
+    omitRecoveryMethod: () => { recoveryMethodRegistered = false; }, finishInput, failAcceptedInput, addInput, admitContinuation, reserveContinuation, settleRecovery, restart,
     armSingleAccountWait: async (issue: typeof quota) => {
       nativeIssue = issue;
       await nativeRunner!.observeFailure(issue);
@@ -586,6 +699,7 @@ async function createWorkflow({
     suppressContinuation: (attemptId: string) => scheduler.recordInputContinuation({
       sessionId, attemptId, localId: 'suppressed', endedReason: 'suppressed_newer_user_input',
     }),
+    expirePublisher, disconnectPublisher, restorePublisher, credentials,
     questions, get reading() { return reading.promise; }, get waitingForReport() { return waitingForReport.promise; }, run, sent, stopped, store };
 }
 
@@ -765,6 +879,65 @@ it('publishes the recovery owner’s reason when a scheduled wait is cancelled',
   expect(world.sent).toHaveLength(1);
 });
 
+it.each(['running', 'reopened'] as const)('uses the Session computer’s pool continuation while %s', async mode => {
+  const interruption = new AbortController();
+  const world = await createWorkflow({ local: false, hasPool: true, remotePool: true, durable: true });
+  const running = world.run(id => world.admitContinuation(id, 'remote-reset', 'in_progress'), interruption.signal);
+  onTestFinished(async () => { interruption.abort(); await running.catch(() => {}); });
+  expect(await Promise.race([world.reading, running])).toBe('remote-reset');
+  const { home, reopen } = world.persisted!;
+  const first = home.rows().find(row => row.index.parentRecordId === rootRecordId)!;
+  if (mode === 'reopened') {
+    interruption.abort();
+    await expect(running).rejects.toThrow('runtime_interrupted');
+    await world.createRecovery()('startup');
+  }
+  world.finishInput('remote-reset', 'answer from the second account');
+  await vi.waitFor(async () => {
+    await expect((await reopen()).readByLogicalInvocation(first.index.id)).resolves.toMatchObject({
+      result: 'answer from the second account',
+      execution: { kind: 'session', localInputId: world.sent[0].localId },
+    });
+  });
+  await expect(mode === 'running' ? running : world.run()).resolves.toMatchObject({ state: 'succeeded' });
+  expect(world.sent).toHaveLength(2);
+  expect(world.sent[1].text).toContain('answer from the second account');
+});
+
+it.each(['cancel', 'deadline'] as const)('ends the remote account wait on Workflow %s and leaves the Session open', async outcome => {
+  const controller = new AbortController();
+  const world = await createWorkflow({ durable: true, local: false, hasPool: true, remotePool: true,
+    timeoutMs: outcome === 'deadline' ? 900 : 0 });
+  let armed = false;
+  const running = world.run(async localId => {
+    if (armed) return;
+    armed = true;
+    await world.settleRecovery(localId, true);
+  }, controller.signal);
+  onTestFinished(async () => { controller.abort(); await running.catch(() => {}); });
+  expect(await Promise.race([world.remoteWait, running])).toBe('other-machine');
+  if (outcome === 'cancel') controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+  await expect(running).resolves.toMatchObject(outcome === 'cancel' ? { state: 'cancelled' } : { reason: 'workflow_step_timeout' });
+  expect(await world.readRecovery(world.sent[0].localId)).toEqual({ kind: 'ended', reason: 'usage_limit_recovery_cancelled' });
+  expect(world.stopped).toEqual([]);
+  expect(world.sent).toHaveLength(1);
+});
+
+it.each(['a guest requester', 'an older Session computer'] as const)('preserves the Workflow usage limit for %s', async mode => {
+  const world = await createWorkflow({ local: false, hasPool: true, remotePool: true, durable: true });
+  if (mode === 'a guest requester') world.setRecoveryActor('another-account');
+  else world.omitRecoveryMethod();
+  await expect(world.run()).resolves.toMatchObject({ state: 'interrupted', reason: 'usage_limit' });
+  expect(world.sent).toHaveLength(1);
+});
+
+it('reports remote recovery unavailable when the Session computer is offline', async () => {
+  const world = await createWorkflow({ local: false, hasPool: true, remotePool: true, durable: true });
+  world.disconnectMachine();
+  await expect(world.run()).resolves.toMatchObject({ state: 'interrupted', reason: 'session_input_recovery_unavailable' });
+  expect(world.sent).toHaveLength(1);
+});
+
 it('leaves a person’s newer Session input outside the Workflow when the pool suppresses continuation', async () => {
   const world = await createWorkflow();
   const waiting = Promise.withResolvers<string>();
@@ -865,6 +1038,99 @@ it('reclaims the stored first input and follows its continuation without resendi
   await expect(world.run()).resolves.toMatchObject({ state: 'succeeded' });
   expect(world.sent).toHaveLength(2);
   expect(world.sent[1].text).toContain('answer after restart');
+});
+
+it.each(['live', 'reopened', 'reconnect'] as const)(
+  'observes the accepted remote Session reply across %s', async mode => {
+    const world = await createWorkflow({ local: false, hasPool: true, durable: true, observeRemotePublisher: true });
+    const lifetime = new AbortController();
+    onTestFinished(() => lifetime.abort());
+    const running = world.run(undefined, lifetime.signal);
+    const localId = await Promise.race([world.reading, running]);
+    expect(localId).toBe(world.sent[0].localId);
+    const { home, reopen } = world.persisted!;
+    const first = home.rows().find(row => row.index.parentRecordId === rootRecordId)!;
+    if (mode === 'reopened') {
+      lifetime.abort();
+      await expect(running).rejects.toThrow('runtime_interrupted');
+      await world.createRecovery()('startup');
+    }
+    if (mode === 'reconnect') {
+      world.disconnectPublisher();
+      world.restorePublisher();
+      world.finishInput(world.sent[0].localId, 'answer from the original turn');
+      await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+      expect(world.sent[1].text).toContain('answer from the original turn');
+      return;
+    }
+    world.expirePublisher();
+    await vi.waitFor(async () => {
+      await expect((await reopen()).readByLogicalInvocation(first.index.id)).resolves.toMatchObject({
+        lifecycle: 'failed', reason: 'session_host_lost',
+        execution: { kind: 'session', localInputId: localId },
+      });
+    });
+    if (mode === 'live') await expect(running).resolves.toMatchObject({ state: 'interrupted', reason: 'session_host_lost' });
+    expect(world.sent).toHaveLength(1);
+    expect(world.stopped).toEqual([]);
+    if (mode === 'live') {
+      const reopened = await reopen();
+      const prior = (await reopened.readByLogicalInvocation(first.index.id))!;
+      const retryId = randomUUID();
+      await reopened.admitReplacement({ kind: 'retry', prior, recordId: retryId });
+      world.restorePublisher();
+      const retried = world.run(undefined, lifetime.signal);
+      await vi.waitFor(async () => {
+        await expect((await reopen()).readByLogicalInvocation(retryId)).resolves.toMatchObject({
+          execution: { kind: 'session', localInputId: localId },
+        });
+      });
+      world.finishInput(localId, 'answer from the original turn');
+      await expect(retried).resolves.toMatchObject({ state: 'succeeded' });
+      expect(world.sent[1].text).toContain('answer from the original turn');
+      expect(world.sent).toHaveLength(2);
+    }
+  },
+);
+
+it('settles an Agent waiting for its accepted child Session input when Home loses the publisher', async () => {
+  const leadSessionId = 'c' + 'b'.repeat(24);
+  const localId = 'agent-child-reply';
+  const world = await createWorkflow({ local: false, hasPool: true, observeRemotePublisher: true, leadSessionId });
+  const replyOperations: string[] = [];
+  const executor = createActionExecutor(createCliActionDeps({
+    credentials: world.credentials, token: world.credentials.token, sessionId: leadSessionId, mode: 'plain', ctx: null,
+    getCurrentTurnWorkDepth: () => 0,
+    machineAdmissionTransport: async request => {
+      expect(request).toMatchObject({ targetMachineId: 'other-machine', sessionId });
+      world.addInput(request.localId, 'in_progress');
+      world.sent.push({ localId: request.localId, text: 'Question for my child' });
+      return { status: 'accepted', localId: request.localId };
+    },
+    sessionMessageReplyPublisher: {
+      sessionId: leadSessionId,
+      async mutateSessionMessageReply({ operation }) {
+        replyOperations.push(operation.kind);
+        return { v: 1, ok: true, progress: { v: 1, mode: 'wait', disposition: 'released', acceptedTurnId: 'turn-1' } };
+      },
+      async publishSessionMessageReply() { throw new Error('The caller only releases the observation'); },
+    },
+  }));
+  const result = executor.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1,
+    { sessionId, message: 'Question for my child', reply: 'wait', localId, timeoutSeconds: 1 }, {
+      surface: 'agent', authority: 'account_automation', defaultSessionId: leadSessionId, bypassApprovals: true,
+      actionCaller: { kind: 'session', sessionId: leadSessionId, starterDepth: 0, turnDepth: 0 },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionInputSource: { sourceSessionId: leadSessionId, sourceTurnId: 'lead-turn', via: 'action' },
+    });
+  const observed = await Promise.race([world.reading, result]);
+  expect(observed).toBe(localId);
+  world.expirePublisher();
+  await expect(result).resolves.toMatchObject({ ok: true, result: {
+    status: 'failed', localId, runtimeIssueV1: { code: 'session_host_lost' },
+  } });
+  expect(replyOperations).toEqual(['release']);
+  expect(world.sent).toHaveLength(1);
 });
 
 it('does not ask about a successful Session input', async () => {

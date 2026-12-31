@@ -1683,6 +1683,7 @@ export class RpcHandlerManager {
                 ...(actingAccountId ? { actingAccountId } : {}),
                 ...(source === 'local_session_channel' ? { verifiedLocalPeer: true as const } : {}),
                 ...(source === 'authenticated_home_socket' && (isRawSessionSpawnRpcMethodV1(targetMethod)
+                    || targetMethod === RPC_METHODS.DAEMON_SESSION_INPUT_USAGE_LIMIT_RECOVERY_V1
                     || resolveSocketRpcSessionAuthorization(targetMethod)?.releasedOwnerMachineRead)
                     ? { authenticatedHomeSocket: true as const } : {}),
                 ...(localActionContext ? { localActionContext } : {}),

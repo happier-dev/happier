@@ -422,6 +422,7 @@ export const RPC_METHODS = {
   DAEMON_SESSION_GOAL_CLEAR: 'daemon.sessionGoal.clear',
   DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE: 'daemon.sessionUsageLimit.waitResume.enable',
   DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL: 'daemon.sessionUsageLimit.waitResume.cancel',
+  DAEMON_SESSION_INPUT_USAGE_LIMIT_RECOVERY_V1: 'daemon.sessionInput.usageLimitRecoveryV1',
   DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW: 'daemon.sessionUsageLimit.checkNow',
   DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT: 'daemon.sessionUsageLimit.consumeResetCredit',
   DAEMON_SESSION_RUNNER_STATUS_GET: 'daemon.sessionRunner.status.get',

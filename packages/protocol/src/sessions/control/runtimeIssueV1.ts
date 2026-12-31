@@ -977,3 +977,28 @@ export function sanitizeSessionRuntimeIssueV1(value: unknown): SessionRuntimeIss
     ...(issue.usageLimit ? { usageLimit: sanitizeUsageLimitDetails(issue.usageLimit) } : {}),
   };
 }
+
+export const SessionInputUsageLimitRecoveryRequestV1Schema = lazyZodSchema(() => {
+  const occurrence = {
+    sessionId: z.string().check(z.minLength(1)),
+    inputLocalId: z.string().check(z.minLength(1)),
+    issue: SessionRuntimeIssueV1Schema,
+  };
+  return z.discriminatedUnion('operation', [
+    z.strictObject({ ...occurrence, operation: z.literal('read'), waitingKnown: z.optional(z.literal(true)) }),
+    z.strictObject({ ...occurrence, operation: z.literal('cancel') }),
+  ]);
+});
+
+export const SessionInputUsageLimitRecoveryContinuationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('none') }),
+  z.strictObject({ kind: z.literal('waiting') }),
+  z.strictObject({ kind: z.literal('continued'), localId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('ended'), reason: z.string().check(z.minLength(1)) }),
+]));
+
+export const SessionInputUsageLimitRecoveryCancelResultV1Schema = lazyZodSchema(() => z.strictObject({
+  cancelled: z.boolean(),
+}));
+export type SessionInputUsageLimitRecoveryContinuationV1 =
+  Readonly<z.infer<typeof SessionInputUsageLimitRecoveryContinuationV1Schema>>;

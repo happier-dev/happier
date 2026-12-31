@@ -1,3 +1,4 @@
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import type { StoredCredentials } from '@/persistence';
@@ -67,6 +68,7 @@ import { isWorkflowExecutionRunStartAndWaitV1, readWorkflowActionOutputRefusalV1
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isSessionStopConfirmed } from '@happier-dev/protocol/sessions/control/contract';
+import { readWorkflowSessionMachine } from './sessionInputRecoveryTransport';
 import { resolveWorkflowAuthorizedSession, type WorkflowAuthorizedSession, type WorkflowSessionAuthorizationHeaders } from './authorizedSession';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
 import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
@@ -99,16 +101,20 @@ type RecoveryActionExecutor = Readonly<{
 export function createWorkflowSessionInputStopTargetResolver(params: Readonly<{
   credentials: StoredCredentials; machineId: string | undefined;
 }>) {
-  let observedSession: ResolvedSessionTransportTarget['rawSession'] | undefined;
+  let observedSession: ResolvedSessionTransportTarget | undefined;
+  const readOwner = (sessionId: string) =>
+    readWorkflowSessionMachine(observedSession?.sessionId === sessionId ? observedSession : undefined, params.credentials);
   return {
-    remember: (target: ResolvedSessionTransportTarget) => { observedSession = target.rawSession; },
+    remember: (target: ResolvedSessionTransportTarget) => { observedSession = target; },
+    readOwner,
     resolve: async (sessionId: string, failureIssue?: SessionRuntimeIssueV1): Promise<
       Pick<Parameters<typeof cancelSessionInput>[0], 'resolvedSessionTarget'> | null
     > => {
       if (isEnrolledRunCredentials(params.credentials)) return {};
       if (!params.machineId) return null;
       const authorized = await resolveWorkflowAuthorizedSession({ ...params, sessionId,
-        ...(failureIssue && observedSession?.id === sessionId ? { observedSession } : {}),
+        ...(failureIssue ? { machineId: readOwner(sessionId)?.machineId ?? params.machineId } : {}),
+        ...(failureIssue && observedSession?.sessionId === sessionId ? { observedSession: observedSession.rawSession } : {}),
       });
       return authorized ? { resolvedSessionTarget: authorized.target } : null;
     },
@@ -1161,7 +1167,9 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         readContinuation: ReadWorkflowSessionInputContinuation,
         sessionInput: SessionInputProgress, clock: WorkflowObservationClock): Promise<WorkflowInvocationRecoveryObservation> =>
         followWorkflowSessionInputContinuation<WorkflowInvocationRecoveryObservation>({
-          sessionId, localId, initial, readContinuation, signal: input.signal, readDeadlineMs: clock.readExpiresAt,
+          sessionId, localId, initial,
+          readContinuation: request => readContinuation(request, stopTarget.readOwner(request.sessionId)),
+          signal: input.signal, readDeadlineMs: clock.readExpiresAt,
           stopping, onWaiting: sessionInput?.onQuotaWait,
           observe: nextLocalId => stopping ? readExact(nextLocalId, { snapshotAtMs: now() }) : observeReply(nextLocalId, sessionInput, clock),
           settle: async (currentLocalId, result) => {
@@ -1209,7 +1217,9 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             if (readContinuation && !homeOrigin && isWorkflowSessionInputUsageLimit(result)) {
               return await follow(localId, result, readContinuation, sessionInput, clock);
             }
-            return carryObservation ? await settleCurrent(localId, result) : undefined;
+            // Home reports publisher loss only to the live waiter. A snapshot cannot recover it.
+            return carryObservation || (result.kind === 'failed' && result.code === SESSION_HOST_LOST_TURN_ISSUE_CODE)
+              ? await settleCurrent(localId, result) : undefined;
           }),
         };
         if (result.kind === 'pending' && input.run?.state === 'cancelled' && !input.observationOnly) {

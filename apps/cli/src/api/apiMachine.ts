@@ -4651,6 +4651,12 @@ export class ApiMachineClient {
         });
     }
 
+    registerWorkflowSessionInputRecovery(
+        handler: ReturnType<typeof import('@/daemon/workflows/sessionInputRecoveryTransport').createWorkflowSessionInputRecoveryReceiver>,
+    ): void {
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_INPUT_USAGE_LIMIT_RECOVERY_V1, handler);
+    }
+
     registerDeploymentChildRoutes(daemonWorkSignal: AbortSignal,
         executeManagedSnapshot?: import('@/deployments/daemonDeploymentNativeSnapshot').ExecuteManagedNativeSnapshot): void {
         registerDaemonDeploymentChildRpcHandler(this.rpcHandlerManager, {

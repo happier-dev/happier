@@ -13,7 +13,7 @@ import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/co
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceCredentialRevisionV1, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionInputUsageLimitRecoveryContinuationV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { sameUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readUsageLimitIssueFailureAtMs as readRuntimeAuthUsageLimitFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
@@ -102,11 +102,7 @@ function inputFailureKey(input: InputFailureAddress): string {
   return JSON.stringify([input.inputLocalId, input.failureOccurredAt]);
 }
 
-export type RuntimeAuthInputContinuation =
-  | Readonly<{ kind: 'none' }>
-  | Readonly<{ kind: 'continued'; localId: string }>
-  | Readonly<{ kind: 'waiting' }>
-  | Readonly<{ kind: 'ended'; reason: string }>;
+export type RuntimeAuthInputContinuation = SessionInputUsageLimitRecoveryContinuationV1;
 
 export type RuntimeAuthRecoveryIntent = Readonly<{
   v: 1;

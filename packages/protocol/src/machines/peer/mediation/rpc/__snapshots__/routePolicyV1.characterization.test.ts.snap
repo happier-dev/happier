@@ -6236,6 +6236,21 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "drive",
+    "method": "daemon.sessionInput.usageLimitRecoveryV1",
+    "ownerPacket": "PMS-5",
+    "rationale": "The Session owner reads and cancels exact account recovery waits through its own Machine.",
+    "routeClass": "server_required",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "durable_session_write",
+    "sharedMachineAccess": "custodian_only",
+  },
+  {
     "actionSpecId": "session.usageLimit.checkNow",
     "method": "daemon.sessionUsageLimit.checkNow",
     "ownerPacket": "PMS-5",

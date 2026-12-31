@@ -747,16 +747,16 @@ export function createCliMessageActionDeps(
               ...(errorCode === 'session_reply_timeout' ? delivery : undefined),
             } };
         };
+        const observePublisherLoss = context?.surface === 'cli'
+          || (context?.surface === 'agent' && sessionInputSource !== undefined && !sentAsPerson);
         const accountPending = sentAsPerson || context?.accountPendingSessionId === sent.sessionId;
         const executionBinding = context?.externalActionExecutionAuthorization?.binding;
         try {
           const observed = await waitForSessionInputResult({ credentials: replyCredentials,
             idOrPrefix: sent.sessionId, localId: admission.localId, observeReply: true,
             observePendingSendToolOutcome: recipient?.kind !== 'execution_run',
-            ...(context?.surface === 'cli' ? {
-              includeStartupFailureMessage: true,
-              observePublisherLoss: true,
-            } : {}),
+            observePublisherLoss,
+            ...(context?.surface === 'cli' ? { includeStartupFailureMessage: true } : {}),
             ...(context?.surface === 'cli' || context?.surface === 'voice' ? {
               observeEarlierBlocked: blocked => { earlierBlocked = blocked; },
             } : {}),
@@ -809,7 +809,7 @@ export function createCliMessageActionDeps(
             : result.kind === 'fulfilled' && !('result' in result.outcome)
               ? result.outcome : null;
           if (!outcome) return await failObservation('session_reply_unavailable');
-          if (context?.surface === 'cli' && result.kind === 'fulfilled'
+          if (observePublisherLoss && result.kind === 'fulfilled'
             && outcome.kind === 'failed' && outcome.runtimeIssueV1?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE) {
             await release();
             return projectTurnFailureSettlement(outcome, admission.localId);

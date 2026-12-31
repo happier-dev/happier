@@ -37,6 +37,7 @@ import { isWorkflowJsonObject } from './workflowValues';
 import { openEnrolledStepSession } from './enrolledStepSession';
 import { withWorkflowActionFailureRequestId } from './actionApproval';
 import { WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_SESSION_RECOVERY_UNAVAILABLE } from './sessionInputRecoveryTransport';
 import type { ReadSessionInputRecoveryContinuation } from '@/daemon/connectedServices/usageLimitRecovery/sessionInputUsageLimitRecovery';
 import { SESSION_REVIEW_INPUT_META_KEY, type SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -148,7 +149,7 @@ export function classifyWorkflowSessionInputResult(
   }
 }
 
-export type ReadWorkflowSessionInputContinuation = ReadSessionInputRecoveryContinuation;
+export type { ReadAddressedSessionRecovery as ReadWorkflowSessionInputContinuation } from './sessionInputRecoveryTransport';
 
 export function isWorkflowSessionInputUsageLimit(observation: WorkflowSessionInputObservation): observation is
   Extract<WorkflowSessionInputObservation, { kind: 'needs_attention' }> & { runtimeIssueV1: SessionRuntimeIssueV1 & { source: 'usage_limit' } } {
@@ -179,7 +180,7 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
   initial: WorkflowSessionInputObservation;
   signal?: AbortSignal;
   readDeadlineMs: () => number | undefined;
-  readContinuation: ReadWorkflowSessionInputContinuation;
+  readContinuation: ReadSessionInputRecoveryContinuation;
   observe: (localId: string) => Promise<WaitForSessionInputReplyResult>;
   onWaiting?: (issue: SessionRuntimeIssueV1) => Promise<void>;
   stopping?: boolean;
@@ -224,7 +225,7 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
     if (expired()) return await timeOut(issue);
     const deadlineMs = readDeadline();
     const deadline = deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(deadlineMs, params.signal);
-    let continuation: Awaited<ReturnType<ReadWorkflowSessionInputContinuation>>;
+    let continuation: Awaited<ReturnType<ReadSessionInputRecoveryContinuation>>;
     try {
       const query = {
         sessionId: params.sessionId, inputLocalId: localId,
@@ -241,6 +242,9 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
     } catch (error) {
       if (params.signal?.aborted) return await abortWaiting();
       if (deadline?.expired()) return await timeOut(issue);
+      if (error instanceof Error && error.message === WORKFLOW_SESSION_RECOVERY_UNAVAILABLE) {
+        return finish(params.unavailable(WORKFLOW_SESSION_RECOVERY_UNAVAILABLE), observed.usage);
+      }
       throw error;
     } finally {
       deadline?.dispose();
@@ -627,6 +631,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     idOrPrefix: params.sessionId,
     localId: params.localId,
     observeReply: params.observeReply !== false,
+    observePublisherLoss: params.observeReply !== false,
     ...(params.observeThroughHomeReplyWait ? { observeThroughHomeReplyWait: true,
       ...(resolvedSessionTarget?.accountEncryptionCurrentness !== null ? { reconnectAfterHeldReply: true } : {}) } : {}),
     observation,
