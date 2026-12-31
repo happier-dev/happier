@@ -159,6 +159,8 @@ export type PromptLoopBoundaryReason =
   | 'clear_reset';
 
 export type PromptLoopCheckpointLifecycle = Readonly<{
+  /** This lifecycle orders capture, publication, and teardown itself. */
+  ownsOrdering?: true;
   onBeforePromptDispatch?: (params: Readonly<{
     messageId: string;
   }>) => void | Promise<void>;
@@ -726,6 +728,7 @@ export async function runPermissionModePromptLoop(opts: {
   let activeCheckpointFinalStatus: 'completed' | 'aborted' | 'interrupted' | 'unknown' = 'unknown';
   let checkpointLifecycleTail: Promise<void> = Promise.resolve();
   const enqueueCheckpointHook = (fn: (() => void | Promise<void>) | undefined): Promise<void> => {
+    if (opts.checkpointLifecycle?.ownsOrdering) return runCheckpointHook(fn);
     const pending = checkpointLifecycleTail.then(() => runCheckpointHook(fn));
     checkpointLifecycleTail = pending;
     return pending;
@@ -813,7 +816,9 @@ export async function runPermissionModePromptLoop(opts: {
           const started = runCheckpointHook(() => opts.checkpointLifecycle?.onTurnStarted?.({
             messageId, turnId, ...(message.sequence === undefined ? {} : { sequence: message.sequence }),
           }));
-          checkpointLifecycleTail = checkpointLifecycleTail.then(() => started);
+          if (!opts.checkpointLifecycle.ownsOrdering) {
+            checkpointLifecycleTail = checkpointLifecycleTail.then(() => started);
+          }
           return;
         }
         if (

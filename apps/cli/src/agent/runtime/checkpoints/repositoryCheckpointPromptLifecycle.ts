@@ -196,8 +196,8 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
     const initialSessionId = params.session.sessionId;
     const bindingsByMessageId = new Map<string, ActiveCheckpointBinding>();
     const attributionRegistry = params.attributionRegistry ?? defaultWorktreeAttributionRegistry;
-    // The prompt-loop fallback and Session teardown join preparation, including
-    // when a tool-free reply finishes before its checkpoint capture.
+    // A tool-free reply may complete before its opening capture. Keep captures
+    // and ref updates in order on the same checkpoint index.
     let checkpointPreparation: Promise<void> = Promise.resolve();
     // Repository discovery is one exec round trip through the Machine's exec service. Prepare it while the
     // Session is idle (at start and when each turn ends) so a send waits only for the baseline capture.
@@ -318,6 +318,7 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
     }
 
     const lifecycle: RepositoryCheckpointPromptLifecycle = {
+        ownsOrdering: true,
         observeTurnEnd(turnId) {
             for (const [messageId, binding] of bindingsByMessageId) {
                 if (binding.turnId !== turnId) continue;
@@ -331,10 +332,16 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
         },
         async publishTurnChangeSet(publication) {
             if (publication.hasToolActivity === false) {
-                // A tool-free turn needs no final worktree capture. Keep its opening
-                // checkpoint for rewind and retire the binding before fallback cleanup.
+                // Let the fallback release input as soon as the terminal projection
+                // settles. Opening evidence and retirement stay on the checkpoint tail.
+                const { turnId } = publication.turnChangeSet;
+                const active = findTurnBinding(turnId);
+                if (active) {
+                    const [messageId, binding] = active;
+                    bindingsByMessageId.set(messageId, { ...binding, publication });
+                }
                 checkpointPreparation = checkpointPreparation.then(() => {
-                    const match = findTurnBinding(publication.turnChangeSet.turnId);
+                    const match = findTurnBinding(turnId);
                     if (!match) return;
                     const [messageId, binding] = match;
                     bindingsByMessageId.delete(messageId);
@@ -359,14 +366,21 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
             await publishRuntimeTurnChangeSet({ ...publication, session: params.session, provider: params.provider, source: params.source });
         },
         onBeforePromptDispatch({ messageId }) {
-            const capture = (async () => {
+            // Reserve the binding before an interceptable Agent can start and
+            // finish the turn, even if an earlier capture is still staging.
+            const directory = params.runtimeDirectory;
+            const scopeId = buildScopeId({ sessionId: params.session.sessionId, repoRoot: directory });
+            bindingsByMessageId.set(messageId, { directory, scopeId, refs: buildRepositoryCheckpointRefs({ scopeId }), receipts: [] });
+            const capture = checkpointPreparation.then(async () => {
                 const context = await takePreparedContext();
+                const active = bindingsByMessageId.get(messageId);
                 const refs = buildRepositoryCheckpointRefs({
                     scopeId: context.scopeId,
                     messageId,
                 });
                 const reflogDirectory = context.repoRoot ?? (context.unavailableReason === 'not_repo' ? context.directory : undefined);
                 let binding: ActiveCheckpointBinding = {
+                    ...active,
                     ...context,
                     refs,
                     headReflogStart: runWithScmCommandRunner(params.scmCommandRunner, () => snapshotGitHeadReflog(reflogDirectory)),
@@ -406,7 +420,7 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                 }
                 return { binding, messageStart, captured,
                     sessionIsNew: params.sessionIsNew === true && params.session.sessionId === initialSessionId };
-            })();
+            });
             // Only immutable capture guards native writes. Initial evidence retention
             // joins the existing lifecycle tail, so Home I/O cannot delay input collection.
             checkpointPreparation = capture.then(async (result) => {
@@ -467,6 +481,8 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
             return started;
         },
         async onTurnFinal({ messageId, turnId, status, sequence }) {
+            const pending = bindingsByMessageId.get(messageId);
+            if (!pending || (pending.turnId === turnId && pending.publication?.hasToolActivity === false)) return;
             await checkpointPreparation;
             const activeBinding = bindingsByMessageId.get(messageId);
             bindingsByMessageId.delete(messageId);
@@ -601,7 +617,8 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                 prepareContext();
             }
         },
-        onTurnAbortedBeforeStart({ messageId }) {
+        async onTurnAbortedBeforeStart({ messageId }) {
+            await checkpointPreparation;
             const binding = bindingsByMessageId.get(messageId);
             bindingsByMessageId.delete(messageId);
             if (binding) endAttributionInterval(binding);

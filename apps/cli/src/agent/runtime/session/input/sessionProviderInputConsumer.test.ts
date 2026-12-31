@@ -1450,7 +1450,13 @@ describe('createSessionProviderInputConsumer', () => {
     expect(materializeNextPendingMessageSafely).toHaveBeenCalledTimes(1);
   });
 
-  function createBoundPendingPromptConsumer() {
+  function createBoundPendingPromptConsumer(
+    queued = [
+      { localId: 'pending-x', seq: 11, text: 'prompt X' },
+      { localId: 'pending-y', seq: 12, text: 'prompt Y' },
+    ],
+    collectMinutes: number | null = null,
+  ) {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
       (mode) => JSON.stringify(mode),
       {
@@ -1465,18 +1471,23 @@ describe('createSessionProviderInputConsumer', () => {
     );
     let metadata = createTestMetadata();
     let userMessageHandler: ((message: UserMessage) => boolean | void) | null = null;
-    const pending = [
-      { localId: 'pending-x', seq: 11, text: 'prompt X' },
-      { localId: 'pending-y', seq: 12, text: 'prompt Y' },
-    ];
+    const pending = [...queued];
+    const claims: typeof queued = [];
     const materializeNextPendingMessageSafely = vi.fn(async () => {
       const next = pending.shift();
       if (!next) return { type: 'no_pending' as const };
+      claims.push(next);
       const message = {
         role: 'user' as const,
         content: { type: 'text' as const, text: next.text },
         localId: next.localId,
         meta: { permissionMode: 'default' },
+        inputAdmissionReceipt: {
+          v: 1 as const,
+          issuer: 'authenticatedAccount' as const,
+          actorAccountId: 'owner',
+          sessionRelationship: 'owner' as const,
+        },
         pendingProviderAction: 'send' as const,
       } as UserMessage & { pendingProviderAction: 'send' };
       if (!userMessageHandler) throw new Error('permission-mode queue binding was not registered');
@@ -1497,8 +1508,8 @@ describe('createSessionProviderInputConsumer', () => {
         metadata = updater(metadata);
       },
       getMetadataSnapshot: () => metadata,
-      hasCanonicalPendingDeliveryLocalId: (localId: string) =>
-        localId === 'pending-x' || localId === 'pending-y',
+      getCommittedUserMessageSeq: (localId: string) => claims.find(message => message.localId === localId)?.seq,
+      hasCanonicalPendingDeliveryLocalId: (localId: string) => claims.some(message => message.localId === localId),
       waitForMetadataUpdate: async () => false,
       shouldAttemptPendingMaterialization: () => true,
       materializeNextPendingMessageSafely,
@@ -1514,9 +1525,11 @@ describe('createSessionProviderInputConsumer', () => {
     return {
       consumer: createSessionProviderInputConsumer({
         messageQueue: queue,
+        resolveSessionMessageCollectMinutes: () => collectMinutes,
         session,
       }),
       materializeNextPendingMessageSafely,
+      claims,
       queue,
     };
   }
@@ -1534,6 +1547,36 @@ describe('createSessionProviderInputConsumer', () => {
     expect(materializeNextPendingMessageSafely).toHaveBeenCalledTimes(1);
     expect(queue.queue).toHaveLength(1);
     expect(queue.queue[0]?.message).toMatchObject({ text: 'prompt X', localId: 'pending-x' });
+  });
+
+  it('claims three prompts queued by the person before the first turn once each in order', async () => {
+    const prompts = [
+      { localId: 'first', seq: 11, text: 'first prompt' },
+      { localId: 'second', seq: 12, text: 'second prompt' },
+      { localId: 'third', seq: 13, text: 'third prompt' },
+    ];
+    const { consumer, claims } = createBoundPendingPromptConsumer(prompts, 2);
+    const stop = new AbortController();
+    try {
+      await consumer.drainPending({ reason: 'startup', beforeFirstPrompt: true });
+      for (const prompt of prompts) {
+        const input = await consumer.waitForNextInput({ abortSignal: stop.signal });
+        expect(input?.message).toMatchObject({
+          localId: prompt.localId,
+          text: prompt.text,
+          userMessageSeq: prompt.seq,
+        });
+        await consumer.drainPending({ reason: 'active-turn-pump' });
+        consumer.releaseInputBatch();
+      }
+      await expect(consumer.drainPending({ reason: 'after-last-turn' })).resolves.toEqual({
+        materialized: 0,
+        stoppedReason: 'no_pending',
+      });
+      expect(claims).toEqual(prompts);
+    } finally {
+      stop.abort();
+    }
   });
 
   it('does not finish an admission close before an in-flight pending claim reaches local custody', async () => {
