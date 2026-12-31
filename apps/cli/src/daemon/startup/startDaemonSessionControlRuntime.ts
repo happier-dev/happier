@@ -17034,8 +17034,10 @@ export async function startDaemonSessionControlRuntime(
           if (request.operation.kind === 'agent_start.policy.read') {
             const unavailable = { ok: false as const, error: { code: 'requester_agent_start_policy_unavailable',
               message: 'Requester Agent-start policy is unavailable' } };
+            const scopedStart = trackedSession?.scopedSessionRequester?.start?.binding;
+            // A Full scoped start brings the person's sign-in even though its Account key stays with them.
             if (keepsAccountContentClosed(trackedSession, params.externalActionAccountId)
-              && trackedSession?.scopedSessionRequester?.start?.binding.accountEncryptionMode !== 'plain') {
+              && scopedStart?.accountEncryptionMode !== 'plain' && scopedStart?.sealsRequesterSignIn !== true) {
               const scoped = await readCurrentScopedHelperRequester(request.context, context);
               if (!scoped) return unavailable;
               return { ok: true, result: { kind: 'agent_start.policy',
@@ -17045,7 +17047,7 @@ export async function startDaemonSessionControlRuntime(
             const signal = context.signal
               ? AbortSignal.any([context.signal, shutdownCancellationDomains.daemonWorkSignal])
               : shutdownCancellationDomains.daemonWorkSignal;
-            const attribution = trackedSession.requesterWorkAttributionV1 ?? trackedSession.spawnOptions?.requesterWorkAttributionV1;
+            const attribution = readTrackedRequester(trackedSession, params.requesterSessionCustodyServerId ?? params.serverId);
             try {
               const reach = axios.get<{ rule?: unknown }>(`${params.serverBaseUrl}${CALLER_MACHINE_DRIVE_REACH_PATH_V1}`,
                 { headers: { Authorization: `Bearer ${params.credentials.token}` }, signal })
