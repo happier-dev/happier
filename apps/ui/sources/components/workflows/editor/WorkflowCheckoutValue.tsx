@@ -42,10 +42,11 @@ export function WorkflowCheckoutField(props: Readonly<{
     const computers = useMachineDisplayNamesById(checkouts.map(({ workspace }) => workspace.machineId), { serverId: scope?.serverId });
     const loading = scope !== undefined && status === 'loading';
 
-    if (checkouts.length === 0 && !loading) return (
-        <WorkflowLiteralInput rowId={`${props.testID}-input-0`} value={value} onChange={props.onChange} />
-    );
     const address = WorkspaceAddressV1Schema.safeParse(value).data;
+    if (checkouts.length === 0 && !loading) return (
+        <WorkflowLiteralInput rowId={`${props.testID}-input-0`} value={value}
+            displayLabel={address === undefined ? null : nameCheckout(address)} onChange={props.onChange} />
+    );
     const savedKey = address !== undefined ? projectDefinitionInspectionKey(address) : value === '' ? null : JSON.stringify(value);
     return (
         <ValueFieldSelect testID={`${props.testID}-checkout`} label={props.label}

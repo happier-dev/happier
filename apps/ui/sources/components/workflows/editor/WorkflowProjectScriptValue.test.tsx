@@ -231,9 +231,17 @@ it('keeps a saved Checkout that the Account no longer lists', async () => {
 it('types the address where no Checkout can be listed', async () => {
     answerProjects();
     storage.setState(state => ({ projectAccountRows: { ...state.projectAccountRows!, workspaceRefs: [] } }));
-    const step = await openStep({ selection: named('db:reset') });
-    await vi.waitFor(() => expect(step.screen.findByTestId(`${CHECKOUT_FIELD}-input-0-literal`)).not.toBeNull());
+    const workspace = checkout('gone', '/moved/away');
+    const step = await openStep({ workspace, selection: named('db:reset') });
+    const typed = () => step.screen.findAllByType(TextInput).find(node => node.props.testID === `${CHECKOUT_FIELD}-input-0-literal`);
+    await vi.waitFor(() => expect(typed()?.props.value).toBe('/moved/away'));
     expect(step.checkoutMenu()).toBeUndefined();
+    await act(async () => typed()!.props.onFocus());
+    expect(JSON.parse(typed()!.props.value)).toEqual(workspace.value);
+    await act(async () => typed()!.props.onBlur());
+    expect(typed()!.props.value).toBe('/moved/away');
+    expect(step.onChange).not.toHaveBeenCalled();
+    expect(step.savedStep()).toMatchObject({ input: { workspace } });
 });
 
 it.each([
