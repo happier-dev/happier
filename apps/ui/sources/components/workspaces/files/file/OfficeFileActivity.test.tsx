@@ -11,6 +11,7 @@ import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit } from '@
 import { standardCleanup } from '@/dev/testkit';
 import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -52,7 +53,9 @@ beforeEach(async () => {
                 filePosition: { pluginId, position: { format: 'xlsx', sheet: 'Prices', range: 'B4:B9' } } } } }] } } };
     const reducerState = createReducer();
     reducerState.localIds.set('sent-price', sent.id);
-    fixture.storage.getState().applySessions([{ ...fixture.session, metadata: { ...fixture.session.metadata!, workspaceId: checkout.id, flavor: 'claude' },
+    const owner = { ...fixture.session.metadata!, workspaceId: checkout.id, flavor: 'claude' };
+    fixture.storage.getState().applySessions([{ ...fixture.session, metadataLayoutVersion: 1, // As a Home sends it: where the Session works stands in its owner's part only.
+        metadata: projectSessionSharedMetadataV1({ metadata: owner }), ownerMetadataView: owner,
         thinking: true, thinkingAt: Date.now(), latestTurnStatus: 'in_progress', latestTurnId: 'turn',
         latestTurnAuthorityInput: { turnId: 'turn', localId: 'sent-price', observedAt: 4 } }]);
     fixture.storage.setState({ sessionMessages: { [fixture.session.id]: { messageIdsOldestFirst: [sent.id], messagesById: { [sent.id]: sent },

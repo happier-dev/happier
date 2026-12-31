@@ -2,6 +2,8 @@
 import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/action-ids';
 import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -270,7 +272,10 @@ describe('Session plugin File responsive presentation', () => {
             const { storage } = await import('@/sync/domains/state/storage');
             const session = storage.getState().sessions['session-1'];
             if (!session) throw new Error('Expected the seeded Session');
-            storage.getState().applySessions([{ ...session, active: true, activeAt: Date.now() }]);
+            // As a Home sends it: where the Session works stands in its owner's part only.
+            const owner = readSessionOwnerMetadataView(session)!;
+            storage.getState().applySessions([{ ...session, active: true, activeAt: Date.now(), metadataLayoutVersion: 1,
+                metadata: projectSessionSharedMetadataV1({ metadata: owner }), ownerMetadataView: owner }]);
         }
         viewport.width = 1280;
         viewport.measure = true;
