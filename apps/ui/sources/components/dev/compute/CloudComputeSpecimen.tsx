@@ -32,7 +32,8 @@ import { t } from '@/text';
  * Dev-only: the Home's and a Team's Cloud computers pages through their real components, with an owner that keeps what
  * is changed for as long as the page is open. Nothing reads or writes an Account.
  *
- * `scene`: `providers`, `provider`, `running`, `access`, `access-plans`, `key-who` (the step after a new key), `team`,
+ * `scene`: `providers`, `provider`, `running`, `access`, `access-plans`, `key-who` (the step after a new key),
+ * `key-replace` (a new key for a provider that has computers), `team`,
  * `picker` (a guest of a Team that pays).
  * `state`: `normal`; `unlimited` (no limits, everyone, nothing the Home does not report); `refused` (every change is);
  * `loading`; `private` (the private service keeps the key of each provider).
@@ -182,10 +183,15 @@ function KeySheet({ state, ...sheet }: Readonly<{ state: string }> & CustomModal
     audience={read ? <Audience owner={owner} access={read.access} state={state} /> : undefined} />;
 }
 
+function ReplaceKeySheet({ state, ...sheet }: Readonly<{ state: string }> & CustomModalInjectedProps) {
+  return <ComputeKeySheet {...sheet} owner={useHomeOwner(state)} target={{ kind: 'replace', providerId: 'boat' }} />;
+}
+
 function HomeScene({ scene, state }: Readonly<{ scene: string; state: string }>) {
   const owner = useHomeOwner(state);
   React.useEffect(() => {
     if (scene === 'key-who') Modal.show({ ...COMPUTE_KEY_SHEET, component: KeySheet, props: { state } });
+    if (scene === 'key-replace') Modal.show({ ...COMPUTE_KEY_SHEET, component: ReplaceKeySheet, props: { state } });
   }, [scene, state]);
   if (scene === 'provider') return <ComputeProviderPage owner={owner} providerId="boat" banners={null} />;
   return (

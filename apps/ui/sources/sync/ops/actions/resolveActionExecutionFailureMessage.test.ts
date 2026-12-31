@@ -33,6 +33,26 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it.each([
+        // Sent to an App by the Home, by the service that keeps keys, or by the App's own signing step.
+        'plain_broker_signer_on_another_device', 'plain_broker_signer_changed', 'broker_signer_unavailable',
+        'broker_operation_unavailable', 'broker_unavailable', 'broker_not_configured', 'broker_operation_outcome_uncertain',
+        'broker_credential_withdrawn', 'broker_credential_replaced', 'broker_credential_changed', 'broker_permission_not_found',
+        'broker_credential_owner_required', 'broker_scope_mismatch', 'broker_enrollment_invalid',
+        'broker_rental_routing_mismatch', 'broker_rental_entry_active', 'broker_rental_entry_changed', 'broker_rental_busy',
+        'broker_rental_retention_unavailable', 'broker_ssh_custody_unverified', 'broker_computer_unavailable',
+        'broker_presence_unknown', 'broker_selection_missing', 'broker_machine_mismatch', 'broker_binding_changed',
+        'encryption_material_unavailable',
+        // A code this list does not know still gets words.
+        'broker_code_nobody_listed',
+    ])('says %s in words and never as its code', code => {
+        for (const options of [undefined, { closedCodesOnly: true }] as const) {
+            const message = resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Fallback', options);
+            expect(message).not.toBe('Fallback');
+            expect(message).not.toMatch(/broker|[a-z]_[a-z]/i);
+        }
+    });
+
     it('tells the person to choose when several of their Tasks are about the issue', () => {
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'task_choices', error: 'task_choices' }, 'Fallback'))
             .toBe('Nothing was started: several of your Tasks are about this. Open the one you want done and start it there.');

@@ -10406,7 +10406,7 @@ const ca: typeof en = {
         takeOutDelete: ({ count }: { count: number }): string => (count === 1 ? 'Elimina’l ara, amb els seus fitxers' : 'Elimina’ls ara, amb els seus fitxers'),
         removeWithoutBrokerWithdrawalBody: 'Revoca la clau o l’inici de sessió al seu proveïdor. Happier no ho pot fer per tu. Aquí només es treu el proveïdor d’aquest Home.',
         abandonComputersBody: ({ computers }: { computers: string }) => `Happier perdrà l’accés a aquests ordinadors. Elimina’ls al proveïdor per evitar més càrrecs.\n\n${computers}`,
-        replaceBrokerBody: 'La clau nova es fa servir per als ordinadors nous. Els existents conserven la clau actual.',
+        replaceBrokerBody: 'La clau nova es fa servir per als ordinadors nous. Els existents conserven la clau actual. Conserva la clau antiga al proveïdor mentre aquests ordinadors existeixin.',
         keyStored: 'Desada',
         replaceKey: 'Substitueix',
         lastStart: 'Últim inici',

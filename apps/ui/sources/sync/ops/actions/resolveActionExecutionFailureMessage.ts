@@ -296,6 +296,36 @@ const databaseAccessRefusalKeys = {
     database_statistics_manage_required: 'plugins.database.failure.database_statistics_manage_required',
 } as const satisfies Record<DatabaseAccessRefusalV1, string>;
 
+const savedKeyRefusalKeys = {
+    plain_broker_signer_on_another_device: 'errors.sharedAccountOtherDevice',
+    plain_broker_signer_changed: 'errors.sharedAccountDeviceChanged',
+    broker_signer_unavailable: 'errors.keySignerUnavailable',
+    broker_operation_unavailable: 'errors.keyServiceUnavailable',
+    broker_not_configured: 'identityAdministration.errorKeyServiceNotConnected',
+    broker_credential_withdrawn: 'errors.savedKeyReplaced',
+    broker_credential_replaced: 'errors.savedKeyReplaced',
+    broker_credential_changed: 'errors.savedKeyReplaced',
+    broker_permission_not_found: 'errors.savedKeyReplaced',
+    broker_credential_owner_required: 'errors.savedKeyOwnerOnly',
+    broker_scope_mismatch: 'errors.savedKeyMismatch',
+    broker_enrollment_invalid: 'errors.savedKeyMismatch',
+    broker_rental_routing_mismatch: 'errors.savedKeyMismatch',
+    broker_rental_entry_active: 'errors.providerStillConnected',
+    broker_ssh_custody_unverified: 'alwaysOnLookAfter.repair.refusals.oldRental',
+    // A shared credential that runs through a computer of its owner.
+    broker_unavailable: 'teams.credentials.errors.brokerUnavailable',
+    broker_computer_unavailable: 'teams.credentials.errors.brokerUnavailable',
+    broker_presence_unknown: 'teams.credentials.errors.brokerUnavailable',
+    broker_selection_missing: 'teams.credentials.errors.brokerUnavailable',
+    broker_machine_mismatch: 'teams.credentials.errors.brokerUnavailable',
+    broker_binding_changed: 'teams.credentials.errors.brokerUnavailable',
+    encryption_material_unavailable: 'errors.encryptionKeyNotOnDevice',
+} as const;
+
+function isSavedKeyRefusal(code: unknown): code is keyof typeof savedKeyRefusalKeys {
+    return typeof code === 'string' && Object.hasOwn(savedKeyRefusalKeys, code);
+}
+
 export function describePresetArchiveShareRecordFailure(code: unknown, details: unknown): string | null {
     return code === 'share_record_unavailable' && asRecord(details)?.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1
         ? t('machinePresets.archiveShareRecordUnavailable') : null;
@@ -823,8 +853,12 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'public_origin_unavailable') return t('pageEditor.noPublicAddress');
     if (code === 'feature_policy_disabled') return t('settingsVoice.pages.conversations.agentFeatureRequired', { feature: t('settingsFeatures.expVoiceAgent') });
     if (code === 'account_mode_mismatch' || code === 'recipient_mode_unsupported') return t('secrets.catalog.status.recipient_mode_unsupported');
+    if (isSavedKeyRefusal(code)) return t(savedKeyRefusalKeys[code]);
+    if (code === 'broker_operation_outcome_uncertain') return options?.outcomeUnknownMessage ?? t('errors.scmOutcomeUnknown');
     const managedRefusal = typeof code === 'string' ? describeManagedAcquisitionRefusal(code, record.details) : null;
     if (managedRefusal) return managedRefusal;
+    // The service that keeps keys has more codes than a person can act on; none of them reaches the screen.
+    if (typeof code === 'string' && code.startsWith('broker_')) return t('errors.keyServiceUnavailable');
     switch (code) {
         case 'read_role_invalid':
         case 'target_mismatch':

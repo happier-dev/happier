@@ -10324,7 +10324,7 @@ const zhHant: typeof en = {
         takeOutDelete: ({ count }: { count: number }): string => (count === 1 ? '立即刪除，連同其中的檔案' : '立即全部刪除，連同其中的檔案'),
         removeWithoutBrokerWithdrawalBody: '請在提供者處撤銷金鑰或登入。Happier 無法替你撤銷。這裡只會從此 Home 移除該提供者。',
         abandonComputersBody: ({ computers }: { computers: string }) => `Happier 將無法再存取這些電腦。請在提供者處刪除它們，以免繼續產生費用。\n\n${computers}`,
-        replaceBrokerBody: '新金鑰用於新電腦。現有電腦會保留目前的金鑰。',
+        replaceBrokerBody: '新金鑰用於新電腦。現有電腦會保留目前的金鑰。在這些電腦刪除之前，請在供應商處保留舊金鑰。',
         keyStored: '已儲存',
         replaceKey: '更換',
         lastStart: '上次啟動',

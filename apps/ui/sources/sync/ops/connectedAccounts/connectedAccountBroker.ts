@@ -385,7 +385,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                 const signer = await authority();
                 if (signer.encryptionMode !== 'plain') throw error;
                 const nomination = await publishInstalledPlainBrokerSigner(account, signer, null, signal);
-                if (nomination === 'plain_broker_signer_changed') return plainBrokerSignerOnAnotherDevice();
+                if (nomination === 'plain_broker_signer_changed') return plainBrokerSignerOnAnotherDevice(signer);
                 if (nomination !== 'published') return connectedAccountBrokerFailure(nomination);
                 throw error;
             });

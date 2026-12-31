@@ -10439,7 +10439,7 @@ const fr: typeof en = {
         takeOutDelete: ({ count }: { count: number }): string => (count === 1 ? 'Le supprimer maintenant, avec ses fichiers' : 'Les supprimer maintenant, avec leurs fichiers'),
         removeWithoutBrokerWithdrawalBody: 'Révoquez la clé ou la connexion chez son fournisseur. Happier ne peut pas le faire pour vous. Ici, seul le fournisseur est retiré de ce Home.',
         abandonComputersBody: ({ computers }: { computers: string }) => `Happier perdra l’accès à ces ordinateurs. Supprimez-les chez le fournisseur pour éviter d’autres frais.\n\n${computers}`,
-        replaceBrokerBody: 'La nouvelle clé sert aux nouveaux ordinateurs. Les ordinateurs existants gardent leur clé actuelle.',
+        replaceBrokerBody: 'La nouvelle clé sert aux nouveaux ordinateurs. Les ordinateurs existants gardent leur clé actuelle. Conservez l’ancienne clé chez le fournisseur tant que ces ordinateurs existent.',
         keyStored: 'Enregistrée',
         replaceKey: 'Remplacer',
         lastStart: 'Dernier démarrage',

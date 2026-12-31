@@ -169,10 +169,10 @@ export async function withInstalledBrokerJobSigningSeed<T>(authority: InstalledB
     }
 }
 
-export function plainBrokerSignerOnAnotherDevice(): never {
+export function plainBrokerSignerOnAnotherDevice({ homeId, accountId }: Pick<InstalledBrokerJobAuthority, 'homeId' | 'accountId'>): never {
     const code = 'plain_broker_signer_on_another_device';
     throw createActionExecuteFailureError({
-        ok: false, errorCode: code, error: code, details: { recoveryAction: 'use_this_device' }, effectAttempted: false,
+        ok: false, errorCode: code, error: code, details: { recoveryAction: 'use_this_device', homeId, accountId }, effectAttempted: false,
     });
 }
 

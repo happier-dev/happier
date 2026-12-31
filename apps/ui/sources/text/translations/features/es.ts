@@ -10301,7 +10301,7 @@ const es: typeof en = {
         takeOutDelete: ({ count }: { count: number }): string => (count === 1 ? 'Eliminarlo ahora, con sus archivos' : 'Eliminarlos ahora, con sus archivos'),
         removeWithoutBrokerWithdrawalBody: 'Revoca la clave o el inicio de sesión en su proveedor. Happier no puede hacerlo por ti. Aquí solo se quita el proveedor de este Home.',
         abandonComputersBody: ({ computers }: { computers: string }) => `Happier perderá el acceso a estos ordenadores. Elimínalos en el proveedor para evitar más cargos.\n\n${computers}`,
-        replaceBrokerBody: 'La clave nueva se usa para los ordenadores nuevos. Los existentes conservan su clave actual.',
+        replaceBrokerBody: 'La clave nueva se usa para los ordenadores nuevos. Los existentes conservan su clave actual. Conserva la clave antigua en el proveedor mientras existan esos ordenadores.',
         keyStored: 'Guardada',
         replaceKey: 'Sustituir',
         lastStart: 'Último inicio',

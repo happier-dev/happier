@@ -173,6 +173,7 @@ import {
     resolvePluginSurfaceStatePresentation,
     type PluginSurfacePresentationState,
 } from '@/sync/domains/surfaces/copy';
+import { readUseThisDeviceRecovery } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { getPreferredLanguage, t } from '@/text';
 import { useActiveServerAccountScopeLifetime, useMachineDisplayNamesById, useServerScopedMachine, useServerScopedMachineName } from '@/sync/store/hooks';
 import { useHomeMachineReachability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
@@ -1526,6 +1527,9 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                 ...(hostQuietStateActions ? { stateActions: 'quiet' as const } : {}),
                 readMachineResourceRecovery,
                 renderActionFailureRecovery: failure => {
+                    const useThisDevice = readUseThisDeviceRecovery(failure);
+                    if (useThisDevice) return <SurfaceStateCard kind="unavailable" size="line" title={t('errors.sharedAccountOtherDevice')}
+                        testID="plugin-surface-use-this-device" action={{ label: useThisDevice.label, onPress: useThisDevice.onPress }} />;
                     const remediation = failure.remediation;
                     if (remediation?.kind !== 'openSettings') return undefined;
                     const pluginPath = SETTINGS_ROUTES.plugins + '/';

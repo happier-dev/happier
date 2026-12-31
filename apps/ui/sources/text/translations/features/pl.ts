@@ -10434,7 +10434,7 @@ const pl: typeof en = {
         takeOutDelete: ({ count }: { count: number }): string => (count === 1 ? 'Usuń go teraz razem z plikami' : 'Usuń je teraz razem z plikami'),
         removeWithoutBrokerWithdrawalBody: 'Unieważnij klucz lub logowanie u dostawcy. Happier nie może zrobić tego za ciebie. Tutaj dostawca zostanie tylko usunięty z tego Home.',
         abandonComputersBody: ({ computers }: { computers: string }) => `Happier straci dostęp do tych komputerów. Usuń je u dostawcy, aby uniknąć dalszych opłat.\n\n${computers}`,
-        replaceBrokerBody: 'Nowy klucz służy nowym komputerom. Obecne komputery zachowają swój klucz.',
+        replaceBrokerBody: 'Nowy klucz służy nowym komputerom. Obecne komputery zachowają swój klucz. Zachowaj stary klucz u dostawcy, dopóki te komputery istnieją.',
         keyStored: 'Zapisany',
         replaceKey: 'Zastąp',
         lastStart: 'Ostatnie uruchomienie',

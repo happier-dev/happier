@@ -282,7 +282,7 @@ export async function prepareInstalledBrokerPersonPress(authority: InstalledBrok
         if (prepared === false) return null;
         if (prepared === 'signer_mismatch' || prepared === null) {
             if (authority.encryptionMode === 'plain' && authority.isCurrent() && Date.now() < input.expiresAt) {
-                return plainBrokerSignerOnAnotherDevice();
+                return plainBrokerSignerOnAnotherDevice(authority);
             }
             return null;
         }

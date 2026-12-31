@@ -10303,7 +10303,7 @@ const zhHans: typeof en = {
         takeOutDelete: ({ count }: { count: number }): string => (count === 1 ? '立即删除，连同其中的文件' : '立即全部删除，连同其中的文件'),
         removeWithoutBrokerWithdrawalBody: '请在提供商处撤销密钥或登录。Happier 无法替你撤销。这里只会从此 Home 移除该提供商。',
         abandonComputersBody: ({ computers }: { computers: string }) => `Happier 将无法再访问这些电脑。请在提供商处删除它们，以免继续产生费用。\n\n${computers}`,
-        replaceBrokerBody: '新密钥用于新电脑。现有电脑会保留当前密钥。',
+        replaceBrokerBody: '新密钥用于新电脑。现有电脑会保留当前密钥。在这些电脑删除之前，请在提供商处保留旧密钥。',
         keyStored: '已保存',
         replaceKey: '更换',
         lastStart: '上次启动',

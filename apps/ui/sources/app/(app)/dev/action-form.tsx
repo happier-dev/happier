@@ -5,7 +5,7 @@ import { PortableActionFormSpecimen } from '@/components/dev/actions/PortableAct
 import { SavedReviewImportFormSpecimen } from '@/components/dev/actions/SavedReviewImportFormSpecimen';
 
 /**
- * Dev-only: the shared Action form for a released portable Account Action (`?variant=note|failed`), or Import saved
+ * Dev-only: the shared Action form for a released portable Account Action (`?variant=note|failed|use-this-device`), or Import saved
  * review's catalog fields (`?variant=saved-review`).
  */
 export default function ActionFormDevScreen() {

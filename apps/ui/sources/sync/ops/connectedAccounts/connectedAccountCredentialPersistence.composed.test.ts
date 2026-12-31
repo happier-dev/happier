@@ -1,3 +1,5 @@
+import { Children, createElement, type ReactElement } from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema,
@@ -7,6 +9,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { encodeBase64 } from '@/encryption/base64';
+import { t } from '@/text';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -770,7 +773,7 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
     });
     memberSigningSeed.fill(0);
     if (!permission) throw new Error('Expected the member permission');
-    const stored = { t: 'broker_permission', permission: permission.enrollment.permission, signature: permission.enrollment.signature };
+    let memberPermission = permission;
     const ownerSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(ownerSecret)), 'base64url');
     let active = true;
     let privateReads = 0;
@@ -785,7 +788,8 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
             const url = new URL(String(target));
             if (url.pathname === materialPath && url.searchParams.get('view') === 'broker-permission') {
                 expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
-                return active ? Response.json({ account: ref, ownerSigningPublicKey, stored })
+                const { permission: shared, signature } = memberPermission.enrollment;
+                return active ? Response.json({ account: ref, ownerSigningPublicKey, stored: { t: 'broker_permission', permission: shared, signature } })
                     : Response.json({ error: 'resource_not_found' }, { status: 404 });
             }
             if (url.pathname === ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1) {
@@ -806,7 +810,7 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
             if (url.pathname === HOME_BROKER_JOBS_PATH_V1) {
                 presses += 1;
                 const job = BrokerPersonJobV1Schema.parse(await new Response(init?.body).json());
-                expect(job).toMatchObject({ teamId, resourceId, permission: permission.ref,
+                expect(job).toMatchObject({ teamId, resourceId, permission: memberPermission.ref,
                     press: { request: { operationId, requester: { accountId: memberId, sessionId }, entries: [{ entryDigest: entry.entryDigest }] } } });
                 const box = await openXWingBoxV1WithPortableKem({
                     envelope: decodeBase64(job.sealedInput.ciphertext, 'base64url'), recipient: wrapping,
@@ -867,13 +871,45 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
             await expect(service.runBrokerOperation(request)).rejects.toMatchObject(refusal);
             await expect(useThisDeviceForPlainBrokerSigning(accountLifetime.scope)).resolves.toBeUndefined();
             expect(directoryRequests).toEqual(['GET', 'PUT', 'GET', 'PUT', 'GET']);
+
+            // On the person's screen: the refusal offers this device, the owner shares again, and the same button goes through.
+            candidate = encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(79)), 'base64url');
+            const { renderScreen } = await import('@/dev/testkit');
+            const { createActionInputForm } = await import('@/components/plugins/actions/actionInputForm');
+            const { ActionInputFormModal } = await import('@/components/plugins/actions/ActionInputFormModal');
+            const { projectPluginActionFailure } = await import('@/components/plugins/surfaces/actionFailure');
+            const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+            const form = createActionInputForm({
+                presentation: { title: 'Publish', description: null, inputHints: { fields: [] } },
+                submit: () => service.runBrokerOperation(request).then(() => ({ ok: true }), projectPluginActionFailure),
+            });
+            const onClose = vi.fn();
+            const setChrome = vi.fn();
+            const screen = await renderScreen(createElement(ActionInputFormModal, { form, onClose, setChrome }));
+            const publish = async () => {
+                const buttons = Children.toArray(setChrome.mock.lastCall?.[0].footer.props.children) as ReactElement<{ testID?: string; onPress: () => void }>[];
+                const submit = buttons.find(button => button.props.testID === 'plugin-contributed-action-form-submit');
+                await act(async () => { submit?.props.onPress(); });
+            };
+            await publish();
+            await vi.waitFor(() => expect(screen.findByTestId('plugin-contributed-action-form-recovery')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('errors.sharedAccountOtherDevice'));
+            await screen.pressByTestIdAsync('plugin-contributed-action-form-recovery');
+            await vi.waitFor(() => expect(readPresentationNotice()?.message).toBe(t('teams.credentials.share.askAgain')));
+            expect(onClose).not.toHaveBeenCalled();
+            const sharedAgain = await prepareInstalledBrokerPermission(owner, { brokerId, wrappingKey, entries: [entry],
+                subject: { kind: 'person', teamId, resourceId, accountId: memberId, signingPublicKey: candidate } });
+            if (!sharedAgain) throw new Error('Expected the account to be shared again');
+            memberPermission = sharedAgain;
+            await publish();
+            await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
         }
         active = false;
         await expect(service.getBinding(SOCIAL_PURPOSE)).resolves.toBeNull();
         await expect(service.resolveSelection(SOCIAL_PURPOSE)).rejects.toMatchObject({ code: 'plugin_connected_account_binding_unavailable' });
         await expect(service.runBrokerOperation(request)).rejects.toMatchObject({ code: 'plugin_connected_account_binding_unavailable' });
         expect(privateReads).toBe(0);
-        expect(presses).toBe(1);
+        expect(presses).toBe(mode === 'plain' ? 2 : 1);
     } finally {
         if (plainKey) await removeDeviceLocalStorageString(plainKey);
         wrapping.secretKey.fill(0);

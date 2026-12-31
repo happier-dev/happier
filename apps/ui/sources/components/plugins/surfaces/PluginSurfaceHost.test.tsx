@@ -4621,6 +4621,9 @@ describe('PluginSurfacePlacementHost', () => {
                     <Action.Failure execution={{ status: 'error', code: 'plugin_secret_missing', message: "Plugin secret 'room-key' is not configured",
                         authoredMessage: "Plugin secret 'room-key' is not configured", retryable: false,
                         remediation: { kind: 'openSettings', path: '/settings/plugins/acme.index?setting=room-key' } }} />
+                    <Action.Failure execution={{ status: 'error', code: 'plain_broker_signer_on_another_device',
+                        message: 'plain_broker_signer_on_another_device', retryable: false,
+                        details: { recoveryAction: 'use_this_device', homeId: 'srv_server_a', accountId: 'account-a' } }} />
                     <Button testID="read-index" title="Read index" onPress={read} />
                     {execution ? <Action.Failure execution={execution} onRetry={retry} retryLabel="Try again" /> : null}
                 </>;
@@ -4679,6 +4682,8 @@ describe('PluginSurfacePlacementHost', () => {
             const { buildPluginDetailRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
             expect(push).toHaveBeenCalledWith(buildPluginDetailRoute('settings', 'acme.reader'));
             push.mockClear();
+            expect(screen.getTextContent()).toContain(t('errors.sharedAccountOtherDevice'));
+            expect(screen.findByTestId('plugin-surface-use-this-device-action')).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('pluginRuntime.secretMissing'));
             await act(async () => { screen.findByTestId('plugin-surface-secret-missing-action')!.props.onPress(); });
             expect(push).toHaveBeenCalledWith('/settings/plugins/acme.index?setting=room-key');
