@@ -541,15 +541,16 @@ describe('production Runner pre-handle resource custody', () => {
       terminal: { mode: 'plain' },
     }, '/workspace/repository/packages/app');
     await expect(runtime.terminal).resolves.toEqual({ status: 'completed' });
-    expect(h.realizeWorkspaceCheckout).toHaveBeenCalledWith({
+    expect(h.realizeWorkspaceCheckout).toHaveBeenCalledWith(expect.objectContaining({
       sourcePath: '/workspace/repository/packages/app',
-      checkoutCreation: {
+      checkoutCreation: expect.objectContaining({
         kind: 'git_worktree',
         displayName: 'runner-reviewed',
         baseRef: null,
         branchMode: 'new',
-      },
-    });
+        namedStartKey: expect.any(String),
+      }),
+    }));
   });
 
   it('does not create a reviewed checkout after cancellation wins before preparation', async () => {
