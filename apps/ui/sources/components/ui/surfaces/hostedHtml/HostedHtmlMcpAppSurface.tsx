@@ -110,7 +110,10 @@ function HostedMcpAppDocument({
     const callTool = useEventCallback(mcpApp.callTool);
     const reportToolFailure = useEventCallback((failure: ActionExecuteFailure) => onToolFailure?.(failure));
     const heightReporter = React.useMemo(() => createHostedFrameIntrinsicHeightReporter({
-        publish: setHeight, scheduleFrame: requestAnimationFrame, cancelFrame: cancelAnimationFrame,
+        publish: setHeight,
+        // Browsers refuse these functions when called as another object's method.
+        scheduleFrame: callback => requestAnimationFrame(callback),
+        cancelFrame: handle => cancelAnimationFrame(handle),
     }), []);
     React.useLayoutEffect(() => () => heightReporter.dispose(), [heightReporter]);
     // The stored initial payload and channel belong to the exact mount key.
