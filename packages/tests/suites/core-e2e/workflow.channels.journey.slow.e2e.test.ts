@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -144,7 +145,25 @@ async function prepareConnection(provider: typeof providers[number], prepared: A
       { action: { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId }, input },
       { ...context(), surface: 'cli', presentUserConfirmation: { actionId: 'action.invoke' } });
     if (!response.ok) throw new Error(`Channel setup ${localId}: ${response.errorCode}`);
-    return response.result;
+    const receipt = ActionApprovalRequestCreatedResultSchema.safeParse(response.result);
+    if (!receipt.success) return response.result;
+    const { artifactId } = receipt.data;
+    const approval = await ui.readStoredApproval(artifactId);
+    if (!approval) throw new Error(`The App could not read Channel approval for ${localId}`);
+    const { readConfidentialActionInputsApproval } = await import(
+      '../../../../apps/ui/sources/components/approvals/confidentialSecretApprovalModel'
+    );
+    const review = readConfidentialActionInputsApproval(approval);
+    if (review) {
+      // These are socket connections. The real App only requests a value when
+      // an admitted path needs one. Neither setup has a webhook registration.
+      throw new Error(`Socket setup ${localId} asked for ${review.inputs.map(({ path }) => path).join(', ')}`);
+    }
+    const decision = await ui.executeConfirmed('approval.request.decide', { artifactId, decision: 'approve' }, context());
+    if (!decision.ok) throw new Error(`App Channel approval for ${localId}: ${decision.errorCode}`);
+    const settled = await ui.readStoredApproval(artifactId);
+    if (settled?.execution?.ok === true) return settled.execution.result;
+    throw new Error(`App Channel approval for ${localId} did not return the effect result`);
   }
   // enrollDaemon already waits for the real core RPC registration; this read
   // waits only for the UI's pushed Machine projection to observe that daemon.
