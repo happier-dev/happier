@@ -1731,10 +1731,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         });
       },
       reopenForInput: async ({ localId, diagnostic, reason }, release) => !bounded
-        && params.reopenedForInput !== localId
-        && ((reason === 'provider_unavailable_before_acceptance'
-          && (diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED || diagnostic.code === 'provider_endpoint_unauthorized'))
-          || (reason === 'provider_rejected_before_acceptance' && diagnostic.code === 'provider_endpoint_unauthorized'))
+        && ((reason === 'provider_unavailable_before_acceptance' && diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED)
+          || (params.reopenedForInput !== localId && diagnostic.code === 'provider_endpoint_unauthorized'
+            && (reason === 'provider_unavailable_before_acceptance' || reason === 'provider_rejected_before_acceptance')))
         && await this.reopenRunWithCurrentAccounts(runId, controller, localId, release),
       onInputRejectedBeforeEffect: async (outcome) => {
         // The one-shot loop settles its own turns.
@@ -1807,7 +1806,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     run: ExecutionRunState,
     error: ReturnType<typeof projectExecutionRunError>,
     controller?: ExecutionRunBackendController,
-    pendingReturn?: 'caller',
   ): Promise<void> {
     const { runId } = run;
     if (controller) cancelExecutionRunController(controller);
@@ -1817,7 +1815,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         output: { status: 'failed', summary: error.message, runId, callId: run.callId, sidechainId: run.sidechainId,
           backendTarget: run.backendTarget, intent: run.intent, startedAtMs: run.startedAtMs, finishedAtMs, error },
         isError: true,
-      }, undefined, pendingReturn);
+      });
     } finally {
       if (controller) await settleExecutionRunController({ runId, controller, controllers: this.controllers });
       this.emitPublicStateUpdated(runId);
@@ -1850,15 +1848,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const reopened = await this.ensure(runId, { resume: 'if_running', admittedRun, reopenedForInput: localId, pendingReturn: 'caller' });
       if (reopened.ok) {
         reopenedWithInput = reopening.attached;
-        return true;
+      } else if (this.reopeningPendingInput.get(runId) === reopening && this.runs.get(runId)?.status === 'failed') {
+        // The resume owner settled this opening. Its reason also belongs on the released messages.
+        this.returnWaitingRunInputs(runId, true);
       }
-      const left = this.runs.get(runId);
-      const holder = this.controllers.get(runId);
-      if (left?.status === 'running' && (!holder || holder === controller)) {
-        await this.endFailedRun(left, projectExecutionRunError(createExecutionRunCodedError(reopened.errorCode, reopened.error), { runId }), undefined, 'caller');
-      }
-      // The released message is told the Run's own reason, like those that waited behind it.
-      this.returnWaitingRunInputs(runId, true);
       return true;
     } finally {
       if (!reopenedWithInput) this.settleReopeningInput(runId, reopening);
@@ -6024,6 +6017,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       && run.sessionId === host.sessionId
       // A starting one-shot Run has no Agent yet; its own start attaches the queue.
       && run.runClass !== 'bounded'
+      && !this.reopeningPendingInput.has(runId)
       && !this.controllers.has(runId)
     ) {
       // Recheck input admission inside Ensure after its asynchronous preparation.

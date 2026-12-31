@@ -686,6 +686,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       pendingHome.enqueue(request.params.runId, request.body));
     home.patch<{ Params: { runId: string; localId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending/:localId/action', async (request, reply) =>
       pendingHome.updateAction(request.params.runId, request.params.localId, request.body) ?? reply.code(404).send({ error: 'not-found' }));
+    home.post<{ Params: { runId: string; localId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending/:localId/withdraw', async request =>
+      ({ ok: true, outcome: pendingHome.withdraw(request.params.runId, request.params.localId) }));
     home.get<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request => {
       const runId = request.params.runId;
       // Materialization moves the row to delivery custody before native acceptance.

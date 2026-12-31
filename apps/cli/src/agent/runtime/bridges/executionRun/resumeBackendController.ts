@@ -391,18 +391,6 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
     }
     resumeCtrl.runtimeId = loaded.runtimeId;
-    if (resumeCtrl.backend.interaction && args.run.sessionId && args.attachRetainedRunSessionInput) {
-      const attachment = args.attachRetainedRunSessionInput({
-        runId: args.runId,
-        sidechainId: args.run.sidechainId,
-        controller: resumeCtrl,
-      });
-      const releaseOccurrence = resumeCtrl.releaseSessionInputAttachment;
-      resumeCtrl.releaseSessionInputAttachment = async () => {
-        await releaseOccurrence?.();
-        await attachment?.release();
-      };
-    }
     const current = args.runs.get(args.runId)!;
     const preparedRegistration = materialization.readRegistration();
     args.runs.set(args.runId, {
@@ -421,6 +409,18 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true, resumed: true });
     if (!isCurrentResumeOccurrence()) {
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
+    }
+    if (resumeCtrl.backend.interaction && args.run.sessionId && args.attachRetainedRunSessionInput) {
+      const attachment = args.attachRetainedRunSessionInput({
+        runId: args.runId,
+        sidechainId: args.run.sidechainId,
+        controller: resumeCtrl,
+      });
+      const releaseOccurrence = resumeCtrl.releaseSessionInputAttachment;
+      resumeCtrl.releaseSessionInputAttachment = async () => {
+        await releaseOccurrence?.();
+        await attachment?.release();
+      };
     }
     args.onPublicStateUpdated?.(args.runId);
     return { ok: true };

@@ -65,7 +65,8 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
         admissionReleased?: () => void;
         beforeSignal: () => Promise<void>;
     }>): ReturnType<typeof requestPlannedRunnerRestart>;
-    write(text: string, requestedAction?: PendingRequestedActionV1, runId?: string): Promise<void>;
+    write(text: string, requestedAction?: PendingRequestedActionV1, runId?: string, localId?: string): Promise<void>;
+    withdraw(localId: string): Promise<void>;
     rows(runId?: string): Promise<unknown>;
     activeRuns(forReplacement?: boolean): Promise<string[]>;
     waitForReplacement(signal: AbortSignal, acknowledgeBoundary: () => void): ReturnType<typeof waitForSessionRunnerChildTurns>;
@@ -180,12 +181,19 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
                         },
                     });
                 },
-                async write(text, requestedAction = { v: 1, kind: 'enqueue' }, runId = RUN) {
-                    const response = await fetch(url(runId), { method: 'POST', headers, body: JSON.stringify({ v: 1, localId: text,
+                async write(text, requestedAction = { v: 1, kind: 'enqueue' }, runId = RUN, localId = text) {
+                    const response = await fetch(url(runId), { method: 'POST', headers, body: JSON.stringify({ v: 1, localId,
                         targetMachineId: fixture.requesterWorkAttributionV1.machineId, requestedAction,
                         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text },
                             meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }) });
                     expect(response.status, await response.text()).toBe(200);
+                },
+                async withdraw(localId) {
+                    const response = await fetch(`${url(RUN)}/${encodeURIComponent(localId)}/withdraw`, {
+                        method: 'POST', headers, body: JSON.stringify({}),
+                    });
+                    expect(response.status).toBe(200);
+                    expect(await response.json()).toMatchObject({ ok: true, outcome: 'removed' });
                 },
                 rows: async (runId = RUN) => (await (await fetch(url(runId), { headers })).json()).pending,
                 activeRuns: async (forReplacement = true) => ExecutionRunListResponseSchema.parse(await fixture.rpc.invokeLocal(
@@ -739,47 +747,43 @@ it('keeps Send now in order while a stale Run account is being replaced', { time
     });
 });
 
-it('answers the next message on the newest account when the pool changes during reopening', { timeout: 90_000 }, async () => {
+it('answers both waiting messages on the newest account when the pool changes during reopening', { timeout: 90_000 }, async () => {
     const pool = createPool();
-    await withIdleRun({
-        isCurrent: pool.isCurrent,
-        open() {
-            const result = pool.open();
-            if (pool.used.length === 2) pool.change('newest account');
-            return result;
-        },
-    }, async ({ native, write, rows, read }) => {
+    const opening = Promise.withResolvers<void>();
+    const finishOpening = Promise.withResolvers<void>();
+    await withIdleRun(pool, async ({ native, write, rows, read }) => {
         await answerFirst(native, rows);
         const firstTurn = { state: 'completed', inputIds: ['before the change'] };
         await vi.waitFor(async () => expect(await read()).toMatchObject({
             turnInFlight: false, inputTurns: { last: firstTurn },
         }), { timeout: 10_000 });
-        pool.change('second account');
-        await write('second question');
-        const blocked = [{
-            localId: 'second question', deliveryStatus: { status: 'blocked',
-                runtimeIssueV1: { code: 'execution_run_connected_service_generation_refresh_required' } },
-        }];
-        await vi.waitFor(async () => expect(await rows()).toMatchObject(blocked), { timeout: 10_000 });
-        expect(await read()).toMatchObject({ status: 'running', turnInFlight: false, inputTurns: { last: firstTurn } });
-        expect(handedOver(native)).toEqual([['before the change']]);
-        expect(pool.used).toEqual(['first account', 'second account']);
+        try {
+            pool.change('second account');
+            await write('second question');
+            await opening.promise;
+            pool.change('newest account');
+            await write('third question');
+        } finally {
+            finishOpening.resolve();
+        }
 
-        await write('third question');
         await vi.waitFor(async () => {
             const diagnostic = JSON.stringify({ pending: await rows(), run: await read(), accounts: pool.used });
-            expect(handedOver(native), diagnostic).toEqual([['before the change'], ['third question']]);
+            expect(handedOver(native), diagnostic).toEqual([['before the change'], ['second question']]);
         }, { timeout: 10_000 });
         expect(pool.used).toEqual(['first account', 'second account', 'newest account']);
         expect(native.opens).toMatchObject([1, 2, 3].map(() => ({ kind: 'resume', providerSessionId: CONVERSATION })));
-        native.complete('Answer from newest account');
+        native.complete('Second answer from newest account');
+        await native.waitForInputs(3);
+        native.complete('Third answer from newest account');
         await vi.waitFor(async () => expect(await read()).toMatchObject({
             status: 'running', turnInFlight: false, inputTurns: { last: {
-                state: 'completed', inputIds: ['third question'], result: { kind: 'text', value: 'Answer from newest account' },
+                state: 'completed', inputIds: ['third question'], result: { kind: 'text', value: 'Third answer from newest account' },
             } },
         }), { timeout: 10_000 });
-        await vi.waitFor(async () => expect(await rows()).toMatchObject(blocked), { timeout: 10_000 });
-    });
+        await vi.waitFor(async () => expect(await rows()).toEqual([]));
+        expect(handedOver(native)).toEqual([['before the change'], ['second question'], ['third question']]);
+    }, { beforeBackupOpen: async () => { opening.resolve(); await finishOpening.promise; } });
 });
 
 it('explains blocked messages and lets the person resume the same Run after refilling the pool', { timeout: 90_000 }, async () => {
@@ -810,4 +814,48 @@ it('explains blocked messages and lets the person resume the same Run after refi
         await vi.waitFor(async () => expect(await rows()).toMatchObject(['second question', 'third question'].map(localId => (
             { localId, deliveryStatus: { status: 'blocked' } }))), { timeout: 10_000 });
     });
+});
+
+it('keeps both waiting messages recoverable when the newer opening fails', { timeout: 90_000 }, async () => {
+    const pool = createPool();
+    const opening = Promise.withResolvers<void>();
+    const finishOpening = Promise.withResolvers<void>();
+    await withIdleRun(pool, async ({ native, write, withdraw, rows, read, resume }) => {
+        await answerFirst(native, rows);
+        try {
+            pool.change('second account');
+            await write('second question');
+            await opening.promise;
+            pool.change(null);
+            await write('third question');
+        } finally {
+            finishOpening.resolve();
+        }
+
+        const issue = { failureCause: { code: 'no_eligible_member' } };
+        await vi.waitFor(async () => expect(await read()).toMatchObject({
+            status: 'failed',
+            error: { code: 'no_eligible_member', runtimeIssueV1: issue },
+        }), { timeout: 10_000 });
+        await vi.waitFor(async () => expect(await rows()).toMatchObject(['second question', 'third question'].map(localId => (
+            { localId, deliveryStatus: { status: 'blocked', runtimeIssueV1: issue } }
+        ))), { timeout: 10_000 });
+        expect(handedOver(native)).toEqual([['before the change']]);
+        expect(pool.used).toEqual(['first account', 'second account']);
+
+        await withdraw('second question');
+        expect(await rows()).toMatchObject([{ localId: 'third question', deliveryStatus: { status: 'blocked' } }]);
+        await withdraw('third question');
+        expect(await rows()).toEqual([]);
+
+        pool.change('restored account');
+        expect(await resume()).toMatchObject({ ok: true });
+        await write('third question', undefined, RUN, 'resent third question');
+        await native.waitForInputs(2);
+        native.complete('Answer to the resent question');
+        await vi.waitFor(async () => expect(await rows()).toEqual([]));
+        expect(handedOver(native)).toEqual([['before the change'], ['resent third question']]);
+        expect(native.opens.at(-1)).toMatchObject({ kind: 'resume', providerSessionId: CONVERSATION });
+        expect(pool.used.at(-1)).toBe('restored account');
+    }, { beforeBackupOpen: async () => { opening.resolve(); await finishOpening.promise; } });
 });
