@@ -902,6 +902,27 @@ describe('shared workflow definition create', () => {
     else await expect(deleted).rejects.toMatchObject({ code: 'artifact_access_forbidden' });
     expect(writes).toEqual(canDelete ? ['triggers', definitionId] : []);
   });
+  it('displays the Team body saver on a Workflow without granting execution authorship', async () => {
+    const revision = { headerVersion: 1, bodyVersion: 2 };
+    const bodySavedBy = { kind: 'person' as const, accountId: 'team-member' };
+    const legacySaver = { kind: 'person' as const, accountId: 'another-member' };
+    let legacyBody = false;
+    const artifactStore: WorkflowDefinitionArtifactOperations = {
+      readListScope: () => ({ accountId: 'team-member', homeId: 'home' }),
+      read: async () => ({ artifactId: definitionId, access: 'edit', owner: { kind: 'team', teamId: 'team' }, revision,
+        header: { kind: 'workflow-definition.v1', definitionId, revision, metadata: { title: 'Review' } },
+        body: JSON.stringify({ kind: 'workflow-definition.v1', definition }),
+        ...(legacyBody ? { provenance: { savedBy: legacySaver } } : { bodySavedBy }) }),
+      list: async () => ({ items: [] }), create: async () => {},
+      update: async () => { throw new Error('unexpected_update'); },
+      delete: async () => { throw new Error('unexpected_delete'); },
+    };
+    const actions = createWorkflowDefinitionActions({ artifactStore, encodeListCursor: () => 'cursor' });
+    await expect(actions.get({ definitionId }, { displayTeamSaver: true })).resolves.toMatchObject({ savedBy: bodySavedBy });
+    expect(await actions.read({ definitionId, requireAccountAuthorship: true })).not.toHaveProperty('savedBy');
+    legacyBody = true;
+    await expect(actions.get({ definitionId }, { displayTeamSaver: true })).resolves.toMatchObject({ savedBy: legacySaver });
+  });
   it.each(['stale_revision', 'wrong_identity', 'other_kind'] as const)('allows only Workflow owner deletion of a damaged header (%s)', async damage => {
     const writes: string[] = [];
     const revision = { headerVersion: 2, bodyVersion: 2 };

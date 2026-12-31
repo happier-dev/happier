@@ -407,7 +407,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       }
       if (actionId === 'workflow.definition.get') {
         const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
-        if ('definitionId' in input) return await deps.definitions.get(input);
+        if ('definitionId' in input) return await deps.definitions.get(input, { displayTeamSaver: true });
         if (!deps.repositoryDefinitions) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
         return await deps.repositoryDefinitions.get(input.workflow, rawArgs.context, context, input.commit);
       }

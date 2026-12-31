@@ -1326,6 +1326,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
                     ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
                     provenance: artifact.provenance, updatedAt: artifact.updatedAt,
+                    ...(artifact.bodySavedBy ? { bodySavedBy: artifact.bodySavedBy } : {}),
                     ...(readerAccountMode ? { readerAccountMode } : {}),
                     ...(authored ? { authoredBy: 'account' as const } : {}),
                     ...(artifact.bodyWrittenBy === undefined ? {} : { bodyWrittenBy: artifact.bodyWrittenBy }),
