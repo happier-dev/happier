@@ -10034,7 +10034,7 @@ definition:
     expect(written).toBeUndefined();
   });
 
-  it.each(['inline', 'saved_changed', 'saved_unchanged', 'saved_stale_revision'] as const)(
+  it.each(['inline', 'inline_unchanged', 'saved_changed', 'saved_unchanged', 'saved_same_revision', 'saved_stale_revision'] as const)(
     'carries forward inherited prefix outputs when replaying a Run that was itself a replay (R11; target: %s)', async target => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const snapshot = acceptedSnapshotResult.snapshot;
@@ -10071,8 +10071,9 @@ definition:
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: replayBId },
       acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
         ...snapshot,
-        // B was a draft replay: its accepted source has no comparable saved revision.
-        source: { kind: 'inline', sourceArtifactId: 'def-1' },
+        source: target === 'saved_same_revision'
+          ? { kind: 'saved', definitionId: 'def-1', revision: savedRevision, savedBy: null }
+          : { kind: 'inline', sourceArtifactId: 'def-1' },
         definition: draft,
         authoredDefinition: draft,
         executionSeed: {
@@ -10173,7 +10174,7 @@ definition:
       source: {
         kind: 'inline',
         sourceArtifactId: 'def-1',
-        definition: revisedDraft,
+        definition: target === 'inline_unchanged' ? draft : revisedDraft,
         replay: {
           runId: replayBId,
           intent: 'from_occurrence',
@@ -10189,8 +10190,8 @@ definition:
     };
 
     let selectedInput = input;
-    if (target !== 'inline') {
-      selectedSavedDefinition = target === 'saved_unchanged' ? draft : revisedDraft;
+    if (target !== 'inline' && target !== 'inline_unchanged') {
+      selectedSavedDefinition = target === 'saved_unchanged' || target === 'saved_same_revision' ? draft : revisedDraft;
       if (target === 'saved_stale_revision') selectedSavedRevision = { headerVersion: 3, bodyVersion: 3 };
       selectedInput = WorkflowRunStartRequestV1Schema.parse({ ...input, source: {
         ...input.source,
@@ -10200,7 +10201,7 @@ definition:
           sourceAttemptId: reportBIndex.id, targetRevision: savedRevision },
       } });
     }
-    if (target === 'saved_unchanged' || target === 'saved_stale_revision') {
+    if (target === 'saved_stale_revision') {
       await expect(owner.execute({ actionId: 'workflow.run.start', input: selectedInput, context }))
         .rejects.toMatchObject({ code: 'currentness_conflict' });
       expect(written).toBeUndefined();

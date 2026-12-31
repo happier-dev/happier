@@ -2295,7 +2295,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
     }
     let openedSeed: WorkflowRunExecutionSeedV1['source'];
-    let revisionlessSavedReplaySource: WorkflowDefinitionV1 | undefined;
     if (seededSource && seedAddress && fromOccurrencePath) {
       const source = seededSource;
       if (occurrenceReplay) {
@@ -2303,14 +2302,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const sourceRevision = (source.accepted.source.kind === 'saved' || source.accepted.source.kind === 'automation')
           ? source.accepted.source.revision : undefined;
         const targetRevision = occurrenceReplay.targetRevision;
+        // The current saved revision may be the one that failed. The saved source read
+        // verifies that the editor still names the current revision before admission.
         if (targetRevision && sourceRevision && (targetRevision.headerVersion < sourceRevision.headerVersion
-          || targetRevision.bodyVersion < sourceRevision.bodyVersion || sameStrictJsonValue(targetRevision, sourceRevision))) {
+          || targetRevision.bodyVersion < sourceRevision.bodyVersion)) {
           throw workflowError('currentness_conflict');
         }
-        if (!targetRevision && normalizedInline && matchesWorkflowAcceptedDefinitionV1(source.accepted.authoredDefinition, normalizedInline)) {
-          throw workflowError('currentness_conflict');
-        }
-        if (targetRevision && !sourceRevision) revisionlessSavedReplaySource = source.accepted.authoredDefinition;
       }
       const locate = createWorkflowAuthoredOccurrenceLocatorV1(source.accepted.authoredDefinition, source.accepted.frozenChildren);
       const cut = locate(fromOccurrencePath);
@@ -2580,9 +2577,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const resolvedDefinition = (await resolvedDefinitionPromise)!;
       if (resolvedDefinition.kind === 'existing') return resolvedDefinition;
       let { definition, definitionValidation, metadata, source } = resolvedDefinition;
-      if (revisionlessSavedReplaySource && sameStrictJsonValue(revisionlessSavedReplaySource, definition)) {
-        throw workflowError('currentness_conflict');
-      }
       materializationPromise ??= resolveMaterialization();
       if (!materializationPromise) {
         throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
