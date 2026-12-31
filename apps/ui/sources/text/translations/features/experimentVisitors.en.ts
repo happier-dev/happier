@@ -84,7 +84,7 @@ export const experimentVisitors = {
     keep: "Keep it",
     keepAndShow: ({ count }: Count) => `Keep it, show ${nextOnes(count)}`,
     notNow: "Not now",
-    show: ({ count }: Count) => count === 1 ? "Show it" : "Show them",
+    show: ({ count }: Count): string => count === 1 ? "Show it" : "Show them",
     late: "The time to choose is over",
     lateLine: "Everybody sees today’s version again. What was counted stays here.",
   },
