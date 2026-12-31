@@ -101,22 +101,42 @@ export function createHomeCloudPublication(params: Readonly<{
                         try {
                             if (mutation.action === 'complete') {
                                 await transcriptTail;
-                                if (reply?.turnId === mutation.turnId) {
-                                    const { sequence } = reply;
-                                    reply = undefined;
-                                    if (sequence === null) {
-                                        if (unannouncedTurnId === mutation.turnId) unannouncedTurnId = undefined;
-                                        const { transcriptAnchors: _transcriptAnchors, ...terminal } = mutation;
-                                        // The vendor completed its run. Only Home's record of saving the answer failed.
-                                        return await turnPort.enqueueSessionTurnMutation({ ...terminal, action: 'fail', issue: {
-                                            v: 1, scope: 'primary_session', source: 'dependency_failure', status: 'failed',
-                                            code: SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE,
-                                            occurredAt: terminal.observedAt, agentId, agentTurnId: terminal.agentTurnId,
-                                        } });
-                                    }
+                                const receipt = reply?.turnId === mutation.turnId ? reply : undefined;
+                                if (receipt) reply = undefined;
+                                if (receipt?.sequence === null) {
+                                    if (unannouncedTurnId === mutation.turnId) unannouncedTurnId = undefined;
+                                    const { transcriptAnchors: _transcriptAnchors, ...terminal } = mutation;
+                                    // The vendor completed its run. Only Home's record of saving the answer failed.
+                                    return await turnPort.enqueueSessionTurnMutation({ ...terminal, action: 'fail', issue: {
+                                        v: 1, scope: 'primary_session', source: 'dependency_failure', status: 'failed',
+                                        code: SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE,
+                                        occurredAt: terminal.observedAt, agentId, agentTurnId: terminal.agentTurnId,
+                                    } });
+                                }
+                                const result = await session.readCommittedTurnResult(mutation.turnId);
+                                if (!result && !publicationFailure) {
+                                    if (unannouncedTurnId === mutation.turnId) unannouncedTurnId = undefined;
+                                    const { transcriptAnchors: _transcriptAnchors, ...terminal } = mutation;
+                                    const issue = {
+                                        v: 1, scope: 'primary_session', source: 'agent_session_error', status: 'failed',
+                                        code: 'empty_provider_response', occurredAt: terminal.observedAt,
+                                        agentId, agentTurnId: terminal.agentTurnId,
+                                    } satisfies SessionRuntimeIssueV1;
+                                    await commitRequiredRuntimeTranscriptMessage({
+                                        session, provider, body: { type: 'message', message: 'The agent finished without returning an answer.' },
+                                        localId: runtimeFailureDiagnosticLocalId(terminal.turnId),
+                                        meta: { source: 'runtime', runtimeIssueV1: issue, runtimeIssueHasNativeReason: true },
+                                        provenance: { kind: 'non_dependent', source: 'background' },
+                                        createdAt: terminal.observedAt, updatedAt: terminal.observedAt,
+                                        eventKind: 'turn-failed', admission: { signal, requireDelivery: true },
+                                    });
+                                    await turnPort.enqueueSessionTurnMutation({ ...terminal, action: 'fail', issue });
+                                    return { terminalStatusOverride: 'failed' as const };
+                                }
+                                const sequence = result?.assistantSequence;
+                                if (sequence !== undefined) {
                                     mutation = { ...mutation, transcriptAnchors: {
                                         ...mutation.transcriptAnchors,
-                                        // Only the exact answer row has a witnessed sequence on this stream.
                                         startSeqInclusive: sequence, endSeqInclusive: sequence, finalAssistantMessageSeq: sequence,
                                     } };
                                 }
@@ -140,8 +160,14 @@ export function createHomeCloudPublication(params: Readonly<{
                 readCurrentTurnInput: () => runtime.readCurrentTurnAuthorityInput?.() ?? null,
                 onTurnProgressChanged: ({ progress }) => { void params.publishTurnProgress(progress); },
             });
-            const unsubscribe = runtime.subscribeRuntimeEvents(event => {
-                if (signal.aborted || event.sessionId !== publisher.sessionId) return;
+            const unsubscribe = runtime.subscribeRuntimeEvents(observed => {
+                if (signal.aborted || observed.sessionId !== publisher.sessionId) return;
+                let event = observed;
+                // Factory saw the turn end without a message. Home may already hold a reply or a pull request.
+                if (observed.kind === 'turn-failed' && observed.diagnostic?.code === 'factory_cloud_turn_without_answer') {
+                    const { diagnostic: _diagnostic, ...completion } = observed;
+                    event = { ...completion, kind: 'turn-complete' };
+                }
                 const write = event.kind === 'provider-session-id'
                     ? transcriptTail.then(() => params.publishProviderSessionId(event.providerSessionId))
                     : project({ session, provider, event, runtimeMessageDeltaBridge, priorProjection: transcriptTail,

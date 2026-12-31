@@ -1526,10 +1526,10 @@ async function projectRuntimeTranscriptEventContent(
       holderReplay?.onCommitted();
       return { persisted: false, delivered: omitBlankAssistant };
     }
-    // Cloud can announce a Session-wide link again on a later Turn. After a
-    // reopen, its exact stored identity may be absent from the live baseline.
+    // Cloud can announce the same link on a later Turn. After a reopen,
+    // its exact stored identity may be absent from the live baseline.
     if (projection.sessionScopedToolIds && !params.replayCloudTranscript && !params.historicalSource && !holderReplay
-      && event.role === 'assistant' && event.turnId === undefined && event.sidechainId === undefined
+      && event.role === 'assistant' && event.sidechainId === undefined
       && event.streamMessageId === undefined && event.phase !== 'commentary' && !event.peer) {
       const committedSequence = await params.session.readCommittedCloudReplySequence?.(event.messageId, params.admission?.signal);
       assertRequiredTranscriptAdmission(params.admission, event.kind);

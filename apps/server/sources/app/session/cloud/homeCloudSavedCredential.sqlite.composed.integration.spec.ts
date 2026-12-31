@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/specs/session/messages';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -60,6 +60,10 @@ const providers = [
 ] as const;
 
 it.each([
+    ...providers.flatMap(provider => (['empty', 'text', 'pull-request', 'stop'] as const).map(ending => ({
+        ...provider, accountMode: 'plain' as const, retry: null, replaceKey: false, ending,
+    }))),
+    { ...providers[1], accountMode: 'plain' as const, retry: null, replaceKey: false, ending: 'restart' as const },
     ...providers.map(provider => ({ ...provider, accountMode: 'e2ee' as const, retry: null, replaceKey: false })),
     { ...providers[0], accountMode: 'e2ee' as const, retry: 'restarted', replaceKey: false },
     { ...providers[0], accountMode: 'e2ee' as const, retry: 'restarted', replaceKey: true },
@@ -78,8 +82,8 @@ it.each([
     ] as const).map(modes => ({ ...providers[0], ...modes, retry: 'models' as const, replaceKey: false })),
     { ...providers[0], accountMode: 'e2ee' as const, retry: null, replaceKey: false, deferred: true },
     { ...providers[0], accountMode: 'plain' as const, retry: null, replaceKey: false, triggered: true },
-].map(provider => ({ guestMode: null, deferred: false, triggered: false, ...provider })))(
-    'starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey, guest: $guestMode, deferred: $deferred, Task with triggers: $triggered)', async provider => {
+].map(provider => ({ guestMode: null, deferred: false, triggered: false, ending: null, ...provider })))(
+    'starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey, guest: $guestMode, deferred: $deferred, Task with triggers: $triggered, ending: $ending)', async provider => {
     const homeOrigin = 'https://cloud-home.example.test';
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, initFiles: provider.deferred, tempDirPrefix: 'home-cloud-saved-key-', env: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
@@ -102,6 +106,12 @@ it.each([
     const livePublications = vi.spyOn(eventRouter, 'emitEphemeral');
     const terminal = Promise.withResolvers<void>();
     const vendorId = 'bc-00000000-0000-0000-0000-000000000001';
+    const pullRequest = 'https://github.com/example/project/pull/42';
+    const agentLink = 'https://cursor.com/agents/fixture-agent';
+    const emptyAnswer = 'The agent finished without returning an answer.';
+    let vendorState: 'running' | 'finished' | 'stopped' = 'running';
+    let vendorText: string | undefined;
+    const vendorSecond = Math.floor(Date.now() / 1000);
     const followupPath = `/v1/agents/${vendorId}/runs`;
     const levelJourney = provider.retry === 'level-default' || provider.retry === 'level-model-change'
         || provider.retry === 'level-explicit-model';
@@ -150,11 +160,81 @@ it.each([
                 picturePrompts.push(isRecord(body) ? body.prompt : undefined);
             }
             if (provider.agent === 'cursor') return Response.json({
-                agent: { id: vendorId }, run: { id: 'run-1', agentId: vendorId, status: 'CREATING' },
+                agent: { id: vendorId, ...(provider.ending ? { url: agentLink } : {}) }, run: { id: 'run-1', agentId: vendorId, status: 'CREATING' },
             });
             if (provider.agent === 'droid') return Response.json({ sessionId: vendorId, computerId: 'fixture-computer', messageId: 'prompt-1' }, { status: 202 });
             return Response.json({ session_id: vendorId, org_id: 'org-fixture', url: `https://app.devin.ai/sessions/${vendorId}`,
-                status: 'running', tags: [], created_at: 1700000000, updated_at: 1700000010 });
+                status: 'running', tags: [], acus_consumed: 0, pull_requests: [], created_at: 1700000000, updated_at: 1700000010 });
+        }
+        if (provider.ending) {
+            const stopped = vendorState === 'stopped';
+            const finished = vendorState === 'finished';
+            const hasPullRequest = finished && provider.ending === 'pull-request';
+            if (provider.agent === 'devin') {
+                const sessionPath = `${provider.post}/${vendorId}`;
+                const session = () => ({
+                    session_id: vendorId, org_id: 'org-fixture', url: `https://app.devin.ai/sessions/${vendorId}`,
+                    status: vendorState === 'stopped' ? 'suspended' : 'running',
+                    ...(vendorState === 'finished' ? { status_detail: 'finished' } : {}),
+                    acus_consumed: 1, updated_at: vendorSecond + 1,
+                    pull_requests: hasPullRequest ? [{ pr_url: pullRequest }] : [],
+                });
+                if (method === 'POST' && url.pathname === sessionPath + '/sleep') {
+                    vendorState = 'stopped';
+                    return Response.json(session());
+                }
+                if (url.pathname === sessionPath) return Response.json(session());
+                if (url.pathname === sessionPath + '/messages') return Response.json({
+                    items: [
+                        { event_id: 'prompt-1', source: 'user', origin: 'api', message: 'Start on this Home', created_at: vendorSecond },
+                        ...(vendorText ? [{ event_id: 'answer-1', source: 'devin', message: vendorText, created_at: vendorSecond + 1 }] : []),
+                    ],
+                    has_next_page: false, end_cursor: null,
+                });
+            }
+            if (provider.agent === 'droid') {
+                const sessionPath = `/api/v0/sessions/${vendorId}`;
+                if (method === 'POST' && url.pathname === sessionPath + '/interrupt') {
+                    vendorState = 'stopped';
+                    return Response.json({ sessionId: vendorId, status: 'idle' });
+                }
+                if (url.pathname === sessionPath) return Response.json({
+                    sessionId: vendorId, computerId: 'fixture-computer', status: finished || stopped ? 'idle' : 'running',
+                    artifacts: hasPullRequest ? [{ kind: 'pull_request', id: 'review-1', url: pullRequest }] : [],
+                });
+                if (url.pathname === sessionPath + '/messages') return Response.json({
+                    messages: [
+                        { id: 'prompt-1', role: 'user', createdAt: 10, content: [{ type: 'text', text: 'Start on this Home' }] },
+                        ...(vendorText ? [{ id: 'answer-1', role: 'assistant', createdAt: 11, content: [{ type: 'text', text: vendorText }] }] : []),
+                        ...(finished && !vendorText ? [{ id: 'end-1', role: 'user', visibility: 'llm_only', createdAt: 11,
+                            content: [{ type: 'text', text: 'Request interrupted by user' }] }] : []),
+                    ],
+                    pagination: { hasMore: false, nextCursor: null },
+                });
+                if (url.pathname === sessionPath + '/elicitations') return Response.json({ elicitations: [] });
+            }
+            if (provider.agent === 'cursor') {
+                const runPath = followupPath + '/run-1';
+                if (method === 'POST' && url.pathname === runPath + '/cancel') {
+                    vendorState = 'stopped';
+                    terminal.resolve();
+                    return Response.json({ id: 'run-1' });
+                }
+                if (url.pathname === runPath) return Response.json({
+                    id: 'run-1', agentId: vendorId, status: stopped ? 'CANCELLED' : finished ? 'FINISHED' : 'RUNNING',
+                });
+                if (url.pathname === runPath + '/stream') {
+                    await terminal.promise;
+                    const frame = JSON.stringify({
+                        runId: 'run-1', status: vendorState === 'stopped' ? 'CANCELLED' : 'FINISHED',
+                        text: vendorText,
+                        git: provider.ending === 'pull-request' ? { branches: [{ prUrl: pullRequest }] } : undefined,
+                    });
+                    const tool = JSON.stringify({ callId: 'inspect', name: 'read_file', status: 'completed', args: { path: 'tool-only-sentinel.txt' }, result: {} });
+                    const toolFrame = provider.ending === 'empty' ? `event: tool_call\ndata: ${tool}\n\n` : '';
+                    return new Response(`${toolFrame}event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+                }
+            }
         }
         if (provider.agent === 'cursor' && method === 'POST' && url.pathname === followupPath) {
             if (refuseFollowup || headers.get('authorization') !== authorization) return new Response(null, { status: 401 });
@@ -434,6 +514,62 @@ it.each([
                 expect(first, JSON.stringify({ first, refusals })).toMatchObject({
                     ok: true, result: { status: 'accepted', localId: firstInput.localId },
                 });
+            }
+            if (provider.ending) {
+                const session = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+                const placement = readStoredCommittedSessionInputMachineTarget(session);
+                if (!placement || !('kind' in placement) || placement.kind !== 'home') throw new Error('Expected Home placement');
+                const requester = { accountId, requestId: randomUUID(), authentication: {
+                    env: process.env, authority: 'present_user' as const, authenticationEvidence: undefined,
+                } };
+                const readTranscript = async () => JSON.stringify(await db.sessionMessage.findMany({
+                    where: { sessionId }, select: { localId: true, content: true }, orderBy: { seq: 'asc' },
+                }));
+                const observe = () => publisher.observeAdmittedTranscript({ placement, requester });
+                if (provider.agent !== 'cursor') await observe();
+                if (provider.ending === 'restart') {
+                    vendorText = reply;
+                    await vi.waitFor(async () => {
+                        await observe();
+                        expect(await readTranscript()).toContain(reply);
+                    }, { timeout: 5000 });
+                    await publisher.close();
+                    vendorText = undefined;
+                    publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+                    await vi.waitFor(async () => expect(await observe()).toMatchObject({ status: 'observed' }), { timeout: 5000 });
+                }
+                if (provider.ending === 'stop') {
+                    const stopped = await executeAccountHomeCloudAction({
+                        account, actionId: SESSION_STOP_ACTION_ID_V1, requestId: randomUUID(), sessionEncryptionMode: 'plain',
+                        input: { sessionId }, context: { surface: 'ui', authority: 'present_user' },
+                    });
+                    expect(stopped).toMatchObject({ ok: true });
+                } else {
+                    vendorText = provider.ending === 'text' ? reply : undefined;
+                    vendorState = 'finished';
+                    terminal.resolve();
+                }
+                await vi.waitFor(async () => {
+                    if (provider.agent !== 'cursor') await observe();
+                    const turn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId } });
+                    expect(turn.status).toBe(provider.ending === 'stop' ? 'cancelled'
+                        : provider.ending === 'empty' ? 'failed' : 'completed');
+                    const transcript = await readTranscript();
+                    if (provider.ending === 'empty') {
+                        expect(transcript.split(emptyAnswer)).toHaveLength(2);
+                        expect(JSON.parse(turn.lastRuntimeIssueJson ?? '{}')).toMatchObject({ code: 'empty_provider_response' });
+                        expect(transcript).not.toContain(`ready:${turn.turnId}`);
+                        if (provider.agent === 'cursor') {
+                            expect(transcript).toContain(agentLink);
+                            expect(transcript).toContain('tool-only-sentinel.txt');
+                        }
+                    } else {
+                        expect(transcript).not.toContain(emptyAnswer);
+                    }
+                    if (provider.ending === 'text' || provider.ending === 'restart') expect(transcript).toContain(reply);
+                    if (provider.ending === 'pull-request') expect(transcript).toContain(pullRequest);
+                }, { timeout: 6000 });
+                return;
             }
             if (provider.agent === 'cursor' && !provider.retry) {
                 await vi.waitFor(() => {

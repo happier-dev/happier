@@ -10,7 +10,7 @@ import {
     type CommittedTranscriptMessageOptions,
     type TranscriptSessionPort,
 } from '@happier-dev/agent-session-host/transcriptPort';
-import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { resolveTranscriptBodySemanticEvent, resolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import {
     SessionTranscriptObservationV1Schema, type SessionTranscriptObservationV1,
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -44,7 +44,11 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
     signal: AbortSignal;
     write(observation: SessionTranscriptObservationV1): Promise<CreateSessionMessageResult>;
     protectProviderContent(content: unknown, omitUnfinishedTail?: boolean): unknown;
-}>): RuntimeTranscriptProjectionSession & TranscriptSessionPort & Readonly<{ commitReady(completedTurnId: string): Promise<void>; dispose(): void }> {
+}>): RuntimeTranscriptProjectionSession & TranscriptSessionPort & Readonly<{
+    readCommittedTurnResult(turnId: string): Promise<{ assistantSequence?: number } | undefined>;
+    commitReady(completedTurnId: string): Promise<void>;
+    dispose(): void;
+}> {
     const { publisher, signal } = params;
     const { sessionId } = publisher;
     const audience = createHomeSessionPublicationAudience(sessionId);
@@ -124,6 +128,39 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
                 select: { seq: true, messageRole: true, sidechainId: true },
             });
             return row?.messageRole === 'agent' && row.sidechainId === null ? row.seq : undefined;
+        },
+        async readCommittedTurnResult(turnId) {
+            // Provider timestamps can precede Home's begin. Bound the lookup by the accepted prompt where available.
+            const prompt = await db.sessionMessage.findFirst({
+                where: { sessionId, acceptedTurnId: turnId, messageRole: 'user', sidechainId: null, targetExecutionRunId: null },
+                orderBy: { seq: 'asc' }, select: { seq: true },
+            });
+            let hasFile = false;
+            let beforeSeq: number | undefined;
+            for (;;) {
+                const rows = await db.sessionMessage.findMany({
+                    where: {
+                        sessionId, sidechainId: null, messageRole: { in: ['agent', 'event'] },
+                        seq: { gt: prompt?.seq, lt: beforeSeq },
+                    },
+                    select: { seq: true, content: true, contentBytes: true },
+                    orderBy: { seq: 'desc' }, take: 100,
+                });
+                for (const row of rows) {
+                    const content = decodeSessionMessageContentFromStorage(row);
+                    if (content.t !== 'plain' || !isRecord(content.v) || !isRecord(content.v.meta)) continue;
+                    const { meta, content: body } = content.v;
+                    if (meta.runtimeTurnId !== turnId || meta.phase === 'commentary') continue;
+                    const event = resolveTranscriptBodySemanticEvent({ protocol: 'acp', body });
+                    if (!event || !isRecord(event.body)) continue;
+                    if (event.body.type === 'file-edit') hasFile = true;
+                    if (event.role === 'agent' && event.body.type === 'message' && !event.body.peer
+                        && typeof event.body.message === 'string' && event.body.message.trim()) return { assistantSequence: row.seq };
+                }
+                if (rows.length < 100) break;
+                beforeSeq = rows.at(-1)?.seq;
+            }
+            return hasFile ? {} : undefined;
         },
         /** No computer sends this Session's notices, so the committed event leaves them to Home. It holds nothing from the vendor. */
         async commitReady(completedTurnId) {

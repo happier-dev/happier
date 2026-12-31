@@ -252,7 +252,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     for (const url of readPullRequests(end.git)) {
       emit({ kind: 'transcript-message-committed', role: 'assistant',
         messageId: `cursor-pull-request:${createHash('sha256').update(url).digest('hex')}`,
-        text: `Agent pull requests\n${url}` });
+        text: `Agent pull requests\n${url}`, ...(end.status === 'FINISHED' ? { turnId } : {}) });
     }
     if (end.status === 'FINISHED') emit({ kind: 'turn-complete', ...scope });
     else if (end.status === 'CANCELLED') emit({ kind: 'turn-cancelled', cause: 'providerCancelled', ...scope });

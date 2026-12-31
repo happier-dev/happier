@@ -384,14 +384,16 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             : idle && replies?.phase === 'later-prompt' ? { kind: 'pending' } as const
                             : observed;
                         const end = observedTurn && observedTurn === activeTurn ? observedTurn.end ?? (state.kind === 'terminal' ? state : null) : null;
-                        const resultMessages: string[] = [];
+                        const resultMessages: Array<{ text: string; turnId?: string }> = [];
                         if (state.kind === 'waiting' || state.kind === 'action-needed'
                             || (state.kind === 'terminal' && state.outcome === 'paused' && end)) {
-                            resultMessages.push(state.message);
+                            resultMessages.push({ text: state.message });
                         }
                         if (state.kind !== 'pending') {
                             const pullRequestUrls = [...new Set(session.pullRequests.map(({ url }) => url))].sort();
-                            resultMessages.push(...pullRequestUrls.map(url => `<${url}>`));
+                            resultMessages.push(...pullRequestUrls.map(url => ({
+                                text: `<${url}>`, turnId: observedTurn?.id,
+                            })));
                         }
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
                         // Happier sends through the API and already holds what it sent, also from before this runtime opened.
@@ -404,11 +406,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             }),
                             emittedAtMs: Math.trunc(message.createdAt * 1000),
                         })),
-                        ...resultMessages.map(text => ({
+                        ...resultMessages.map(({ text, turnId }) => ({
                             ...turn.stamp({
                                 kind: 'transcript-message-committed',
                                 messageId: `devin-result:${createHash('sha256').update(text).digest('hex')}`,
-                                role: 'assistant', text,
+                                role: 'assistant', text, ...(turnId ? { turnId } : {}),
                             }),
                             emittedAtMs,
                         }))];

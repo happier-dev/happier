@@ -1548,7 +1548,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     method: 'GET', url: `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}/reply?wait=settled`, headers,
                 });
                 if (replyCase === 'no answer') {
-                    expect(settled.json(), settled.body).toMatchObject({ reply: { status: 'available', progress: { outcome: { kind: 'terminal_no_result' } } } });
+                    expect(settled.json(), settled.body).toMatchObject({ reply: { status: 'available', progress: { outcome: { kind: 'failed' } } } });
                 } else {
                     const answer = await readAnswer();
                     expect(JSON.stringify(answer?.content)).toContain('The final answer to the waited input');
@@ -1747,7 +1747,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await vi.waitFor(async () => expect(await readTurns()).toEqual(['failed']), { timeout: 30_000 });
                     const failed = await db.sessionTurn.findFirstOrThrow({ where: { sessionId }, select: { lastRuntimeIssueJson: true } });
                     expect(JSON.parse(failed.lastRuntimeIssueJson ?? '{}')).toMatchObject({
-                        code: 'agent_session_error', failureCause: { phase: 'turn', code: 'factory_cloud_turn_without_answer' },
+                        code: 'empty_provider_response',
                     });
                     expect(submissions).toHaveLength(1);
                     return;
