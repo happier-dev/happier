@@ -94,6 +94,7 @@
   "plugins.qa.map.showAll": "全部显示",
   "plugins.qa.map.state.loading": "正在读取你的应用",
   "plugins.qa.map.state.noCheckout": "无法显示你的应用，因为没有电脑有 {project} 的文件夹。",
+  "plugins.qa.map.state.notAnswered": "有 {project} 的电脑没有把文件交给 QA，因此无法显示你的应用。",
   "plugins.qa.map.state.offline": "有 {project} 的电脑离线时，无法读取你的应用。",
   "plugins.qa.map.state.unreadable": "无法读取 {project} 的文件，因此无法显示你的应用。",
   "plugins.qa.map.test": "它的测试",

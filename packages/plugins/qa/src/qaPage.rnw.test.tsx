@@ -298,10 +298,11 @@ describe('Your app', () => {
         const opened: unknown[] = [];
         const App = () => {
             const [view, setView] = useState(given.view ?? 'app');
+            const [featureName, setFeatureName] = useState<string | undefined>(given.featureName);
             return <QaOverviewPage overview={overview} openFailed={false} onOpenTest={open => opened.push(open)} onOpenRun={run => opened.push(run)}
                 onNewSuite={() => {}} onRetry={() => {}} onTry={async () => {}}
                 app={{ projects: [LEDGER], project: LEDGER, onProjectChange: () => {}, mapOf, read: 'ready', pictures: new Map([['signin', 'data:image/png;base64,AA==']]),
-                    onRetry: () => opened.push('retry'), ...given, view, onViewChange: setView }} />;
+                    onRetry: () => opened.push('retry'), ...given, view, onViewChange: setView, featureName, onFeatureChange: name => setFeatureName(name ?? undefined) }} />;
         };
         const Surface = defineUiSurface(App);
         let page!: PluginUiTestkit;

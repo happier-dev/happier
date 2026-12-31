@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import {
     Action, applyCollectionConditionEdit, Badge, Button, Card, Collection, CollectionToolbar, conditionModelFromFilter,
@@ -31,6 +31,8 @@ export type QaAppView = Readonly<{
     projects: readonly QaProject[];
     project: QaProject;
     onProjectChange: (project: QaProject) => void;
+    featureName?: string | undefined;
+    onFeatureChange: (name: string | null) => void;
     /** The last pages that were read, joined with the tests of this page. Missing before the first ones, which are only read once somebody looks. */
     mapOf: ((tests: readonly QaTest[]) => AppMap) | undefined;
     read: AppMapRead;
@@ -240,13 +242,16 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     // What is chosen on the map stays while one of its features is open.
     const [appQuery, setAppQuery] = useState('');
     const [only, setOnly] = useState<AppFeatureSay | null>(null);
-    const [openFeature, setOpenFeature] = useState<string | null>(null);
-    const [returnTo, setReturnTo] = useState<string>();
+    const returnTo = useRef<{ projectKey: string; name: string } | undefined>(undefined);
 
     const tests = useMemo(() => listQaTests(overview), [overview]);
     const mapOf = app?.mapOf;
     const map = useMemo(() => mapOf?.(tests), [mapOf, tests]);
-    const feature = inApp && map ? featuresOf(map).find(({ page }) => page.name === openFeature) : undefined;
+    const feature = inApp && map ? featuresOf(map).find(({ page }) => page.name === app?.featureName) : undefined;
+    useEffect(() => {
+        if (feature) returnTo.current = { projectKey: feature.project.key, name: feature.page.name };
+        else if (!inApp) returnTo.current = undefined;
+    }, [feature, inApp]);
     const red = useMemo(() => listQaNeedsYou(overview, tests), [overview, tests]);
     const projects = overview.projects?.value;
     const settled = overview.library !== undefined && overview.projects !== undefined
@@ -401,12 +406,12 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
         title={t('plugins.qa.failed.open', 'That page didn’t open. Try it again.')} testID="qa.openFailed" /></ContentInset> : null;
     const clock = { now, locale };
     if (feature && app) return <AppFeaturePage key={feature.page.name} notice={openFailed} feature={feature} pictures={app.pictures} clock={clock} phone={phone}
-        onBack={() => { setReturnTo(feature.page.name); setOpenFeature(null); }} onOpenTest={onOpenTest} onOpenRun={onOpenRun}
+        onBack={() => app.onFeatureChange(null)} onOpenTest={onOpenTest} onOpenRun={onOpenRun}
         {...(app.onMakeTest ? { onMakeTest: app.onMakeTest } : {})} {...(app.onTryNow ? { onTryNow: app.onTryNow } : {})} />;
     const yourApp = t('plugins.qa.map.app', 'Your app');
     const searchApp = t('plugins.qa.map.search', 'Search your app');
-    const showView = (view: QaView) => { setReturnTo(undefined); app?.onViewChange(view); };
-    const chooseProject = (project: QaProject) => { setAppQuery(''); setOnly(null); setReturnTo(undefined); app?.onProjectChange(project); };
+    const showView = (view: QaView) => app?.onViewChange(view);
+    const chooseProject = (project: QaProject) => { setAppQuery(''); setOnly(null); returnTo.current = undefined; app?.onProjectChange(project); };
 
     return (
         <RowActionsContext.Provider value={rowActions}>
@@ -464,8 +469,8 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                 )}
                 empty={app && inApp ? (
                     <AppMapView map={map} read={app.read} project={app.project.label} pictures={app.pictures} clock={clock} phone={phone}
-                        testsPartial={testsPartialIn(overview, app.project)} query={appQuery} only={only} onOnly={setOnly} returnTo={returnTo}
-                        onShowAll={() => { setAppQuery(''); setOnly(null); }} onOpen={({ page }) => setOpenFeature(page.name)} onRetry={app.onRetry}
+                        testsPartial={testsPartialIn(overview, app.project)} query={appQuery} only={only} onOnly={setOnly} returnTo={returnTo.current?.projectKey === app.project.key ? returnTo.current.name : undefined}
+                        onShowAll={() => { setAppQuery(''); setOnly(null); }} onOpen={({ page }) => app.onFeatureChange(page.name)} onRetry={app.onRetry}
                         {...(app.onMakeMap ? { onMakeMap: app.onMakeMap } : {})} {...(app.onGoAgain ? { onGoAgain: app.onGoAgain } : {})} />
                 ) : empty ? null : (
                     <SurfaceState kind="empty" placement="start" testID="qa.noMatch"

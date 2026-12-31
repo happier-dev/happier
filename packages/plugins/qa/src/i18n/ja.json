@@ -94,6 +94,7 @@
   "plugins.qa.map.showAll": "すべて表示",
   "plugins.qa.map.state.loading": "アプリを読み取っています",
   "plugins.qa.map.state.noCheckout": "{project} のフォルダーがあるコンピューターがないため、アプリを表示できません。",
+  "plugins.qa.map.state.notAnswered": "{project} のあるコンピューターが QA にファイルを渡さなかったため、アプリを表示できません。",
   "plugins.qa.map.state.offline": "{project} のあるコンピューターがオフラインの間は、アプリを読み取れません。",
   "plugins.qa.map.state.unreadable": "{project} のファイルを読み取れなかったため、アプリを表示できません。",
   "plugins.qa.map.test": "テスト",

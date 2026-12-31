@@ -2,6 +2,7 @@
 import { act, useState } from 'react';
 import { Text } from 'react-native';
 import { expect, it, onTestFinished } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { UiHost } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
@@ -135,4 +136,28 @@ it('keeps every picture that was read and asks a scroll only for new names', asy
     expect(document.querySelector('[data-testid="missing"]')?.textContent).toBe('tile-2');
     await act(async () => retry());
     expect(asked.slice(3)).toEqual([undefined, names.slice(0, 6)]);
+});
+
+it('retains the Action refusal code in the mounted map hook', async () => {
+    const project = checkoutProject('ledger');
+    const executeAction: UiHost['executeAction'] = async () => {
+        throw new PluginError({ code: 'plugin_action_unavailable', message: 'Plugin action is not available on the requested surface' });
+    };
+    const surface = defineUiSurface(function Probe() {
+        const { unavailable } = useAppMap(project, true);
+        return <Text testID="map-outcome">{JSON.stringify(unavailable)}</Text>;
+    });
+    const mount = { current: undefined as Awaited<ReturnType<typeof createPluginUiTestkit>> | undefined };
+    onTestFinished(async () => { await act(async () => { await mount.current?.dispose(); }); });
+    await act(async () => {
+        mount.current = await createPluginUiTestkit({
+            identity: { instanceId: 'qa', mountNonce: 'app-map-refusal' }, authorPlugin: { id: 'happier.qa', version: '0.1.0' },
+            surface: context => surface({ ...context, hostApi: { ...context.hostApi, executeAction } }),
+            surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'home', accountId: 'requester' }, locale: 'en-US', platform: 'web' }),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        });
+    });
+    expect(JSON.parse(document.querySelector('[data-testid="map-outcome"]')?.textContent ?? '{}')).toMatchObject({
+        state: 'unavailable', code: 'plugin_action_unavailable',
+    });
 });

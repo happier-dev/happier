@@ -11,7 +11,7 @@ import { AppPicture, type AppPictures } from './AppPicture.js';
 import { StatusMark } from './QaStatusMark.js';
 
 /** Where the pages of a Project stand. A map that was read before stays on the page beside every one of these. */
-export type AppMapRead = 'loading' | 'ready' | 'offline' | 'no_checkout' | 'unreadable';
+export type AppMapRead = 'loading' | 'ready' | 'offline' | 'no_checkout' | 'not_answered' | 'unreadable';
 
 /** Lab `qmap` (`.qm-g`, `.qm-gr`, `.qm-t`, `.qm-nr`, `.qm-say`). */
 const MAP = {
@@ -272,6 +272,8 @@ export function AppMapView(props: AppMapViewProps): ReactElement {
         title={t('plugins.qa.map.state.offline', 'Your app can’t be read while the computer with {project} is offline.', { project })} />
         : props.read === 'no_checkout' ? <SurfaceState kind="warning" size="line" testID="qa.map.noCheckout"
             title={t('plugins.qa.map.state.noCheckout', 'Your app can’t be shown, because no computer has the folder of {project}.', { project })} />
+            : props.read === 'not_answered' ? <SurfaceState kind="error" size="line" testID="qa.map.notAnswered" action={action}
+                title={t('plugins.qa.map.state.notAnswered', 'The computer with {project} didn’t give QA its files, so Your app can’t be shown.', { project })} />
             : props.read === 'unreadable' ? <SurfaceState kind="error" size="line" testID="qa.map.unreadable" action={action}
                 title={t('plugins.qa.map.state.unreadable', 'The files of {project} couldn’t be read, so Your app can’t be shown.', { project })} /> : null;
     const columns = wide ? 3 : 2;

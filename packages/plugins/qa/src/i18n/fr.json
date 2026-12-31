@@ -94,6 +94,7 @@
   "plugins.qa.map.showAll": "Tout afficher",
   "plugins.qa.map.state.loading": "Lecture de votre app",
   "plugins.qa.map.state.noCheckout": "Votre app ne peut pas s’afficher, car aucun ordinateur n’a le dossier de {project}.",
+  "plugins.qa.map.state.notAnswered": "L’ordinateur avec {project} n’a pas donné ses fichiers à QA, votre app ne peut donc pas s’afficher.",
   "plugins.qa.map.state.offline": "Votre app ne peut pas être lue tant que l’ordinateur avec {project} est hors ligne.",
   "plugins.qa.map.state.unreadable": "Les fichiers de {project} n’ont pas pu être lus, votre app ne peut donc pas s’afficher.",
   "plugins.qa.map.test": "Son test",

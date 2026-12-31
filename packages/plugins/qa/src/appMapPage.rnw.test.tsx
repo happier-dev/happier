@@ -2,8 +2,9 @@
 import { act, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { UiHost } from '@happier-dev/plugin-sdk/ui';
+import type { RenderContext, UiHost } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
 
 import type { AppMapReadResult } from './appMapReadContract.js';
@@ -44,7 +45,7 @@ const LEDGER: QaHostFixture = {
 };
 
 /** The page as the App mounts it. Only the host answers for somebody else: Home, and the computer with the checkout. */
-async function open(answer: (input: { workspaceId: string; pictures?: string[] }) => AppMapReadResult) {
+async function open(answer: (input: { workspaceId: string; pictures?: string[] }) => AppMapReadResult, subPath = '') {
     const host = { fixture: LEDGER, answer };
     const reads: { workspaceId: string; pictures?: string[] }[] = [];
     const openNewSession = vi.fn(() => ({ opened: true }));
@@ -55,28 +56,42 @@ async function open(answer: (input: { workspaceId: string; pictures?: string[] }
         }
         return answerQaRead(host.fixture, action, input, (options?.externalActionTarget as { project?: { directory?: string } } | undefined)?.project?.directory);
     }) as UiHost['executeAction'];
+    const locations: { subPath: string; backLocation?: string }[] = [];
+    let fixture!: PluginUiTestkit;
     let show!: (active: boolean) => void;
+    function Page({ context }: { context: RenderContext }) {
+        const [active, setActive] = useState(true);
+        show = setActive;
+        return <>{renderSurface({ ...context, activity: { active }, hostApi: { ...context.hostApi, executeAction } })}</>;
+    }
     await act(async () => {
-        mounted.push(await createPluginUiTestkit({
+        fixture = await createPluginUiTestkit({
             identity: { instanceId: 'qa-app-map', mountNonce: 'mount-1' }, authorPlugin: { id: 'happier.qa', version: '0.1.0' },
-            surface: context => {
-                const Page = () => {
-                    const [active, setActive] = useState(true);
-                    show = setActive;
-                    return <>{renderSurface({ ...context, activity: { active }, hostApi: { ...context.hostApi, executeAction } })}</>;
-                };
-                return <Page />;
-            },
-            surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web', accountScope: { serverId: 'home', accountId: 'alice' } }),
-            adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }), handlers: { executeAction: () => null, openNewSession } as never,
-        }));
+            surface: context => <Page context={context} />,
+            surfaceContext: createSurfaceContextFixture({
+                locale: 'en-US', platform: 'web', accountScope: { serverId: 'home', accountId: 'alice' },
+                mount: { kind: 'destination', destination: { pluginId: 'happier.qa', localId: 'qa' }, container: 'appPage' },
+            }),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+            subPath,
+            handlers: {
+                executeAction: () => null,
+                openNewSession,
+                replacePageLocation: async ({ subPath, backLocation }: { subPath: string; backLocation?: string }) => {
+                    locations.push({ subPath, ...(backLocation === undefined ? {} : { backLocation }) });
+                    await fixture.updatePageLocation(subPath);
+                    return subPath;
+                },
+            } as never,
+        });
+        mounted.push(fixture);
     });
-    await vi.waitFor(() => expect(document.body.textContent).toContain('search'));
+    if (!subPath) await vi.waitFor(() => expect(document.body.textContent).toContain('search'));
     const again = async () => {
         await act(async () => show(false));
         await act(async () => show(true));
     };
-    return { host, reads, openNewSession, again };
+    return { host, reads, openNewSession, again, fixture, locations };
 }
 async function openMap() {
     const tab = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent === 'Your app');
@@ -142,4 +157,37 @@ it('starts a Session in the feature’s Project with the words of its page', asy
     }
     expect(tried!.prompt).not.toContain('save');
     expect(made!.prompt).toContain('.happier/app/filter.md');
+});
+
+it('gives the map and its feature an address Home can reopen and take Back from', async () => {
+    const { fixture, locations } = await open(answerWith([FILTER]));
+
+    await openMap();
+    await vi.waitFor(() => expect(locations).toEqual([{ subPath: 'app/ledger', backLocation: '' }]));
+    await vi.waitFor(() => expect(byId('qa.map.filter')).not.toBeNull());
+
+    await press('qa.map.filter');
+    expect(byId('qa.feature')).not.toBeNull();
+    expect(locations.at(-1)).toEqual({ subPath: 'app/ledger/filter.md', backLocation: 'app/ledger' });
+
+    await act(async () => fixture.updatePageLocation('app/ledger'));
+    expect(byId('qa.feature')).toBeNull();
+    expect(byId('qa.map.filter')).not.toBeNull();
+
+    await act(async () => fixture.dispose());
+    mounted.splice(mounted.indexOf(fixture), 1);
+    const storefront = page('filter', { title: 'Storefront search' });
+    const direct = await open(input => answerWith([input.workspaceId === 'ref-storefront' ? storefront : FILTER])(input), 'app/storefront/filter.md');
+    await vi.waitFor(() => expect(byId('qa.feature')?.textContent).toContain('Storefront search'));
+    expect(new Set(direct.reads.map(read => read.workspaceId))).toEqual(new Set(['ref-storefront']));
+    await press('qa.feature.back');
+    expect(byId('qa.feature')).toBeNull();
+    expect(direct.locations.at(-1)?.subPath).toBe('app/storefront');
+});
+
+it('says that the computer did not answer when it refuses the read, and never calls the files unreadable', async () => {
+    await open(() => { throw new PluginError({ code: 'plugin_action_unavailable', message: 'Not available' }); });
+    await openMap();
+    await vi.waitFor(() => expect(byId('qa.map.notAnswered')).not.toBeNull());
+    expect(byId('qa.map.unreadable')).toBeNull();
 });

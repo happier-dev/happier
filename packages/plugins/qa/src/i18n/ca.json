@@ -94,6 +94,7 @@
   "plugins.qa.map.showAll": "Mostra-ho tot",
   "plugins.qa.map.state.loading": "S’està llegint la teva app",
   "plugins.qa.map.state.noCheckout": "La teva app no es pot mostrar perquè cap ordinador té la carpeta de {project}.",
+  "plugins.qa.map.state.notAnswered": "L’ordinador amb {project} no ha donat els seus fitxers a QA, així que la teva app no es pot mostrar.",
   "plugins.qa.map.state.offline": "La teva app no es pot llegir mentre l’ordinador amb {project} estigui sense connexió.",
   "plugins.qa.map.state.unreadable": "No s’han pogut llegir els fitxers de {project}, així que la teva app no es pot mostrar.",
   "plugins.qa.map.test": "La seva prova",

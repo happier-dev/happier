@@ -71,7 +71,7 @@ export function readWorkflowMissingControl(input: Readonly<{
         const test = locateSuiteTest?.(progress.invocationPath);
         if (test !== undefined) {
             const label = input.names.nodesById?.get(test.blockId)?.label ?? t('workflows.page.blocks.menuRun');
-            const dataRow = test.scope.findLast((marker) => marker.kind === 'iteration');
+            const dataRow = test.scope.filter((marker) => marker.kind === 'iteration').at(-1);
             const rowName = dataRow === undefined ? null
                 : formatWorkflowOccurrenceLabel(input.names.structure?.get(row.id)?.occurrence.slice(0, test.scope.length) ?? [], null, 'repetition')
                     ?? t('workflowSuites.row', { number: dataRow.index + 1 });

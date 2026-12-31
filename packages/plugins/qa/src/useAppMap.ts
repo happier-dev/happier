@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
 
 import { APP_MAP_ACTION_IDS, QA_PLUGIN_ID } from './appMapActionIds.js';
@@ -6,8 +7,8 @@ import { AppMapReadResultSchema, type AppMapReadResult } from './appMapReadContr
 import type { QaHostApi, QaProject } from './overview.js';
 
 type Ready = Extract<AppMapReadResult, { state: 'ready' }>;
-type Unavailable = Extract<AppMapReadResult, { state: 'unavailable' }>;
-type Reply = Readonly<{ checkout: string; result: AppMapReadResult }>;
+type Unavailable = Extract<AppMapReadResult, { state: 'unavailable' }> & Readonly<{ code?: string }>;
+type Reply = Readonly<{ checkout: string; result: Ready | Unavailable }>;
 /** A page's picture as base64. `null`: it was asked for and couldn't be opened. Missing: not read yet. */
 type Pictures = Readonly<{ checkout: string; byName: ReadonlyMap<string, string | null> }>;
 /** One read of the pages, and the pictures that were asked for since. */
@@ -50,8 +51,9 @@ export function useAppMap(project: QaProject | undefined, visible: boolean, visi
     useEffect(() => {
         if (!visible || offline || !external || !workspaceId) return;
         const controller = new AbortController();
-        void read(host, workspaceId, external, controller.signal).catch((): Unavailable => ({
+        void read(host, workspaceId, external, controller.signal).catch((error: unknown): Unavailable => ({
             state: 'unavailable', reason: 'unreadable',
+            ...(isPluginError(error) ? { code: error.code } : {}),
         })).then(result => {
             if (controller.signal.aborted) return;
             const next = { checkout, result };

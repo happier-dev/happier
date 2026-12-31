@@ -94,6 +94,7 @@
   "plugins.qa.map.showAll": "Показать все",
   "plugins.qa.map.state.loading": "Чтение приложения",
   "plugins.qa.map.state.noCheckout": "Приложение нельзя показать: ни на одном компьютере нет папки {project}.",
+  "plugins.qa.map.state.notAnswered": "Компьютер с {project} не передал QA свои файлы, поэтому приложение нельзя показать.",
   "plugins.qa.map.state.offline": "Приложение нельзя прочитать, пока компьютер с {project} не в сети.",
   "plugins.qa.map.state.unreadable": "Не удалось прочитать файлы {project}, поэтому приложение нельзя показать.",
   "plugins.qa.map.test": "Тест",

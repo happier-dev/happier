@@ -94,6 +94,7 @@
   "plugins.qa.map.showAll": "Pokaż wszystko",
   "plugins.qa.map.state.loading": "Odczytywanie aplikacji",
   "plugins.qa.map.state.noCheckout": "Nie można pokazać twojej aplikacji, bo żaden komputer nie ma folderu {project}.",
+  "plugins.qa.map.state.notAnswered": "Komputer z {project} nie przekazał QA swoich plików, więc nie można pokazać twojej aplikacji.",
   "plugins.qa.map.state.offline": "Nie można odczytać twojej aplikacji, dopóki komputer z {project} jest offline.",
   "plugins.qa.map.state.unreadable": "Nie udało się odczytać plików {project}, więc nie można pokazać twojej aplikacji.",
   "plugins.qa.map.test": "Test",

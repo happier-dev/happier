@@ -1,3 +1,4 @@
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { defineUiSurface, usePluginHostApi, usePluginSurfaceActivity, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/protocol/qa/appFeaturePageV1';
@@ -5,7 +6,7 @@ import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/protocol/qa/appFeaturePage
 import { buildAppMap, type AppFeature } from './appMap.js';
 import { PictureInView } from './AppPicture.js';
 import { EMPTY_QA_OVERVIEW, readQaOverview, type QaOverview, type QaProject } from './overview.js';
-import { QaOverviewPage, testsPartialIn, type QaAppView } from './QaOverviewPage.js';
+import { QaOverviewPage, testsPartialIn } from './QaOverviewPage.js';
 import { qaNewSuiteHref, qaRunHref, qaTestHref, type QaTest } from './qaTests.js';
 import { useAppMap } from './useAppMap.js';
 
@@ -29,17 +30,31 @@ function featureWords({ page }: AppFeature): string {
 
 const NO_PROJECTS: readonly QaProject[] = [];
 
-function QaPage() {
+function readAppLocation(subPath: string | undefined) {
+    const match = /^app\/([^/]+)(?:\/([^/]+)\.md)?$/u.exec(subPath ?? '');
+    if (!match) return undefined;
+    try {
+        return {
+            projectKey: decodeURIComponent(match[1]!),
+            featureName: match[2] === undefined ? undefined : decodeURIComponent(match[2]),
+        };
+    } catch { return undefined; }
+}
+
+const mapLocation = (project: QaProject) => `app/${encodeURIComponent(project.key)}`;
+
+function QaPage({ subPath, signal }: RenderContext) {
     const hostApi = usePluginHostApi();
     const { active } = usePluginSurfaceActivity();
     const account = useSurfaceContext().accountScope;
+    const location = readAppLocation(subPath);
+    const view = location ? 'app' : 'tests';
     const serverId = account?.serverId;
     const [overview, setOverview] = useState<QaOverview>(EMPTY_QA_OVERVIEW);
     const shown = useRef(overview);
     const [reading, setReading] = useState(0);
     const [openFailed, setOpenFailed] = useState(false);
-    const [view, setView] = useState<QaAppView['view']>('tests');
-    const [chosen, setChosen] = useState<string>();
+    const lastMapProject = useRef<string | undefined>(undefined);
     const [inView, setInView] = useState<ReadonlySet<string>>(new Set());
 
     // Coming back to the page reads again and keeps what it shows until the new answers are here.
@@ -61,6 +76,15 @@ function QaPage() {
         }
     }, [hostApi]);
 
+    const navigate = async (path: string, backLocation?: string) => {
+        setOpenFailed(false);
+        try {
+            await hostApi.replacePageLocation(path, { signal, ...(backLocation === undefined ? {} : { backLocation }) });
+        } catch {
+            if (!signal.aborted) setOpenFailed(true);
+        }
+    };
+
     const start = async (prompt: string, project: QaProject | undefined) => {
         const place = project?.target?.kind === 'machine' ? project.target.project : undefined;
         setOpenFailed(false);
@@ -78,7 +102,11 @@ function QaPage() {
     const listed = useRef(NO_PROJECTS);
     if (overview.projects?.value) listed.current = overview.projects.value;
     const projects = useMemo(() => listed.current.filter(project => project.target?.kind === 'machine'), [overview.projects]);
-    const project = projects.find(({ key }) => key === chosen) ?? projects[0];
+    const project = location ? projects.find(({ key }) => key === location.projectKey) : projects[0];
+    const currentMapProject = location && project?.key;
+    useEffect(() => {
+        if (currentMapProject) lastMapProject.current = currentMapProject;
+    }, [currentMapProject]);
     const pictureNames = useMemo(() => [...inView], [inView]);
     const app = useAppMap(project, active && view === 'app', pictureNames);
     const { ready, retry, unavailable } = app;
@@ -111,13 +139,23 @@ function QaPage() {
         onTry={(sentence, project) => start(`${TRY_PROMPT}${sentence}`, project)}
         {...(project ? { app: {
             view, projects, project, mapOf, pictures,
+            featureName: location?.featureName,
             onViewChange: next => {
-                // The Project stays the one that was opened, also when the list is read again.
-                if (next === 'app') setChosen(before => before ?? (projects.find(({ offline }) => !offline) ?? project).key);
-                setView(next);
+                if (next === view) return;
+                if (next === 'tests') {
+                    void navigate('');
+                    return;
+                }
+                const last = projects.find(({ key }) => key === lastMapProject.current);
+                void navigate(mapLocation(last ?? projects.find(({ offline }) => !offline) ?? project), '');
             },
-            onProjectChange: ({ key }) => setChosen(key),
-            read: project.offline ? 'offline' : unavailable ? unavailable.reason : mapOf ? 'ready' : 'loading',
+            onProjectChange: next => void navigate(mapLocation(next), ''),
+            onFeatureChange: name => {
+                const map = mapLocation(project);
+                if (name === null) void navigate(map, '');
+                else void navigate(`${map}/${encodeURIComponent(name)}.md`, map);
+            },
+            read: project.offline ? 'offline' : unavailable ? (unavailable.code ? 'not_answered' : unavailable.reason) : mapOf ? 'ready' : 'loading',
             onRetry: () => { setReading(count => count + 1); retry(); },
             onTryNow: feature => start(`${TRY_FEATURE_PROMPT}\n\n${featureWords(feature)}`, feature.project),
             onMakeTest: feature => start(`${makeTestPrompt(feature)}\n\n${featureWords(feature)}`, feature.project),

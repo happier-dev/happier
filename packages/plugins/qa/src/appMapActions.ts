@@ -63,7 +63,7 @@ export const appMapActions = {
         title: 'Read app map',
         execution: { target: 'daemon' },
         scopes: ['global', 'machine'],
-        surfaces: ['plugin'],
+        surfaces: ['ui', 'plugin'],
         dangerLevel: 'safe',
         readOnly: true,
         returnsContent: 'files',

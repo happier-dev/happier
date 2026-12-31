@@ -34,7 +34,7 @@ export const plugin = definePlugin({
             id: 'qa-native',
             kind: 'reactNative',
             artifact: 'qa-page',
-            requiredHostMethods: ['executeAction', 'openNewSession'],
+            requiredHostMethods: ['executeAction', 'openNewSession', 'replacePageLocation'],
         }],
     },
     skills: {
