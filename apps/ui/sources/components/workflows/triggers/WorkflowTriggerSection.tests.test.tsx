@@ -11,7 +11,7 @@ import { t } from '@/text';
 
 import { WorkflowSettingsOpenerContext } from '../editor/workflowSettingsReveal';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
-import { EMPTY_WORKFLOW_TRIGGER_DRAFT, readWorkflowTriggerTestSelection, type WorkflowTriggerDraft } from './workflowTriggerDraft';
+import { EMPTY_WORKFLOW_TRIGGER_DRAFT, projectWorkflowTriggerRows, readWorkflowTriggerTestSelection, type WorkflowTriggerDraft } from './workflowTriggerDraft';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 afterEach(standardCleanup);
@@ -55,6 +55,24 @@ async function open(params: Readonly<{ definition: WorkflowDefinitionV1; set?: W
 const all = t('workflows.start.tests.all', { count: 3 });
 const labelled = (value: string) => `${t('workflows.start.tests.title')}: ${value}`;
 const changed = t('workflows.start.tests.changedFiles');
+
+it('clears the monthly limit through the saved schedule’s Options', async () => {
+    const limit = { basis: 'money_billed', unit: 'cost_usd', amount: '20',
+        period: { kind: 'month', timeZoneOffsetMinutes: 0 }, response: 'pause' } as const;
+    const set = { ...savedSet(),
+        context: { executionTarget: { kind: 'detached_run' as const }, workspace: { directory: project.directory },
+            spendingLimits: { nightly: limit } } };
+    let draft = EMPTY_WORKFLOW_TRIGGER_DRAFT;
+    const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="p" set={set} draft={draft} status="ready"
+        accountLifetime={null} onRetry={() => {}} onChangeDraft={next => { draft = next; }}
+        whereSummary={null} whereTarget={project} inputs={[]} definition={suite(undefined)} workflowDefinitionId={ref} />);
+    await screen.pressByTestIdAsync('p-trigger:saved:nightly.options');
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'p-trigger:saved:nightly-limit');
+    expect(menu).toBeDefined();
+    expect(menu?.props.selectedId).toBe(limit.basis);
+    await act(async () => menu?.props.onSelect('none'));
+    expect(projectWorkflowTriggerRows(set, draft)[0]?.spendingLimit).toBeNull();
+});
 
 it.each([undefined, 'sentence'] as const)('chooses a saved schedule\'s tests by name and goes back to all of them (%s)', async (presentation) => {
     const row = await open({ definition: suite('suite'), presentation });

@@ -97,6 +97,7 @@ import { WorkflowAutomationDefinitionBindingV1StringSchema } from '../workflows/
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../artifacts/artifactListPageV1.js';
 import { WorkflowTriggerSummaryV1Schema, WorkflowIntendedPluginEventV1Schema, WorkflowAttachedTriggerPageV1Schema } from '../workflows/triggers/workflowTriggerActionsV1.js';
 import { AutomationSessionSubjectV1Schema, AutomationSubjectV1Schema } from './automationSubjectV1.js';
+import { WorkSpendingLimitBasisV1Schema, WorkSpendingLimitMonthV1Schema } from '../usage/workSpendingLimitV1.js';
 import { WorkflowTriggerEventDeclarationV1Schema } from '../workflows/workflowTriggerEventReferenceV1.js';
 
 export {
@@ -2119,6 +2120,19 @@ export const AutomationV3RunListResponseSchema = lazyZodSchema(() => z.strictObj
   dispositions: z.optional(z.array(AutomationTriggerDispositionEntryV1Schema)),
 }));
 export type AutomationV3RunListResponse = z.infer<typeof AutomationV3RunListResponseSchema>;
+
+export const AUTOMATION_V3_SCHEDULE_SPENDING_USAGE_PATH = '/v3/automations/:id/triggers/:triggerId/spending-usage';
+export const AutomationV3ScheduleSpendingUsageParamsSchema = lazyZodSchema(() => z.strictObject({
+  id: asProtocolZod(AutomationIdV1Schema),
+  triggerId: AutomationTriggerIdSchema,
+}));
+export const AutomationV3ScheduleSpendingUsageQuerySchema = lazyZodSchema(() => z.strictObject({
+  basis: WorkSpendingLimitBasisV1Schema,
+  timeZoneOffsetMinutes: z.pipe(z.coerce.number(), WorkSpendingLimitMonthV1Schema.shape.timeZoneOffsetMinutes),
+}));
+export const AutomationV3ScheduleSpendingUsageNotFoundSchema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('automation_schedule_not_found'),
+}));
 
 export const AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH = '/v3/automations/:id/trigger-dispositions/:dispositionId/issue-evidence';
 

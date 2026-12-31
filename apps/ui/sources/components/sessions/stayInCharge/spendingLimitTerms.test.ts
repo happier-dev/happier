@@ -6,7 +6,7 @@ import { WorkSpendingLimitV1Schema, type WorkSpendingLimitV1 } from '@happier-de
 
 import { t } from '@/text';
 
-import { describeMonthlySpendingLimit, describeUsedOfLimit, describeWorkSpendingLimit, firstMonthlySpendingLimit, firstWorkSpendingLimit, moveWorkSpendingLimit } from './spendingLimitTerms';
+import { describeMonthlySpendingLimit, describeMonthlySpendingUsed, describeUsedOfLimit, describeWorkSpendingLimit, firstMonthlySpendingLimit, firstWorkSpendingLimit, moveWorkSpendingLimit } from './spendingLimitTerms';
 
 const row = (billingContext: UsageAnalyticsContribution['cost']['billingContext']): UsageAnalyticsContribution => ({
     id: 'row', observedAtMs: 1, sessionId: 'lead', turnId: null, agentId: 'claude', modelId: null, providerSource: 'native', providerAttribution: 'known',
@@ -42,6 +42,24 @@ describe('the terms of a spending limit', () => {
             expect(StandaloneScheduleSpendingLimitV1Schema.parse(limit)).toEqual({ ...limit, basis, period: { kind: 'month', timeZoneOffsetMinutes: 60 }, response: 'pause' });
         }
         expect(describeMonthlySpendingLimit(firstMonthlySpendingLimit('money_billed', 0))).toBe(t('stayInCharge.limitMonthlyBilled', { amount: '$5.00' }));
+    });
+
+    it('says what a schedule used this month, and never a zero for what is not known', () => {
+        const money = firstMonthlySpendingLimit('money_billed', 0);
+        const of = (used: string) => t('stayInCharge.usedOf', { used, limit: '$5.00' });
+        expect(describeMonthlySpendingUsed(3.2, 'exact', money)).toBe(t('stayInCharge.limitUsed', { amount: of('$3.20') }));
+        expect(describeMonthlySpendingUsed(4.999, 'exact', money)).toBe(t('stayInCharge.limitUsed', { amount: of('$4.99') }));
+        expect(describeMonthlySpendingUsed(0, 'exact', money)).toBe(t('stayInCharge.limitUsed', { amount: of('$0.00') }));
+        expect(describeMonthlySpendingUsed(3.2, 'at_least', money)).toBe(t('stayInCharge.limitUsedAtLeast', { amount: of('$3.20') }));
+        for (const bound of ['partial', 'unknown'] as const) {
+            expect(describeMonthlySpendingUsed(3.2, bound, money)).toBe(t('stayInCharge.limitUsedPartial', { amount: of('$3.20') }));
+        }
+        for (const [used, bound] of [[null, 'exact'], [null, 'unknown'], [0, 'at_least'], [0, 'partial'], [0, 'unknown']] as const) {
+            expect(describeMonthlySpendingUsed(used, bound, money)).toBe(t('stayInCharge.limitUsedUnknown'));
+        }
+        const million = firstMonthlySpendingLimit('tokens', 0);
+        expect(describeMonthlySpendingUsed(4_999_999, 'exact', million)).toBe(t('stayInCharge.limitUsed', {
+            amount: t('stayInCharge.limitUsedTokens', { amount: t('stayInCharge.usedOf', { used: '4.99 million', limit: '5 million' }) }) }));
     });
 
     it('never says that a job under its limit has reached it', () => {

@@ -4234,30 +4234,42 @@ export async function readWorkflowScheduleSpendingUsage(claim: WorkflowPaidWorkC
         });
         if (!run?.automationId || !run.triggerId) throw new WorkflowRunServiceError("run_access_denied");
 
-        const start = new Date(claim.dateRange.startMs);
-        const end = new Date(claim.dateRange.endMs);
-        const runs = await tx.automationRun.findMany({
-            where: {
-                accountId: claim.accountId, automationId: run.automationId, triggerId: run.triggerId,
-                originKind: "automation", AND: [standaloneWorkflowSpendingCauseWhere],
-                createdAt: { lt: end },
-                OR: [
-                    { createdAt: { gte: start } },
-                    { startedAt: { not: null }, OR: [{ finishedAt: null }, { finishedAt: { gte: start } }] },
-                ],
-            },
-            select: { id: true },
+        return readStandaloneWorkflowSpendingUsageInTx(tx, {
+            accountId: claim.accountId, automationId: run.automationId, triggerId: run.triggerId, dateRange: claim.dateRange,
         });
-        const runIds = runs.map(({ id }) => id);
-        const totals = await readWorkflowRunUsageInTx(tx, {
-            accountId: claim.accountId, filters: { workflowRunIds: runIds }, dateRange: claim.dateRange,
-        });
-        const serializeTotal = ({ amount, bound }: WorkSpendingLimitRunUsageV1['tokens']) => ({
-            amount: amount === null ? null : serializeUsageCostUsd(amount), bound,
-        });
-        return { runIds, reportedUsd: serializeTotal(totals.reportedUsd),
-            apiEquivalentUsd: serializeTotal(totals.apiEquivalentUsd), tokens: serializeTotal(totals.tokens) };
     }, { transactionClass: "workflow-scheduled-spending-usage" });
+}
+
+/** Retained Usage for an already authorized standalone Trigger. */
+export async function readStandaloneWorkflowSpendingUsageInTx(tx: Tx, scope: Readonly<{
+    accountId: string;
+    automationId: string;
+    triggerId: string;
+    dateRange: WorkSpendingLimitDateRange;
+}>): Promise<WorkflowScheduleSpendingUsageV1> {
+    const start = new Date(scope.dateRange.startMs);
+    const end = new Date(scope.dateRange.endMs);
+    const runs = await tx.automationRun.findMany({
+        where: {
+            accountId: scope.accountId, automationId: scope.automationId, triggerId: scope.triggerId,
+            originKind: "automation", AND: [standaloneWorkflowSpendingCauseWhere],
+            createdAt: { lt: end },
+            OR: [
+                { createdAt: { gte: start } },
+                { startedAt: { not: null }, OR: [{ finishedAt: null }, { finishedAt: { gte: start } }] },
+            ],
+        },
+        select: { id: true },
+    });
+    const runIds = runs.map(({ id }) => id);
+    const totals = await readWorkflowRunUsageInTx(tx, {
+        accountId: scope.accountId, filters: { workflowRunIds: runIds }, dateRange: scope.dateRange,
+    });
+    const serializeTotal = ({ amount, bound }: WorkSpendingLimitRunUsageV1['tokens']) => ({
+        amount: amount === null ? null : serializeUsageCostUsd(amount), bound,
+    });
+    return { runIds, reportedUsd: serializeTotal(totals.reportedUsd),
+        apiEquivalentUsd: serializeTotal(totals.apiEquivalentUsd), tokens: serializeTotal(totals.tokens) };
 }
 
 /** The admitted automatic claim owns its returned bill while it drains. */

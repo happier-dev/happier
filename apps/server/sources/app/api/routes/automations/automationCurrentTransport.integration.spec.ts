@@ -4,6 +4,7 @@ import tweetnacl from "tweetnacl";
 
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions";
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from "@happier-dev/protocol/actions/workflowTriggerActionIds";
 import {
@@ -12,6 +13,7 @@ import {
 } from "@happier-dev/protocol/automations/automationApiV3";
 import { sealAutomationMissedIssueEvidenceEnvelopeV1 } from "@happier-dev/protocol/automations/automationEventTriggerEvidence";
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { type WorkflowScheduleSpendingUsageV1, WorkflowScheduleSpendingAmountV1Schema } from "@happier-dev/protocol/usage/workSpendingLimitV1";
 import { WorkflowTriggerListResultV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
 import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
 import { db } from "@/storage/db";
@@ -25,6 +27,7 @@ import { ensureOtherComputerSignInInTx, findOtherComputerSignInInTx } from "@/ap
 import { endAccountSignIn } from "@/app/auth/endAccountSignIn";
 import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { endSignInWithoutFullMachineAccess } from "@/app/machines/machineAccessCustody";
+import { automationTriggerTombstoneUpdate } from "@/app/automations/automationCrudService";
 import { admitDueAutomationScheduleTriggerTx } from "@/app/automations/automationRunQueueService";
 import { subscribeAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
 import { runAutomationScheduleWorkerPass } from "@/app/automations/automationScheduleWorker";
@@ -152,10 +155,54 @@ describe("Automation current transport and retained 0.2 data", () => {
                 ...request, runId: run.id === scheduled ? unrelated : scheduled,
             });
             expect(unheld.statusCode).toBe(403);
+            const person = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user", signIn: "new" });
+            const otherAccount = await db.account.create({ data: { encryptionMode: "plain" } });
+            const otherPerson = await createAccountTokenForTests(otherAccount.id, { kind: "account", authority: "present_user", signIn: "new" });
+            const get = (path: string, bearer = person) => app.inject({ method: "GET", url: path, headers: {
+                authorization: `Bearer ${bearer}`,
+                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            } });
+            const detailPath = `/v3/automations/${automation.id}`;
+            const detail = await get(detailPath);
+            expect(detail.statusCode, detail.body).toBe(200);
+            const usagePath = (selected: string, basis: string) => `${detailPath}/triggers/${selected}/spending-usage?basis=${basis}&timeZoneOffsetMinutes=840`;
+            const readUsage = (selected: string, bearer = person, basis = "tokens") => get(usagePath(selected, basis), bearer);
+            const expectUsage = async (selected: string, expected: WorkflowScheduleSpendingUsageV1["tokens"], basis = "tokens") => {
+                const response = await readUsage(selected, person, basis);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(WorkflowScheduleSpendingAmountV1Schema.parse(response.json())).toEqual(expected);
+            };
+            await expectUsage(trigger.id, { amount: null, bound: "unknown" });
+
+            const shifted = new Date(now.getTime() + 14 * 3_600_000);
+            const monthStart = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), 1) - 14 * 3_600_000;
+            const observation = {
+                accountId: account.id, workflowRunId: scheduled, scope: "turn_delta", source: "provider", agentId: "claude",
+                observedAt: new Date(monthStart), totalTokens: 5,
+            };
+            await db.usageEvent.createMany({ data: [
+                { ...observation, reportedCostUsd: 0.125, currency: "USD" },
+                { ...observation, totalTokens: 2 },
+                { ...observation, observedAt: new Date(monthStart - 1), totalTokens: 101, reportedCostUsd: 91, currency: "USD" },
+                { ...observation, workflowRunId: unrelated, totalTokens: 202 },
+                { ...observation, accountId: otherAccount.id, totalTokens: 303 },
+            ] });
+            await expectUsage(trigger.id, { amount: { units: "7", scale: 0 }, bound: "at_least" });
+            await expectUsage(sibling.id, { amount: { units: "202", scale: 0 }, bound: "at_least" });
+            await expectUsage(trigger.id, { amount: { units: "125", scale: 3 }, bound: "at_least" }, "money_billed");
+            await expectUsage(trigger.id, { amount: null, bound: "unknown" }, "value_at_api_prices");
+            const refused = await readUsage(trigger.id, otherPerson);
+            expect(refused.statusCode, refused.body).toBe(404);
+            expect(refused.json()).toEqual({ error: "automation_schedule_not_found" });
+            await db.automationTrigger.update({
+                where: { id: trigger.id }, data: automationTriggerTombstoneUpdate(now, trigger.kind),
+            });
+            const deleted = await readUsage(trigger.id);
+            expect(deleted.statusCode, deleted.body).toBe(404);
         }, { authentication: "real" });
     });
 
-    it("reads spending for the signed Home check crossing only", async () => {
+    it("reads spending for the signed Home check crossing and its visible trigger only", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = randomUUID();
         const installationId = randomUUID();
@@ -164,32 +211,46 @@ describe("Automation current transport and retained 0.2 data", () => {
         const now = new Date();
         const triggerId = randomUUID();
         const siblingId = randomUUID();
+        const unrelatedTriggerId = randomUUID();
         const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
+        const unrelatedEventRef = HOME_MONITOR_EVENT_REFS_V1.recovered;
         const automation = await db.automation.create({ data: {
             accountId: account.id, name: "Home check Workflow", enabled: true,
             templateVersion: 1, templateCiphertext: JSON.stringify(workflowRecipe("detached_run")),
             assignments: { create: { machineId, enabled: true } },
-            triggers: { create: [triggerId, siblingId].map(id => ({
-                id, kind: "pluginEvent", enabled: true, eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId,
+            triggers: { create: [
+                { id: triggerId, ref: eventRef }, { id: siblingId, ref: eventRef },
+                { id: unrelatedTriggerId, ref: unrelatedEventRef },
+            ].map(({ id, ref }) => ({
+                id, kind: "pluginEvent", enabled: true, eventPluginId: ref.pluginId, eventLocalId: ref.localId,
                 sourceSelectorId: id, sourceContractVersion: 1, observationTransport: "checkpointedPull", definitionEnvelope: "{}",
             })) },
         } });
         const ownedRunId = randomUUID();
         const siblingRunId = randomUUID();
-        await db.automationRun.createMany({ data: [ownedRunId, siblingRunId].map((id, index) => {
-            const selectedTriggerId = index === 0 ? triggerId : siblingId;
+        const unrelatedRunId = randomUUID();
+        const checkPayload = {
+            automationId: "saved-check", triggerId: "saved-trigger", viewId: "saved-view", viewRevision: 7,
+            at: now.getTime(), reached: true,
+        };
+        await db.automationRun.createMany({ data: [
+            { id: ownedRunId, selectedTriggerId: triggerId, ref: eventRef, payload: checkPayload },
+            { id: siblingRunId, selectedTriggerId: siblingId, ref: eventRef, payload: checkPayload },
+            // A past event at the same Trigger ID must not enter the Home check's usage total.
+            { id: unrelatedRunId, selectedTriggerId: triggerId, ref: unrelatedEventRef,
+                payload: { monitorKind: "daemon_offline", transition: "recovered" } },
+        ].map(({ id, selectedTriggerId, ref, payload }) => {
+            const held = id === ownedRunId;
             const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
-                eventRef, sourceSelectorId: selectedTriggerId, occurredAt: now.getTime(), occurrenceId: id,
-                payload: { automationId: "saved-check", triggerId: "saved-trigger", viewId: "saved-view", viewRevision: 7,
-                    at: now.getTime(), reached: true },
+                eventRef: ref, sourceSelectorId: selectedTriggerId, occurredAt: now.getTime(), occurrenceId: id, payload,
             });
             return {
                 id, accountId: account.id, automationId: automation.id, triggerId: selectedTriggerId,
-                state: index === 0 ? "claimed" : "queued", attempt: index === 0 ? 1 : 0, scheduledAt: now, dueAt: now,
-                claimedByMachineId: index === 0 ? machineId : null,
-                leaseExpiresAt: index === 0 ? new Date(now.getTime() + 30_000) : null,
+                state: held ? "claimed" : "queued", attempt: held ? 1 : 0, scheduledAt: now, dueAt: now,
+                claimedByMachineId: held ? machineId : null,
+                leaseExpiresAt: held ? new Date(now.getTime() + 30_000) : null,
                 originKind: "automation", causeKind: "trigger", causeTriggerKind: "pluginEvent", causeTriggerRevision: 1,
-                causeEventPluginId: eventRef.pluginId, causeEventLocalId: eventRef.localId, workflowCustodyState: "pending",
+                causeEventPluginId: ref.pluginId, causeEventLocalId: ref.localId, workflowCustodyState: "pending",
                 causeOccurredAt: now, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: selectedTriggerId, evidence }),
                 causeSourceSelectorId: selectedTriggerId,
                 triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: evidence }),
@@ -198,8 +259,25 @@ describe("Automation current transport and retained 0.2 data", () => {
         await db.automationRunAssignment.create({ data: {
             runId: ownedRunId, machineId, admittedMachineInstallationId: installationId, priority: 0,
         } });
+        const observation = {
+            accountId: account.id, scope: "turn_delta", source: "provider", agentId: "claude", observedAt: now,
+        };
+        await db.usageEvent.createMany({ data: [
+            { ...observation, workflowRunId: ownedRunId, totalTokens: 7 },
+            { ...observation, workflowRunId: siblingRunId, totalTokens: 11 },
+            { ...observation, workflowRunId: unrelatedRunId, totalTokens: 13 },
+        ] });
+        const person = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user", signIn: "new" });
         const token = await createAccountTokenForTests(account.id, { kind: "terminal", authority: "account_automation", signIn: "new" });
         await withAuthenticatedTestApp(automationRoutes, async app => {
+            const readUsage = (id: string) => app.inject({
+                method: "GET",
+                url: `/v3/automations/${automation.id}/triggers/${id}/spending-usage?basis=tokens&timeZoneOffsetMinutes=0`,
+                headers: {
+                    authorization: `Bearer ${person}`,
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                },
+            });
             const post = (path: string, body: Record<string, unknown>) => app.inject({
                 method: "POST", url: path, payload: body, headers: {
                     authorization: `Bearer ${token}`,
@@ -224,6 +302,14 @@ describe("Automation current transport and retained 0.2 data", () => {
             });
             expect(settled.statusCode, settled.body).toBe(200);
             expect(settled.json()).toMatchObject({ run: { id: ownedRunId, state: "skipped", startedAt: null } });
+            const visible = await readUsage(triggerId);
+            expect(visible.statusCode, visible.body).toBe(200);
+            expect(WorkflowScheduleSpendingAmountV1Schema.parse(visible.json())).toEqual({
+                amount: { units: "7", scale: 0 }, bound: "at_least",
+            });
+            const unrelated = await readUsage(unrelatedTriggerId);
+            expect(unrelated.statusCode, unrelated.body).toBe(404);
+            expect(unrelated.json()).toEqual({ error: "automation_schedule_not_found" });
         }, { authentication: "real" });
     });
 

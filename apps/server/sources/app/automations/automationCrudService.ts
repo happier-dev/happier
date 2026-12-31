@@ -12,7 +12,7 @@ import { decodeStoredText, encodeStoredText } from '@/storage/storedContent';
 import { hasPreSnapshotWorkflowTriggerAdmissionInTx } from '@/app/workflows/workflowTriggerAdmission';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import type { WorkflowAttachedTriggerPageV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { supportsStandaloneWorkflowSpendingLimitV1, type WorkflowAttachedTriggerPageV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, usesExistingRepositoryWorkflowCheckoutV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { isRepositoryWorkflowBindingV1, PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { listAutomationAttachedTriggers } from './automationAttachedTriggerQuery';
@@ -1482,6 +1482,32 @@ function isRetainedAutomationSingleScheduleDefinition(item: AutomationListItem):
     }
 }
 
+function visibleAutomationWhere(params: Readonly<{ accountId: string; automationId: string; includeDeleted?: boolean }>) {
+    return {
+        id: params.automationId,
+        accountId: params.accountId,
+        ...publicAutomationVisibility,
+        ...(params.includeDeleted ? {} : { deletedAt: null }),
+    } satisfies Prisma.AutomationWhereInput;
+}
+
+/** Admit a retained spending read for a visible standalone Workflow trigger. */
+export async function hasVisibleStandaloneWorkflowSpendingTriggerInTx(
+    tx: Tx, params: Readonly<{ accountId: string; automationId: string; triggerId: string }>,
+): Promise<boolean> {
+    const trigger = await tx.automationTrigger.findFirst({
+        where: {
+            id: params.triggerId, automationId: params.automationId, deletedAt: null,
+            automation: { ...visibleAutomationWhere(params), scopeSessionId: null, cloudJobKind: null },
+        },
+        select: { kind: true, eventPluginId: true, eventLocalId: true },
+    });
+    return trigger !== null && supportsStandaloneWorkflowSpendingLimitV1({
+        kind: trigger.kind,
+        eventRef: { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId },
+    });
+}
+
 export async function loadAutomationTx(
     tx: Tx,
     params: {
@@ -1510,12 +1536,7 @@ export async function loadAutomationTx(
         // SQLite's Account admission already reserves its single writer.
     }
     const row = await tx.automation.findFirst({
-        where: {
-            id: params.automationId,
-            accountId: params.accountId,
-            ...publicAutomationVisibility,
-            ...(params.includeDeleted ? {} : { deletedAt: null }),
-        },
+        where: visibleAutomationWhere(params),
         select: automationListItemSelect,
     });
 

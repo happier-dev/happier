@@ -87,6 +87,7 @@ import { ProviderMachineGrantV1Schema } from '../../providers/grants/v1.js';
 import { readRunProvidersV1 } from '../../workflows/workflowRunProvidersV1.js';
 import { readArmedWorkflowSignInNeedsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import { validateExecutionRunProfileResult } from '../../execution/runs/resultContract.js';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '../../dataViews/homeViewCheckV1.js';
 import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, readPersonalConnectedAccountSessionRefusalV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { WorkflowRunSignInsV1Schema } from '../../workflows/workflowRunSignInsV1.js';
@@ -163,6 +164,35 @@ it('keeps standalone monthly limits with the stored Workflow and clears only the
   expect(visible.sets[0]?.context).toBeDefined();
   expect(visible.sets[0]?.context).not.toHaveProperty('spendingLimits');
   expect((await reloaded.list(list, caller)).sets[0]?.context?.spendingLimits).toEqual({ [sibling.triggerId]: siblingLimit });
+
+  const cappedAgain = await actions.update({ ...address, expectedRevision: changed.set.revision, patch: { spendingLimit: limit } }, caller);
+  const event = await actions.update(WorkflowTriggerUpdateRequestV1Schema.parse({ ...address, expectedRevision: cappedAgain.set.revision,
+    patch: { trigger: { kind: 'action', phase: 'after', actionIds: ['workflow.definition.update'] } } }), caller);
+  expect(event.set.triggers.find(item => item.id === address.triggerId)?.kind).toBe('action');
+  expect(event.set.context?.spendingLimits).toEqual({ [sibling.triggerId]: siblingLimit });
+  expect(reconcile.mock.lastCall?.[1].triggers.some(item => 'clearSpendingLimitPause' in item)).toBe(false);
+  expect((await reloaded.list(list, caller)).sets[0]?.context?.spendingLimits).toEqual({ [sibling.triggerId]: siblingLimit });
+
+  const homeAddress = { ...address, triggerId: sibling.triggerId };
+  const homeViewCheck = { automationId: 'home-check', triggerId: 'home-check-schedule', viewId: 'usage-view', viewRevision: 1 };
+  const sameLimitOnHomeCheck = await actions.update(WorkflowTriggerUpdateRequestV1Schema.parse({
+    ...homeAddress, expectedRevision: event.set.revision, patch: {
+      trigger: { kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+        sourceSelectorId: '00000000-0000-4000-8000-000000000001', sourceContractVersion: 1,
+        observationTransport: { kind: 'checkpointedPull' }, homeViewCheck },
+    },
+  }), caller);
+  expect(sameLimitOnHomeCheck.set.triggers.find(item => item.id === homeAddress.triggerId)).toMatchObject({
+    kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, homeViewCheck,
+  });
+  expect(sameLimitOnHomeCheck.set.context?.spendingLimits).toEqual({ [homeAddress.triggerId]: siblingLimit });
+  const raisedLimit = { ...siblingLimit, amount: '50' };
+  const changedHomeCheck = await actions.update({ ...homeAddress, expectedRevision: sameLimitOnHomeCheck.set.revision,
+    patch: { spendingLimit: raisedLimit } }, caller);
+  expect(changedHomeCheck.set.context?.spendingLimits).toEqual({ [homeAddress.triggerId]: raisedLimit });
+  expect(reconcile.mock.lastCall?.[1].triggers.some(item => 'clearSpendingLimitPause' in item)).toBe(false);
+  expect((await reloaded.list(list, caller)).sets[0]?.context?.spendingLimits).toEqual({ [homeAddress.triggerId]: raisedLimit });
+
   expect(WorkflowTriggerAddRequestV1Schema.safeParse({ workflow, trigger, spendingLimit: limit,
     lifetimeSession: { sessionId: 'session' } }).success).toBe(false);
   expect(WorkflowTriggerAddRequestV1Schema.safeParse({ workflow, project, trigger,
@@ -2124,21 +2154,30 @@ function fixture(savedDefinition = definition) {
   };
   // Both persistence endpoints return the same schema-owned plugin Event detail.
   const pluginEventDetail = (automationId: string, triggerId: string,
-    value: Extract<AutomationTriggerDefinitionInput, { kind: 'pluginEvent' }>): AutomationTriggerDetail =>
-    AutomationTriggerDetailSchema.parse({ kind: 'pluginEvent', id: triggerId, revision: 0,
-      enabled: value.enabled, createdAt: 1, updatedAt: 1, eventRef: value.eventRef,
-      sourceSelectorId: 'sourceSelectorId' in value ? value.sourceSelectorId : '00000000-0000-4000-8000-000000000001', sourceContractVersion: 1,
+    value: Extract<AutomationTriggerDefinitionInput, { kind: 'pluginEvent' }>, revision = 0): AutomationTriggerDetail => {
+    const sourceSelectorId = 'sourceSelectorId' in value ? value.sourceSelectorId
+      : AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
+    const base = { kind: 'pluginEvent', id: triggerId, revision, enabled: value.enabled, createdAt: 1, updatedAt: 1,
+      eventRef: value.eventRef, sourceSelectorId, sourceContractVersion: value.sourceContractVersion,
+      sourceStatus: null, sourceCatalogStatus: null } as const;
+    if ('homeViewCheck' in value) {
+      return AutomationTriggerDetailSchema.parse({ ...base, homeViewCheck: value.homeViewCheck,
+        observation: { kind: 'checkpointedPull', watcher: null },
+        triggerDefinitionEnvelope: JSON.stringify({ homeViewCheck: value.homeViewCheck }),
+      });
+    }
+    return AutomationTriggerDetailSchema.parse({ ...base,
       observation: value.observationTransport.kind === 'durablePush'
         ? { kind: 'durablePush', webhookEndpointId: value.observationTransport.webhookEndpointId,
           endpointMaterializationRef: null, observationStartsAt: value.observationTransport.observationStartsAt }
         : { kind: value.observationTransport.kind, watcher: value.observationTransport.watcherMaterializationRef
-          ? { ...value.observationTransport.watcherMaterializationRef, machineInstallationId: 'fixture-installation' } : null }, sourceStatus: null,
-      sourceCatalogStatus: null, triggerDefinitionEnvelope: JSON.stringify('triggerDefinitionEnvelope' in value
+          ? { ...value.observationTransport.watcherMaterializationRef, machineInstallationId: 'fixture-installation' } : null },
+      triggerDefinitionEnvelope: JSON.stringify('triggerDefinitionEnvelope' in value
         ? value.triggerDefinitionEnvelope : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
           binding: { v: 1, automationId, triggerId: AutomationTriggerIdSchema.parse(triggerId),
-            triggerRevision: 0, triggerKind: 'pluginEvent', eventRef: value.eventRef,
-            sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001') },
+            triggerRevision: revision, triggerKind: 'pluginEvent', eventRef: value.eventRef, sourceSelectorId },
           definition: createAutomationPluginEventTriggerDefinitionV1(value) })) });
+  };
   const deps: WorkflowTriggerActionsDependencies = {
     newId: (kind) => `${kind}-${++nextId}`,
     resolveManagedMachine: async ({ homeId, managedId }) => ({ id: managedId, homeId, custodianAccountId: 'owner',
@@ -2242,6 +2281,11 @@ function fixture(savedDefinition = definition) {
           if (item.kind === 'new' && item.trigger.kind === 'action') return actionDetail(id, item.triggerId, item.trigger);
           if (item.kind === 'new') return toTrigger(item.triggerId, item.trigger.enabled);
           const old = current.triggers.find((value) => value.id === item.triggerId)!;
+          if (item.trigger && old.kind !== item.trigger.kind) {
+            const replacement = { ...item.trigger, enabled: item.enabled ?? old.enabled };
+            if (replacement.kind === 'action') return actionDetail(id, old.id, replacement, old.revision + 1);
+            if (replacement.kind === 'pluginEvent') return pluginEventDetail(id, old.id, replacement, old.revision + 1);
+          }
           // The Home persistence boundary reseals a private Action when its revision advances.
           if (old.kind === 'action' && !('consentFor' in old)
             && (item.trigger?.kind === 'action' || item.enabled !== undefined)) {

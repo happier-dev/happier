@@ -6,6 +6,7 @@ import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/
 import type { AutomationTriggerDefinition, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { resolveWorkflowProjectTargetMachineV1, type WorkflowRunsOnTargetV1, type WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowIntendedTriggerV1, WorkflowTriggerAddRequestV1, WorkflowTriggerRemoveRequestV1, WorkflowTriggerSetV1, WorkflowTriggerUpdateRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { sameWorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import type { AutomationV3RulePriority } from '@happier-dev/protocol/automations/automationApiV3';
 
 import type { WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
@@ -13,6 +14,7 @@ import { readWorkflowTriggerPostWriteFailure, readWorkflowTriggerWebhookRefusal,
 import type { WorkflowDraftTriggerSnapshotV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { WorkflowTriggerTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
+import type { ScheduleLimit } from './ScheduleSpendingLimit';
 import { authoredScheduleOverlap, buildTriggerDefinition, readTriggerWhen } from './sessionTriggerForm';
 
 /**
@@ -21,8 +23,8 @@ import { authoredScheduleOverlap, buildTriggerDefinition, readTriggerWhen } from
  * delta through `workflow.trigger.remove | update | add`, each reporting its own result. A write
  * that fails leaves exactly the edits it did not apply, so **Try again** resumes from there.
  */
-export type WorkflowTriggerDraftAdd = Readonly<{ clientId: string; trigger: AutomationTriggerDefinitionInput; payloadSchema?: PluginJsonSchemaV2 | null }>;
-export type WorkflowTriggerDraftUpdate = Readonly<{ trigger?: AutomationTriggerDefinition; enabled?: boolean; payloadSchema?: PluginJsonSchemaV2 | null }>;
+export type WorkflowTriggerDraftAdd = Readonly<{ clientId: string; trigger: AutomationTriggerDefinitionInput; payloadSchema?: PluginJsonSchemaV2 | null; spendingLimit?: ScheduleLimit }>;
+export type WorkflowTriggerDraftUpdate = Readonly<{ trigger?: AutomationTriggerDefinition; enabled?: boolean; payloadSchema?: PluginJsonSchemaV2 | null; spendingLimit?: ScheduleLimit | null }>;
 
 /**
  * The trigger set's own context, the same for every trigger of this workflow (04 §5.4): its Runs on
@@ -115,6 +117,15 @@ function readSavedTriggerDefinition(saved: WorkflowTriggerSetV1['triggers'][numb
     }
 }
 
+function readSpendingLimit(
+    trigger: Readonly<{ kind: string }> | null,
+    draftLimit: ScheduleLimit | null | undefined,
+    savedLimit?: ScheduleLimit,
+): ScheduleLimit | null {
+    if (trigger?.kind !== 'schedule') return null;
+    return draftLimit === undefined ? savedLimit ?? null : draftLimit;
+}
+
 /** Capture desired rows and context, rather than the delta that a Save acknowledges. */
 export function captureWorkflowTriggerSnapshot(
     set: WorkflowTriggerSetV1 | null,
@@ -129,13 +140,16 @@ export function captureWorkflowTriggerSnapshot(
         const update = draft.updates[saved.id];
         const enabled = update?.enabled ?? saved.enabled;
         const trigger = update?.trigger ? { ...update.trigger, enabled } : readSavedTriggerDefinition(saved, acknowledged);
+        const spendingLimit = readSpendingLimit(trigger, update?.spendingLimit, set?.context?.spendingLimits?.[saved.id]);
         rows.push({ identity: identify(`saved:${saved.id}`, saved.id), trigger: trigger ? { ...trigger, enabled } : null, enabled,
+            ...(spendingLimit === null ? {} : { spendingLimit }),
             ...(update?.payloadSchema !== undefined ? { payloadSchema: update.payloadSchema }
                 : saved.kind === 'pluginEvent' && (!update?.trigger || update.trigger.kind === 'pluginEvent'
                     && sameStrictJsonValue(update.trigger.eventRef, saved.eventRef)) ? { payloadSchema: saved.payloadSchema ?? null } : {}) });
     }
     for (const add of draft.adds) rows.push({ identity: identify(add.clientId), trigger: add.trigger, enabled: add.trigger.enabled,
-        ...(add.payloadSchema === undefined ? {} : { payloadSchema: add.payloadSchema }) });
+        ...(add.payloadSchema === undefined ? {} : { payloadSchema: add.payloadSchema }),
+        ...(add.spendingLimit === undefined ? {} : { spendingLimit: add.spendingLimit }) });
     // Before a set exists, Where remains the editor's default; history must not turn it into an override.
     const roleOverrides = draft.context?.roleOverrides ?? set?.context?.roleOverrides;
     const visibleTeamId = draft.context?.visibleTeamId === undefined ? set?.context?.visibleTeamId : draft.context.visibleTeamId;
@@ -200,17 +214,23 @@ export function restoreWorkflowTriggerSnapshot(set: WorkflowTriggerSetV1 | null,
         if (!saved) {
             if (!row.trigger) throw new WorkflowTriggerSnapshotRestoreError();
             adds.push({ clientId: row.identity.clientId, trigger: row.trigger,
-                ...(row.payloadSchema === undefined ? {} : { payloadSchema: row.payloadSchema }) });
+                ...(row.payloadSchema === undefined ? {} : { payloadSchema: row.payloadSchema }),
+                ...(row.spendingLimit === undefined ? {} : { spendingLimit: row.spendingLimit }) });
             continue;
         }
         retained.add(saved.id);
-        const update: { trigger?: AutomationTriggerDefinition; enabled?: boolean; payloadSchema?: PluginJsonSchemaV2 | null } = {};
+        const update: { -readonly [Key in keyof WorkflowTriggerDraftUpdate]: WorkflowTriggerDraftUpdate[Key] } = {};
         if (row.enabled !== saved.enabled) update.enabled = row.enabled;
         if (row.trigger) {
             const { enabled: _enabled, ...trigger } = row.trigger;
             const savedInput = readSavedTriggerDefinition(saved, acknowledged);
             const { enabled: _savedEnabled, ...savedDefinition } = savedInput ?? { enabled: saved.enabled };
             if (!sameStrictJsonValue(trigger, savedDefinition)) update.trigger = trigger;
+        }
+        if (row.trigger?.kind === 'schedule') {
+            const savedLimit = readSpendingLimit(saved, undefined, set?.context?.spendingLimits?.[saved.id]);
+            const spendingLimit = row.spendingLimit ?? null;
+            if (!sameWorkSpendingLimitV1(savedLimit, spendingLimit)) update.spendingLimit = spendingLimit;
         }
         if (update.trigger?.kind === 'pluginEvent' && row.payloadSchema !== undefined) update.payloadSchema = row.payloadSchema;
         if (Object.keys(update).length) updates[saved.id] = update;
@@ -234,11 +254,11 @@ export function isWorkflowTriggerDraftDirty(draft: WorkflowTriggerDraft): boolea
 }
 
 export type WorkflowTriggerDraftEdit =
-    | Readonly<{ kind: 'add'; clientId: string; trigger: AutomationTriggerDefinitionInput; payloadSchema?: PluginJsonSchemaV2 | null }>
-    | Readonly<{ kind: 'update'; triggerId: AutomationTriggerId; trigger?: AutomationTriggerDefinition; enabled?: boolean; payloadSchema?: PluginJsonSchemaV2 | null }>
+    | (Readonly<{ kind: 'add'; spendingLimit?: ScheduleLimit | null }> & Omit<WorkflowTriggerDraftAdd, 'spendingLimit'>)
+    | (Readonly<{ kind: 'update'; triggerId: AutomationTriggerId }> & WorkflowTriggerDraftUpdate)
     | Readonly<{ kind: 'remove'; triggerId: AutomationTriggerId }>
     | Readonly<{ kind: 'discardAdd'; clientId: string }>
-    | Readonly<{ kind: 'discardWhen'; triggerId: AutomationTriggerId }>
+    | Readonly<{ kind: 'discardWhen'; triggerId: AutomationTriggerId; wasSchedule: boolean }>
     | Readonly<{ kind: 'setContext'; context: WorkflowTriggerSetContextDraft }>;
 
 export function editWorkflowTriggerDraft(draft: WorkflowTriggerDraft, edit: WorkflowTriggerDraftEdit): WorkflowTriggerDraft {
@@ -248,8 +268,10 @@ export function editWorkflowTriggerDraft(draft: WorkflowTriggerDraft, edit: Work
             const payloadSchema = edit.payloadSchema !== undefined ? edit.payloadSchema
                 : previous?.trigger.kind === 'pluginEvent' && edit.trigger.kind === 'pluginEvent'
                     && sameStrictJsonValue(previous.trigger.eventRef, edit.trigger.eventRef) ? previous.payloadSchema : undefined;
+            const spendingLimit = readSpendingLimit(edit.trigger, edit.spendingLimit, previous?.spendingLimit);
             const next = { clientId: edit.clientId, trigger: edit.trigger,
-                ...(payloadSchema === undefined ? {} : { payloadSchema }) };
+                ...(payloadSchema === undefined ? {} : { payloadSchema }),
+                ...(spendingLimit === null ? {} : { spendingLimit }) };
             return {
                 ...draft,
                 adds: previous
@@ -263,14 +285,19 @@ export function editWorkflowTriggerDraft(draft: WorkflowTriggerDraft, edit: Work
             const previous = draft.updates[edit.triggerId];
             if (!previous) return draft;
             const { [edit.triggerId]: _dropped, ...updates } = draft.updates;
-            return { ...draft, updates: previous.enabled === undefined ? updates
-                : { ...updates, [edit.triggerId]: { enabled: previous.enabled } } };
+            const retained = {
+                ...(previous.enabled === undefined ? {} : { enabled: previous.enabled }),
+                ...(!edit.wasSchedule || previous.spendingLimit === undefined ? {} : { spendingLimit: previous.spendingLimit }),
+            };
+            return { ...draft, updates: Object.keys(retained).length ? { ...updates, [edit.triggerId]: retained } : updates };
         }
         case 'setContext':
             return { ...draft, context: { ...draft.context, ...edit.context } };
         case 'update': {
             const previous = draft.updates[edit.triggerId] ?? {};
-            const { payloadSchema: previousSchema, ...previousDefinition } = previous;
+            const { payloadSchema: previousSchema, spendingLimit: previousLimit, ...previousDefinition } = previous;
+            const spendingLimit = edit.trigger !== undefined && edit.trigger.kind !== 'schedule' ? undefined
+                : edit.spendingLimit === undefined ? previousLimit : edit.spendingLimit;
             const payloadSchema = edit.payloadSchema !== undefined ? edit.payloadSchema
                 : edit.trigger === undefined || previous.trigger?.kind === 'pluginEvent' && edit.trigger.kind === 'pluginEvent'
                     && sameStrictJsonValue(previous.trigger.eventRef, edit.trigger.eventRef) ? previousSchema : undefined;
@@ -281,6 +308,7 @@ export function editWorkflowTriggerDraft(draft: WorkflowTriggerDraft, edit: Work
                     [edit.triggerId]: {
                         ...previousDefinition,
                         ...(payloadSchema === undefined ? {} : { payloadSchema }),
+                        ...(spendingLimit === undefined ? {} : { spendingLimit }),
                         ...(edit.trigger === undefined ? {} : { trigger: edit.trigger }),
                         ...(edit.enabled === undefined ? {} : { enabled: edit.enabled }),
                     },
@@ -304,9 +332,10 @@ export function editWorkflowTriggerDraft(draft: WorkflowTriggerDraft, edit: Work
  * Its row editor reads that exact envelope and uses the canonical Event setup flow to reconfigure it.
  */
 export type WorkflowTriggerRowModel = (
-    | Readonly<{ kind: 'saved'; key: string; triggerId: AutomationTriggerId; trigger: ScheduleCarrier; schedule: WorkflowScheduleTrigger | null; enabled: boolean; changed: boolean }>
-    | Readonly<{ kind: 'new'; key: string; clientId: string; trigger: ScheduleCarrier; schedule: WorkflowScheduleTrigger | null; enabled: boolean }>
-) & Readonly<{ effectiveEnabled: boolean; payloadSchema: PluginJsonSchemaV2 | null }>;
+    | Readonly<{ kind: 'saved'; key: string; triggerId: AutomationTriggerId; savedTrigger: WorkflowTriggerSetV1['triggers'][number];
+        trigger: ScheduleCarrier; schedule: WorkflowScheduleTrigger | null; enabled: boolean; changed: boolean }>
+    | Readonly<{ kind: 'new'; key: string; clientId: string; trigger: AutomationTriggerDefinitionInput; schedule: WorkflowScheduleTrigger | null; enabled: boolean }>
+) & Readonly<{ effectiveEnabled: boolean; payloadSchema: PluginJsonSchemaV2 | null; spendingLimit: ScheduleLimit | null }>;
 
 export type WorkflowScheduleTrigger = Extract<AutomationTriggerDefinition, Readonly<{ kind: 'schedule' }>>;
 
@@ -328,7 +357,9 @@ export function projectWorkflowTriggerRows(set: WorkflowTriggerSetV1 | null, dra
             kind: 'saved',
             key: `saved:${saved.id}`,
             triggerId: saved.id,
+            savedTrigger: saved,
             trigger: source,
+            spendingLimit: readSpendingLimit(source, update?.spendingLimit, set?.context?.spendingLimits?.[saved.id]),
             payloadSchema: update?.payloadSchema !== undefined ? update.payloadSchema
                 : source.kind === 'pluginEvent' && saved.kind === 'pluginEvent' && sameStrictJsonValue(saved.eventRef, source.eventRef)
                     ? saved.payloadSchema ?? null : null,
@@ -344,6 +375,7 @@ export function projectWorkflowTriggerRows(set: WorkflowTriggerSetV1 | null, dra
             key: `new:${add.clientId}`,
             clientId: add.clientId,
             trigger: add.trigger,
+            spendingLimit: add.spendingLimit ?? null,
             payloadSchema: add.payloadSchema ?? null,
             schedule: readSchedule(add.trigger),
             enabled: add.trigger.enabled,
@@ -476,7 +508,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
             // An occurrence can arrive as soon as the switch commits. Keep its edited inputs in that write.
             const armingContext = update.enabled === true && remaining.context?.inputs !== undefined ? remaining.context : undefined;
             let receipt: WorkflowTriggerWriteResult | undefined;
-            if (set !== null && (update.trigger !== undefined || update.enabled !== undefined)) {
+            if (set !== null && (update.trigger !== undefined || update.enabled !== undefined || update.spendingLimit !== undefined)) {
                 receipt = await params.writer.update({
                     automationId: set.automationId,
                     triggerId: savedTriggerId,
@@ -485,6 +517,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
                         ...(armingContext === undefined ? {} : triggerSetContextPatch(armingContext, params.workflow)),
                         ...(update.trigger === undefined ? {} : { trigger: update.trigger }),
                         ...(update.enabled === undefined ? {} : { enabled: update.enabled }),
+                        ...(update.spendingLimit === undefined ? {} : { spendingLimit: update.spendingLimit }),
                     },
                 });
                 set = receipt.set;
@@ -529,6 +562,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
                 ...(project === undefined ? {} : { project }),
                 ...(params.lifetimeSession === undefined ? {} : { lifetimeSession: params.lifetimeSession }),
                 trigger: add.trigger,
+                ...(add.spendingLimit === undefined ? {} : { spendingLimit: add.spendingLimit }),
                 ...(set === null && context?.inputs !== undefined ? { inputs: { ...context.inputs } } : {}),
                 ...(set === null && context?.roleOverrides !== undefined ? { roleOverrides: [...context.roleOverrides] } : {}),
                 ...(set === null && context?.visibleTeamId !== undefined ? { visibleTeamId: context.visibleTeamId } : {}),

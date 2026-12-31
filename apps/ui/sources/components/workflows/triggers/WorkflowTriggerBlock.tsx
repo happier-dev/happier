@@ -201,6 +201,7 @@ export function WorkflowTriggerBlock(
     savedNextRunAt?: number | null;
     /** Why that saved occurrence waits for an earlier run, from the same trigger set read. */
     savedScheduleHold?: ScheduleHold;
+    scheduleSpendingLimit?: React.ReactNode;
     /** What a saved schedule says while its monthly limit holds it, under its own rows. */
     schedulePause?: React.ReactNode;
     /**
@@ -423,7 +424,7 @@ export function WorkflowTriggerBlock(
           historyShown={props.history != null}
         />
       ) : null}
-      {when?.kind === 'schedule' ? props.schedulePause : null}
+      {when?.kind === 'schedule' ? <>{props.scheduleSpendingLimit}{props.schedulePause}</> : null}
       {when?.kind === 'pluginEvent' && props.nativeSourceName !== undefined ? (
         <TrackRow label={t('workflows.triggers.card.source')} trackKey={`${props.testID}-source`} labelAlign="center">
           <Text testID={`${props.testID}-native-source`} style={styles.value}>{props.nativeSourceName}</Text>

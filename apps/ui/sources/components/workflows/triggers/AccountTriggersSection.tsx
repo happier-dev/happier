@@ -613,7 +613,11 @@ function AccountTriggerPopover(props: Readonly<{
                 environment={deploymentEnvironment}
                 source={when.kind === 'pluginEvent' ? when.value : undefined}
                 confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField
-                : limitsSpending ? when => <ScheduleSpendingLimit testID="workflows-column-trigger" when={when} placement={project?.sessionPlacement} limit={limit} onChange={setLimit} /> : undefined}
+                : limitsSpending ? when => <ScheduleSpendingLimit testID="workflows-column-trigger" when={when}
+                    placement={project?.sessionPlacement} limit={limit} onChange={setLimit}
+                    usageSource={triggerId !== null && savedLimit && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind !== 'once'
+                        ? { automationId: set.automationId, triggerId, accountLifetime: props.accountLifetime, savedLimit }
+                        : undefined} /> : undefined}
             onRunNow={!needsReview && triggerId === null ? async () => { await runNow.runNow(set.automationId, 'newSession'); } : undefined}
             onToggleEnabled={props.onToggleEnabled}
             subtitle={props.subtitle}

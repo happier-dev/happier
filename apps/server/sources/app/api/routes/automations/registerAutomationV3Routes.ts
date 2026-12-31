@@ -13,6 +13,14 @@ import { AUTOMATION_PREFERRED_SLOT_PATH_V1, AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2
 import { previewAutomationSchedule, previewPreferredAutomationSlot } from '@/app/automations/automationSchedulePreview';
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import {
+    AUTOMATION_V3_SCHEDULE_SPENDING_USAGE_PATH, AutomationV3ScheduleSpendingUsageNotFoundSchema,
+    AutomationV3ScheduleSpendingUsageParamsSchema, AutomationV3ScheduleSpendingUsageQuerySchema,
+} from '@happier-dev/protocol/automations/automationApiV3';
+import {
+    readWorkSpendingLimitMeasuredTotalV1, resolveMonthlyWorkSpendingLimitPeriodV1,
+    WorkflowScheduleSpendingAmountV1Schema, workSpendingLimitMeasureV1,
+} from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationTriggerWithdrawalResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER, AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -26,7 +34,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { runHostedDataViewCheckNow } from '@/app/automations/runHostedDataViewCheckNow';
 import { createRequestAbortSignal } from "../../utils/createRequestAbortSignal";
 import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
-import { failUninitializedWorkflowRunForPrivateRefusal, getWorkflowRun, readAutomationLastRunAtById } from '@/app/workflows/workflowRunService';
+import { failUninitializedWorkflowRunForPrivateRefusal, getWorkflowRun, readAutomationLastRunAtById, readStandaloneWorkflowSpendingUsageInTx } from '@/app/workflows/workflowRunService';
 import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
@@ -60,6 +68,7 @@ import {
     hasPendingAutomationBackfill,
     listAutomationRuns,
     listAutomationDefinitionsPage,
+    hasVisibleStandaloneWorkflowSpendingTriggerInTx,
     reconcileAutomationDefinition,
     runAutomationNow,
     setAutomationEnabled,
@@ -1640,6 +1649,28 @@ export function registerAutomationV3Routes(
             return await readAutomationKeptConversationRecipientInTx(tx, target);
         });
         return context ?? reply.code(404).send({ error: "automation_trigger_recipient_unavailable" });
+    });
+
+    app.get(AUTOMATION_V3_SCHEDULE_SPENDING_USAGE_PATH, {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: {
+            params: AutomationV3ScheduleSpendingUsageParamsSchema,
+            querystring: AutomationV3ScheduleSpendingUsageQuerySchema,
+            response: {
+                200: WorkflowScheduleSpendingAmountV1Schema,
+                404: AutomationV3ScheduleSpendingUsageNotFoundSchema,
+            },
+        },
+    }, async (request, reply) => {
+        const scope = { accountId: request.userId, automationId: request.params.id, triggerId: request.params.triggerId };
+        const { basis, timeZoneOffsetMinutes } = request.query;
+        const dateRange = resolveMonthlyWorkSpendingLimitPeriodV1(timeZoneOffsetMinutes, Date.now());
+        const usage = await inReadSnapshot(async tx => {
+            if (!await hasVisibleStandaloneWorkflowSpendingTriggerInTx(tx, scope)) return null;
+            return readStandaloneWorkflowSpendingUsageInTx(tx, { ...scope, dateRange });
+        }, { transactionClass: "workflow-scheduled-spending-usage" });
+        if (!usage) return reply.code(404).send({ error: "automation_schedule_not_found" });
+        return reply.header("Cache-Control", "no-store").send(readWorkSpendingLimitMeasuredTotalV1(usage, workSpendingLimitMeasureV1(basis)));
     });
 
     app.get("/v3/automations/:id", {

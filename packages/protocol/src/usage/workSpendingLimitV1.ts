@@ -1,6 +1,7 @@
 import type { UsageQueryBatchInput } from '../inputs/usageQuery.js';
 import type { UsageQueryBatchResult } from './projectUsageQueryDelivery.js';
 import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { digestTodoWorkerSessionIdV1 } from '../todos/todoWorkerSessionDigestV1.js';
@@ -18,26 +19,41 @@ import {
   usageMoneyFromNumber, usageMoneyToNumber, type ExactUsageMoney,
 } from './usageMoney.js';
 
+const tokenLimitBasis = 'tokens';
+const moneyLimitBases = ['money_billed', 'value_at_api_prices'] as const;
+export const WorkSpendingLimitBasisV1Schema = lazyZodSchema(() => z.enum([tokenLimitBasis, ...moneyLimitBases]));
+export const WorkSpendingLimitMonthV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('month'),
+  timeZoneOffsetMinutes: UsageAnalyticsQueryRequestSchema.shape.timeZoneOffsetMinutes._zod.def.innerType,
+}));
+
 export const WorkSpendingLimitV1Schema = lazyZodSchema(() => {
   const terms = {
     period: z.discriminatedUnion('kind', [
       z.strictObject({ kind: z.literal('job') }),
-      z.strictObject({
-        kind: z.literal('month'),
-        timeZoneOffsetMinutes: UsageAnalyticsQueryRequestSchema.shape.timeZoneOffsetMinutes._zod.def.innerType,
-      }),
+      WorkSpendingLimitMonthV1Schema,
     ]),
     response: z.enum(['tell', 'ask', 'pause']),
   };
   return z.discriminatedUnion('basis', [
-    z.strictObject({ ...terms, basis: z.literal('tokens'), unit: z.literal('total_tokens'),
+    z.strictObject({ ...terms, basis: z.literal(tokenLimitBasis), unit: z.literal('total_tokens'),
       amount: UsageLimitAmountV1Schema.check(z.regex(/^\d+$/u)) }),
-    z.strictObject({ ...terms, basis: z.enum(['money_billed', 'value_at_api_prices']), unit: z.literal('cost_usd'),
+    z.strictObject({ ...terms, basis: z.enum(moneyLimitBases), unit: z.literal('cost_usd'),
       amount: UsageLimitAmountV1Schema }),
   ]);
 });
 
 export type WorkSpendingLimitV1 = z.infer<typeof WorkSpendingLimitV1Schema>;
+
+export function sameWorkSpendingLimitV1(previous: WorkSpendingLimitV1 | null, next: WorkSpendingLimitV1 | null): boolean {
+  if (previous === next) return true;
+  if (!previous || !next) return false;
+  const { amount: previousAmount, ...previousTerms } = previous;
+  const { amount: nextAmount, ...nextTerms } = next;
+  return sameStrictJsonValue(previousTerms, nextTerms)
+    && subtractUsageMoney(usageMoneyFromDecimalText(previousAmount), usageMoneyFromDecimalText(nextAmount)).units === 0n;
+}
+
 type WorkUsageMeasure = 'tokens' | UsageCostMode;
 type WorkUsageAccounting = Pick<UsageAnalyticsQueryResponse, 'totals' | 'coverage'>;
 type WorkUsageTotal = Readonly<{ amount: number | null; bound: UsageCoverageTotalBound }>;
@@ -125,10 +141,12 @@ export const WorkSpendingLimitDateRangeSchema = lazyZodSchema(() => z.strictObje
 }).check(z.refine(({ startMs, endMs }) => startMs < endMs && Number.isFinite(new Date(endMs).getTime()))));
 export type WorkSpendingLimitDateRange = Readonly<z.infer<typeof WorkSpendingLimitDateRangeSchema>>;
 
-const WorkflowScheduleSpendingAmountV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowScheduleSpendingAmountV1Schema = lazyZodSchema(() => z.strictObject({
   amount: z.nullable(SerializedPricedUsageMoneySchema),
   bound: UsageCoverageTotalBoundSchema,
 }));
+export type WorkflowScheduleSpendingAmountV1 = z.infer<typeof WorkflowScheduleSpendingAmountV1Schema>;
+
 export const WorkflowScheduleSpendingUsageV1Schema = lazyZodSchema(() => z.strictObject({
   runIds: z.array(z.string().check(z.minLength(1))),
   reportedUsd: WorkflowScheduleSpendingAmountV1Schema,
@@ -155,8 +173,18 @@ type WorkRunUsageReader = Readonly<{
 
 export function resolveWorkSpendingLimitPeriodV1(limit: WorkSpendingLimitV1, nowMs: number): WorkSpendingLimitDateRange | undefined {
   if (limit.period.kind !== 'month') return undefined;
-  const month = resolveUsageBucketBounds('month', nowMs, limit.period.timeZoneOffsetMinutes);
+  return resolveMonthlyWorkSpendingLimitPeriodV1(limit.period.timeZoneOffsetMinutes, nowMs);
+}
+
+export function resolveMonthlyWorkSpendingLimitPeriodV1(timeZoneOffsetMinutes: number, nowMs: number): WorkSpendingLimitDateRange {
+  const month = resolveUsageBucketBounds('month', nowMs, timeZoneOffsetMinutes);
   return { startMs: month.bucketStartMs, endMs: month.bucketEndMs };
+}
+
+export function readWorkSpendingLimitMeasuredTotalV1<T>(
+  totals: Readonly<{ tokens: T; reportedUsd: T; apiEquivalentUsd: T }>, measure: WorkUsageMeasure,
+): T {
+  return measure === 'tokens' ? totals.tokens : measure === 'reported' ? totals.reportedUsd : totals.apiEquivalentUsd;
 }
 
 export type WorkSpendingLimitCheckResultV1 =
@@ -184,8 +212,7 @@ export async function checkWorkSpendingLimitV1(
     const dateRange = resolveWorkSpendingLimitPeriodV1(limit, nowMs ?? Date.now());
     const result = await readUsage.readRuns({ runIds, dateRange });
     signal?.throwIfAborted();
-    const total = measure === 'tokens' ? result.tokens
-      : measure === 'reported' ? result.reportedUsd : result.apiEquivalentUsd;
+    const total = readWorkSpendingLimitMeasuredTotalV1(result, measure);
     const bound = omitsOtherAccounts && total.bound === 'exact' ? 'at_least' : total.bound;
     if (total.amount === null) return { status: 'unresolved', amount: null, bound };
     const amount = usageMoneyToNumber(total.amount);

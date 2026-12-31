@@ -22,7 +22,7 @@ import { workflowTriggerQueryKey } from './workflowTriggerQuery';
 import type { AutomationsDomain } from '@/sync/store/domains/automations';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
-import { withdrawEnvironmentAutomationSchedule } from '@/sync/api/automations/apiAutomations';
+import { getAutomationScheduleSpendingUsage, withdrawEnvironmentAutomationSchedule, type ScheduleSpendingUsageRequest } from '@/sync/api/automations/apiAutomations';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { readWorkflowTriggerArmingPreset, type WorkflowTriggerArmingPreset } from './triggerArmingCustody';
 
@@ -36,6 +36,21 @@ import { readWorkflowTriggerArmingPreset, type WorkflowTriggerArmingPreset } fro
  */
 
 export type WorkflowTriggerWriteResult = Readonly<z.output<typeof WorkflowTriggerWriteResultV1Schema>>;
+
+export async function readWorkflowScheduleSpendingUsage(
+    input: ScheduleSpendingUsageRequest,
+    lifetime: ServerAccountScopeLifetime,
+    signal: AbortSignal,
+) {
+    const account = await captureActionAccountTransport(lifetime.scope, signal);
+    try {
+        signal.throwIfAborted();
+        return await getAutomationScheduleSpendingUsage(account.credentials, input,
+            { ...account, accountLifetime: lifetime, serverId: lifetime.scope.serverId }, signal);
+    } finally {
+        account.dispose();
+    }
+}
 
 export async function withdrawWorkflowEnvironmentSchedule(
     attachment: Pick<WorkflowAttachedTriggerV1, 'automationId' | 'triggerId' | 'revision'>,

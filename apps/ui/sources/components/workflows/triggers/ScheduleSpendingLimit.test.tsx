@@ -11,9 +11,10 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { applyHomeGovernanceProjection } from '@/sync/store/home/governance/homeGovernanceSnapshots';
 import { applyTeamsDirectoryPage } from '@/sync/store/teams/teamsSnapshots';
+import { t } from '@/text';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-import { ScheduleSpendingLimit } from './ScheduleSpendingLimit';
+import { ScheduleSpendingLimit, type ScheduleLimit } from './ScheduleSpendingLimit';
 
 const push = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push } }).module);
@@ -64,4 +65,43 @@ it.each([
         expect(screen.findByTestId('limit.fact-computer-time')).not.toBeNull();
         expect(screen.findByTestId('limit.fact-computer-time-link')).toBeNull();
     }
+});
+
+it('says what the saved schedule used this month, read once per Options open', async () => {
+    const path = '/v3/automations/workflow/triggers/selected/spending-usage';
+    let answer: () => Response = () => Response.json({ amount: { units: '2140000', scale: 0 }, bound: 'at_least' });
+    homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://schedule-usage.test', accountId: 'owner' }],
+        route: request => request.path === path ? answer() : undefined });
+    const usageRequests = () => homes!.requests.filter(request => request.path.endsWith('/spending-usage'));
+    const savedLimit = { basis: 'tokens', unit: 'total_tokens', amount: '4000000', response: 'pause',
+        period: { kind: 'month', timeZoneOffsetMinutes: 840 } } satisfies ScheduleLimit;
+    const when = { kind: 'schedule', schedule: { repeat: 'daily', hour: 9, minute: 0, day: 1 },
+        expression: '0 9 * * *', timezone: null } as const;
+    const rows = (limit: ScheduleLimit | null) => <>
+        <ScheduleSpendingLimit testID="selected" when={when} limit={limit} onChange={vi.fn()}
+            usageSource={{ automationId: 'workflow', triggerId: 'selected', savedLimit }} />
+        <ScheduleSpendingLimit testID="sibling" when={when} limit={savedLimit} onChange={vi.fn()}
+            usageSource={{ automationId: 'workflow', triggerId: 'sibling', savedLimit }} />
+    </>;
+    // The amount is moved and not saved yet: what was used compares with the one on screen.
+    const screen = await renderScreen(rows({ ...savedLimit, amount: '5000000' }));
+    const said = () => screen.findByTestId('selected-limit-used')?.props.children;
+    expect(usageRequests()).toHaveLength(0);
+    await screen.pressByTestIdAsync('selected.options');
+    const of = t('stayInCharge.usedOf', { used: '2.14 million', limit: '5 million' });
+    await waitForHomeGovernance(() => expect(said()).toBe(t('stayInCharge.limitUsedAtLeast', { amount: t('stayInCharge.limitUsedTokens', { amount: of }) })));
+    expect(usageRequests()).toHaveLength(1);
+    expect(usageRequests()[0]).toMatchObject({ accountId: 'owner', method: 'GET', path });
+    expect(Object.fromEntries(usageRequests()[0]!.url.searchParams)).toEqual({ basis: 'tokens', timeZoneOffsetMinutes: '840' });
+
+    // Closed and opened again reads again; an answer that doesn't come is said, never shown as nothing used.
+    answer = () => new Response('', { status: 503 });
+    await screen.pressByTestIdAsync('selected.options');
+    expect(usageRequests()).toHaveLength(1);
+    await screen.pressByTestIdAsync('selected.options');
+    await waitForHomeGovernance(() => expect(said()).toBe(t('stayInCharge.limitUsedUnread')));
+
+    // Tokens say nothing about a limit in money.
+    await screen.update(rows({ ...savedLimit, basis: 'money_billed', unit: 'cost_usd', amount: '5' }));
+    expect(screen.findByTestId('selected-limit-used')).toBeNull();
 });

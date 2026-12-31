@@ -1,4 +1,4 @@
-import type { UsageAnalyticsContribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsageAnalyticsContribution, UsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { WorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 
 import { t } from '@/text';
@@ -62,10 +62,33 @@ export function describeMonthlySpendingLimit(limit: WorkSpendingLimitV1): string
     }
 }
 
-function formatLimitAmount(limit: WorkSpendingLimitV1): string {
-    const amount = Number(limit.amount);
+function formatLimitAmount(limit: WorkSpendingLimitV1, amount = Number(limit.amount)): string {
     return limit.unit === 'cost_usd' ? formatUsageCost(amount, 'USD')
         : formatWithCachedNumberFormatter(amount, undefined, { notation: 'compact', compactDisplay: 'long', maximumFractionDigits: 2 });
+}
+
+/** Three digits, rounded down: an amount just under its limit never reads as though it had reached it. */
+function roundUsedDown(used: number): number {
+    if (used <= 0) return 0;
+    const step = 10 ** (Math.floor(Math.log10(used)) - 2);
+    return Number((Math.floor(used / step) * step).toPrecision(3));
+}
+
+/**
+ * What a schedule used this month, against its limit: "Used this month: $3.20 of $5.00". It says when more may have been
+ * used, and never shows an amount, or a zero, for what isn't known.
+ */
+export function describeMonthlySpendingUsed(used: number | null, bound: UsageCoverageTotalBound, limit: WorkSpendingLimitV1): string {
+    if (used === null || used <= 0 && bound !== 'exact') return t('stayInCharge.limitUsedUnknown');
+    // Both amounts are written out, so "2.1 million of 5 million" compares in every language's own large units.
+    const of = t('stayInCharge.usedOf', { used: formatLimitAmount(limit, roundUsedDown(used)), limit: formatLimitAmount(limit) });
+    const words = limit.unit === 'cost_usd' ? of : t('stayInCharge.limitUsedTokens', { amount: of });
+    switch (bound) {
+        case 'exact': return t('stayInCharge.limitUsed', { amount: words });
+        case 'at_least': return t('stayInCharge.limitUsedAtLeast', { amount: words });
+        case 'partial':
+        case 'unknown': return t('stayInCharge.limitUsedPartial', { amount: words });
+    }
 }
 
 /** The limit in words, with what it counts. */

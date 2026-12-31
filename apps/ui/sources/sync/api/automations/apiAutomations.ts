@@ -4,11 +4,15 @@ import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatc
     AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
     isUnsupportedAutomationRunNowBodyV1, type AutomationRunNowBodyV1, type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2, AutomationSchedulePreviewResultV2Schema } from '@happier-dev/protocol/automations/automationSchedule';
+import {
+    WorkflowScheduleSpendingAmountV1Schema, type WorkflowScheduleSpendingAmountV1, type WorkSpendingLimitV1,
+} from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
+    AUTOMATION_V3_SCHEDULE_SPENDING_USAGE_PATH,
     AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY,
     AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY,
     AutomationAssignmentUpdateRequestSchema,
@@ -327,6 +331,29 @@ export async function updateAutomationSettings(
     });
     const raw = await readAutomationJsonOrThrow(response);
     return AutomationV3SettingsSchema.parse(raw);
+}
+
+export type ScheduleSpendingUsageRequest = Readonly<{
+    automationId: string;
+    triggerId: string;
+    basis: WorkSpendingLimitV1['basis'];
+    timeZoneOffsetMinutes: number;
+}>;
+
+export async function getAutomationScheduleSpendingUsage(
+    credentials: AuthCredentials,
+    input: ScheduleSpendingUsageRequest,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+): Promise<WorkflowScheduleSpendingAmountV1> {
+    const path = AUTOMATION_V3_SCHEDULE_SPENDING_USAGE_PATH
+        .replace(':id', encodeURIComponent(input.automationId))
+        .replace(':triggerId', encodeURIComponent(input.triggerId));
+    const query = new URLSearchParams({ basis: input.basis, timeZoneOffsetMinutes: String(input.timeZoneOffsetMinutes) });
+    const raw = await readAutomationApiJson(`${path}?${query}`, {
+        headers: getAutomationAuthHeaders(credentials), signal,
+    }, { includeAuth: false }, context, context.request, credentials);
+    return WorkflowScheduleSpendingAmountV1Schema.parse(raw);
 }
 
 /** Direct authenticated definition read; this is the only UI API that returns private Event authoring content. */

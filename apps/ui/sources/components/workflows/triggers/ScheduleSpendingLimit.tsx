@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { deserializeUsageCostUsd, usageMoneyToNumber } from '@happier-dev/protocol/usage/usageMoney';
+import type { UsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -7,10 +9,13 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { WorkSpendingLimitAmount } from '@/components/sessions/stayInCharge/WorkSpendingLimit';
-import { describeMonthlySpendingLimit, firstMonthlySpendingLimit } from '@/components/sessions/stayInCharge/spendingLimitTerms';
+import { describeMonthlySpendingLimit, describeMonthlySpendingUsed, firstMonthlySpendingLimit } from '@/components/sessions/stayInCharge/spendingLimitTerms';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { RepeatResultOptions } from '@/components/workflows/repeat/RepeatResultOptions';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readWorkflowScheduleSpendingUsage } from '@/sync/domains/workflows/workflowTriggerActions';
 import { t } from '@/text';
 
 import type { TriggerWhenValue } from './sessionTriggerForm';
@@ -18,6 +23,17 @@ import { useComputerLimitRoute } from './useComputerLimitRoute';
 import { FieldSelect } from './TriggerPopover';
 
 export type ScheduleLimit = NonNullable<NonNullable<WorkflowTriggerSetV1['context']>['spendingLimits']>[string];
+
+export type ScheduleSpendingUsageSource = Readonly<{
+    automationId: string;
+    triggerId: string;
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    savedLimit: ScheduleLimit;
+}>;
+
+type ScheduleSpendingUsageState =
+    | Readonly<{ status: 'loading' | 'unavailable' }>
+    | Readonly<{ status: 'ready'; used: number | null; bound: UsageCoverageTotalBound }>;
 
 const BASES = [
     { id: 'money_billed', title: 'stayInCharge.limitMonthlyMoney', what: 'stayInCharge.limitMonthlyMoneyWhat' },
@@ -35,6 +51,54 @@ export function canLimitScheduleSpending(set: WorkflowTriggerSetV1): boolean {
     return set.health === 'available' && !set.scopeSessionId && set.executionPlacement !== 'cloud' && !set.legacy;
 }
 
+/** What this schedule used this month, read once while Options is open. */
+function OpenScheduleSpendingUsage({
+    testID, automationId, triggerId, accountLifetime, basis, timeZoneOffsetMinutes, limit,
+}: Omit<ScheduleSpendingUsageSource, 'savedLimit'> & Readonly<{
+    testID: string;
+    basis: ScheduleLimit['basis'];
+    timeZoneOffsetMinutes: number;
+    /** The amount as the person has it now, saved or not. */
+    limit: ScheduleLimit;
+}>) {
+    const [lifetime] = React.useState(() => accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime);
+    const [state, setState] = React.useState<ScheduleSpendingUsageState>({ status: 'loading' });
+
+    React.useEffect(() => {
+        if (!lifetime?.isCurrent()) {
+            setState({ status: 'unavailable' });
+            return;
+        }
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => {
+            controller.abort();
+            setState({ status: 'unavailable' });
+        });
+        void readWorkflowScheduleSpendingUsage({ automationId, triggerId, basis, timeZoneOffsetMinutes }, lifetime, controller.signal)
+            .then(({ amount, bound }) => {
+                if (!controller.signal.aborted) setState({ status: 'ready', bound,
+                    used: amount === null ? null : usageMoneyToNumber(deserializeUsageCostUsd(amount)) });
+            }, () => {
+                if (!controller.signal.aborted) setState({ status: 'unavailable' });
+            });
+        return () => {
+            retirement.dispose();
+            controller.abort();
+        };
+    }, [lifetime, automationId, triggerId, basis, timeZoneOffsetMinutes]);
+
+    const words = state.status === 'loading' ? t('common.loading') : state.status === 'unavailable' ? t('stayInCharge.limitUsedUnread')
+        : describeMonthlySpendingUsed(state.used, state.bound, limit);
+    // The longest answer holds the place, so nothing below moves when the read settles.
+    const longest = [t('stayInCharge.limitUsedUnread'), t('stayInCharge.limitUsedUnknown'),
+        describeMonthlySpendingUsed(Number(limit.amount), 'partial', limit)]
+        .reduce((a, b) => b.length > a.length ? b : a);
+    return <View>
+        <Text style={[styles.line, styles.place]} aria-hidden>{longest}</Text>
+        <Text testID={testID} style={[styles.line, styles.used]}>{words}</Text>
+    </View>;
+}
+
 /** What a schedule may use in a month, under Options: rarely set, so closed until somebody looks. */
 export function ScheduleSpendingLimit(props: Readonly<{
     testID: string;
@@ -42,8 +106,11 @@ export function ScheduleSpendingLimit(props: Readonly<{
     placement?: WorkflowRunsOnTargetV1['sessionPlacement'];
     limit: ScheduleLimit | null;
     onChange: (limit: ScheduleLimit | null) => void;
+    usageSource?: ScheduleSpendingUsageSource;
+    /** On a page whose rows start on its own edge. */
+    flush?: boolean;
 }>) {
-    const { limit, onChange } = props;
+    const { limit, onChange, usageSource } = props;
     const { theme } = useUnistyles();
     const router = useRouter();
     const computerLimit = useComputerLimitRoute(props.placement);
@@ -53,8 +120,10 @@ export function ScheduleSpendingLimit(props: Readonly<{
     [computerLimit, router, theme]);
     if (!canLimitWhen(props.when)) return null;
     const words = limit ? describeMonthlySpendingLimit(limit) : null;
+    const savedLimit = usageSource?.savedLimit;
+    const usageScope = usageSource?.accountLifetime?.scope;
     // The trigger editor is no modal card, so nothing above it brings the shared disclosure its theme.
-    return <CorePluginUiPresentationScope inherit><View style={styles.options}>
+    return <CorePluginUiPresentationScope inherit><View style={props.flush ? styles.flush : styles.options}>
         <RepeatResultOptions testID={props.testID} facts={computerTime} moreSummary={words} more={<View>
             <FieldSelect testID={`${props.testID}-limit`} title={t('stayInCharge.limitMonthly')} selectedId={limit?.basis ?? 'none'}
                 items={[{ id: 'none', title: t('stayInCharge.limitMonthlyNone') },
@@ -68,6 +137,12 @@ export function ScheduleSpendingLimit(props: Readonly<{
                 <WorkSpendingLimitAmount testID={`${props.testID}-limit`} limit={limit} words={words ?? ''} onChange={onChange} />
                 <Text style={styles.line}>{t('stayInCharge.limitMonthlyLine')}</Text>
             </> : null}
+            {limit && usageSource && savedLimit?.period.kind === 'month' && savedLimit.basis === limit.basis ? <OpenScheduleSpendingUsage
+                key={JSON.stringify([usageScope?.serverId, usageScope?.accountId, usageSource.automationId, usageSource.triggerId,
+                    savedLimit.basis, savedLimit.period.timeZoneOffsetMinutes])}
+                automationId={usageSource.automationId} triggerId={usageSource.triggerId} accountLifetime={usageSource.accountLifetime}
+                basis={savedLimit.basis} timeZoneOffsetMinutes={savedLimit.period.timeZoneOffsetMinutes}
+                testID={`${props.testID}-limit-used`} limit={limit} /> : null}
         </View>} />
     </View></CorePluginUiPresentationScope>;
 }
@@ -75,5 +150,9 @@ export function ScheduleSpendingLimit(props: Readonly<{
 const styles = StyleSheet.create(theme => ({
     // On the edge its neighbours' rows start on.
     options: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s8 },
+    // Its host's own row gap stands above it already.
+    flush: { marginTop: -theme.space.s12 },
     line: { color: theme.colors.text.secondary },
+    place: { opacity: 0 },
+    used: { position: 'absolute', top: 0, left: 0, right: 0 },
 }));

@@ -1,5 +1,4 @@
-import { subtractUsageMoney, usageMoneyFromDecimalText } from '../../usage/usageMoney.js';
-import type { WorkSpendingLimitV1 } from '../../usage/workSpendingLimitV1.js';
+import { sameWorkSpendingLimitV1 } from '../../usage/workSpendingLimitV1.js';
 import { isHomeViewCheckReachedEventV1 } from '../../dataViews/homeViewCheckV1.js';
 import { isPluginAutomationActionSubjectV1, readPluginAutomationSubjectV1 } from '../../automations/automationPluginSubjectV1.js';
 import { encodeBase64 } from '../../crypto/base64.js';
@@ -672,14 +671,6 @@ export function isWorkflowTriggerAgentCallerV1(caller?: Caller) {
 }
 function isSignedForBroker(row: Pick<AutomationDefinitionDetail, 'executionRecipe'>): boolean {
   return row.executionRecipe?.v === 2 && row.executionRecipe.privateProvisionArm === true;
-}
-
-function sameSpendingLimit(previous: WorkSpendingLimitV1 | undefined, next: WorkSpendingLimitV1 | null): boolean {
-  if (!previous || !next) return previous === undefined && next === null;
-  const { amount: previousAmount, ...previousTerms } = previous;
-  const { amount: nextAmount, ...nextTerms } = next;
-  return sameStrictJsonValue(previousTerms, nextTerms)
-    && subtractUsageMoney(usageMoneyFromDecimalText(previousAmount), usageMoneyFromDecimalText(nextAmount)).units === 0n;
 }
 
 function retainedTriggers(row: AutomationDefinitionDetail): AutomationTriggerReconcileExistingItem[] {
@@ -2930,13 +2921,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       const { target: nextTarget, project: nextProject, cloudDataView: _cloudDataView, cloudGrowth, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, spendingLimit, ...contextPatch } = patch;
       const previousTrigger = row.triggers.find(item => item.id === input.triggerId);
+      const nextTrigger = trigger ?? previousTrigger;
+      const nextTriggerSupportsLimit = nextTrigger !== undefined && supportsStandaloneWorkflowSpendingLimitV1(nextTrigger);
       if (spendingLimit !== undefined && (row.scopeSessionId != null || scope || !previousTrigger
-        || !supportsStandaloneWorkflowSpendingLimitV1(previousTrigger)
-        || (trigger && !supportsStandaloneWorkflowSpendingLimitV1(trigger)) || row.executionPlacement === 'cloud')) {
+        || !nextTriggerSupportsLimit || row.executionPlacement === 'cloud')) {
         refuse('invalid_input');
       }
-      const limitChanged = spendingLimit !== undefined && previousTrigger !== undefined
-        && !sameSpendingLimit(current.context.spendingLimits?.[previousTrigger.id], spendingLimit);
+      const nextSpendingLimit = trigger !== undefined && !nextTriggerSupportsLimit ? null : spendingLimit;
+      const limitChanged = nextSpendingLimit !== undefined && previousTrigger !== undefined
+        && !sameWorkSpendingLimitV1(current.context.spendingLimits?.[previousTrigger.id] ?? null, nextSpendingLimit);
       assertHostedWorkflowSiteInput(
         cloudGrowth?.jobKind === 'workflow_template' ? cloudGrowth.siteId : row.hostedWorkflowSiteId,
         'inputs' in contextPatch ? contextPatch.inputs : current.context.inputs,
@@ -3052,7 +3045,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const triggers = retainedTriggers(row).map((item, index) => {
         if (item.triggerId === input.triggerId) return { ...item,
           ...(enabled === undefined ? {} : { enabled }), ...(trigger === undefined ? {} : { trigger }),
-          ...(limitChanged && previousTrigger?.kind === 'schedule' ? { clearSpendingLimitPause: true as const } : {}) };
+          ...(limitChanged && previousTrigger?.kind === 'schedule' && nextTrigger?.kind === 'schedule'
+            ? { clearSpendingLimitPause: true as const } : {}) };
         if (enablingDisabledSet && row.triggers[index]?.enabled) {
           disabledSiblings.add(item.triggerId);
           return { ...item, enabled: false };
@@ -3162,10 +3156,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const projectChanged = nextProject !== undefined && (reviewedProject === undefined
         || createCanonicalJsonSigningInput(reviewedProject) !== createCanonicalJsonSigningInput(targetProject));
       if (Object.keys(contextPatch).length || approvalProfileChoice !== undefined || nextTarget || projectChanged || deployment !== undefined) withoutTriggerApprovals(context);
-      if (limitChanged && previousTrigger && spendingLimit !== undefined) {
+      if (limitChanged && previousTrigger && nextSpendingLimit !== undefined) {
         const spendingLimits = { ...context.spendingLimits };
-        if (spendingLimit === null) delete spendingLimits[previousTrigger.id];
-        else spendingLimits[previousTrigger.id] = spendingLimit;
+        if (nextSpendingLimit === null) delete spendingLimits[previousTrigger.id];
+        else spendingLimits[previousTrigger.id] = nextSpendingLimit;
         if (Object.keys(spendingLimits).length > 0) context.spendingLimits = spendingLimits;
         else delete context.spendingLimits;
       }

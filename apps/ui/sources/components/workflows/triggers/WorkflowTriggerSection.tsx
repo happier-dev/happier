@@ -55,6 +55,7 @@ import {
 import { useSessionLifecycleScopeNames } from './useSessionLifecycleScopeNames';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import { ScheduleLimitPause } from './ScheduleLimitPause';
+import { canLimitScheduleSpending, canLimitWhen, ScheduleSpendingLimit, type ScheduleLimit } from './ScheduleSpendingLimit';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
 import {
     carryPullRequestApprovalProfile,
@@ -227,13 +228,12 @@ export type WorkflowTriggerSectionProps = Readonly<{
     }>;
 }>;
 
-function rowWhen(row: WorkflowTriggerRowModel, set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft, customSchedule: boolean): TriggerWhenValue | null {
+function rowWhen(row: WorkflowTriggerRowModel, draft: WorkflowTriggerDraft, customSchedule: boolean): TriggerWhenValue | null {
     if (row.schedule !== null) {
         const when = readScheduleWhen(row.schedule.schedule);
         return customSchedule && row.schedule.schedule.kind === 'cron' ? { ...when, schedule: null } : when;
     }
-    const input = row.kind === 'new' ? draft.adds.find((add) => add.clientId === row.clientId)?.trigger
-        : draft.updates[row.triggerId]?.trigger;
+    const input = row.kind === 'new' ? row.trigger : draft.updates[row.triggerId]?.trigger;
     if (input?.kind === 'pluginEvent' && 'sourceInstanceId' in input) {
         return { kind: 'pluginEvent', value: { ...input, enabled: row.enabled } };
     }
@@ -247,12 +247,11 @@ function rowWhen(row: WorkflowTriggerRowModel, set: WorkflowTriggerSetV1 | null,
     if (input?.kind === 'sessionLifecycle' || (input?.kind === 'prComment' || input?.kind === 'ciFailed') && 'pullRequest' in input) {
         return readTriggerWhen(input);
     }
-    return savedRowWhen(row, set);
+    return savedRowWhen(row);
 }
 
-function savedRowWhen(row: WorkflowTriggerRowModel, set: WorkflowTriggerSetV1 | null): TriggerWhenValue | null {
-    const saved = row.kind === 'saved' ? set?.triggers.find((trigger) => trigger.id === row.triggerId) : null;
-    return saved ? readTriggerWhen(saved) : null;
+function savedRowWhen(row: WorkflowTriggerRowModel): TriggerWhenValue | null {
+    return row.kind === 'saved' ? readTriggerWhen(row.savedTrigger) : null;
 }
 
 function rowRef(row: WorkflowTriggerRowModel): WorkflowTriggerRowRef {
@@ -421,6 +420,12 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             kind: 'add', clientId: row.clientId, trigger: { ...add.trigger, enabled: !row.enabled },
         }));
     });
+    const changeSpendingLimit = useEventCallback((row: WorkflowTriggerRowModel, spendingLimit: ScheduleLimit | null) => {
+        if (lifetime?.isCurrent() === false || !rows.includes(row)) return;
+        change(editWorkflowTriggerDraft(props.draft, row.kind === 'saved'
+            ? { kind: 'update', triggerId: row.triggerId, spendingLimit }
+            : { kind: 'add', clientId: row.clientId, trigger: row.trigger, spendingLimit }));
+    });
     const sessionContext = props.startContext?.session;
     const lifetimeSessionId = sessionContext?.subject.sessionId ?? props.set?.scopeSessionId ?? undefined;
     // One Runs on per trigger set: a pending change, the set's, or the editor's Where for a new set.
@@ -447,7 +452,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const shownCustody = rows.length > 0 || cannotStart && pending.length > 0 ? custody : null;
     const serverId = props.accountLifetime?.scope.serverId ?? null;
     const placement = { machineId: runsOn?.machineId ?? null, serverId };
-    const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.set, props.draft, scheduleModes[row.key] === true));
+    const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.draft, scheduleModes[row.key] === true));
     const showsEvent = [...rowWhens, ...pending.map((item) => item.when)].some((when) => when?.kind === 'pluginEvent');
     const bringsSession = rowWhens.every((when) => when !== null && isSessionLifecycleWhen(when));
     const startWhens = [...rowWhens, ...pending.map((item) => item.when)];
@@ -556,7 +561,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             return { ...current, edits: next === null ? { ...rest, [row.key]: when } : rest };
         };
         if (next !== null) change(next, update);
-        else if (row.kind === 'saved') change(editWorkflowTriggerDraft(props.draft, { kind: 'discardWhen', triggerId: row.triggerId }), update);
+        else if (row.kind === 'saved') change(editWorkflowTriggerDraft(props.draft, { kind: 'discardWhen', triggerId: row.triggerId,
+            wasSchedule: row.savedTrigger.kind === 'schedule' }), update);
     };
     const editPending = (clientId: string, when: TriggerWhenValue) => {
         rememberScheduleMode(`new:${clientId}`, when);
@@ -669,15 +675,22 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     });
     const startNote = (when: TriggerWhenValue | null) => repositoryFile && when?.kind === 'pluginEvent'
         ? { startNote: t('workflows.destination.repository.pullRequestNote') } : {};
+    const limitsSpending = props.workflowDefinitionId !== undefined && !repositoryFile && lifetimeSessionId === undefined
+        && (props.set === null ? props.status === 'ready' : canLimitScheduleSpending(props.set));
     const blocks = [
         ...rows.map((row, index) => {
             const edited = edits[row.key];
             const when = rowWhens[index] ?? null;
             const savedSchedule = row.kind === 'saved' && row.trigger.kind === 'schedule' && edited === undefined;
+            const testID = `${props.testIDPrefix}-trigger:${row.key}`;
+            const savedLimit = row.kind === 'saved' ? props.set?.context?.spendingLimits?.[row.triggerId] : undefined;
+            const usage = props.set && row.kind === 'saved' && row.savedTrigger.kind === 'schedule'
+                && savedLimit !== undefined && canLimitWhen(readScheduleWhen(row.savedTrigger.schedule))
+                ? { usageSource: { automationId: props.set.automationId, triggerId: row.triggerId, savedLimit, accountLifetime: lifetime } } : {};
             return (
                 <WorkflowTriggerBlock
                     key={row.key}
-                    testID={`${props.testIDPrefix}-trigger:${row.key}`}
+                    testID={testID}
                     title={edited !== undefined ? startTitle(edited) : formatTriggerSummary(triggerWithFolderLabel(row))}
                     initialEventEditSeed={edited === undefined ? folderSeedForRow(row) : undefined}
                     selectedStartLabel={readFolderTriggerHeadline(row.trigger, edited)}
@@ -691,7 +704,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         { when, title: formatTriggerSummary(row.trigger, { form: 'name' }) }, props.startContext)}
                     onStartsOpenChange={demandCatalog}
                     {...startNote(when)}
-                    onSelectStart={(id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set))}
+                    onSelectStart={(id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row))}
                     {...placement} eventMachineId={eventMachineId}
                     workspaceRefId={runsOn?.workspaceRefId}
                     accountLifetime={props.accountLifetime}
@@ -700,6 +713,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     eventSourceIssue={eventSourceIssues[index]}
                     sessionId={lifetimeSessionId}
                     sessionContext={sessionContext}
+                    scheduleSpendingLimit={limitsSpending && when !== null && edited === undefined && canLimitWhen(when)
+                        ? <ScheduleSpendingLimit flush testID={testID} when={when} placement={runsOn?.sessionPlacement}
+                            limit={row.spendingLimit} {...usage} onChange={(limit) => changeSpendingLimit(row, limit)} />
+                        : undefined}
                     {...(savedSchedule ? { savedNextRunAt: props.set?.enabled ? readNextRunAt(row) : null,
                         savedScheduleHold: readTriggerScheduleHold(props.set, row.kind === 'saved' ? row.triggerId : null),
                         ...(row.kind === 'saved' && props.set?.enabled && row.enabled ? { schedulePause: <ScheduleLimitPause testID={`${props.testIDPrefix}-trigger:${row.key}-limit-pause`}
@@ -845,7 +862,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             : row.trigger.kind === 'pluginEvent' || row.trigger.kind === 'action'
                                 ? formatTriggerSummary(trigger, { form: 'detail' })
                                 : summary === title || row.trigger.kind === 'runLifecycle' ? t('workflows.page.inspector.options') : summary }),
-                    onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set)),
+                    onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row)),
                     onRemove: () => removeRow(row),
                     payloadless: attentionEvent === undefined && hasNoBrowsableEventPayload(when),
                     bringsSession: when !== null && isSessionLifecycleWhen(when),

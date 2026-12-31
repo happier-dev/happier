@@ -1233,6 +1233,29 @@ another Run by then, it waits until that computer is free. Rejecting a step's
 approval ends the Run as **Failed**, and the next one starts at its usual time.
 In a Run you started yourself, you can retry the step you rejected.
 
+In the 0.3 development source, a repeating schedule can have a monthly limit.
+Open **Options** in the schedule's window, or under the schedule on the
+Workflow's own page, and choose under **Limit** what it counts:
+
+- **Money billed** counts only what is paid per use, in US dollars.
+- **Value at API prices** also counts what a plan covers, at the price the API
+  would have charged.
+- **Tokens** counts tokens.
+
+Months follow the time zone the limit was set in. For a saved limit, **Options**
+also shows how much the schedule used this month. If part of the usage is
+missing, it says **at least** or that the amount may not be exact. If the amount
+isn't known, it says so instead of showing zero.
+
+The limit is checked when a scheduled Run is about to start. When the recorded
+usage has reached it, the schedule pauses until the first of the next month, and
+the skipped time says so in Run history. **Resume** starts it again earlier, and
+**Run now** still works. An amount that isn't known or may not be exact doesn't
+pause the schedule. Work already under way isn't stopped, so a month can end above
+its limit. Computer time is counted separately and has its own limit. A schedule
+that runs once, belongs to a Session's chat or is one of Happier Cloud's own jobs
+can't have this limit.
+
 In the 0.3 development source, Cloud Learning checks the Account’s plan when
 each occurrence is admitted. If the plan no longer includes Cloud Learning,
 Run history records that occurrence as **Skipped**. A later occurrence can run

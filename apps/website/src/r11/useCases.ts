@@ -5162,6 +5162,10 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Yes. Pause the schedule until a date, skip one month, or stop the Bot. Each part stops on its own.',
             },
             {
+                q: 'Can I limit what it uses each month?',
+                a: 'Yes. Give the schedule a monthly limit in dollars or tokens, and see how much of it is used. When it is reached, the schedule pauses until the next month, or until you resume it. Work already under way still finishes, so it can end a little above.',
+            },
+            {
                 q: 'Does it need my computer to be on?',
                 a: 'It runs on the computer you choose. Pick one that stays on, or a cloud computer. If it is off when the report is due, the report waits and is made when it is back, for the right month. Or run it on another computer, or skip that month.',
             },
