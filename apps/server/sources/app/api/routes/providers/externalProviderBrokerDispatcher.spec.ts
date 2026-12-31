@@ -160,4 +160,140 @@ describe('external Provider broker dispatcher', () => {
             code: code === 'private-unknown' ? 'application_refusal_unclassified' : code, statusCode: 403 });
         expect(JSON.stringify(diagnostics.mock.calls)).not.toContain('private');
     });
+
+    it('assembles a fragmented chunked response once per validated chunk with linear copied bytes', async () => {
+        const encoder = new TextEncoder();
+        const measureFragmentedChunk = async (fragmentCount: number) => {
+            const fragmentSize = 1024;
+            const totalSize = fragmentCount * fragmentSize;
+            const frames: Uint8Array[] = [
+                encoder.encode(`HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${totalSize.toString(16)}\r\n`),
+            ];
+            for (let index = 0; index < fragmentCount; index += 1) {
+                frames.push(new Uint8Array(fragmentSize).fill(65 + (index % 26)));
+            }
+            frames.push(encoder.encode('\r\n0\r\n\r\n'));
+
+            const { result, transportCloseCount } = await dispatchWithUpstreamResponse(new Uint8Array(0), {
+                responseFrames: frames,
+            });
+            expect(result).toMatchObject({ ok: true, statusCode: 200 });
+            if (!result.ok) throw new Error('Expected ok response');
+
+            const originalConcat = Buffer.concat;
+            let concatCalls = 0;
+            let copiedBytes = 0;
+            const concatSpy = vi.spyOn(Buffer, 'concat').mockImplementation((list, totalLength) => {
+                concatCalls += 1;
+                for (const item of list) copiedBytes += item.byteLength;
+                return originalConcat(list, totalLength);
+            });
+            const chunks: Uint8Array[] = [];
+            try {
+                for await (const chunk of result.body) chunks.push(chunk);
+            } finally {
+                concatSpy.mockRestore();
+            }
+
+            expect(chunks).toHaveLength(1);
+            expect(chunks[0]?.byteLength).toBe(totalSize);
+            expect(chunks[0]?.[0]).toBe(65);
+            expect(chunks[0]?.[totalSize - 1]).toBe(65 + ((fragmentCount - 1) % 26));
+            expect(transportCloseCount()).toBe(1);
+            return { totalSize, concatCalls, copiedBytes };
+        };
+
+        const small = await measureFragmentedChunk(32);
+        const large = await measureFragmentedChunk(128);
+        // Assembling once per validated chunk keeps copied bytes linear in payload size (1x),
+        // rather than quadratic O(fragments^2) concatenation across relay frames.
+        expect(small.concatCalls).toBeLessThanOrEqual(2);
+        expect(large.concatCalls).toBeLessThanOrEqual(2);
+        expect(small.copiedBytes).toBeLessThanOrEqual(small.totalSize + 64);
+        expect(large.copiedBytes).toBeLessThanOrEqual(large.totalSize + 64);
+    });
+
+    it('preserves split chunk headers, terminator validation before delivery, truncation, cancellation and cleanup', async () => {
+        const encoder = new TextEncoder();
+
+        // 1. Split headers (including CR/LF split across frames) + chunk extension + multiple chunks
+        const splitFrames = [
+            encoder.encode('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'),
+            encoder.encode('6;ext=1\r'),
+            encoder.encode('\nhel'),
+            encoder.encode('lo \r\n5\r'),
+            encoder.encode('\nworld\r'),
+            encoder.encode('\n0\r\n\r\n'),
+        ];
+        const splitRes = await dispatchWithUpstreamResponse(new Uint8Array(0), { responseFrames: splitFrames });
+        expect(splitRes.result).toMatchObject({ ok: true, statusCode: 200 });
+        if (!splitRes.result.ok) throw new Error('Expected ok response');
+        const delivered: Uint8Array[] = [];
+        for await (const chunk of splitRes.result.body) delivered.push(chunk);
+        expect(delivered.map((c) => Buffer.from(c).toString('utf8'))).toEqual(['hello ', 'world']);
+        expect(splitRes.transportCloseCount()).toBe(1);
+
+        // 2. Invalid chunk terminator refuses before yielding any bytes of that chunk
+        const badTermFrames = [
+            encoder.encode('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nab'),
+            encoder.encode('cdXX0\r\n\r\n'),
+        ];
+        const badTermRes = await dispatchWithUpstreamResponse(new Uint8Array(0), { responseFrames: badTermFrames });
+        expect(badTermRes.result).toMatchObject({ ok: true, statusCode: 200 });
+        if (!badTermRes.result.ok) throw new Error('Expected ok response');
+        const badTermYielded: Uint8Array[] = [];
+        await expect((async () => {
+            for await (const chunk of badTermRes.result.body) badTermYielded.push(chunk);
+        })()).rejects.toThrow('invalid chunk terminator');
+        expect(badTermYielded).toHaveLength(0);
+        expect(badTermRes.transportCloseCount()).toBe(1);
+
+        // 3. Truncated chunk body refuses before yielding any partial bytes
+        const truncBodyFrames = [
+            encoder.encode('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nab'),
+            encoder.encode('cd'),
+        ];
+        const truncBodyRes = await dispatchWithUpstreamResponse(new Uint8Array(0), { responseFrames: truncBodyFrames });
+        expect(truncBodyRes.result).toMatchObject({ ok: true, statusCode: 200 });
+        if (!truncBodyRes.result.ok) throw new Error('Expected ok response');
+        const truncYielded: Uint8Array[] = [];
+        await expect((async () => {
+            for await (const chunk of truncBodyRes.result.body) truncYielded.push(chunk);
+        })()).rejects.toThrow('truncated chunk');
+        expect(truncYielded).toHaveLength(0);
+        expect(truncBodyRes.transportCloseCount()).toBe(1);
+
+        // 4. Truncated chunk header refuses cleanly and cleans up
+        const truncHeaderFrames = [
+            encoder.encode('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4'),
+        ];
+        const truncHeaderRes = await dispatchWithUpstreamResponse(new Uint8Array(0), { responseFrames: truncHeaderFrames });
+        expect(truncHeaderRes.result).toMatchObject({ ok: true, statusCode: 200 });
+        if (!truncHeaderRes.result.ok) throw new Error('Expected ok response');
+        await expect((async () => {
+            for await (const _chunk of truncHeaderRes.result.body) { /* noop */ }
+        })()).rejects.toThrow('truncated chunk header');
+        expect(truncHeaderRes.transportCloseCount()).toBe(1);
+
+        // 5. Caller cancellation mid-chunk cleans up transport and abort listener
+        const cancellation = new AbortController();
+        const cancelFrames = [
+            encoder.encode('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nab'),
+        ];
+        const cancelRes = await dispatchWithUpstreamResponse(new Uint8Array(0), {
+            responseFrames: cancelFrames,
+            closeAfterFrames: false,
+            cancellation,
+        });
+        expect(cancelRes.result).toMatchObject({ ok: true, statusCode: 200 });
+        if (!cancelRes.result.ok) throw new Error('Expected ok response');
+        const cancelYielded: Uint8Array[] = [];
+        const iter = cancelRes.result.body[Symbol.asyncIterator]();
+        const nextPromise = iter.next();
+        cancellation.abort();
+        await expect(nextPromise).rejects.toThrow();
+        expect(cancelYielded).toHaveLength(0);
+        expect(cancelRes.removeAbortListener).toHaveBeenCalledWith('abort', expect.any(Function));
+        expect(cancelRes.transportCloseCount()).toBe(1);
+    });
 });

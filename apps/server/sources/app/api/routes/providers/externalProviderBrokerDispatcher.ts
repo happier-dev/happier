@@ -279,21 +279,46 @@ function createProviderBrokerCarrierDispatch(input: Readonly<{
                 }
                 let pending = initial;
                 while (true) {
-                    while (pending.indexOf('\r\n') < 0) {
-                        const next = await iterator.next();
-                        if (next.done) throw new Error('truncated chunk header');
-                        pending = Buffer.concat([pending, Buffer.from(next.value)]);
+                    let lineEnd = pending.indexOf('\r\n');
+                    if (lineEnd < 0) {
+                        const headerSegments: Buffer[] = pending.byteLength > 0 ? [pending] : [];
+                        let headerBytes = pending.byteLength;
+                        while (lineEnd < 0) {
+                            const next = await iterator.next();
+                            if (next.done) throw new Error('truncated chunk header');
+                            if (next.value.byteLength === 0) continue;
+                            const piece = Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
+                            const prevEndedWithCr = headerSegments.length > 0 && headerSegments[headerSegments.length - 1]!.at(-1) === 0x0d;
+                            const splitBoundary = prevEndedWithCr && piece[0] === 0x0a;
+                            const inPiece = splitBoundary ? -1 : piece.indexOf('\r\n');
+                            headerSegments.push(piece);
+                            headerBytes += piece.byteLength;
+                            if (splitBoundary) {
+                                lineEnd = headerBytes - piece.byteLength - 1;
+                            } else if (inPiece >= 0) {
+                                lineEnd = headerBytes - piece.byteLength + inPiece;
+                            }
+                        }
+                        pending = Buffer.concat(headerSegments, headerBytes);
                     }
-                    const lineEnd = pending.indexOf('\r\n');
                     const sizeText = pending.subarray(0, lineEnd).toString('ascii').split(';', 1)[0];
                     const size = Number.parseInt(sizeText ?? '', 16);
                     if (!Number.isSafeInteger(size) || size < 0) throw new Error('invalid chunk header');
                     pending = pending.subarray(lineEnd + 2);
                     if (size === 0) return;
-                    while (pending.byteLength < size + 2) {
-                        const next = await iterator.next();
-                        if (next.done) throw new Error('truncated chunk');
-                        pending = Buffer.concat([pending, Buffer.from(next.value)]);
+                    const needed = size + 2;
+                    if (pending.byteLength < needed) {
+                        const bodySegments: Buffer[] = pending.byteLength > 0 ? [pending] : [];
+                        let totalBytes = pending.byteLength;
+                        while (totalBytes < needed) {
+                            const next = await iterator.next();
+                            if (next.done) throw new Error('truncated chunk');
+                            if (next.value.byteLength === 0) continue;
+                            const piece = Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
+                            bodySegments.push(piece);
+                            totalBytes += piece.byteLength;
+                        }
+                        pending = Buffer.concat(bodySegments, totalBytes);
                     }
                     if (pending.subarray(size, size + 2).toString('ascii') !== '\r\n') throw new Error('invalid chunk terminator');
                     yield new Uint8Array(pending.subarray(0, size));
