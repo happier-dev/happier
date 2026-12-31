@@ -58,6 +58,7 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
     ] },
     { id: 'make', verb: 'Make', hue: 'ember', say: 'Everything an agent makes, open beside the conversation.', items: [
         { page: 'files', line: 'Read, edit, diff and commit without leaving the session.' },
+        { page: 'git', line: 'Commit, pull, merge and undo from any device. What could cost you work asks first.' },
         { page: 'office-files', line: 'Point at a cell, a paragraph or a slide and say what should be there.' },
         { page: 'design', name: 'Design studio', lead: true, line: 'Draw pages with your brand kit at every width, then hand one to a coding session.' },
         { page: 'browser', name: 'Browser', lead: true, line: 'Watch the agent open the page it built, and mark what to change.' },
@@ -121,6 +122,7 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
         { page: 'providers', name: 'Any model', icon: 'chip', lead: true, line: 'Your subscriptions, any API, or a model on your own computer.' },
         { page: 'plugins', name: 'Plugins and MCP', icon: 'plug', line: 'Set up a tool once and choose which sessions get it.' },
         { page: 'store', name: 'Store', line: 'Take what works for others, publish what works for you.' },
+        { page: 'moving-in', line: 'Your chats, tools and plans come along, and you can take them with you again.' },
         { page: 'cli-sdk', name: 'SDK and CLI', icon: 'code', line: 'Drive Happier from scripts, CI and your own code.' },
         { page: 'extensibility', name: 'Custom plugins', icon: 'blocks', line: 'Build your own agents, screens and tools on the same base.' },
         { page: 'your-home', name: 'Your Home', line: 'Your cards, your order, your sky, on every device.' },

@@ -149,6 +149,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
             { slug: 'browser', href: '/features/browser', icon: 'browser', label: 'Browser preview', hint: 'Watch it test the page it built' },
             { slug: 'terminal', href: '/features/terminal', icon: 'terminal', label: 'Terminal', hint: 'Tabs, splits and phone D-pad' },
             { slug: 'files', href: '/features/files', icon: 'file', label: 'Files and editor', hint: 'Read, edit, diff and commit' },
+            { slug: 'git', href: '/features/git', icon: 'branch', label: 'Git', hint: 'Commit, merge and undo, anywhere' },
             { slug: 'office-files', href: '/features/office-files', icon: 'file', label: 'Office files', hint: 'Word, Excel & PowerPoint, by pointing' },
             { slug: 'search', href: '/features/search', icon: 'search', label: 'Search & command palette', hint: 'Find any session, file or command' },
             { slug: 'your-home', href: '/features/your-home', icon: 'homes', label: 'Your Home page', hint: 'Your first screen, card by card' },
@@ -161,6 +162,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         say: 'Your machines, your models and your keys, set up once.',
         items: [
             { slug: 'machines', href: '/features/machines', icon: 'machines', label: 'Machines and sandboxes', hint: 'VMs, containers & cloud sandboxes' },
+            { slug: 'moving-in', href: '/features/moving-in', icon: 'homes', label: 'Moving in', hint: 'Bring your chats, tools and plans' },
             { slug: 'projects', href: '/features/projects', icon: 'folder', label: 'Projects', hint: 'Code, sessions and what’s live, together' },
             { slug: 'parallel-agents', href: '/features/parallel-agents', icon: 'layers', label: 'Parallel agents', hint: 'One folder or many, heavy work elsewhere' },
             { slug: 'remote-workspaces', href: '/features/remote-workspaces', icon: 'folder', label: 'Remote workspaces', hint: 'Open remote folders over SSH' },

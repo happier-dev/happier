@@ -263,7 +263,7 @@ export default {
           body: 'Everything on this page is an Action, with the approvals you set. Changing where work runs asks first unless you decided otherwise.',
           specs: [['Run', '<code>projects.script.run</code>, <code>projects.compute.exec</code>'], ['Look', '<code>projects.worker.status</code>'], ['Read the output', '<code>projects.execution.output.read</code>'], ['Set', '<code>projects.worker.preferences.set</code>, <code>machines.worker.policy.set</code>']],
           code: { title: 'Actions', html: 'projects.script.run\nprojects.compute.exec\nprojects.execution.output.read\nprojects.worker.status\nprojects.worker.preferences.get\nprojects.worker.preferences.set\nprojects.worker.preferences.reset\nprojects.worker.copy.retire\nmachines.worker.policy.get\nmachines.worker.policy.set' },
-          cap: '<a href="/features/cli-sdk">More on the CLI, the API and the SDK</a>.',
+          cap: 'The same names in the CLI, the API and the SDK.',
         },
       ],
     },

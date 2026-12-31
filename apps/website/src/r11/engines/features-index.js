@@ -53,6 +53,8 @@ const PAGES = {
   extensibility:       { palette: 'orchid', sky: 'dawn', brief: 'R11 Extensibility', related: ['plugins', 'cli-sdk', 'boards'] },
   'connect-your-assistant': { palette: 'glacier', sky: 'blue', brief: 'Connect an assistant (.project/plans/2026-12-12-mcp-assistant-connect)', related: ['cli-sdk', 'plugins', 'sessions'] },
   'cli-sdk':           { palette: 'aurora', sky: 'calm', brief: 'R11 CLI & SDK', related: ['plugins', 'workflows', 'agents'] },
+  'moving-in':         { palette: 'sand', sky: 'dawn', brief: 'Bring what you have (apps/docs/content/docs/sessions/browse-and-import-sessions.mdx)', related: ['agents', 'plugins', 'machines'] },
+  git:                 { palette: 'glacier', sky: 'calm', brief: 'Git (apps/docs/content/docs/code/git.mdx)', related: ['files', 'reviews', 'projects'] },
   profiles:            { palette: 'sand', sky: 'warm', brief: 'R11 Public Profiles', related: ['usage', 'boards', 'teams'] },
   deployments:         { palette: 'sand', sky: 'ember', brief: `${C} § 1 (+ § 3 App installation)`, related: ['servers', 'databases', 'monitoring'] },
   'app-testing':       { palette: 'aurora', sky: 'blue', brief: 'Application QA (.project/plans/2026-12-20-application-qa)', related: ['reviews', 'browser', 'workflows'] },

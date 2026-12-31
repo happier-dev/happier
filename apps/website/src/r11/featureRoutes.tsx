@@ -36,6 +36,8 @@ import issuesData from './data/issues.js';
 import machinesData from './data/machines.js';
 import managedSignInData from './data/managed-sign-in.js';
 import mobileData from './data/mobile.js';
+import gitData from './data/git.js';
+import movingInData from './data/moving-in.js';
 import monitoringData from './data/monitoring.js';
 import telemetryData from './data/telemetry.js';
 import insightsData from './data/insights.js';
@@ -394,6 +396,25 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'One gateway key, one deploy account and one cloud account for the whole team: used within your limits, never handed out.',
         data: sharedAccessData,
+    },
+    {
+        slug: 'moving-in',
+        title: 'Moving in — bring your Claude Code, Codex and Cursor chats | Happier',
+        description:
+            'Open the chats, MCP servers, skills and sign-ins your coding agents already have on your computers. Go on where you stopped, and export everything again.',
+        ogTitle: 'Bring everything. Start where you stopped.',
+        ogDescription:
+            'Your chats, tools, plans and colours come along. The originals stay where they are, and you can take it all with you again.',
+        data: movingInData,
+    },
+    {
+        slug: 'git',
+        title: 'Git on every device, for you and your agents | Happier',
+        description:
+            'Stage single lines, commit, pull, merge, solve conflicts with an agent and open pull requests from phone, browser or desktop. Undo keeps your work.',
+        ogTitle: 'Git, without the cold sweat',
+        ogDescription: 'A whole Git client on every device. If a step could cost you work, Happier stops and asks.',
+        data: gitData,
     },
     {
         slug: 'store',
