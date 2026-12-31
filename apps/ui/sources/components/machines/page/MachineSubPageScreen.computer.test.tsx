@@ -256,7 +256,7 @@ it.each([
         expect(asked()).toEqual([]);
         const [viewing, input] = screen.root.findAllByType(Switch);
         expect([viewing!.props.value, input!.props.value]).toEqual([true, false]);
-        if (offers === 'window') await act(async () => { input!.props.onValueChange(true); });
+        if (offers === 'window') await act(async () => { input!.props.onValueChange!(true); });
         await press('share-display');
     }
     const target = sharesWindow ? window : display;
