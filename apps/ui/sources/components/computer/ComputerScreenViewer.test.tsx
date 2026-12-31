@@ -643,21 +643,30 @@ describe('ComputerScreenViewer', () => {
     expect(screen.findHostByTestId('v-input-controls')).toBeFalsy();
     await screen.unmount();
   });
-  it('allows hover only while this source is controlled by the person, preserving tap takeover', async () => {
+  it('allows hover only while this source is controlled by the person, preserving right-tap takeover', async () => {
+    const send = vi.fn();
     const inputProps = props({ stream: { machineName: 'machine',
-      input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
+      input: { sourceId: 'computer-source', streamId: 'stream', send },
       playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
         lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 },
     } });
     const screen = await renderScreen(<ComputerScreenViewer {...inputProps} />);
     await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
-    const supports = () => screen.root.findByType(LiveStreamInputLayer).props.supports;
-    expect(supports()('tap')).toBe(true);
-    expect(supports()('move')).toBe(false);
+    const inputLayer = () => screen.root.findByType(LiveStreamInputLayer).props as React.ComponentProps<typeof LiveStreamInputLayer>;
+    expect(inputLayer().supports('tap', 'right')).toBe(true);
+    expect(inputLayer().supports('move')).toBe(false);
+    const geometry = { viewport: { width: 800, height: 600 }, content: { x: 0, y: 0, width: 800, height: 600 },
+      orientation: 'portrait' as const };
+    await act(async () => inputLayer().onGesture({ eventId: 'right', action: {
+      ...geometry, kind: 'tap', button: 'right', point: { x: 0.4, y: 0.43 },
+    } }));
+    expect(send.mock.calls.map(([control]) => control)).toEqual([
+      expect.objectContaining({ kind: 'tap', button: 'right', x: 0.4, y: 0.43 }),
+    ]);
     await screen.update(<ComputerScreenViewer {...inputProps} presence={{ kind: 'human', controlEpoch: 1, interruptedCompletion: null }} />);
-    expect(supports()('move')).toBe(true);
+    expect(inputLayer().supports('move')).toBe(true);
     await screen.update(<ComputerScreenViewer {...inputProps} />);
-    expect(supports()('move')).toBe(false);
+    expect(inputLayer().supports('move')).toBe(false);
   });
   it('shows connecting while the share selection is unread, then shows a confirmed empty selection', async () => {
     const screen = await renderScreen(<ComputerScreenViewer {...props({ shared: false, selectionPending: true })} />);

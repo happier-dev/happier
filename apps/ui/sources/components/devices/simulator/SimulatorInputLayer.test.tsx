@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 
 vi.mock('@/text', async () => {
@@ -9,7 +10,7 @@ vi.mock('@/text', async () => {
 });
 
 describe('SimulatorInputLayer', () => {
-    it('maps in-device pointer geometry to a lease-scoped tap and ignores outside-device input', async () => {
+    it.each(['ios', 'android'] as const)('maps only primary taps inside the %s simulator picture', async (platform) => {
         const mod = await import('./SimulatorInputLayer').catch((error: unknown) => ({ importError: error }));
 
         expect(mod).toHaveProperty('SimulatorInputLayer');
@@ -28,7 +29,7 @@ describe('SimulatorInputLayer', () => {
             <SimulatorInputLayer
                 viewModel={{
                     kind: 'selected',
-                    resource: { capture: { sourceId: 'source_1' } },
+                    resource: { platform, capture: { sourceId: 'source_1' } },
                     stream: { streamId: 'stream_1' },
                     viewerId: 'viewer_1',
                     lease: { state: 'held-by-me', leaseId: 'lease_1' },
@@ -63,6 +64,16 @@ describe('SimulatorInputLayer', () => {
         });
         invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderRelease', {
             nativeEvent: { locationX: 50, locationY: 200 },
+        });
+
+        const layer = screen.root.findByType(LiveStreamInputLayer).props as React.ComponentProps<typeof LiveStreamInputLayer>;
+        expect(layer.supports('tap')).toBe(true);
+        expect(layer.supports('tap', 'right')).toBe(false);
+        invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderStart', {
+            nativeEvent: { locationX: 160, locationY: 200, touches: [{ locationX: 160, locationY: 200 }, { locationX: 240, locationY: 200 }] },
+        });
+        invokeTestInstanceHandler(screen.findByTestId('simulator-input-capture'), 'onResponderRelease', {
+            nativeEvent: { locationX: 160, locationY: 200 },
         });
 
         expect(onSendControl).toHaveBeenCalledTimes(1);

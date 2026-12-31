@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type ViewStyle } from 'react-native';
-import type { HappierLiveStreamInputGesture, HappierLiveStreamInputControlKind, HappierLiveStreamOrientation, HappierLiveStreamRect } from './inputGesture.js';
+import type { HappierLiveStreamInputGesture, HappierLiveStreamInputSupports, HappierLiveStreamOrientation, HappierLiveStreamRect } from './inputGesture.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import type { HappierLiveStreamInputMode, HappierLiveStreamViewTransform } from './inputGesture.js';
 import { createLiveStreamGestureMapper } from './gestureMapping.js';
@@ -105,8 +105,8 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     onViewTransformChange?: (transform: HappierLiveStreamViewTransform) => void;
     renderCursor?: (position: InputPoint) => React.ReactNode;
     renderDragTrail?: (points: readonly InputPoint[]) => React.ReactNode;
-    /** Which gesture kinds the source supports. */
-    supports: (kind: HappierLiveStreamInputControlKind) => boolean;
+    /** Which gestures the source accepts, including specific tap buttons. */
+    supports: HappierLiveStreamInputSupports;
     viewport?: Readonly<{ width: number; height: number }>;
     content?: HappierLiveStreamRect;
     orientation?: HappierLiveStreamOrientation;
@@ -143,6 +143,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     const inputAccepted = props.inputAccepted;
     const supports = props.supports;
     const supportsMouseButtons = supports('pointer');
+    const supportsRightTap = supports('tap', 'right');
     const onGesture = props.onGesture;
     const gestureCallback = React.useRef(onGesture);
     gestureCallback.current = onGesture;
@@ -352,7 +353,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     const supportsHover = supports('move');
     React.useEffect(() => {
         const target = captureRef.current as (View & Partial<Element>) | null;
-        if (!inputAccepted || (!supportsHover && !supportsMouseButtons)
+        if (!inputAccepted || (!supportsHover && !supportsMouseButtons && !supportsRightTap)
             || !target?.addEventListener || !target.removeEventListener || !target.getBoundingClientRect) return;
         const relativePoint = (event: MouseEvent) => {
             const rect = target.getBoundingClientRect!();
@@ -417,8 +418,8 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
             target.addEventListener('pointerup', release);
             target.addEventListener('pointercancel', cancel);
             target.addEventListener('lostpointercapture', cancel);
-            target.addEventListener('contextmenu', contextMenu);
         }
+        if (supportsRightTap) target.addEventListener('contextmenu', contextMenu);
         return () => {
             target.removeEventListener?.('pointermove', move);
             if (supportsMouseButtons) {
@@ -426,13 +427,13 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
                 target.removeEventListener?.('pointerup', release);
                 target.removeEventListener?.('pointercancel', cancel);
                 target.removeEventListener?.('lostpointercapture', cancel);
-                target.removeEventListener?.('contextmenu', contextMenu);
             }
+            if (supportsRightTap) target.removeEventListener?.('contextmenu', contextMenu);
             if (pendingFrame.current !== null) cancelAnimationFrame(pendingFrame.current);
             pendingFrame.current = null;
             pendingMove.current = null;
         };
-    }, [dispatchMapped, inputAccepted, queueMove, supportsHover, supportsMouseButtons]);
+    }, [dispatchMapped, inputAccepted, queueMove, supportsHover, supportsMouseButtons, supportsRightTap]);
 
     React.useEffect(() => {
         const target = captureRef.current as (View & Partial<Element>) | null;

@@ -70,6 +70,90 @@ describe('live stream touch input', () => {
     });
 });
 
+// ComputerScreenViewer supports point taps, atomic drag, wheel and keyboard, plus hover while controlling.
+const computerInputKinds = new Set<HappierLiveStreamInputGesture['kind']>([
+    'tap', 'drag', 'wheel', 'keyboard_text', 'keyboard_key', 'move',
+]);
+const supportsComputerInput = (kind: HappierLiveStreamInputGesture['kind']) => computerInputKinds.has(kind);
+
+describe('Computer picture mouse input', () => {
+    it('sends one right tap from a plain contextmenu event', () => {
+        const actions: HappierLiveStreamInputGesture[] = [];
+        const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted supports={kind => kind !== 'move' && supportsComputerInput(kind)}
+            viewport={{ width: 800, height: 400 }} onGesture={({ action }) => actions.push(action)} testID="viewer" />);
+        try {
+            const capture = mounted.container.querySelector('[data-testid="viewer-capture"]')!;
+            const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 320, clientY: 172 });
+            act(() => capture.dispatchEvent(menu));
+            expect(actions).toMatchObject([{ kind: 'tap', button: 'right', point: { x: 0.4, y: 0.43 } }]);
+            expect(menu.defaultPrevented).toBe(true);
+        } finally { mounted.unmount(); }
+    });
+
+    it('flushes hover before a Mac Ctrl-click and keeps subsequent single and double left clicks', () => {
+        vi.useFakeTimers();
+        vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+        const actions: HappierLiveStreamInputGesture[] = [];
+        const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted localZoom
+            supports={supportsComputerInput} viewport={{ width: 800, height: 400 }}
+            onGesture={({ action }) => actions.push(action)} testID="viewer" />);
+        try {
+            const capture = mounted.container.querySelector('[data-testid="viewer-capture"]')!;
+            const point = { clientX: 320, clientY: 172 };
+            const mouse = (type: string, init: MouseEventInit) => {
+                const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...point, ...init });
+                act(() => capture.dispatchEvent(event));
+                return event;
+            };
+            // Gecko may start with compatibility mousedown, with no preceding pointerdown.
+            act(() => dispatchMousePointer(capture, 'pointermove', { ...point, buttons: 0 }));
+            expect(actions).toEqual([]);
+            mouse('mousedown', { button: 0, buttons: 1, ctrlKey: true });
+            const menu = mouse('contextmenu', { button: 0, ctrlKey: true });
+            mouse('mouseup', { button: 0, ctrlKey: true });
+            act(() => vi.runOnlyPendingTimers());
+            expect(menu.defaultPrevented).toBe(true);
+            expect(actions).toMatchObject([
+                { kind: 'move', point: { x: 0.4, y: 0.43 } },
+                { kind: 'tap', button: 'right', point: { x: 0.4, y: 0.43 } },
+            ]);
+
+            const leftClick = () => {
+                mouse('mousedown', { button: 0, buttons: 1 });
+                mouse('mouseup', { button: 0 });
+            };
+            leftClick();
+            act(() => vi.runOnlyPendingTimers());
+            leftClick();
+            leftClick();
+            act(() => vi.runOnlyPendingTimers());
+            expect(actions.slice(2).map(action => action.kind === 'tap' && [action.kind, action.button, action.clickCount]))
+                .toEqual([['tap', undefined, undefined], ['tap', undefined, 2]]);
+        } finally {
+            mounted.unmount();
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        }
+    });
+});
+
+describe('Simulator picture mouse input', () => {
+    it('leaves the local context menu available when the viewer accepts only primary taps', () => {
+        const onGesture = vi.fn();
+        const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted
+            supports={(kind, button?: 'left' | 'right') => kind === 'tap' && button !== 'right'}
+            viewport={{ width: 800, height: 400 }} onGesture={onGesture} testID="viewer" />);
+        try {
+            const capture = mounted.container.querySelector('[data-testid="viewer-capture"]')!;
+            const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 320, clientY: 172 });
+            act(() => capture.dispatchEvent(menu));
+            expect(menu.defaultPrevented).toBe(false);
+            expect(onGesture).not.toHaveBeenCalled();
+        } finally { mounted.unmount(); }
+    });
+});
+
+
 describe('live stream viewer cursor', () => {
     it('stays on the drawn picture when the picture settles after the layer mounted', async () => {
         const positions: { x: number; y: number }[] = [];
@@ -228,7 +312,7 @@ describe('live stream keyboard focus', () => {
     it.each(['direct', 'trackpad'] as const)('%s emits a wire-valid atomic drag from fractional browser timestamps', async mode => {
         const actions: HappierLiveStreamInputGesture[] = [];
         const mounted = mountThroughReactNativeWeb(<HappierLiveStreamInputLayer inputAccepted mode={mode}
-            supports={kind => kind !== 'pointer' && kind !== 'swipe'} viewport={{ width: 800, height: 400 }}
+            supports={supportsComputerInput} viewport={{ width: 800, height: 400 }}
             onGesture={({ action }) => actions.push(action)} testID="viewer" />);
         const capture = mounted.container.querySelector('[data-testid="viewer-capture"]')!;
         const mouse = (kind: string, at: number, x: number, y: number) => {

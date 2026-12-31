@@ -342,10 +342,12 @@ function BrowserStreamInput(props: Readonly<{
         const action = !controlling || (input.kind === 'pointer' && input.phase === 'cancel') ? input : actions.prepareGesture(input);
         if (action) sendGesture({...gesture, action});
     }, [actions.prepareGesture, content.pageSize, controlling, onPagePress, props.input.viewport, sendGesture]);
-    const supports = React.useCallback((kind: LiveStreamInputGesture['kind']) => kind === 'move' ? controlling
-        : onPagePress ? (kind === 'tap' || kind === 'wheel' || kind === 'swipe'
-            || (onPagePress.writing === true && (kind === 'keyboard_key' || kind === 'keyboard_text'))) && supportsBrowserInput(kind)
-            : kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind), [controlling, onPagePress, sendInput]);
+    const supports = React.useCallback<React.ComponentProps<typeof LiveStreamInputLayer>['supports']>((kind, tapButton) => {
+        if (kind === 'move') return controlling;
+        if (onPagePress) return ((kind === 'tap' && tapButton !== 'right') || kind === 'wheel' || kind === 'swipe'
+            || (onPagePress.writing === true && (kind === 'keyboard_key' || kind === 'keyboard_text'))) && supportsBrowserInput(kind);
+        return kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind);
+    }, [controlling, onPagePress, sendInput]);
     const published = React.useMemo(() => ({...actions, inputMode: {value: props.controls.mode, setMode: props.controls.setMode},
         resetZoom: props.controls.resetZoom}), [actions, props.controls.mode, props.controls.setMode, props.controls.resetZoom]);
     const publishActions = React.useRef(props.onRemoteActionsChange);

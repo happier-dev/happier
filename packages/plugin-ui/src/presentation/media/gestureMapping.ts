@@ -1,4 +1,4 @@
-import type { HappierLiveStreamGestureGeometry, HappierLiveStreamInputControlKind, HappierLiveStreamInputGesture,
+import type { HappierLiveStreamGestureGeometry, HappierLiveStreamInputGesture, HappierLiveStreamInputSupports,
     HappierLiveStreamInputMode, HappierLiveStreamPoint, HappierLiveStreamViewTransform } from './inputGesture.js';
 import { HAPPIER_GESTURE_TIMING } from './inputGesture.js';
 
@@ -14,7 +14,7 @@ type Context = HappierLiveStreamGestureGeometry & Readonly<{
      * full-bleed, and the picture's foot may be lifted until it clears them.
      */
     coveredBottom?: number;
-    supports: (kind: HappierLiveStreamInputControlKind) => boolean;
+    supports: HappierLiveStreamInputSupports;
 }>;
 type Input = Readonly<{ phase: 'start' | 'move' | 'end' | 'cancel'; point: Point; at: number; mouse?: boolean; touches?: readonly Point[] }>;
 type Stroke = {
@@ -251,7 +251,7 @@ export function createLiveStreamGestureMapper() {
                 }]);
                 if (!current.intent || context.mode === 'trackpad') {
                     const tapPoint = current.intent ? point : normalize(center(current.multiLatest), context);
-                    return result(context.supports('tap') ? [{ kind: 'tap', button: 'right', point: tapPoint, ...geometry }] : []);
+                    return result(context.supports('tap', 'right') ? [{ kind: 'tap', button: 'right', point: tapPoint, ...geometry }] : []);
                 }
             }
             // A one-finger pan moved only this viewer's picture.

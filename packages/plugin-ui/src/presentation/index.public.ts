@@ -299,6 +299,7 @@ export type {
   HappierLiveStreamGestureGeometry,
   HappierLiveStreamPoint,
   HappierLiveStreamInputControlKind,
+  HappierLiveStreamInputSupports,
   HappierLiveStreamOrientation,
   HappierLiveStreamRect,
 } from './media/inputGesture.js';

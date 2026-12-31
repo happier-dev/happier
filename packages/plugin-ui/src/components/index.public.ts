@@ -1509,6 +1509,7 @@ export {
   HAPPIER_GESTURE_TIMING,
   type HappierLiveStreamGestureGeometry,
   type HappierLiveStreamInputControlKind,
+  type HappierLiveStreamInputSupports,
   type HappierLiveStreamInputGesture,
   type HappierLiveStreamInputMode,
   type HappierLiveStreamViewTransform,

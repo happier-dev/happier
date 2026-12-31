@@ -114,6 +114,10 @@ function parseControl(control: unknown): SimulatorPreviewControlBuildResult {
     return { ok: true, control: parsed.data };
 }
 
+export function supportsSimulatorPreviewTapButton(button: Extract<LiveStreamInputGesture, { kind: 'tap' }>['button']): boolean {
+    return button !== 'right';
+}
+
 export function buildSimulatorPreviewControl(input: Readonly<{
     streamId: string;
     sourceId: string;
@@ -140,7 +144,7 @@ export function buildSimulatorPreviewControl(input: Readonly<{
 
     switch (input.action.kind) {
         case 'tap': {
-            if (input.action.button === 'right') return { ok: false, reasonCode: 'invalid_control' };
+            if (!supportsSimulatorPreviewTapButton(input.action.button)) return { ok: false, reasonCode: 'invalid_control' };
             const mapped = mapPreviewPoint({ ...input.action, point: input.action.point });
             if (!mapped.ok) return mapped;
             return parseControl({ ...base, kind: 'tap', x: mapped.x, y: mapped.y });
