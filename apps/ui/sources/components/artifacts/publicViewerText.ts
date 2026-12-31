@@ -17,8 +17,8 @@ export const en = {
     automations: { detail: { runMeta: { cause: { pluginEvent: 'Event' } } } },
     workflows: workflowTranslationsEnglish.en,
     workflowPreview,
-    // A step run by a built-in role names it.
-    roles: { builtInNames: roles.builtInNames, settings: { secondOpinionTitle: roles.settings.secondOpinionTitle } },
+    // A step run by a built-in role names it; any other is only called a role.
+    roles: { rail: { title: roles.rail.title }, builtInNames: roles.builtInNames, settings: { secondOpinionTitle: roles.settings.secondOpinionTitle } },
     actionPresentation: actionPresentationTranslations.en,
 };
 

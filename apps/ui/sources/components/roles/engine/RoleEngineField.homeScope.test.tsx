@@ -17,6 +17,7 @@ import { useRoleMark } from '../catalog/useRoleMark';
 import { useRoleRailItems } from '../rail/useRoleRailItems';
 import { RolesRailDetailView } from '../rail/RolesRailDetail';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { t } from '@/text';
 import { RoleEngineField } from './RoleEngineField';
 import { applyAcpCatalogSnapshot, getAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatalogSnapshot';
@@ -341,7 +342,7 @@ describe('role engine exact Home qualification', () => {
     it('keeps a role no layer can resolve in the rail as unavailable instead of dropping it', async () => {
         const hook = await renderHook(() => useRoleRailItems([{ roleId: 'revoked-shared-role', engine }], 'another-home'));
 
-        expect(hook.getCurrent()).toEqual([expect.objectContaining({ roleId: 'revoked-shared-role', unavailable: 'role' })]);
+        expect(hook.getCurrent()).toEqual([expect.objectContaining({ roleId: 'revoked-shared-role', name: t('roles.rail.title'), unavailable: 'role' })]);
     });
 
     it('does not offer a role that was turned off, and says when a role names an engine this Account has not enabled', async () => {
@@ -376,7 +377,7 @@ describe('role engine exact Home qualification', () => {
 
         expect(byValue.get('ok')).toEqual(expect.not.objectContaining({ disabled: true }));
         expect(byValue.get('gone')).toMatchObject({ disabled: true });
-        expect(byValue.get('gone')?.description).toContain(t('roles.rail.unavailableRole'));
+        expect(byValue.get('gone')?.description).toContain(presentArtifactGone().hint);
         expect(byValue.get('elsewhere')?.description).toContain(t('roles.rail.chooseEngine'));
         byValue.get('elsewhere')?.onActivate?.();
         expect(onManageRoles).toHaveBeenCalledTimes(1);

@@ -13,6 +13,7 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { buildRoleCatalog, parseRolesListOutput } from '@/sync/domains/roles/roleCatalog';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { t } from '@/text';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
@@ -395,7 +396,7 @@ it('says which Role is gone or turned off, and only the lead’s own stops Start
     // Happier's own Role names itself before the list answers; any other says it is loading, not that it is unavailable.
     expect(loading.getTextContent()).toContain('Orchestrator');
     expect(loading.getTextContent()).toContain(t('common.loading'));
-    expect(loading.getTextContent()).not.toContain(t('roles.rail.unavailableRole'));
+    expect(loading.getTextContent()).not.toContain(presentArtifactGone().hint);
 });
 
 it('asks before a new Crew that holds something is left, and never about the one just created', async () => {

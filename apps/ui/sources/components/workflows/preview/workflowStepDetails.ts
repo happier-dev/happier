@@ -87,7 +87,7 @@ function readableText(
 }
 
 function roleName(definition: WorkflowDefinitionV1, roleId: string): string {
-    return findRoleDisplayName(roleId, definition.roles) ?? formatWorkflowFieldLabel(roleId);
+    return findRoleDisplayName(roleId, definition.roles) ?? t('roles.rail.title');
 }
 
 function agentName(identity: NonNullable<WorkflowDefinitionV1['defaults']['agentTarget']>['identity']): string {

@@ -7,6 +7,7 @@ import { OptionPickerOverlay, type OptionPickerOption } from '@/components/sessi
 import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { describeUnnamedRole } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 
 import type { RoleRailItem } from './rolesRailTypes';
@@ -42,16 +43,16 @@ export function RolesRailDetail(props: RolesRailDetailProps) {
     const metadata = useSessionSelector(props.sessionId ?? '', props.serverId, session => session ? readSessionOwnerMetadataView(session) : null);
     const sessionRoles = React.useMemo(() => props.sessionId ? readSessionRolesV1(metadata) ?? undefined : undefined, [metadata, props.sessionId]);
     const catalog = useRoleRailCatalog(props.workflowRoles, props.serverId, sessionRoles, props.sessionId !== undefined);
-    return <RolesRailDetailView {...props} roles={catalog.items} status={catalog.status} />;
+    return <RolesRailDetailView {...props} roles={catalog.items} status={catalog.status} lockedArtifactIds={catalog.lockedArtifactIds} />;
 }
 
-export function RolesRailDetailView(props: RolesRailDetailProps & Readonly<{ roles: ReadonlyArray<RoleRailItem>; status?: 'loading' | 'ready' | 'failed' }>) {
-    const { describeConsequence, onChange, onManageRoles, roles, sessionId, value } = props;
+export function RolesRailDetailView(props: RolesRailDetailProps & Readonly<{ roles: ReadonlyArray<RoleRailItem>; status?: 'loading' | 'ready' | 'failed'; lockedArtifactIds?: readonly string[] }>) {
+    const { describeConsequence, lockedArtifactIds, onChange, onManageRoles, roles, sessionId, status = 'ready', value } = props;
     const { theme } = useUnistyles();
     const options = React.useMemo<ReadonlyArray<OptionPickerOption>>(() => roles.map((item) => {
         // A Role's default Agent matters when starting a Session. A running Session keeps its Agent.
         const engineUnavailable = item.unavailable === 'engine' && sessionId === undefined;
-        const reason = item.unavailable === 'role' ? t('roles.rail.unavailableRole')
+        const reason = item.unavailable === 'role' ? describeUnnamedRole(item.roleId, { status, lockedArtifactIds })
             : engineUnavailable ? t('roles.rail.chooseEngine') : null;
         const consequence = reason ?? describeConsequence?.(item) ?? null;
         // A role that names no engine runs on the agent it is started with: saying "Default agent" on
@@ -68,11 +69,12 @@ export function RolesRailDetailView(props: RolesRailDetailProps & Readonly<{ rol
             ),
             ...(recover ? { onActivate: recover } : reason ? { disabled: true } : {}),
         };
-    }), [describeConsequence, onManageRoles, roles, sessionId]);
+    }), [describeConsequence, lockedArtifactIds, onManageRoles, roles, sessionId, status]);
     const selected = value === null ? null : roles.find((item) => item.roleId === value) ?? null;
     // The role in use and its model, once (07 §2.3 item 18: "Uses {role} · {model}").
     const summary = selected
-        ? t('roles.rail.uses', { label: joinHappierFacts(selected.name, selected.engineLabel) })
+        ? t('roles.rail.uses', { label: joinHappierFacts(selected.name,
+            selected.unavailable === 'role' ? describeUnnamedRole(selected.roleId, { status, lockedArtifactIds }) : selected.engineLabel) })
         : undefined;
 
     // The pane scrolls as one: its way to manage roles travels with the cards.

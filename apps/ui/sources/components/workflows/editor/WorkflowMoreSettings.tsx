@@ -22,6 +22,7 @@ import type {
   SessionAuthoringControlFacts,
   SessionAuthoringFieldId,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
+import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -31,7 +32,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
+import { findRoleDisplayName, resolveRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { readSuiteRepairAgentPlace } from '@/sync/domains/workflows/workflowSuiteRepairAgent';
@@ -143,9 +144,11 @@ const readChosenDraftFields = (draft: WorkflowEditorDraft): string => [
   ...(readSuiteRepairAgentPlace(draft) === 'repairs' && workflowDefaultsChooseAgent(draft.defaults) ? ['repairAgent'] : []),
 ].join(' ');
 
-function roleNames(roles: WorkflowEditorDraft['roles']): string {
+/** The workflow's Roles by name; only one the workflow doesn't name itself reads the Account's list. */
+function useWorkflowRoleNames(roles: WorkflowEditorDraft['roles']): string {
+  const catalog = useRoleCatalog(undefined, undefined, (roles ?? []).some((role) => findRoleDisplayName(role.roleId, roles) === null));
   return (roles ?? [])
-    .map((role) => findRoleDisplayName(role.roleId, roles) ?? role.roleId)
+    .map(({ roleId }) => resolveRoleDisplayName(roleId, roles, { ...catalog, entry: catalog.entries.find((entry) => entry.roleId === roleId) ?? null }))
     .join(', ');
 }
 
@@ -175,7 +178,7 @@ export function useWorkflowMoreSettingsSummary(
     namesOthers: true,
     ...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts }),
   });
-  const names = roleNames(roles);
+  const names = useWorkflowRoleNames(roles);
   const { triggerDispatch } = props;
   const settings = [
     ...fieldSummary,

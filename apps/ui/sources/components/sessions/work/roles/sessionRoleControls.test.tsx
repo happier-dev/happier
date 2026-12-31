@@ -647,7 +647,7 @@ describe('Session Role and notes controls', () => {
             onClose={() => {}} setChrome={() => {}} />);
         await vi.waitFor(() => expect(form.findByTestId('session-crew-row.roleProblem')).not.toBeNull());
         // The Role field names the Role, not the row that lost it.
-        expect(declared(form, 'session-crew-row.role', 'selectedLabel')!.props.selectedLabel).toBe('roles.rail.unavailableRole');
+        expect(declared(form, 'session-crew-row.role', 'selectedLabel')!.props.selectedLabel).toBe('roles.rail.title · boards.card.missing');
     });
 
     it('explains how to repair withdrawn Crew setups on pending rows', async () => {

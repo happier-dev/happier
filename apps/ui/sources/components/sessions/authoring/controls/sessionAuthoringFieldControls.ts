@@ -28,6 +28,8 @@ import {
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { resolveUnavailableNativeSignInServiceIds } from '@/components/sessions/connectedServices/unavailableNativeSignInServiceIds';
 import { getPermissionModesWithinCeiling, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
@@ -618,10 +620,12 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
 
         case 'profileId': {
             const profiles = facts.profiles ?? [];
+            const chosen = values.profileId ?? null;
             if (profiles.length === 0) {
                 if (facts.profilesLoading === true) return unavailable(field, 'loading');
                 if (facts.profilesUnavailableReason) return unavailable(field, 'profile_catalog_unavailable');
-                return unavailable(field, 'owned_by_host');
+                // A chosen Preset still says what became of it to a person who has none of their own.
+                if (chosen === null || facts.profiles === undefined) return unavailable(field, 'owned_by_host');
             }
             return {
                 field,
@@ -635,10 +639,10 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
                         ...(profile.subtitle === undefined ? {} : { subtitle: profile.subtitle }),
                     })),
                 ],
-                selectedOptionId: values.profileId ?? SESSION_AUTHORING_NONE_OPTION_ID,
-                // A Launch Profile that was deleted keeps its id visible rather than reading as None.
-                ...(values.profileId && !profiles.some((profile) => profile.id === values.profileId)
-                    ? preservedValue(values.profileId, facts)
+                selectedOptionId: chosen ?? SESSION_AUTHORING_NONE_OPTION_ID,
+                // A Preset that was deleted or isn't shared says so rather than reading as None, and never by its id.
+                ...(chosen !== null && !profiles.some((profile) => profile.id === chosen)
+                    ? { unselectedLabel: readBuiltInSessionPreset(chosen)?.name ?? presentArtifactGone().hint }
                     : {}),
             };
         }

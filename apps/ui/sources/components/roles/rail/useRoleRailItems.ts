@@ -6,6 +6,8 @@ import { groupRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { describeRolePurpose, roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 
+import { t } from '@/text';
+
 import type { RoleRailItem } from './rolesRailTypes';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
@@ -57,6 +59,7 @@ export function useRoleRailCatalog(
     items: ReadonlyArray<RoleRailItem>;
     status: RoleCatalogState['status'];
     refresh: RoleCatalogState['refresh'];
+    lockedArtifactIds: RoleCatalogState['lockedArtifactIds'];
 }> {
     const catalog = useRoleCatalog(serverId, addressed, active);
     const presentEngine = useRoleEnginePresentation(serverId);
@@ -74,9 +77,9 @@ export function useRoleRailCatalog(
                 settingsOverrides: entry?.override ? { [roleId]: entry.override } : {}, sessionRoles, workflowRoles });
             if (!resolved.ok) {
                 if ([entry?.role, sessionRole, pin && 'enabled' in pin ? pin : undefined].some(isTurnedOff)) return [];
-                // Still named by whichever layer named it; an id no layer names stays findable as written.
-                const name = (pin && 'name' in pin ? pin.name : undefined) ?? sessionRole?.name ?? entry?.role.name ?? roleId;
-                return [{ roleId, name: roleDisplayName({ roleId, name }), purpose: '', unavailable: 'role' }];
+                // Still named by whichever layer named it; one no layer names is only known to be a role.
+                const name = (pin && 'name' in pin ? pin.name : undefined) ?? sessionRole?.name ?? entry?.role.name;
+                return [{ roleId, name: name ? roleDisplayName({ roleId, name }) : t('roles.rail.title'), purpose: '', unavailable: 'role' }];
             }
             if (!resolved.selection.enabled) return [];
             const role = resolved.selection;
@@ -94,5 +97,6 @@ export function useRoleRailCatalog(
                 ...(role.engine && engine.unavailable ? { unavailable: 'engine' as const } : {}),
             }];
         }), catalog.entries), [catalog.entries, forSession, presentEngine, sessionRoles, workflowRoles]);
-    return React.useMemo(() => ({ items, status: catalog.status, refresh: catalog.refresh }), [items, catalog.status, catalog.refresh]);
+    return React.useMemo(() => ({ items, status: catalog.status, refresh: catalog.refresh, lockedArtifactIds: catalog.lockedArtifactIds }),
+        [items, catalog.status, catalog.refresh, catalog.lockedArtifactIds]);
 }

@@ -10,6 +10,7 @@ import { readSessionStartTargetChoiceV1 } from '@happier-dev/protocol/sessions/c
 
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { useRoleEngineCatalog, useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { readSetupEngine, writeSetupConfiguration } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
@@ -167,7 +168,7 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
                 kind: choice.kind, id: choice.kind === 'preset' ? choice.presetId : choice.roleId,
                 title: choice.kind === 'preset' ? choice.presetName : t('roles.rail.title'), summary: '',
                 mark: <Icon name={choice.kind === 'preset' ? 'sliders-horizontal' : 'user-circle'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
-                unavailable: { reason: t('roles.rail.unavailableRole') }, details: { sections: [] },
+                unavailable: { reason: presentArtifactGone().hint }, details: { sections: [] },
             }));
             const options = [...gone, ...rows].map(row => {
                 const saved = chosen.get(startAsChoiceKey(row));

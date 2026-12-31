@@ -28,9 +28,9 @@ export function presentLockedArtifact(artifact: LockedArtifactFacts): LockedArti
     return { title: t('artifacts.browser.locked.unreadableTitle') };
 }
 
-/** An item's page when it was deleted or isn't shared with this person: the Home gives both the same answer. */
-export function presentArtifactGone(): LockedArtifactPresentation {
-    return { title: t('artifacts.browser.locked.goneTitle'), body: t('artifacts.browser.locked.goneBody') };
+/** An item that was deleted or isn't shared with this person: the Home gives both the same answer. */
+export function presentArtifactGone(): LockedArtifactPresentation & Readonly<{ hint: string }> {
+    return { title: t('artifacts.browser.locked.goneTitle'), body: t('artifacts.browser.locked.goneBody'), hint: t('boards.card.missing') };
 }
 
 /** The same words on one line, for a menu row or a status line. */

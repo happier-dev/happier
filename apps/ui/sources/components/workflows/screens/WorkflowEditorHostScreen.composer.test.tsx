@@ -6386,6 +6386,29 @@ describe('editor workflow composer', () => {
         expect(focus).toHaveBeenCalledTimes(fieldFocused ? 1 : 0);
     });
 
+    it('says a Role it names is deleted or not shared, on the step and in More settings, never by its id', async () => {
+        const { PromptLibraryCatalogKeyV1Schema } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
+        home.answer(appliedHome.serverId, 'GET /v1/account/entity-rows/prompt-library', { body: { status: 'listed',
+            rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) } });
+        home.answer(appliedHome.serverId, 'GET /v1/account/entity-rows/prompt-library/role-overrides', { body: { status: 'present',
+            revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1('role-overrides') } } });
+        const roleId = 'f61f01a0-e8b7-4197-9ce1-98c481022e6c';
+        const definitionId = '8fab3a81-5e64-4000-8000-0000000000a3';
+        await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({ defaults: { roleId }, roles: [{ roleId }] }), 'Shared review');
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
+        const { presentArtifactGone } = await import('@/components/artifacts/presentLockedArtifact');
+        const gone = presentArtifactGone().hint;
+        // The step's own line, once the Account's Roles are read; until then it says it is loading, not the id.
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).not.toContain(roleId);
+            expect(screen.getTextContent()).toContain(gone);
+        });
+        await openMoreSettings(screen);
+        await vi.waitFor(() => expect(screen.getTextContent().split(gone).length).toBeGreaterThan(2));
+        expect(screen.getTextContent()).not.toContain(roleId);
+    });
+
     it('reviews Run now of a workflow whose default is an Account Role by that Role, with its Roles at rest (O32 §7.2)', async () => {
         // The Account's prompt-library rows (role overrides) are Home HTTP; the real role catalog reads them.
         const { PromptLibraryCatalogKeyV1Schema } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');

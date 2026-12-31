@@ -73,11 +73,13 @@ describe('projectWorkflowPreview', () => {
     it('names every built-in role in words the public page carries', () => {
         const { details: steps } = projectWorkflowPreview(WorkflowDefinitionV1Schema.parse({
             version: 1, inputs: [], defaults: {},
-            blocks: BUILT_IN_ROLE_IDS_V1.map(roleId => ({
+            // Last, a role of the author's own: a visitor reads that it is a role, never its id.
+            blocks: [...BUILT_IN_ROLE_IDS_V1, 'f61f01a0-e8b7-4197-9ce1-98c481022e6c'].map(roleId => ({
                 kind: 'step', id: roleId, name: roleId, document: { text: 'Go.', references: [], attachments: [] }, input: [],
                 execution: { roleId },
             })),
         }));
+        expect(steps.get('f61f01a0-e8b7-4197-9ce1-98c481022e6c')?.sections.find(entry => entry.id === 'runs')?.rows?.[0]?.value).toBe('Role');
         const names = BUILT_IN_ROLE_IDS_V1.map(roleId => steps.get(roleId)?.sections.find(entry => entry.id === 'runs')?.rows?.[0]?.value);
         expect(names).toHaveLength(BUILT_IN_ROLE_IDS_V1.length);
         for (const name of names) expect(name).toMatch(/^[A-Z][a-z]+(?: [a-z]+)*$/);

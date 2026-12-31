@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1, type BuiltInRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { lockedArtifactLine, presentArtifactGone, presentArtifactWaitingForAccess } from '@/components/artifacts/presentLockedArtifact';
 import { t } from '@/text';
 import { RoleActionEntryV1Schema, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { resolveRoleDefinitionV1, resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
@@ -210,13 +211,18 @@ export function findRoleDisplayName(roleId: string, workflowRoles?: readonly Wor
     return name ? roleDisplayName({ roleId, name }) : null;
 }
 
-/**
- * The role's name, never its id: while the Account catalog is still reading it says so, and a role
- * no layer names any more reads as unavailable.
- */
+/** Why no layer names a role: its list is still being read, couldn't be read, or keeps it from this person. */
+export function describeUnnamedRole(roleId: string,
+    catalog: Readonly<{ status: 'loading' | 'ready' | 'failed'; lockedArtifactIds?: readonly string[] }>): string {
+    if (catalog.status !== 'ready') return t(catalog.status === 'loading' ? 'common.loading' : 'common.unavailable');
+    return catalog.lockedArtifactIds?.includes(roleId) ? presentArtifactWaitingForAccess().title : presentArtifactGone().hint;
+}
+
+/** The role's name, never its id: where no layer names it, that it is a role and why it has no name. */
 export function resolveRoleDisplayName(roleId: string, workflowRoles: readonly WorkflowRoleV1[] | undefined,
-    catalog: Readonly<{ entry: RoleCatalogEntry | null; status: 'loading' | 'ready' | 'failed' }>): string {
-    return findRoleDisplayName(roleId, workflowRoles, catalog.entry)
-        ?? (catalog.status === 'loading' ? t('common.loading')
-            : catalog.status === 'failed' ? t('common.unavailable') : t('roles.rail.unavailableRole'));
+    catalog: Readonly<{ entry: RoleCatalogEntry | null }> & Parameters<typeof describeUnnamedRole>[1]): string {
+    const name = findRoleDisplayName(roleId, workflowRoles, catalog.entry);
+    if (name !== null) return name;
+    const reason = describeUnnamedRole(roleId, catalog);
+    return catalog.status === 'ready' ? lockedArtifactLine({ title: t('roles.rail.title'), hint: reason }) : reason;
 }
