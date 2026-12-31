@@ -302,7 +302,6 @@ export type { PluginWorkItemsResolveResultV1 } from './workItems.js';
 export type { PluginWorkItemsRuntime } from './workItems.js';
 export type { PluginWorkItemsWatchRequestV1 } from './workItems.js';
 export type { PluginWorkflowContributionV1 } from './manifest.js';
-export type { PluginWorktreeDatabaseMemberV1 } from './serviceLaunchEnvironments.js';
 export type { ProjectDefinitionDetectionV1 } from './projectNativeAdapters.js';
 export type { ProjectNativeAdapterRoleV1 } from './projectNativeAdapters.js';
 export type { ProjectNativeRefV1 } from './projectNativeAdapters.js';
