@@ -37,9 +37,14 @@ type ArtifactContentField = "header" | "body" | "provenance";
 export type ArtifactStorageOwner = Readonly<{ owner: ArtifactOwnerV1; accountId?: never }>
     | Readonly<{ accountId: string; owner?: never }>;
 
+export const HOSTED_DEPLOYMENT_ARTIFACT_STORED_KINDS_V1 = [
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+] as const;
+
 export function isHostedDeploymentArtifactStoredKind(kind: string | null): boolean {
-    return kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
-        || kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 || kind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1;
+    return kind !== null && HOSTED_DEPLOYMENT_ARTIFACT_STORED_KINDS_V1.includes(kind as typeof HOSTED_DEPLOYMENT_ARTIFACT_STORED_KINDS_V1[number]);
 }
 
 /** Private metadata follows Account mode and its independent key, never the public content key. */

@@ -34,8 +34,7 @@ import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blo
 import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-    isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { prepareArtifactBlobCandidate, storeArtifactBlobCandidate, prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite, type ArtifactBlobWriteInput } from './artifactBlobService';
 import { acquireAccountChangePublicationLocksInTx, afterAccountChangePublication, markAccountChanged, markAccountsChanged, markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readArtifactKindsV1 } from '@happier-dev/protocol/changes';
@@ -62,7 +61,7 @@ import {
     artifactDataKeyMatchesAccountMode,
     artifactProvenanceMatchesAccountMode,
     artifactStoredProvenanceMatchesAccountMode,
-    artifactStoredContentMatchesAccountMode, isHostedDeploymentArtifactStoredKind,
+    artifactStoredContentMatchesAccountMode, HOSTED_DEPLOYMENT_ARTIFACT_STORED_KINDS_V1, isHostedDeploymentArtifactStoredKind,
     artifactUpdateMatchesStoredMode,
     isPlainArtifactDataKeyBytes,
     openArtifactStoredContentBytes,
@@ -279,14 +278,22 @@ export async function readArtifactAccountEncryptionMigrationRowsInTx(
     accountId: string,
     page?: Readonly<{ afterId?: string; take: number }>,
     selection: Prisma.ArtifactWhereInput = {},
+    targetMode: 'plain' | 'e2ee' = 'e2ee',
 ): Promise<readonly ArtifactAccountEncryptionMigrationRow[]> {
+    const hostedDeploymentPlainContent = {
+        kind: { in: [...HOSTED_DEPLOYMENT_ARTIFACT_STORED_KINDS_V1] },
+        dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        ...(targetMode === 'e2ee' ? {
+            OR: [
+                { deploymentEnvironments: { some: { controllerMachineId: null } } },
+                { deploymentTargetLinks: { some: { environment: { controllerMachineId: null } } } },
+                { deployments: { some: { environment: { controllerMachineId: null } } } },
+            ],
+        } : {}),
+    } satisfies Prisma.ArtifactWhereInput;
     const rows = await tx.artifact.findMany({
         where: { ...selection, ...artifactAccountEncryptionMigrationScope(accountId),
-            AND: [{ NOT: {
-                    kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
-                    dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
-                    deploymentEnvironments: { some: { controllerMachineId: null } },
-                } }],
+            AND: [{ OR: [{ kind: null }, { NOT: hostedDeploymentPlainContent }] }],
             ...(page?.afterId ? { id: { gt: page.afterId } } : {}) },
         ...(page ? { orderBy: { id: 'asc' as const }, take: page.take } : {}),
         select: {
@@ -398,6 +405,9 @@ export async function matchArtifactAccountEncryptionMigrationPostStateInTx(
         await readArtifactAccountEncryptionMigrationRowsInTx(
             params.tx,
             params.accountId,
+            undefined,
+            {},
+            params.toMode,
         );
     if (rows.some((row) => artifactClassificationFromRelations({
         pluginUiArtifact: row.pluginUiArtifact,
@@ -554,6 +564,9 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         await readArtifactAccountEncryptionMigrationRowsInTx(
             params.tx,
             params.accountId,
+            undefined,
+            {},
+            params.toMode,
         );
     if (rows.some((row) => artifactClassificationFromRelations({
         pluginUiArtifact: row.pluginUiArtifact,

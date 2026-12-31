@@ -63,7 +63,8 @@ export async function readArtifactAccountEncryptionMigrationInventoryInTx(params
     if (params.released && mode.mode !== 'plain') return { ownerAccountId: params.accountId, encryptionMode: 'e2ee', items: [], nextCursor: null };
     const contentMode = params.released ? 'e2ee' : mode.mode;
     const census = await readArtifactAccountEncryptionMigrationRowsInTx(params.tx, params.accountId,
-        { afterId: params.afterId, take: params.limit + 1 }, params.released ? releasedEncryptedArtifactWhere : undefined);
+        { afterId: params.afterId, take: params.limit + 1 }, params.released ? releasedEncryptedArtifactWhere : undefined,
+        params.released ? 'e2ee' : mode.mode === 'e2ee' ? 'plain' : 'e2ee');
     const page = census.slice(0, params.limit);
     const versionRecipients = contentMode === 'plain'
         ? await readVersionAccountEncryptionMigrationRecipientsInTx(params.tx, params.accountId,

@@ -40,12 +40,16 @@ import { readDiscussionMessages } from '@/app/discussions/queries';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { buildAccountEncryptionMigrateToPlainRequest } from '../../../../../../ui/sources/sync/ops/account/buildAccountEncryptionMigrateToPlainRequest';
 import { buildAccountEncryptionMigrateToE2eeRequest } from '../../../../../../ui/sources/sync/ops/account/buildAccountEncryptionMigrateToE2eeRequest';
-import { buildAccountEncryptionMigrationStorageDirectives, type AccountEncryptionMigrationStorageDirectives } from '../../../../../../ui/sources/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
+import { buildAccountEncryptionMigrationStorageDirectives, type AccountEncryptionMigrationStorageDirectives, type AccountEncryptionMigrationMachineRow } from '../../../../../../ui/sources/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
+import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { Encryption } from '../../../../../../ui/sources/sync/encryption/encryption';
 import { ArtifactEncryption } from '../../../../../../ui/sources/sync/encryption/artifactEncryption';
 import { createUiTaskResourceCrypto } from '../../../../../../ui/sources/sync/encryption/taskResourceCrypto';
 import type { AccountScopedStorageContext } from '../../../../../../ui/sources/sync/encryption/accountStorageContext';
 import { settingsParse } from '../../../../../../ui/sources/sync/domains/settings/settings';
+import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+    MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64 } from '@happier-dev/protocol';
+import { createHostedDeploymentStoredContentInTx } from '@/app/deployments/deploymentStoredContent';
 
 const storageDirectives = { machines: { action: 'assert_empty' as const }, todos: { action: 'assert_empty' as const },
     artifacts: { action: 'assert_empty' as const }, sessions: { action: 'assert_empty' as const },
@@ -405,5 +409,127 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
                 }
             } finally { await app.close(); }
         }
+    });
+
+    it('keeps Home-hosted target links and receipts out of every encryption transition', async () => {
+        const serverId = await getOrCreateServerIdentityId();
+        const reviewedRepository = {
+            provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'example/live31', defaultBranch: 'main' }, protocol: 'https' as const,
+        };
+        const { account, app, build, send, transition, credentials, encryption } = await fixture('e2ee', null);
+        const api = app as unknown as AccountApi;
+        registerAccountEncryptionRoutes(api);
+        artifactsRoutes(api);
+        registerDeploymentRoutes(api);
+        const headers = buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION);
+        const inventory = async (encryptionMode: 'plain' | 'e2ee') => {
+            const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/artifacts', headers });
+            expect(response.statusCode, response.body).toBe(200);
+            const page = ArtifactAccountEncryptionMigrationInventoryV1Schema.parse(response.json());
+            expect(page).toMatchObject({ ownerAccountId: account.id, encryptionMode, nextCursor: null });
+            return page.items;
+        };
+        const makeDirectives = async (fromMode: 'plain' | 'e2ee', toMode: 'plain' | 'e2ee', artifacts: Awaited<ReturnType<typeof inventory>>,
+            machines: readonly AccountEncryptionMigrationMachineRow[] = []) => {
+            const targetEnrollment = toMode === 'e2ee' ? await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+                homeId: await getOrCreateServerIdentityId(), accountId: account.id,
+                recoverySecret: Buffer.from(credentials.secret, 'base64url'), randomBytes: tweetnacl.randomBytes,
+            }) : null;
+            return buildAccountEncryptionMigrationStorageDirectives({ ...await transition(), fromMode, toMode,
+                sourceEncryption: fromMode === 'e2ee' ? encryption : null, targetEncryption: toMode === 'e2ee' ? encryption : null,
+                scope: { scope: { accountId: account.id, serverId }, isCurrent: () => true }, artifacts,
+                ...(targetEnrollment ? { targetRecipientHomeId: targetEnrollment.binding.homeId,
+                    targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(targetEnrollment.binding) } : {}),
+                machines, todos: [], sessions: [], reviewCommentsInventory: { v: 1, items: [] },
+                sessionOrganizationInventory: { version: 0, folders: [], tags: [], labels: [] },
+                sessionSourceCredentials: fromMode === 'e2ee' ? credentials : { token: credentials.token },
+                sessionTargetCredentials: toMode === 'e2ee' ? credentials : { token: credentials.token },
+                readArtifactRecipients: async artifactId => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}/access/recipients`, headers });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return ArtifactAccessRecipientCensusResponseV1Schema.parse(response.json());
+                },
+            });
+        };
+        let environmentId = '';
+        let environmentRevision = 0;
+        let linkId = '';
+        try {
+            await db.account.update({ where: { id: account.id }, data: { plan: 'pro', planSource: 'manual' } });
+            const created = await app.inject({ method: 'POST', url: '/v1/deployments/environments', headers,
+                payload: { serverId, requestKey: crypto.randomUUID(), newProject: { name: 'Hosted Project', requestKey: crypto.randomUUID(),
+                    owner: { kind: 'account', accountId: account.id }, repository: reviewedRepository }, controllerMachineId: null,
+                    purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers', name: 'Production',
+                    definition: { from: 'repository', ref: 'main' } } });
+            expect(created.statusCode, created.body).toBe(200);
+            const parsed = DeploymentEnvironmentCreateResultV1Schema.parse(created.json());
+            if (!parsed.ok) throw new Error(created.body);
+            environmentId = parsed.environmentId;
+            const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+            environmentRevision = environment.revision;
+            const hosted = await inTx(async tx => {
+                const targetContent = await createHostedDeploymentStoredContentInTx(tx, account.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+                    { nativeOrigin: { projectName: 'Hosted Project', dockerEndpoint: 'unix:///var/run/docker.sock', workingDirectory: '/tmp' } },
+                    'Production target', environmentId);
+                const link = await tx.deploymentTargetLink.create({ data: { environmentId, role: 'runtime', sourceKind: 'host',
+                    hostTargetId: 'home', targetKind: 'ownServer', state: 'configured', createdByAccountId: account.id, ...targetContent } });
+                const receiptContent = await createHostedDeploymentStoredContentInTx(tx, account.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+                    createDeploymentReceiptDetailV1().content, 'Production receipt', environmentId);
+                const receipt = await tx.deployment.create({ data: { environmentId, targetLinkId: link.id, operation: 'deploy', state: 'succeeded',
+                    requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), requestedByAccountId: account.id,
+                    settledAt: new Date(), ...receiptContent } });
+                return { link, receipt };
+            });
+            linkId = hosted.link.id;
+            const environmentArtifactId = environment.contentArtifactId;
+            const targetArtifactId = hosted.link.contentArtifactId;
+            const receiptArtifactId = hosted.receipt.contentArtifactId;
+            if (!environmentArtifactId || !targetArtifactId || !receiptArtifactId) throw new Error('Hosted deployment content is incomplete');
+
+            const machineId = crypto.randomUUID();
+            const machineKey = tweetnacl.randomBytes(32);
+            await encryption.initializeMachines(new Map([[machineId, machineKey]]));
+            const machineCipher = encryption.getMachineEncryption(machineId);
+            if (!machineCipher) throw new Error('Machine encryption was not initialized');
+            const machineMetadata = { host: 'switchoff', platform: 'linux', happyCliVersion: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/.happier' };
+            const machineEnvelope = encodeBase64(await encryption.encryptEncryptionKey(machineKey, { suite: 'legacy', purpose: 'machine' }));
+            const machine = await db.machine.create({ data: { id: machineId, accountId: account.id,
+                metadata: await machineCipher.encryptMetadata(machineMetadata), installationId: crypto.randomUUID(),
+                installationPublicKey: new Uint8Array(32).fill(7), dataEncryptionKey: decodeBase64(machineEnvelope) } });
+            const encryptedMachineRows: readonly AccountEncryptionMigrationMachineRow[] = [{ id: machine.id, metadata: machine.metadata,
+                metadataVersion: machine.metadataVersion, daemonState: machine.daemonState, daemonStateVersion: machine.daemonStateVersion,
+                dataEncryptionKey: machineEnvelope }];
+
+            const sourceInventory = await inventory('e2ee');
+            expect(sourceInventory).toEqual([]);
+            const offRequest = await build(null, await makeDirectives('e2ee', 'plain', sourceInventory, encryptedMachineRows));
+            expect((await send(offRequest)).statusCode).toBe(200);
+            expect(await inventory('plain')).toEqual([]);
+            const replayBeforeAssignment = await send(offRequest);
+            expect(replayBeforeAssignment.statusCode, replayBeforeAssignment.body).toBe(200);
+            const readOff = await app.inject({ method: 'GET', url: `/v1/deployments/environments/${environmentId}?serverId=${serverId}&includeArtifacts=true`, headers });
+            expect(readOff.statusCode, readOff.body).toBe(200);
+            expect(readOff.json()).toMatchObject({ ok: true, environment: { id: environmentId }, targetLinks: [{ id: linkId }] });
+            const assigned = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environmentId}/controller`, headers,
+                payload: { environmentId, serverId, expectedRevision: environmentRevision, controllerMachineId: machine.id } });
+            expect(assigned.statusCode, assigned.body).toBe(200);
+            const replayAfterAssignment = await send(offRequest);
+            expect(replayAfterAssignment.statusCode, replayAfterAssignment.body).toBe(200);
+
+            expect(await inventory('plain')).toHaveLength(3);
+            const plainMachine = await db.machine.findUniqueOrThrow({ where: { id: machine.id } });
+            const plainMachineRows: readonly AccountEncryptionMigrationMachineRow[] = [{ id: plainMachine.id, metadata: plainMachine.metadata,
+                metadataVersion: plainMachine.metadataVersion, daemonState: plainMachine.daemonState, daemonStateVersion: plainMachine.daemonStateVersion,
+                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }];
+            const onRequest = await build(null, await makeDirectives('plain', 'e2ee', await inventory('plain'), plainMachineRows));
+            expect((await send(onRequest)).statusCode).toBe(200);
+            expect(await inventory('e2ee')).toHaveLength(3);
+            for (const artifactId of [environmentArtifactId, targetArtifactId, receiptArtifactId]) {
+                const readArtifact = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`, headers });
+                expect(readArtifact.statusCode, readArtifact.body).toBe(200);
+                expect(readArtifact.json()).toMatchObject({ id: artifactId });
+            }
+        } finally { await app.close(); }
     });
 });
