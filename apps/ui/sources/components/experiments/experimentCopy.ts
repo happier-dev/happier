@@ -2,7 +2,7 @@ import { describeVersionFailure } from '@/components/projects/deployments/versio
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
-import { hasUnkeptBetterVersion, readExperimentBestValue, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
+import { hasUnkeptBetterVersion, isBeforeFirstVisitors, readExperimentBestValue, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
 import type { ExperimentReadingProblem } from './experimentViewFromRun';
 import type { ExperimentVisitorWords } from './experimentVisitorRun';
 
@@ -84,8 +84,8 @@ export function describeExperimentConfirmation(confirmed: 'held' | 'did_not_hold
     return confirmed === 'held' ? ownCheck ? t('experiments.endHeldOwnCheck') : t('experiments.endHeld') : confirmed === 'did_not_hold' ? t('experiments.endDidNotHold') : t('experiments.endNotKnown');
 }
 
-/** Where it stands in one sentence, and what it took. */
-export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sentence: string; tally: string }> {
+/** Where it stands in one sentence, and what it took. The sentence is missing while nothing was measured and nothing is. */
+export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sentence: string | null; tally: string }> {
     const { measure } = view;
     const best = readExperimentBestValue(view);
     const before = view.before.value;
@@ -97,7 +97,7 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
     // A round is over once its versions were read.
     const rounds = new Set(view.tries.map((item) => item.order)).size;
     return {
-        sentence: before === null || best === null ? t('experiments.headlineMeasuring')
+        sentence: isBeforeFirstVisitors(view) ? null : before === null || best === null ? t('experiments.headlineMeasuring')
             : best !== before ? t(view.end ? 'experiments.headlineBetter' : 'experiments.headlineBetterSoFar', { now: measure.formatBare(best), before: measure.formatSpelled(before) })
             : view.end ? t('experiments.headlineStays', { value: measure.formatSpelled(before) }) : t('experiments.headlineSame', { value: measure.formatSpelled(before) }),
         tally: view.visitors ? t('experimentVisitors.tally', { count: rounds, helped }) : view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : hasUnkeptBetterVersion(view) ? t('experiments.compareTallyNotKept', { count: view.tries.length }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })

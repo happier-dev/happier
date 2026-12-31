@@ -4,7 +4,7 @@ import { recordWorkflowVisitorRoundsV1, WorkflowVisitorRoundRecordV1Schema, type
 
 import { compareInvocationOrder } from '@/sync/store/domains/workflowRuns';
 
-import type { ExperimentVisitorOutcome, ExperimentVisitorRecord } from './experimentVisitorRecord';
+import type { ExperimentVisitorGoal, ExperimentVisitorOutcome, ExperimentVisitorRecord } from './experimentVisitorRecord';
 
 type Row = Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;
 type Steps = Map<string, Row>;
@@ -64,7 +64,9 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     const decided = new Map<string, ExperimentVisitorOutcome>();
     let keep: ExperimentVisitorRecord['keep'];
     let endsAtMs: number | undefined;
+    let goal: ExperimentVisitorGoal | undefined;
     for (const { steps } of rounds) {
+        goal = readGoal(steps) ?? goal;
         const kept = readKeep(steps);
         if (kept) keep = kept;
         if (kept?.by === 'person' && kept.state === 'confirmed') decided.set(kept.versionId, 'kept');
@@ -82,11 +84,12 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     const restore = readRestore(run, rows, rounds.some(({ steps }) => ran(steps.get('visitor-switch'))), stop);
     const place = readPlace(rounds.map(({ steps }) => steps), recorded.rounds.flatMap((round) => 'split' in round ? [round.split.environmentId] : [])[0]);
     // The step that broke the round says why it ended; the Run around it only knows that a step failed.
-    const failed = run.state === 'failed' ? [...last?.steps.values() ?? []].filter(({ index, progress }) => index.lifecycle === 'failed' && progress.invocationPath.blockId !== 'visitor-keep')
+    const failed = run.state === 'failed' || run.state === 'interrupted' && !run.availability.resumeBoundary ? [...last?.steps.values() ?? []].filter(({ index, progress }) => index.lifecycle === 'failed' && progress.invocationPath.blockId !== 'visitor-keep')
         .sort((left, right) => compareInvocationOrder(left.index, right.index))[0]?.progress.reason : undefined;
     const makes = last !== undefined && (stage === 'making' || stage === 'checking' || stage === 'publishing') && !recorded.rounds.some(({ round }) => round === last.round);
     return {
         visitors: {
+            ...(goal === undefined ? {} : { goal }),
             versions: recorded.versions,
             rounds: [...recorded.rounds.map((round) => 'results' in round && round.results !== undefined
                 ? { ...round, results: round.results.map((entry) => ({ ...entry, ...(decided.has(entry.versionId) ? { outcome: decided.get(entry.versionId) } : {}) })) } : round),
@@ -109,6 +112,20 @@ function readRound(round: number, steps: Steps): WorkflowVisitorRoundRecordV1 | 
         ...Object.fromEntries(([['reading', result(steps, 'visitor-read')], ['previews', result(steps, 'visitor-previews')], ['view', result(steps, 'visitor-view')],
             ['question', result(steps, 'visitor-question')?.question]] as const).filter(([, value]) => value !== undefined)),
     }).data;
+}
+
+/** What was counted stands in the step that read it. */
+function readGoal(steps: Steps): ExperimentVisitorGoal | undefined {
+    const progress = steps.get('visitor-read')?.progress;
+    const input = object(progress?.execution?.kind === 'action' ? progress.execution.input : undefined);
+    const goal = object(object(input?.comparison)?.goal);
+    const unit = text(goal?.unit);
+    if (unit === undefined) return undefined;
+    const enough = object(input?.goodEnough);
+    // The Run holds the two against each other only when they are the same measure in the same unit.
+    const same = enough?.measure === goal?.id && enough?.unit === unit;
+    const target = same ? text(enough?.target) : undefined;
+    return { unit, share: goal?.kind === 'rate', comparator: (same ? text(enough?.comparator) : undefined) ?? (goal?.direction === 'lower' ? 'lte' : 'gte'), ...(target === undefined ? {} : { target }) };
 }
 
 function readKeep(steps: Steps): ExperimentVisitorRecord['keep'] {

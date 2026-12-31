@@ -1,3 +1,4 @@
+import { t } from '@/text';
 import { formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 /** The units of time as people and agents write them. Every other unit is a word of the person's own. */
@@ -15,8 +16,17 @@ function formatNumber(value: number, unit?: 'millisecond' | 'second' | 'minute')
     });
 }
 
+type ExperimentNumberFormat = Readonly<{ formatBare: (value: number) => string; format: (value: number) => string; formatSpelled: (value: number) => string }>;
+
+/** A share of visitors, which the site counts from 0 to 1: "3 of 100". */
+export function createExperimentShareFormat(): ExperimentNumberFormat {
+    const formatBare = (value: number) => formatNumber(value * 100);
+    const format = (value: number) => t('visitorVersions.ofHundred', { count: formatBare(value) });
+    return { formatBare, format, formatSpelled: format };
+}
+
 /** A number of an experiment: alone, with its unit short beside a figure, and spelled out inside a sentence. */
-export function createExperimentNumberFormat(unit: string | undefined): Readonly<{ formatBare: (value: number) => string; format: (value: number) => string; formatSpelled: (value: number) => string }> {
+export function createExperimentNumberFormat(unit: string | undefined): ExperimentNumberFormat {
     const formatBare = (value: number) => formatNumber(value);
     const word = unit?.trim() ?? '';
     const time = TIME_UNITS[word.toLowerCase()];

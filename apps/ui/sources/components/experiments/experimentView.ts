@@ -157,3 +157,8 @@ export function hasUnkeptBetterVersion(view: Pick<ExperimentView, 'compared' | '
 export function isExperimentStartUnmeasured(view: Pick<ExperimentView, 'moved' | 'end'>): boolean {
     return view.end === 'failed' && view.moved?.value === null;
 }
+
+/** Nothing is measured yet: the versions of the first round are still being made, and no visitor has seen one. */
+export function isBeforeFirstVisitors(view: ExperimentView): boolean {
+    return view.end === null && view.visitors !== undefined && !view.visitors.rounds.some((round) => round.shown.length > 0);
+}

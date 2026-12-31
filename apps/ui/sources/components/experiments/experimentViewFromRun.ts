@@ -8,8 +8,9 @@ import type { ExperimentAttempt, ExperimentReading, ExperimentRun, ExperimentSte
 import type {
     ExperimentCurrentTry, ExperimentEnd, ExperimentMeasure, ExperimentMustStay, ExperimentReadings, ExperimentStage, ExperimentTry, ExperimentTryOutcome, ExperimentView,
 } from './experimentView';
+import type { ExperimentVisitorGoal } from '@/sync/domains/workflows/experimentVisitorRecord';
 import { findLast } from '@/utils/findLast';
-import { createExperimentNumberFormat } from './experimentUnits';
+import { createExperimentNumberFormat, createExperimentShareFormat } from './experimentUnits';
 import { isLowerBetter, type ExperimentComparator } from './experimentStartDraft';
 
 /** What the page reads from the accepted results of the starter's own steps. */
@@ -115,14 +116,14 @@ function toNumber(value: string | undefined): number | null {
 
 const COMPARATORS: readonly ExperimentComparator[] = ['lt', 'lte', 'gte', 'gt'];
 
-function createMeasure(rule: Rule | undefined, primary: Condition | undefined, unit: string | undefined, labels: ExperimentViewLabels): ExperimentMeasure {
-    const comparator = COMPARATORS.find((known) => known === primary?.comparator) ?? 'lt';
+function createMeasure(rule: Rule | undefined, primary: Condition | undefined, unit: string | undefined, labels: ExperimentViewLabels, visitors: ExperimentVisitorGoal | undefined): ExperimentMeasure {
+    const comparator = COMPARATORS.find((known) => known === (visitors ?? primary)?.comparator) ?? 'lt';
     const lowerIsBetter = isLowerBetter(comparator);
-    const { format, formatBare, formatSpelled } = createExperimentNumberFormat(unit);
+    const { format, formatBare, formatSpelled } = visitors?.share ? createExperimentShareFormat() : createExperimentNumberFormat(visitors?.unit ?? unit);
     return {
         lowerIsBetter, format, formatBare, formatSpelled,
         // It is still what the start called good enough where the experiment goes on past it.
-        target: rule ? toNumber(primary?.target) : null,
+        target: visitors ? toNumber(visitors.target) : rule ? toNumber(primary?.target) : null,
         targetIncluded: comparator === 'lte' || comparator === 'gte',
         aim: toNumber(rule?.aimFor),
         formatChange: (from, to) => `${to < from ? '−' : '+'}${format(Math.abs(to - from))}`,
@@ -202,7 +203,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const retainedValues = readValues(retained?.readings ?? [], primary);
     const beforeValues = retainedValues.length ? retainedValues : readValues(run.baselineReadings, primary);
     const baselineUnit = run.baselineReadings.flatMap(({ reading }) => reading.kind === 'unavailable' ? [] : [reading.unit])[0];
-    const measure = createMeasure(rule, primary, primary?.unit ?? baselineUnit, labels);
+    const measure = createMeasure(rule, primary, primary?.unit ?? baselineUnit, labels, run.visitors?.goal);
     const beforeEstimate = middle(beforeValues);
     let evaluatedBefore: number | null = null;
     // Versions side by side are measured against the first of them.

@@ -43,7 +43,11 @@ export type ExperimentVisitorRecordRound = Readonly<{
     results?: readonly ExperimentVisitorRecordResult[];
 }>;
 
+/** What the site counts, in its own terms; what is good enough only where the Run judges by it. */
+export type ExperimentVisitorGoal = Readonly<{ unit: string; share: boolean; comparator: string; target?: string }>;
+
 export type ExperimentVisitorRecord = Readonly<{
+    goal?: ExperimentVisitorGoal;
     endsAtMs?: number;
     /** The site, as its own page names it. */
     place?: string;

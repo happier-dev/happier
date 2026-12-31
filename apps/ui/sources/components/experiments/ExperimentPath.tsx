@@ -11,7 +11,7 @@ import { VersionPicture } from '@/components/projects/deployments/versions/Versi
 
 import { capitalizeExperimentWords, describeExperimentOutcome, describeExperimentReason, describeExperimentStage, describeExperimentVisitorRound } from './experimentCopy';
 import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath, TARGET_WORDS_PX } from './experimentPathLayout';
-import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, isBeforeFirstVisitors, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
 
 const MARK_RADIUS = M.markRadius;
 /** In a list a narrower step carries only its number; its name would be two letters. */
@@ -83,7 +83,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                     <View style={[styles.pending, { bottom: small ? 2 : M.captionsHeight }]}>
                         <View style={styles.pendingStep}>
                             <Text variant="body" emphasis="medium">{view.compared ? t('experiments.today') : t('experiments.before')}</Text>
-                            <Text variant="meta" style={styles.quiet}>{t(view.before.problem !== undefined || view.end !== null ? 'experiments.outcomeUnmeasured' : 'experiments.beingMeasured')}</Text>
+                            <Text variant="meta" style={styles.quiet}>{t(isBeforeFirstVisitors(view) ? 'experiments.noMeasurements' : view.before.problem !== undefined || view.end !== null ? 'experiments.outcomeUnmeasured' : 'experiments.beingMeasured')}</Text>
                         </View>
                     </View>
                 ) : null}

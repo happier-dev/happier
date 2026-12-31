@@ -231,8 +231,8 @@ function Headline(props: Readonly<{ view: ExperimentView; phone?: boolean }>) {
     const { sentence, tally } = describeExperimentHeadline(view);
     return (
         <View accessibilityRole="header">
-            <Text variant={props.phone ? 'title' : 'display'}>{sentence}.</Text>
-            <Text variant={props.phone ? 'title' : 'display'} style={styles.quiet}>{tally}</Text>
+            {sentence === null ? null : <Text variant={props.phone ? 'title' : 'display'}>{sentence}.</Text>}
+            <Text variant={props.phone ? 'title' : 'display'} style={sentence === null ? undefined : styles.quiet}>{tally}</Text>
         </View>
     );
 }

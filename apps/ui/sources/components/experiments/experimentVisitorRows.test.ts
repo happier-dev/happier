@@ -6,10 +6,12 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { projectExperimentRun, type ExperimentInvocation } from '@/sync/domains/workflows/experimentRun';
+import { projectExperimentRun, type ExperimentInvocation, type ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 import type { ExperimentVisitorStop } from '@/sync/domains/workflows/experimentVisitorRows';
+import { t } from '@/text';
 
-import { EXPERIMENT_VISITOR_WORDS } from './experimentCopy';
+import { describeExperimentHeadline, EXPERIMENT_VISITOR_WORDS } from './experimentCopy';
+import { readExperimentView } from './experimentViewFromRun';
 import { readExperimentVisitorView } from './experimentVisitorRun';
 import type { ExperimentView } from './experimentView';
 
@@ -17,6 +19,7 @@ const DAY = 86_400_000;
 const END = 20 * DAY;
 const address = { kind: 'visitors', serverId: 'home', environmentId: 'site', key: 'signup' } as const;
 const comparison = { goal: { id: 'signup', unit: 'rate', direction: 'higher' as const, kind: 'rate' as const, windowMs: DAY, step: { event: 'signup' } }, furtherGoals: [], limits: [] };
+const GOOD_ENOUGH = { kind: 'measure' as const, id: 'signup', name: 'Sign-ups', mustStay: false, proof: 'self' as const, measure: 'signup', subject: 'start page', unit: 'rate', comparator: 'gte' as const, target: '0.1', precision: 2 };
 const timing = { roundDays: 2, readingAfterDays: 1, endsAtMs: END };
 type Lifecycle = ExperimentInvocation['index']['lifecycle'];
 type Phase = Parameters<typeof executeWorkflowVisitorPhaseV1>[0];
@@ -31,20 +34,21 @@ const BARE: ExperimentView = {
 function visitorRun(winner: Winner = 'person') {
     const runId = 'run-a';
     const rows: ExperimentInvocation[] = [];
-    const put = (blockId: string, round: number | null, value?: unknown, lifecycle: Lifecycle = 'completed', reason?: { code: string; message?: string }, inner: readonly { kind: 'iteration'; blockId: string; index: number }[] = []) => {
+    const put = (blockId: string, round: number | null, value?: unknown, lifecycle: Lifecycle = 'completed', reason?: { code: string; message?: string }, inner: readonly { kind: 'iteration'; blockId: string; index: number }[] = [], input?: unknown) => {
         const id = `${blockId}-${rows.length}`;
         const index = createWorkflowInvocationIndexFixture({ id, runId, sequence: String(rows.length), lifecycle });
         rows.push({ index, progress: WorkflowProgressEnvelopeV1Schema.parse({
             kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: index.attempt, logicalInvocationRecordId: id,
             invocationPath: { blockId, scope: round === null ? [] : [{ kind: 'iteration', blockId: 'visitor-rounds', index: round - 1 }, ...inner] },
             ...(value === undefined ? {} : { result: StrictJsonValueSchema.parse(JSON.parse(JSON.stringify(value))) }), ...(reason ? { reason } : {}),
+            ...(input === undefined ? {} : { execution: { kind: 'action', actionId: 'workflow.experiment.evaluate', actionRequestId: id, localInputId: id, input: StrictJsonValueSchema.parse(JSON.parse(JSON.stringify(input))) } }),
         }) });
         return id;
     };
     const phase = async (nowMs: number, blockId: string, round: number, input: Phase, inner?: Parameters<typeof put>[5]) => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the union of every phase's answer
         const value: any = await executeWorkflowVisitorPhaseV1(input, { nowMs, runId });
-        put(blockId, round, value, 'completed', undefined, inner);
+        put(blockId, round, value, 'completed', undefined, inner, input);
         return value;
     };
     let revision = 12;
@@ -99,12 +103,12 @@ function visitorRun(winner: Winner = 'person') {
         const counted = { choice: winner === 'results' && best ? { kind: 'keep', versionId: best } : { kind: 'ask' }, result: {
             testId, round, allocationRevision, readAt: nowMs, case: best ? 'one-winner' : 'too-close', keepVersion: best, qualifyingVersions: best ? [best] : [], gaps: [],
             versions: ['original', ...shown].map((version) => ({ version, assigned: 100 })), arrival: [], display: [], limits: [], cohorts: [],
-            goals: [{ id: 'signup', unit: 'rate', purpose: 'main', versions: ['original', ...shown].map((version, index) => ({ version, value: index === 1 ? 9 : 3, n: 100, range: null })), contrasts: [] }],
+            goals: [{ id: 'signup', unit: 'rate', purpose: 'main', versions: ['original', ...shown].map((version, index) => ({ version, value: index === 1 ? 0.09 : 0.03, n: 100, range: null })), contrasts: [] }],
         } };
         const listed = { ...item, ...(outcome === 'refused' ? { countedCloseRefusal: 'analytics_store_unavailable' } : { countedResults: [counted] }) };
         const inner = [{ kind: 'iteration' as const, blockId: 'visitor-reading', index: 0 }];
         put('visitor-reading-list', round + 1, { items: [listed] }, 'completed', undefined, inner);
-        return phase(nowMs, 'visitor-read', round + 1, { phase: 'visitor_read', address, list: { items: [listed] } as never, started: started as never, baselineVersionId: 'original', endsAtMs: END, comparison }, inner);
+        return phase(nowMs, 'visitor-read', round + 1, { phase: 'visitor_read', address, list: { items: [listed] } as never, started: started as never, baselineVersionId: 'original', endsAtMs: END, comparison, goodEnough: GOOD_ENOUGH }, inner);
     }
     async function ask(nowMs: number, round: number, reading: Awaited<ReturnType<typeof read>>, made: Awaited<ReturnType<typeof make>>, nextRound: 'ask' | 'continue' = 'ask') {
         const question = await phase(nowMs, 'visitor-question', round, { phase: 'visitor_question', address, winner, nextRound, endsAtMs: END, versions: shown.map((id) => ({ id, branch: id, share: 25 })), baselineVersionId: 'original',
@@ -127,6 +131,12 @@ function visitorRun(winner: Winner = 'person') {
     };
     return { put, plan, make, show, first, read, ask, answer, decide, record, look };
 }
+
+const words = () => '';
+const drawn = (experiment: ExperimentRun) => readExperimentVisitorView(readExperimentView(experiment, {
+    title: 'More sign-ups', maxTries: null, paused: false, tryName: String, versionName: String, brokeName: words, notGoodEnough: words, unresolvedName: words, unanswered: '',
+    target: (comparator, value) => `${comparator} ${value}`, describeUsage: () => null, describeUnmeasured: () => undefined, describeReadingProblem: words, nothingToCompare: '',
+}), experiment.visitors!, EXPERIMENT_VISITOR_WORDS);
 
 describe('an experiment read from the rows its visitors’ rounds leave behind', () => {
     it('says nothing about visitors when they have no part in the Run', () => {
@@ -156,6 +166,27 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         const recorded = visitorRun();
         await recorded.first();
         expect(recorded.look().now).toEqual(waiting);
+    });
+
+    it('says the site’s shares as visitors of 100, with the aim, and which side of them is better', async () => {
+        const run = visitorRun();
+        await run.first();
+        await run.read(5 * DAY, 'close');
+        const { experiment } = run.look();
+        const { measure, tries, before } = drawn(experiment);
+        expect(measure).toMatchObject({ lowerIsBetter: false, target: 0.1, targetIncluded: true });
+        expect([measure.format(before.value!), measure.formatBare(tries[0]!.value!), measure.formatTarget(measure.target!)]).toEqual([t('visitorVersions.ofHundred', { count: 3 }), '9', `gte ${t('visitorVersions.ofHundred', { count: 10 })}`]);
+        expect(tries[0]!.verdict!.said).toContain(EXPERIMENT_VISITOR_WORDS.said('little_better'));
+    });
+
+    it('claims to measure nothing before a visitor saw a version', async () => {
+        const run = visitorRun();
+        await run.make(DAY, 1);
+        run.put('visitor-push', 1, undefined, 'running');
+        expect(describeExperimentHeadline(drawn(run.look().experiment))).toEqual({ sentence: null, tally: t('experimentVisitors.tally', { count: 0, helped: 0 }) });
+        const shown = visitorRun();
+        await shown.first();
+        expect(describeExperimentHeadline(drawn(shown.look().experiment)).sentence).toBe(t('experiments.headlineMeasuring'));
     });
 
     it('says by name why the numbers can’t be read', async () => {
@@ -264,13 +295,13 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         expect(run.look(state, cancel, stop as ExperimentVisitorStop).now).toEqual({ kind: 'back', place: 'Shop, live', ...back });
     });
 
-    it('ends with the reason of the step that broke the round', async () => {
+    it.each(['failed', 'interrupted'] as const)('ends with the reason of the step that broke the round: %s', async (state) => {
         const run = visitorRun();
         await run.make(DAY, 1);
         const reason = { code: 'scm_hosting_unsupported', message: 'No supported SCM hosting provider detected for this repository' };
         run.put('visitor-pr', 1, undefined, 'failed', reason);
         run.put('visitor-record', 1, undefined, 'failed', { code: 'later' });
-        expect(run.look('failed').experiment.endReason).toEqual(reason);
+        expect(run.look(state).experiment.endReason).toEqual(reason);
     });
 
     it('claims nothing it can’t know: nobody saw a version, or a finished Stop nobody recorded', async () => {
