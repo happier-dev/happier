@@ -12,10 +12,10 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationListV2RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentRollbackInputV1Schema, readDeploymentActionOperationRequestIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -27,7 +27,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderAccountScreen } from '@/dev/testkit/render/renderAccountScreen';
-import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -37,17 +37,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-installDisconnectedServerSocketBoundary(socket => {
-  configureConnectedServerSocketBoundary(socket);
-  socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload) => {
-    if (event === SOCKET_RPC_EVENTS.CALL && payload && typeof payload === 'object' && 'method' in payload
-      && typeof payload.method === 'string' && payload.method.endsWith(`:${ACTION_OPERATION_RPC_METHODS_V2.list}`)) {
-      // No effect has been admitted, so the controller has no operation to recover.
-      return { ok: true, result: ActionOperationListV1ResponseSchema.parse({ items: [], nextCursor: null }) };
-    }
-    return {};
-  });
-});
+installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 await loadSyncSingletonForTests();
 const { DeploymentReceiptDetail } = await import('./DeploymentReceiptDetail');
 const { createDeploymentActions } = await import('./deploymentActions');
@@ -92,6 +82,25 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: id === retained.deployment.id ? retained : serving }),
   } });
   const account = await captureLazyActionAccountContext(serverId);
+  let reconnected = false;
+  const observedRequestIds: string[] = [];
+  const operationSocket = installDisconnectedServerSocketBoundary(socket => {
+    configureConnectedServerSocketBoundary(socket);
+    socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, request) => {
+      if (event === SOCKET_RPC_EVENTS.CALL && request && typeof request === 'object'
+        && 'method' in request && request.method === [environment.controllerMachineId, ACTION_OPERATION_RPC_METHODS_V2.list].join(':')
+        && 'params' in request) {
+        const { requestIdentity } = ActionOperationListV2RequestSchema.parse(request.params);
+        if (!requestIdentity) throw new Error('Expected the requester-scoped rollback lookup');
+        expect(requestIdentity.actionId).toBe(actionId);
+        observedRequestIds.push(requestIdentity.requestId);
+        if (!reconnected) throw new TypeError('Failed to fetch');
+        // No effect has been admitted, so the controller has no operation to recover.
+        return { ok: true, result: { items: [], nextCursor: null } };
+      }
+      return {};
+    });
+  }, { serverUrl: account.endpointUrl, token: account.credentials.token });
   let screen: Awaited<ReturnType<typeof renderAccountScreen>> | undefined;
   try {
     homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: {
@@ -161,19 +170,17 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
       return { status: response.status, body };
     } });
     const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
-    const runRollback = vi.fn(actions.rollback);
     const requestReview = vi.fn();
     const openReceipt = vi.fn();
     const mounted = screen = await renderAccountScreen(<ModalProvider>
       <DeploymentReceiptDetail controller={controller} environmentId={environment.id} deploymentId={retained.deployment.id}
         environmentName={detail.content.name} demand={{ mounted: true, visible: true, focused: true }}
-        accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={runRollback}
+        accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={actions.rollback}
         cancel={null} deploy={null} phone={false} linkPath={null}
         review={{ pendingId: null, request: requestReview, open() {} }} onOpenReceipt={openReceipt} />
     </ModalProvider>);
     const rollback = 'project-deployments.receipt.rollback';
     const refusal = 'project-deployments.outcome.refused.other';
-    const retry = `${refusal}.action`;
     const approve = 'actions.confirmation-review.decision-approve';
     // Flush React on every look: a wait inside one open act never paints the review that opens meanwhile.
     const waitForControl = (testId: string) => waitForHomeGovernance(async () => {
@@ -184,11 +191,10 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     await waitForControl(rollback);
     expect(historyRequests).toEqual([undefined, 'older']);
     await mounted.pressByTestIdAsync(rollback);
-    // Let this press complete and React commit its result before querying the banner.
-    await act(async () => {
-      await expect(runRollback.mock.results[0]?.value).rejects.toMatchObject({ code: ROLLBACK_RESPONSE_UNAVAILABLE });
+    await waitForHomeGovernance(() => {
+      expect(observedRequestIds.length).toBeGreaterThan(0);
     });
-    expect(mounted.findByTestId(refusal)).not.toBeNull();
+    expect(mounted.findByTestId(refusal)).toBeNull();
     expect(lost).toMatchObject({ execution: { ok: false, errorCode: 'action_interactive_review_required', details: { review: expect.any(Object) } } });
     const [first] = homes.requestsFor(path);
     const issued = ExternalActionExecutionAuthorizationRequestV1Schema.parse(first?.input);
@@ -200,9 +206,11 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     expect(runOperation).not.toHaveBeenCalled();
     expect(effect).not.toHaveBeenCalled();
     expect(mounted.findByTestId(approve)).toBeNull();
-    expect(mounted.findByTestId(retry), mounted.getTextContent()).not.toBeNull();
-
-    await mounted.pressByTestIdAsync(retry);
+    const operationRequestId = readDeploymentActionOperationRequestIdV1(actionId, issued.envelope.input);
+    expect(operationRequestId).toBeDefined();
+    expect(observedRequestIds).toContain(operationRequestId);
+    reconnected = true;
+    publishHomeAccountChange(serverId, undefined, { source: 'connected' });
     await waitForControl(approve);
     const attempts = homes.requestsFor(path);
     expect(attempts).toHaveLength(2);
@@ -223,6 +231,7 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     expect(effect).not.toHaveBeenCalled();
   } finally {
     await screen?.unmount();
+    operationSocket.dispose();
     controller.retire();
     account.dispose();
   }
