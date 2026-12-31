@@ -617,6 +617,12 @@ it.each([
         content: '\n<span>A</span>', expected: '\nA',
     },
     {
+        example: 'lines of named and indented children in pre-wrap', attributes: ' style="white-space:pre-wrap"',
+        explicitChildren: true,
+        content: '\n    <span data-node-id="a">\n      <!--design-text:"A"-->A\n    </span>\n    <span data-node-id="b">\n      <!--design-text:"B"-->B\n    </span>\n  ',
+        expected: '\n    \n      A\n    \n    \n      B\n    \n  ',
+    },
+    {
         example: 'trailing LF after an indented text marker in pre', attributes: ' style="white-space:pre"',
         content: '<span>A</span>\n  <!--design-text:"B"-->B\n', expected: 'A\n  B\n',
     },

@@ -592,7 +592,8 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
     type RepoGap = { node: Extract<(typeof roots)[number], { type: 'text' }>; source: string }
         & ({ index: number } | { id: string; layout: number });
     type Group = { siblings: typeof roots; output: string[]; namespace: 'html' | 'svg';
-        parentId?: string; depth: number; ancestors?: Group; gaps?: RepoGap[]; preservesBreaks?: boolean };
+        parentId?: string; depth: number; ancestors?: Group; gaps?: RepoGap[]; preservesBreaks?: boolean;
+        writtenBreaks?: boolean };
     const layerIds = repoDocument ? new WeakMap<(typeof roots)[number], string>() : undefined;
     const groups: Group[] = [];
     const pending: Group[] = [{ siblings: roots, output: tree.roots, namespace: 'html', depth: 1 }];
@@ -737,6 +738,10 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 : namespace === 'html' && textLayout?.mayPreserveBreaks === true
                 || repoPreservesBreaks(style(parentId, 'white-space'), ancestors?.preservesBreaks ?? false,
                     namespace === 'html' && element(parentId)?.tag === 'pre');
+            // Studio never indents under white-space written in the markup itself, so those lines are the author's.
+            group.writtenBreaks = parentId === undefined ? framePreservesBreaks
+                : repoPreservesBreaks(element(parentId)?.styles['white-space'], ancestors?.writtenBreaks ?? false,
+                    namespace === 'html' && element(parentId)?.tag === 'pre');
             if (!gaps) continue;
             // A stylesheet edit can change the style of an existing pretty-printed frame. Recognize its
             // named child lines before interpreting indentation as text under the new style.
@@ -745,7 +750,7 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
             const writtenLayout = !compactFrame && !group.preservesBreaks && siblings.some(node =>
                 node.type === 'tag' && (isLineIndent(node.children[0])
                     || node.children.length === 0 && repoSourceText(node).endsWith(' />')));
-            const formatted = !compactFrame && isLineIndent(siblings[0]) && siblings.every(node => {
+            const formatted = !compactFrame && !group.writtenBreaks && isLineIndent(siblings[0]) && siblings.every(node => {
                 if (node.type === 'text') return node.prev?.type === 'comment' && node.prev.data.startsWith(repoTextPrefix)
                     || isLineIndent(node);
                 const prefix = repoLinePrefix(node.startIndex);
