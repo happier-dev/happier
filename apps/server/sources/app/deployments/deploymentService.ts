@@ -882,7 +882,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     if (resumed) {
         const busy = await tx.deployment.findFirst({ where: { environmentId: row.environmentId, id: { not: row.id }, state: { in: deploymentInProgressStates() } }, select: { id: true } });
         if (busy) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
-            href: buildDeploymentEnvironmentHrefV1({ serverId: input.serverId, projectSourceId: row.projectSourceId,
+            href: buildDeploymentEnvironmentHrefV1({ serverId: input.serverId, projectSourceId: loaded.row.projectSourceId,
                 environmentId: row.environmentId, deploymentId: busy.id }) };
     }
     if (input.expectedTargetLinkRevision !== undefined && input.expectedTargetLinkRevision !== link.revision) return deploymentFailure('deployment_conflict');

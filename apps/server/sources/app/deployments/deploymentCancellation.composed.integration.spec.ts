@@ -12,6 +12,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { buildDeploymentEnvironmentHrefV1 } from '@happier-dev/deployments';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { db } from '@/storage/db';
 import { recordMachineDisconnect } from '@/app/presence/timeout';
@@ -227,6 +228,19 @@ describe('storage-only cancellation through the sole receipt transition route', 
                     expect(await db.deployment.findUniqueOrThrow({ where: { id: newer.json().deploymentId } })).toMatchObject({ state: 'queued', revision: newer.json().deploymentRevision });
                     expect((await readLink()).activeDeploymentId).toBeNull();
                     return;
+                }
+                if (target === 'own-server-disconnect') {
+                    // An earlier receipt that still runs keeps the work slot; the refusal opens exactly that deployment.
+                    const earlier = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: settled.targetLinkId,
+                        requestedByAccountId: owner.id, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                        contentHeaderVersion: 1, contentBodyVersion: 1,
+                        operation: 'deploy', state: 'running', requestedAt: new Date(settled.requestedAt.getTime() - 1_000) } });
+                    const refused = await transition(back);
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toMatchObject({ error: 'deployment_in_progress', deploymentId: earlier.id,
+                        href: buildDeploymentEnvironmentHrefV1({ serverId, projectSourceId: environment.projectSourceId,
+                            environmentId: environment.id, deploymentId: earlier.id }) });
+                    await db.deployment.delete({ where: { id: earlier.id } });
                 }
                 // The same controller is still carrying it out: it runs again and then its real result counts.
                 const resumed = await transition(back);
