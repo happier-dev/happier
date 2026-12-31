@@ -12749,6 +12749,10 @@ these same rule settings as `priority` and `maxActiveRuns`. Update takes the fie
 inside `patch`; readers get the settings on the saved trigger set. A null cap clears
 the Automation's stored limit. Session-lifetime Workflow Actions use the same rule.
 
+For a Session-lifetime Workflow, `workflow.trigger.update` with `patch.onComplete: null`
+clears its completion notice. An omitted `onComplete` keeps the saved notice. The
+stored Workflow recipe and trigger read omit the field after a clear.
+
 ### Automation predecessor data (development)
 
 The 0.3 development line updates server, daemon and clients together, without rollback.

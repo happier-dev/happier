@@ -532,7 +532,8 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     deployment: z.optional(z.nullable(AutomationDeploymentTriggerFilterV1Schema)),
     actionApproval: z.optional(z.enum(['automatic', 'ask'])),
     spendingLimit: z.optional(z.nullable(StandaloneScheduleSpendingLimitV1Schema)),
-    onComplete: z.optional(AutomationStoredWorkflowDefinitionV2Schema.shape.onComplete),
+    /** Null removes the saved completion notice. Omission retains it. */
+    onComplete: z.optional(z.nullable(AutomationStoredWorkflowDefinitionV2Schema.shape.onComplete)),
   }),
 }).check(z.superRefine((value, ctx) => {
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
@@ -930,8 +931,9 @@ export const SessionTriggerListRequestV1Schema = lazyZodSchema(() => z.strictObj
 export const SessionTriggerAddRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowTriggerDispatchFields(),
   sessionId: SessionId, target: TriggerTargetV1Schema,
-  /** Ordinary triggers may repeat the authorized Session project; managed scope-end rules use their controller. */
-  project: zMini.optional(WorkflowProjectTargetV1Schema),
+  /** Schedules that only report to the Session may select where they run. */
+  project: zMini.optional(WorkflowRunsOnTargetV1Schema),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
   ...SessionContextFields.shape, trigger: SessionTriggerDefinitionInputV1Schema,
 }).check(z.superRefine((value, ctx) => {
   if (value.target.kind === 'inline' && value.visibleTeamId !== undefined) {

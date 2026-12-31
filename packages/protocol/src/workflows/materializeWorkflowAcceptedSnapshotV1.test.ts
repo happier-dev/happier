@@ -1139,6 +1139,38 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       .toMatchObject({ ok: true });
   });
 
+  it('refuses a report-only schedule when a saved child now uses an existing Session', async () => {
+    const childRef = 'builtin:child';
+    const root = { ...definition, blocks: [{ kind: 'workflow', id: 'nested', workflowRef: childRef, input: {} }] };
+    const from = (conversation: unknown) => ({ ...definition,
+      blocks: [{ ...definition.blocks[0], execution: { conversation } }],
+    });
+    let child = from({ kind: 'fresh' });
+    const origin = { kind: 'direct' as const, originSessionId: 'origin' };
+    const admission = { kind: 'trigger' as const, workDepth: 0,
+      admitLeaf: async () => ({ ok: true as const, stamped: { workDepth: 1 } }) };
+    const readSession = vi.fn(resolveOriginSessionTarget);
+    const resolveTargetAvailability = vi.fn<MaterializeWorkflowAcceptedSnapshotV1Input['effects']['resolveTargetAvailability']>(available);
+    const claim = (reportOnly?: true) => materialize({ definition: root, admission: { ...admission, ...(reportOnly ? { reportOnly } : {}) },
+      context: { ...context, origin }, effects: { resolveTargetAvailability, resolveSessionTarget: readSession,
+        readWorkflowDefinition: async () => ({ definition: child, sourceKey: childRef }) } });
+
+    expect(await claim()).toMatchObject({ ok: true });
+    expect(resolveTargetAvailability).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ sessionIds: ['origin'] }));
+    expect(await claim(true)).toMatchObject({ ok: true, snapshot: { origin, targetSessionIds: [] } });
+    expect(resolveTargetAvailability).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ sessionIds: [] }));
+    resolveTargetAvailability.mockClear();
+    for (const conversation of [
+      { kind: 'origin_session' },
+      { kind: 'existing_session', machineId: 'machine', sessionId: 'another-session' },
+    ]) {
+      child = from(conversation);
+      expect(await claim(true)).toMatchObject({ ok: false, error: { code: 'session_trigger_project_mismatch' } });
+    }
+    expect(readSession).not.toHaveBeenCalled();
+    expect(resolveTargetAvailability).not.toHaveBeenCalled();
+  });
+
   it('retains lexical workspace intent separately from flattened leaf defaults', async () => {
     const workspace = { kind: 'new_worktree', source: { kind: 'workflow' } };
     const result = await materialize({ definition: { ...definition, defaults: { agentTarget, workspace }, blocks: [

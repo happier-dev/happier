@@ -617,6 +617,7 @@ export function createSessionClientInteractionApi(
         ) => Promise<void>;
         /** The claim reply proves every held custody status through its Pending version. */
         observePendingCustodyStatusesCurrentAt?: (pendingVersion: number, localIds: readonly string[]) => void;
+        observeRetainedPendingContext?: (state: KnownPendingQueueState, localIds: readonly string[]) => void;
         getProviderInputConsumerAttachedAtMs: () => number | null;
         setProviderInputConsumerAttachedAtMs: (value: number | null) => void;
         wakePendingMaterialization: () => void;
@@ -905,8 +906,14 @@ export function createSessionClientInteractionApi(
             deps.observePendingCustodyStatusesCurrentAt?.(claimPendingVersion, [...claimCustodyLocalIds,
                 ...(materializeResult.didMaterialize && materializeResult.localId ? [materializeResult.localId] : [])]);
         }
-        const pendingStateChanged = !target && materializeResult.pendingQueueState
-            ? deps.applyPendingQueueState(materializeResult.pendingQueueState)
+        const claimPendingState = materializeResult.pendingQueueState;
+        // A successful claim validates each retained ID against this publisher's custody.
+        if (!target && retainedContextLocalIds.length > 0 && !materializeResult.didMaterialize
+            && !materializeResult.deferredReason && claimPendingState) {
+            deps.observeRetainedPendingContext?.(claimPendingState, retainedContextLocalIds);
+        }
+        const pendingStateChanged = !target && claimPendingState
+            ? deps.applyPendingQueueState(claimPendingState)
             : false;
         if (pendingStateChanged) {
             deps.onPendingQueueStateChanged();

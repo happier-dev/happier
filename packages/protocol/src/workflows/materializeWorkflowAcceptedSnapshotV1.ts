@@ -54,7 +54,7 @@ import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
 import { createWorkflowAuthoredOccurrenceLocatorV1, resolveWorkflowExecutionSeedTargetV1 } from './workflowInvocationStructureV1.js';
 import { listWorkflowActionFieldReferencesV1, listWorkflowActionTextInputIndexesV1, readWorkflowActionFieldTextEncodingV1,
   renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from './workflowActionTextV1.js';
-import { collectWorkflowLeavesV1 as leavesOf, deriveWorkflowDestinationsV1, readWorkflowLeafTargetSessionIdsV1 } from './workflowDestinationsV1.js';
+import { collectWorkflowLeavesV1 as leavesOf, deriveWorkflowDestinationsV1, isReportOnlyWorkflowV1, readWorkflowLeafTargetSessionIdsV1 } from './workflowDestinationsV1.js';
 import type { WorkflowReviewFixRequiresWorkspaceWritesV1, WorkflowSessionContentPlacementRefusalV1, WorkflowTargetUnavailableDetailsV1 } from './workflowProgressV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
 import type { WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
@@ -160,7 +160,7 @@ export type WorkflowMaterializationAdmissionV1 =
   | Readonly<{ kind: 'user' }>
   | Readonly<{ kind: 'agent'; needsRunWorkCapacityAdmission?: boolean; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
     facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1> }>
-  | Readonly<{ kind: 'trigger'; eventOccurrence?: WorkflowTriggerEventOccurrenceV1; workDepth: number; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
+  | Readonly<{ kind: 'trigger'; eventOccurrence?: WorkflowTriggerEventOccurrenceV1; workDepth: number; reportOnly?: true; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
     facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1 }>) => Promise<WorkflowStartAdmissionV1> }>;
 export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   definition: unknown; context: WorkflowMaterializationContextV1; ingressContext?: WorkflowIngressContextV1;
@@ -196,6 +196,7 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
 export type WorkflowMaterializationErrorV1 = AgentStartRefusalV1 | WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1
   | WorkflowSessionContentPlacementRefusalV1 | WorkflowReviewFixRequiresWorkspaceWritesV1 | (WorkflowStepSelectionRefusalV1 & Readonly<{ blockId: string }>)
   | (SessionStartConnectedServiceRefusalV1 & Readonly<{ blockId: string }>)
+  | Readonly<{ code: 'session_trigger_project_mismatch'; blockId?: never }>
   | Readonly<{
   code: 'invalid_input' | 'source_unavailable' | 'target_unavailable'; blockId?: string; issues?: readonly WorkflowValidationIssue[];
 }>;
@@ -1021,7 +1022,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   });
   if (!normalized.valid || !normalized.normalizedDefinition) return invalidDefinition(normalized.issues);
   let root = normalized.normalizedDefinition;
-  const keepGoingOriginSessionId = input.context.origin?.originSessionId;
+  const reportOnly = input.admission.kind === 'trigger' && input.admission.reportOnly === true;
+  const keepGoingOriginSessionId = reportOnly ? undefined : input.context.origin?.originSessionId;
   const source = input.context.source;
   if (purpose === 'run' && !replay && !input.testStepPath && !input.context.testSelection && keepGoingOriginSessionId
     && source.kind === 'catalog' && isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: source.ref })) {
@@ -1061,21 +1063,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         return (await pending) ?? null;
       }
     : undefined;
-  if (purpose === 'run') {
-    try {
-      input = { ...input, context: { ...input.context, inputs: await resolveWorkflowContextInputsV1({ definition: root,
-        inputs: input.context.inputs, originSessionId: input.context.origin?.originSessionId,
-        resolveSessionTarget }) } };
-    } catch (error) {
-      if (error instanceof WorkflowInputErrorV1) return invalidInput(error.issues[0]?.blockId, error.issues);
-      throw error;
-    }
-  }
-  const runtimeRoot = replay?.reviewScope === 'new_commits'
-    ? (await import('./builtins/reviewAndConverge.js')).bindReviewWorkflowPreparedScopeV1(root)
-    : root;
-  const frozenRoot = purpose === 'definition' ? structuredClone(root) : freezeWorkflowLoopLimitsV1(runtimeRoot, input.context.inputs);
-  if (!frozenRoot) return invalidInput();
   const sourceRef = input.context.source.kind === 'saved' ? input.context.source.definitionId
     : input.context.source.kind === 'catalog' ? input.context.source.ref
       : input.context.source.kind === 'repo' ? input.context.source.workflow
@@ -1093,6 +1080,25 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     } : input.effects.readWorkflowDefinition,
   });
   if (!forest.ok) return forest;
+  if (reportOnly && !isReportOnlyWorkflowV1(deriveWorkflowDestinationsV1({ definition: root,
+    children: Object.fromEntries([...forest.definitions].filter(([key]) => key !== '$root')),
+    inputs: input.context.inputs, originSessionId: input.context.origin?.originSessionId,
+  }))) return { ok: false, error: { code: 'session_trigger_project_mismatch' } };
+  if (purpose === 'run') {
+    try {
+      input = { ...input, context: { ...input.context, inputs: await resolveWorkflowContextInputsV1({ definition: root,
+        inputs: input.context.inputs, originSessionId: input.context.origin?.originSessionId,
+        resolveSessionTarget }) } };
+    } catch (error) {
+      if (error instanceof WorkflowInputErrorV1) return invalidInput(error.issues[0]?.blockId, error.issues);
+      throw error;
+    }
+  }
+  const runtimeRoot = replay?.reviewScope === 'new_commits'
+    ? (await import('./builtins/reviewAndConverge.js')).bindReviewWorkflowPreparedScopeV1(root)
+    : root;
+  const frozenRoot = purpose === 'definition' ? structuredClone(root) : freezeWorkflowLoopLimitsV1(runtimeRoot, input.context.inputs);
+  if (!frozenRoot) return invalidInput();
   let hasSuppliedShellCommand = false;
   // Validate the admitted text before materializing any effectful leaf.
   if (purpose === 'run') {
@@ -2471,7 +2477,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   // The held Run keeps the requesting Session as provenance. Only a leaf
   // that uses that Session requires its content placement on this Machine.
   // Trigger preparation likewise already authorized its lifecycle source.
-  const implicitOriginSessionId = input.holdsOnlyRunKey
+  const implicitOriginSessionId = reportOnly || input.holdsOnlyRunKey
     || (cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
       && cause.evidence.sourceSessionId === originSessionId) ? undefined : originSessionId;
   const selectedTest = input.testStepPath && resolveWorkflowExecutionSeedTargetV1(

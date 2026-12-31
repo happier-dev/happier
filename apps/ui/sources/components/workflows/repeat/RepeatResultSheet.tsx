@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { WorkflowTriggerListRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -12,11 +13,13 @@ import { useProposedScheduleOccurrence } from '@/components/workflows/triggers/u
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { getStorage, useArtifact, useWorkflowRun } from '@/sync/domains/state/storage';
+import { readSessionTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { addWorkflowTrigger, updateWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
-import { readSessionMessagesSnapshot, useActiveServerAccountScopeLifetime, useSessionTranscriptLoaded } from '@/sync/store/hooks';
+import { readSessionMessagesSnapshot, useActiveServerAccountScopeLifetime, useSessionSelector, useSessionTranscriptLoaded } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -132,7 +135,10 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
         : preview.status === 'failed' ? preview.message : null;
     const dates = datesProblem === null ? lastDates.current : NO_DATES;
 
-    const write = React.useMemo(() => buildRepeatResultWrite(form, row, sessionId, existing ?? undefined), [form, row, sessionId, existing]);
+    const originProject = useSessionSelector(sessionId, row.serverId, useShallow(session =>
+        readSessionTriggerProject(session ? readSessionOwnerMetadataView(session) : null)));
+    const write = React.useMemo(() => buildRepeatResultWrite(form, row, sessionId, existing ?? undefined, originProject),
+        [form, row, sessionId, existing, originProject]);
     const act = React.useCallback(async (kind: 'save' | 'off', run: () => Promise<void>) => {
         setPending(kind);
         setStatus(null);

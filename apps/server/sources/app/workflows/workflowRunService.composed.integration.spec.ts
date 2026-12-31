@@ -1231,10 +1231,22 @@ describe("workflowRunService (integration)", () => {
         expect(page.runs[0]).toMatchObject({ run: { id: runId, revision: 5, originDeliveryAckRevision: 0, workflowCustodyState: "settled" } });
         await expect(workflowRunService.ackWorkflowRunOriginDelivery({ accountId: stranger.accountId, runId, revision: 5 })).rejects.toMatchObject({ code: "run_not_found" });
         await expect(workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId, revision: 6 })).rejects.toMatchObject({ code: "invalid_input" });
+        const runChange = () => db.accountChange.findFirstOrThrow({
+            where: { accountId: seeded.accountId, kind: "account", entityId: `workflow-run:${runId}` },
+        });
+        const beforeAck = await runChange();
         await workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId, revision: 5 });
+        const delivered = await runChange();
+        expect(delivered.cursor).toBeGreaterThan(beforeAck.cursor);
+        expect(delivered.hint).toMatchObject({ workflowRun: {
+            summary: { sourceArtifactId: null, automationId: null },
+            attentionChanged: false, originDeliveryAckOnly: true, previousCursor: Number(beforeAck.cursor),
+        } });
         await workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId, revision: 3 });
         await workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId, revision: 5 });
-        expect((await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).originDeliveryAckRevision).toBe(5);
+        expect((await runChange()).cursor).toBe(delivered.cursor);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { revision: true, originDeliveryAckRevision: true } }))
+            .toEqual({ revision: 5, originDeliveryAckRevision: 5 });
         expect((await workflowRunService.pullWorkflowRunOriginDelivery(request)).runs).toEqual([]);
         await expect(deleteWorkflowRun({ accountId: seeded.accountId, runId, expectedRevision: 5 })).resolves.toMatchObject({ deleted: true });
     });

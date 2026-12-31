@@ -108,6 +108,7 @@ import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutabl
 import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import { sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -180,7 +181,7 @@ export function createUiTriggerSessionResolver(account: LazyActionAccountContext
         const cachedSession = storage.getState().sessions[sessionId];
         const cachedOwner = cachedSession ? readSessionOwnerMetadataView(cachedSession) : null;
         const signal = caller?.signal ?? account.invocationSignal;
-        const session = cachedOwner?.machineId?.trim() && cachedOwner.path?.trim() ? cachedSession
+        const session = readSessionTriggerProject(cachedOwner) ? cachedSession
             : await runWithServerRequestAuthorityForServerAccountScope({
                 scope: account.accountLifetime.scope, activeRequest: account.request,
             }, async (authority) => (await readSessionSnapshotForAuthority({
@@ -191,14 +192,13 @@ export function createUiTriggerSessionResolver(account: LazyActionAccountContext
         account.assertCurrent();
         throwIfAborted(signal);
         const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
-        const machineId = ownerMetadata?.machineId?.trim();
-        const directory = ownerMetadata?.path?.trim();
-        if (!session || !machineId || !directory) targetUnavailable();
+        const project = readSessionTriggerProject(ownerMetadata);
+        if (!session || !project) targetUnavailable();
         const agentTarget = resolveSessionActionDefaultBackend({ session })?.agentTarget;
         const selection = agentTarget ? WorkflowStepExecutionSelectionSchema.safeParse({
             agentTarget, ...(ownerMetadata?.permissionMode ? { permissionMode: ownerMetadata.permissionMode } : {}),
         }) : null;
-        const facts = { project: { machineId, directory }, ...(selection?.success ? { executionSelection: selection.data } : {}) };
+        const facts = { project, ...(selection?.success ? { executionSelection: selection.data } : {}) };
         if (session.active !== true) return { ...facts, nativeGoalOwner: false };
         if (options?.checkNativeGoalOwner !== true) return { ...facts, nativeGoalOwner: null };
         const capabilities = await readWorkflowTriggerSessionCapabilities(payload =>

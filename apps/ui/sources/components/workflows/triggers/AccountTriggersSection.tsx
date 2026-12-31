@@ -41,7 +41,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useGlobalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { useAutomationRunNowController } from '@/components/automations/list/useAutomationRunNowController';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -439,20 +439,25 @@ function AccountTriggerPopover(props: Readonly<{
         && set.triggers.length === 1 && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind === 'interval';
     const brokerConfigured = usePrivateBrokerConfigured(props.accountLifetime?.scope.serverId,
         canEditSearchConsole && props.accountLifetime !== null);
-    const searchConsoleRuns = useWorkflowRunWindow(`trigger:${triggerId ?? ''}`, {
+    const observesReportPlacement = set.scopeSessionId != null && set.target?.kind === 'workflow'
+        && set.context?.reportOnly === true && set.enabled && savedTrigger?.kind === 'schedule' && savedTrigger.enabled;
+    const observesSearchConsole = canEditSearchConsole && brokerConfigured && searchConsoleScheduleActive && searchConsole?.brokerPermission;
+    const scheduleRuns = useWorkflowRunWindow(`trigger:${triggerId ?? ''}`, {
         accountLifetime: props.accountLifetime,
-        enabled: Boolean(canEditSearchConsole && brokerConfigured && searchConsoleScheduleActive
-            && searchConsole?.brokerPermission && !props.pushedPage),
+        enabled: !props.pushedPage && Boolean(observesReportPlacement || observesSearchConsole),
         includeFailureDetails: false,
     });
-    const latestSearchConsoleRun = searchConsoleRuns.rows.find(({ summary }) => {
+    const latestScheduleRun = scheduleRuns.rows.find(({ summary }) => {
         if (summary?.origin.kind !== 'automation' || summary.origin.automationId !== set.automationId) return false;
         const cause = summary.origin.cause;
         return cause?.kind === 'trigger' && cause.triggerKind === 'schedule' && cause.triggerId === triggerId
             && cause.triggerRevision === savedTrigger?.revision;
     })?.summary;
-    const searchConsoleNeedsConsent = latestSearchConsoleRun?.state === 'failed'
-        && hostedWorkflowNeedsNewBrokerConsent(latestSearchConsoleRun.errorCode);
+    const searchConsoleNeedsConsent = latestScheduleRun?.state === 'failed'
+        && hostedWorkflowNeedsNewBrokerConsent(latestScheduleRun.errorCode);
+    const savedScheduleProblem = observesReportPlacement && latestScheduleRun?.state === 'failed'
+        && latestScheduleRun.errorCode === 'session_trigger_project_mismatch'
+        ? describeKnownWorkflowRunFailure(latestScheduleRun.errorCode) : null;
     const canAuthorizeSearchConsole = canEditSearchConsole && brokerConfigured
         && (!searchConsoleScheduleActive || searchConsole.brokerPermission === undefined || searchConsoleNeedsConsent);
     const authorizeSearchConsole = async () => {
@@ -555,6 +560,7 @@ function AccountTriggerPopover(props: Readonly<{
             submitRefusal={props.refusal ?? (form === null ? t('workflows.triggers.legacy.changeUnavailable') : undefined)}
             savedNextRunAt={savedTrigger?.kind === 'schedule' ? savedTrigger.nextRunAt : null}
             savedScheduleHold={readTriggerScheduleHold(set, savedTrigger?.id)}
+            savedScheduleProblem={savedScheduleProblem}
             initialEventSeed={effectiveInitialEventSeed}
             autoOpenEventEditor={Boolean(props.initialEventSeed)}
             initialEventEditSeed={props.initialEventEditSeed}

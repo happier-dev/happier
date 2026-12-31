@@ -254,20 +254,33 @@ describe('changesApplier', () => {
     });
     it('refreshes every workflow Run of a page with one batched read before advancing its Account changes', async () => {
         const refreshWorkflowRuns = vi.fn(async () => {});
-        const changes = ['run-42', 'run-43', 'run-44'].map((runId, index) =>
-            buildChange({ cursor: index + 1, kind: 'account', entityId: `workflow-run:${runId}` }));
+        const publishAccountChanges = vi.fn();
+        const ackImpact = {
+            summary: { sourceArtifactId: 'recipe', automationId: 'repeat' },
+            attentionChanged: false, originDeliveryAckOnly: true, previousCursor: 0,
+        };
+        const changes = [
+            buildChange({ cursor: 1, kind: 'account', entityId: 'workflow-run:run-42', hint: { workflowRun: ackImpact } }),
+            buildChange({ cursor: 2, kind: 'account', entityId: 'workflow-run:run-43' }),
+            buildChange({ cursor: 3, kind: 'account', entityId: 'workflow-run:run-44' }),
+        ];
         const result = await applyPlannedChangeActions({
-            planned: planSyncActionsFromChanges(changes),
+            planned: planSyncActionsFromChanges(changes, { afterCursor: 0 }),
             credentials,
             isSessionMessagesLoaded: () => false,
             invalidate: {},
             refreshWorkflowRuns,
+            publishAccountChanges,
             invalidateMessagesForSession: async () => {},
             invalidateScmStatusForSession: () => {},
         });
 
         expect(refreshWorkflowRuns).toHaveBeenCalledTimes(1);
         expect([...(refreshWorkflowRuns.mock.calls[0] as unknown as [readonly string[]])[0]].sort()).toEqual(['run-42', 'run-43', 'run-44']);
+        expect(publishAccountChanges).toHaveBeenCalledWith(changes, {
+            workflowRunsMaterialized: true,
+            workflowRunChanges: new Map([['workflow-run:run-42', ackImpact]]),
+        });
         expect(result).toMatchObject({ status: 'complete', safeAdvanceCursor: '3' });
     });
 

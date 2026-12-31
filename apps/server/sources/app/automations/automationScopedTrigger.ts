@@ -1,6 +1,16 @@
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
+export function isAutomationPlacementCustodyAllowed(params: Readonly<{
+    accountId: string;
+    scopeSessionId: string | null;
+    custodianAccountId: string;
+    executionKind: "legacy" | "workflow";
+}>): boolean {
+    return params.custodianAccountId === params.accountId
+        || (params.executionKind === "workflow" && params.scopeSessionId === null);
+}
+
 /** Admissions and claims serialize on the scoped trigger's existing row. */
 export async function lockScopedAutomationTriggerInTx(tx: Tx, accountId: string, triggerId: string) {
     const locked = await tx.automationTrigger.updateMany({

@@ -67,6 +67,13 @@ export function toWorkflowTriggerProject(target: WorkflowAuthoringTarget): Workf
         : { machineId: target.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
 }
 
+/** The exact Project bound to a Session's triggers, read from its owner metadata. */
+export function readSessionTriggerProject(metadata: Readonly<{ machineId?: string | null; path?: string | null }> | null): WorkflowProjectTargetV1 | undefined {
+    const machineId = metadata?.machineId?.trim();
+    const directory = metadata?.path?.trim();
+    return machineId && directory ? { machineId, directory } : undefined;
+}
+
 type WorkflowConversation = WorkflowStepExecutionSelection['conversation'];
 
 /** The Session chooses its directory at start without an authored path. */

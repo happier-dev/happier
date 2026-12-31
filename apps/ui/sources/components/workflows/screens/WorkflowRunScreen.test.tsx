@@ -69,7 +69,7 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { machineAgentInventoryStore } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -3721,6 +3721,65 @@ describe('WorkflowRunScreen', () => {
         if (state === 'skipped') expect(screen.findHostByTestId('workflow-run-quiet-skipped-summary')).not.toBeNull();
         expect(readContentProps()?.errorLabel != null).toBe(reported);
         expect(screen.findHostByTestId('workflow-run-flow-unavailable') !== null).toBe(reported);
+    });
+
+    it('waits for the scheduled report’s conversation computer until it reconnects or the report is acknowledged', async () => {
+        const scheduledFor = Date.now();
+        const triggerId = AutomationTriggerIdSchema.parse('scheduled-report');
+        const origin = {
+            kind: 'automation' as const, automationId: '66666666-6666-4666-8666-666666666666', originSessionId: 'report-chat',
+            cause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule',
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+                occurredAt: scheduledFor, evidence: { scheduledFor } }),
+        };
+        const run = createWorkflowRunSummaryFixture({
+            state: 'succeeded', workflowCustodyState: 'settled', revision: 5, originDeliveryAckRevision: 0, origin,
+            automationScopeSessionId: origin.originSessionId,
+        });
+        const { origin: _directOrigin, ...context } = ACCEPTED_CONTEXT;
+        const acceptedContext = { ...context, startedBy: 'trigger', source: origin };
+        const chatMachine = createAnsweredMachineFixture({ id: 'report-chat-machine', active: true, activeAt: Date.now(),
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Studio' } });
+        const executionMachine = createAnsweredMachineFixture({ id: run.machineId!, active: false, activeAt: Date.now() });
+        homeComputer = path => path === '/v1/machines' ? [executionMachine, chatMachine].map(machine =>
+            createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine })) : undefined;
+        const store = getStorage();
+        const screen = await renderRunScreen({ run, acceptedContext, invocations: [], wrap: element => {
+            store.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
+            return element;
+        } });
+        await vi.waitFor(() => expect(readContentProps()?.run.id).toBe(run.id));
+        const reportStatus = () => screen.findHostByTestId('workflow-run-origin-report-waiting-for-computer');
+        expect(reportStatus()).toBeNull();
+
+        const source = { sourceServerId: servedHomeId, sourceAccountId: 'account-a' };
+        await act(async () => {
+            store.getState().applySessions([createSessionFixture({ id: 'report-chat', serverId: servedHomeId,
+                metadata: { path: '/project', host: 'report-chat.local', machineId: chatMachine.id } })]);
+            store.getState().applyMachines([executionMachine, chatMachine], false, source);
+        });
+        expect(reportStatus()).toBeNull();
+
+        const publishChatPresence = async (active: boolean, update: number) => {
+            const activeAt = chatMachine.activeAt + update;
+            await act(async () => {
+                store.getState().applyMachineActivityUpdates([{ id: chatMachine.id, active, activeAt }], source);
+            });
+        };
+        await publishChatPresence(false, 0);
+        await vi.waitFor(() => expect(reportStatus()).not.toBeNull());
+        expect(readContentProps()).toMatchObject({ originReportWaitingForComputer: { machineId: chatMachine.id, machineName: 'Studio' } });
+
+        await publishChatPresence(true, 2_000);
+        expect(reportStatus()).toBeNull();
+        // Home marks presence offline at the clock of the last accepted heartbeat.
+        await publishChatPresence(false, 2_000);
+        await vi.waitFor(() => expect(reportStatus()).not.toBeNull());
+
+        await act(async () => {
+            store.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...run, originDeliveryAckRevision: run.revision })]);
+        });
+        expect(reportStatus()).toBeNull();
     });
 
     it('names a skipped time of an inline Workflow as the Run list does', async () => {

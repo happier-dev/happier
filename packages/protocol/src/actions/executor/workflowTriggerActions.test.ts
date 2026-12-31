@@ -5683,6 +5683,161 @@ describe('workflow trigger Automation composition', () => {
       .toMatchObject({ lifetimeSession: request.lifetimeSession, trigger: { ...request.trigger, deadline } });
   });
 
+  it('preserves the completion notice on an ordinary edit and clears it when a report-only schedule returns to its chat', async () => {
+    const f = fixture();
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const destination = { machineId: 'machine-two', directory: '/second-workspace' };
+    const lifetimeSession = { sessionId: 'origin-session' };
+    const onComplete = { kind: 'originating_session' as const };
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const home = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } });
+    const added = await actions.add({ lifetimeSession: { ...lifetimeSession, onComplete }, project: destination,
+      target: { kind: 'inline', definition: fresh }, trigger });
+    expect(added.set).toMatchObject({ scopeSessionId: lifetimeSession.sessionId, project: destination,
+      context: { reportOnly: true, onComplete }, triggers: [{ schedule: trigger.schedule }] });
+    const { automationId, revision } = added.set;
+    const updated = await actions.update({ automationId, triggerId: added.triggerId,
+      expectedRevision: revision, patch: { enabled: false } });
+    expect((await actions.list({ lifetimeSession })).sets).toMatchObject([
+      { automationId, project: destination, context: { reportOnly: true, onComplete }, triggers: [{ enabled: false }] },
+    ]);
+    const moved = await f.executor(actions).execute('workflow.trigger.update', { automationId, triggerId: added.triggerId,
+      expectedRevision: updated.set.revision, patch: { project, target: { kind: 'inline', definition: home }, onComplete: null } },
+    { surface: 'ui', authority: 'present_user', actionsSettings: triggerAdmissionWaiver });
+    expect(moved, JSON.stringify(moved)).toMatchObject({ ok: true, result: { set: { automationId, project } } });
+    expect(moved).not.toHaveProperty('result.set.context.onComplete');
+    const [saved] = (await actions.list({ lifetimeSession })).sets;
+    expect(saved).toMatchObject({ automationId, project, target: { definition: { defaults: { conversation: { kind: 'origin_session' } } } } });
+    expect(saved?.context).not.toHaveProperty('reportOnly');
+    expect(saved?.context).not.toHaveProperty('onComplete');
+    expect(f.rows.size).toBe(1);
+  });
+
+  it('refuses replacing the only schedule with an enabled event on a different computer', async () => {
+    const f = fixture();
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const destination = { machineId: 'machine-two', directory: '/second-workspace' };
+    const lifetimeSession = { sessionId: 'session-one' };
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const added = await actions.add({ lifetimeSession, project: destination,
+      target: { kind: 'inline', definition: fresh }, trigger });
+    const { automationId, revision } = added.set;
+    await expect(actions.update({ automationId, triggerId: added.triggerId,
+      expectedRevision: revision, patch: { trigger: { kind: 'sessionLifecycle',
+        subject: { kind: 'session', serverId: 'portable-home', sessionId: lifetimeSession.sessionId },
+        events: ['sessionArchived'], policy: { kind: 'everyMatch' } } } },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }))
+      .rejects.toMatchObject({ code: 'invalid_input', details: { code: 'session_trigger_project_mismatch' } });
+    expect(f.rows.get(automationId)?.templateVersion).toBe(revision);
+  });
+
+  it('seals the new report destination classification when enabling an edited named Workflow', async () => {
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const writesToChat = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } });
+    const f = fixture(fresh);
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const added = await actions.add({ lifetimeSession: { sessionId: 'session-one' }, project,
+      workflow, trigger: { ...trigger, enabled: false } });
+    const { automationId, revision } = added.set;
+    expect(f.rows.get(automationId)?.executionRecipe).toMatchObject({
+      workflow: { t: 'plain', v: { reportOnly: true } },
+    });
+    f.replaceDefinition(writesToChat);
+    const enabled = await actions.update({ automationId, triggerId: added.triggerId,
+      expectedRevision: revision, patch: { enabled: true } },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(enabled.set.triggers[0]?.enabled).toBe(true);
+    expect(f.rows.get(automationId)?.executionRecipe).not.toHaveProperty('workflow.v.reportOnly');
+  });
+
+  it('retains the chosen computer for a report-only Session schedule until the origin Project is named', async () => {
+    const f = fixture();
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const destination = { machineId: 'machine-two', directory: '/second-workspace' };
+    const lifetimeSession = { sessionId: 'origin-session' };
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const added = await actions.add({ lifetimeSession, project: destination,
+      target: { kind: 'inline', definition: fresh }, trigger });
+    expect(added.set).toMatchObject({ scopeSessionId: lifetimeSession.sessionId, project: destination, context: { reportOnly: true },
+      triggers: [{ schedule: trigger.schedule }] });
+    const { automationId, revision } = added.set;
+    const updated = await actions.update({ automationId, triggerId: added.triggerId,
+      expectedRevision: revision, patch: { enabled: false } });
+    expect((await actions.list({ lifetimeSession })).sets).toMatchObject([
+      { automationId, project: destination, triggers: [{ enabled: false }] },
+    ]);
+    const moved = await actions.update({ automationId, triggerId: added.triggerId,
+      expectedRevision: updated.set.revision, patch: { project } });
+    expect(moved.set).toMatchObject({ automationId, project });
+    expect(moved.set.context?.reportOnly).toBeUndefined();
+    expect(f.rows.size).toBe(1);
+  });
+
+  it('admits a Session Agent saving a fresh Workflow on another reachable computer without opening the origin there', async () => {
+    const f = fixture();
+    const caller = ownCaller;
+    const seen: string[] = [];
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+      resolveMaterializer: async () => ({ effects: {
+        resolveTargetAvailability: async (_step, { sessionIds }) => {
+          seen.push(...sessionIds);
+          return sessionIds.length === 0;
+        },
+      } }),
+    });
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const destination = { machineId: 'machine-two', directory: '/workspace' };
+    const added = await actions.add({ lifetimeSession: { sessionId: 'session-one' },
+      project: destination, target: { kind: 'inline', definition: fresh }, trigger }, caller);
+    expect(added.set).toMatchObject({ scopeSessionId: 'session-one', project: destination });
+    expect(seen).toEqual([]);
+  });
+
+  it('refuses remote Session schedules that write to a Session in a stored Workflow', async () => {
+    const saved = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } });
+    const f = fixture(saved);
+    const boundary = f.executor(createWorkflowTriggerActions({ ...f.deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }) }));
+    expect(await boundary.execute('workflow.trigger.add', {
+      lifetimeSession: { sessionId: 'origin-session' }, project: { machineId: 'machine-two', directory: '/workspace' },
+      workflow, trigger,
+    }, { surface: 'ui', authority: 'present_user', actionsSettings: triggerAdmissionWaiver }))
+      .toMatchObject({ ok: false, errorCode: 'invalid_input', details: { code: 'session_trigger_project_mismatch' } });
+    expect(f.rows.size).toBe(0);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('refuses cloud presets for Session schedules in %s mode', async mode => {
+    const f = fixture();
+    const preset = { directory: '~' as const, sessionPlacement: {
+      kind: 'preset' as const, homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'preset-one',
+    } };
+    const readPresetOwner = async () => ({ kind: 'account' as const, accountId: 'owner' });
+    const boundary = f.executor(createWorkflowTriggerActions({ ...f.deps, readAccountMode: async () => mode,
+      readPresetOwner, resolveSession: async () => ({ project, nativeGoalOwner: false }) }));
+    const fresh = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'fresh' } } });
+    const result = await boundary.execute('workflow.trigger.add', {
+      lifetimeSession: { sessionId: 'origin-session' }, project: preset,
+      target: { kind: 'inline', definition: fresh }, trigger,
+      ...(mode === 'plain' ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
+    }, { surface: 'ui', authority: 'present_user', actionsSettings: triggerAdmissionWaiver });
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_input', details: { code: 'session_trigger_project_mismatch' } });
+    expect(f.rows.size).toBe(0);
+  });
+
   it('keeps the watched Session independent from habit lifetime and refuses mismatched execution placement', async () => {
     const f = fixture();
     const boundary = f.executor(createWorkflowTriggerActions({ ...f.deps,
@@ -7758,14 +7913,17 @@ describe('workflow trigger Automation composition', () => {
     } })).toMatchObject({ automationId: added.set.automationId, deleted: true });
     expect(f.rows.has(added.set.automationId)).toBe(false);
   });
-  it('refuses native Keep going for humans and agents and never accepts caller placement', async () => {
+  it('refuses native Keep going and alternate placement for workflows that write to their Session', async () => {
     const { deps, rows } = fixture();
     const actions = createWorkflowTriggerActions({ ...deps, resolveSession: async () => ({ project, nativeGoalOwner: true }) });
     for (const caller of [undefined, ownCaller]) {
       await expect(actions.add({ lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'workflow', ref: 'builtin:keep-going' }, trigger }, caller))
         .rejects.toMatchObject({ code: 'native_goal_owner' });
     }
-    const unauthorizedPlacement = { lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'inline' as const, definition }, trigger,
+    const writesToOrigin = WorkflowDefinitionV1Schema.parse({ ...definition,
+      defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } });
+    const unauthorizedPlacement = { lifetimeSession: { sessionId: 'session-one' },
+      target: { kind: 'inline' as const, definition: writesToOrigin }, trigger,
       project: { machineId: 'elsewhere', directory: '/elsewhere' } };
     await expect(actions.add(unauthorizedPlacement)).rejects.toMatchObject({ code: 'invalid_input',
       details: { code: 'session_trigger_project_mismatch' } });

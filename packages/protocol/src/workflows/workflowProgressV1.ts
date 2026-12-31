@@ -1434,6 +1434,7 @@ export function readWorkflowProjectFilesCopyProblemCopyV1(code: string | undefin
 
 // The same closed meaning selects localized app copy and the Action's plain-text explanation.
 export const AUTOMATION_ASSIGNMENT_REQUIRED = 'automation_assignment_required';
+export const SESSION_TRIGGER_PROJECT_MISMATCH = 'session_trigger_project_mismatch';
 
 const workflowProblemCopy = {
   installationKeyRefused: { key: 'deploymentRecovery.remedy.installation_key_unbound', text: installationKeyRefusedMessage('that computer') },
@@ -1701,7 +1702,7 @@ export const WorkflowHttpErrorDetailsV1Schema = lazyZodSchema(() => z.strictObje
   status: z.number().check(z.int(), z.minimum(100), z.maximum(599)),
   code: z.optional(z.union([WorkflowOperationErrorCodeV1Schema, WorkflowCheckNowRefusalCodeV1Schema, z.enum([
     'FST_ERR_VALIDATION', 'credential_scope_denied',
-    AUTOMATION_ASSIGNMENT_REQUIRED, 'automation_create_conflict', 'automation_disabled', 'automation_not_found',
+    AUTOMATION_ASSIGNMENT_REQUIRED, SESSION_TRIGGER_PROJECT_MISMATCH, 'automation_create_conflict', 'automation_disabled', 'automation_not_found',
     'automation_stored_content_unavailable', 'automation_template_version_conflict',
     'automation_trigger_create_conflict', 'automation_trigger_revision_conflict', 'version_mismatch',
     'event_contribution_not_current',
@@ -1910,7 +1911,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
       workflow: z.optional(WorkflowRepositoryRefV1Schema), path: z.optional(WorkflowRepositoryPathV1Schema),
       digest: z.optional(WorkflowRepositoryDigestV1Schema),
       code: z.optional(z.union([WorkflowDocumentParseFailureV1Schema.shape.code, z.enum(['invalid_input', 'invalid_trigger_target',
-        'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', 'session_trigger_project_mismatch', 'session_trigger_current_turn_requires_session',
+        'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', SESSION_TRIGGER_PROJECT_MISMATCH, 'session_trigger_current_turn_requires_session',
         'trigger_definition_envelope_not_allowed', 'legacy_conversion_review_invalid',
         'workflow_trigger_target_mismatch', 'workflow_trigger_placement_mismatch', 'inline_trigger_team_not_allowed', AUTOMATION_ASSIGNMENT_REQUIRED,
         WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1,

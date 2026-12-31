@@ -40,6 +40,7 @@ const workflowRunChangeHintV1Schema = lazyZodSchema(() => z.object({
     triggerId: z.optional(z.string().check(z.minLength(1))),
   })),
   attentionChanged: z.boolean(),
+  originDeliveryAckOnly: z.optional(z.literal(true)),
   previousCursor: z.nullable(z.int().check(z.minimum(0))),
 }));
 

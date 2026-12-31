@@ -14,6 +14,7 @@ import type { RepeatPictureSize, RepeatResultCard } from './RepeatDeck';
 
 /** The conversation that made this result and would make the next ones. A person's own snapshot has none. */
 export function readRepeatSessionId(returned: ArtifactReturnedV1): string | null {
+    if (returned.by.kind === 'workflow_run' && returned.forSessionId) return returned.forSessionId;
     return returned.by.kind === 'session' ? returned.by.id : returned.by.kind === 'account' ? null : returned.by.sessionId ?? null;
 }
 

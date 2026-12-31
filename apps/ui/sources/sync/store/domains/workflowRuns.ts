@@ -730,6 +730,14 @@ function selectCurrentSummaryProjection(
         || (incoming.summary.revision === stored.summary.revision
             && toEpochMilliseconds(incoming.summary.updatedAt) > toEpochMilliseconds(stored.summary.updatedAt))
         ? incomingSummary : stored.summary;
+    // A completed delivery advances independently of the Run's operational revision.
+    if (incomingSummary.revision === stored.summary.revision
+        && incomingSummary.originDeliveryAckRevision !== null && stored.summary.originDeliveryAckRevision !== null) {
+        const acknowledgedRevision = Math.max(incomingSummary.originDeliveryAckRevision, stored.summary.originDeliveryAckRevision);
+        if (summary.originDeliveryAckRevision !== acknowledgedRevision) {
+            summary = { ...summary, originDeliveryAckRevision: acknowledgedRevision };
+        }
+    }
     const starterOrigin = stored.summary.starterOrigin ?? incoming.summary.starterOrigin;
     if (summary.starterOrigin !== starterOrigin) summary = { ...summary, starterOrigin };
     // Accepted Discussion routing is immutable and opened by the Action host.

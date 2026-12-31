@@ -364,6 +364,8 @@ export type WorkflowRunContentProps = Readonly<{
     /** Provider usage, or `null` when the provider supplied none. */
     usageLabel?: string | null;
     resultLabel?: string | null;
+    /** A scheduled report awaits delivery and its destination conversation's computer is confirmed offline. */
+    originReportWaitingForComputer?: Readonly<{ machineId: string; machineName: string | null }> | null;
     result?: JsonValue;
     /** The Review this Run produced and whether its final output is that Review (the screen's one reading). */
     resultReview?: WorkflowRunResultReview | null;
@@ -1999,6 +2001,14 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     || normalizeResultPreview(props.resultLabel).kind === 'json' ? null : (
                     <Text testID={`${testIDPrefix}-result`} style={styles.metric} numberOfLines={2}>{readReturnedLines(props.resultLabel, 'all')}</Text>
                 )}
+
+                {props.originReportWaitingForComputer ? (
+                    <Text testID={`${testIDPrefix}-origin-report-waiting-for-computer`} accessibilityLiveRegion="polite" style={styles.provenance}>
+                        {t('workflows.run.report.title')} · {props.originReportWaitingForComputer.machineName === null
+                            ? t('workflows.run.waitsForMachineOnlineUnknown')
+                            : t('workflows.run.waitsForMachineOnline', { machine: props.originReportWaitingForComputer.machineName })}
+                    </Text>
+                ) : null}
 
                 {props.resultCard}
                 {pageStateControls ? (

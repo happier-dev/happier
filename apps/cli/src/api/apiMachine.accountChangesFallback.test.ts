@@ -12,14 +12,15 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher.testkit';
 import { ApiMachineClient } from './apiMachine';
 import { readPendingQueueV2ActivationCandidateFromServer } from './session/pendingQueueV2Transport';
 import { subscribePluginAccountAvailabilityChanges } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 
-const { mockIo, axiosGet } = vi.hoisted(() => ({ mockIo: vi.fn(), axiosGet: vi.fn() }));
+const { mockIo, axiosGet, axiosPost } = vi.hoisted(() => ({ mockIo: vi.fn(), axiosGet: vi.fn(), axiosPost: vi.fn() }));
 // Network transports and on-disk credentials are system boundaries; catalog owners remain real.
 vi.mock('socket.io-client', () => ({ io: mockIo }));
-vi.mock('axios', async importOriginal => ({ default: { get: axiosGet, post: vi.fn(), defaults: {},
+vi.mock('axios', async importOriginal => ({ default: { get: axiosGet, post: axiosPost, defaults: {},
     interceptors: (await importOriginal<typeof import('axios')>()).default.interceptors,
     getUri: (await importOriginal<typeof import('axios')>()).default.getUri, isAxiosError: vi.fn(() => false) }, isAxiosError: vi.fn(() => false) }));
 vi.mock('@/persistence', async (importOriginal) => ({
@@ -370,7 +371,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         }
     });
 
-    it('suppresses Follow notifications for live progress-only workflow-run changes while retaining coalesced, attention, summary, and absent-hint wakes', async () => {
+    it('skips exact Follow reads for contiguous Workflow progress and ACKs while recovering gaps and reconnects', async () => {
         const previous = getActiveAccountSettingsSnapshot();
         const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'wf-follow-account' })).toString('base64url')}.signature`, encryption: null };
         vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -382,25 +383,58 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
         let changes: Array<{ cursor: number; kind: string; entityId: string; changedAt: number; hint?: unknown }> = [];
         let cursor = 0;
+        let checkpoint = 0;
+        vi.mocked(persistence.readAccountChangesCursor).mockImplementation(async () => checkpoint);
+        vi.spyOn(persistence, 'writeAccountChangesCursor').mockImplementation(async (_, next) => { checkpoint = next; });
+        let followedOnReconnect: string | null = null;
+        const routeReads: unknown[] = [];
+        axiosPost.mockImplementation(async (url: string, body: unknown) => {
+            if (new URL(url).pathname === '/v2/follows/sources/run-occurrence-routes') routeReads.push(body);
+            return { status: 409, data: { ok: false, v: 1, error: 'source_unavailable' } };
+        });
         axiosGet.mockImplementation(async (url: string) => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/profile') return { status: 200, data: { id: 'wf-follow-account' } };
             if (path === '/v2/changes') return { status: 200, data: { changes, nextCursor: cursor } };
+            if (path === '/v2/account/session-follows') return { status: 200, data: { follows: followedOnReconnect === null ? [] : [{
+                source: { kind: 'workflow_run', runId: followedOnReconnect }, following: true, persistent: true,
+                policy: { preset: 'quiet' },
+            }] } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
                 mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
             return { status: 404, data: { error: 'not_found' } };
         });
         const client = new ApiMachineClient(credentials.token, machine, undefined, { loadMachine: async () => machine });
-        const followChanges: unknown[] = [];
+        const lifetime = new AbortController();
+        const dispatcher = createSessionFollowOccurrenceDispatcher({
+            accountId: 'wf-follow-account', credentials, serverId: 'home', serverHttpBaseUrl: 'http://workflow-follow.test',
+            machineId: machine.id, installationId: 'installation', signal: lifetime.signal,
+            isCurrent: async () => true, subscribeInvalidation: () => () => {}, resolveSourceKeyContext: async () => null,
+            isPersonalCurrent: () => true, dispatchPersonal: async () => {},
+        });
         client.onConnectedServicesProjection(async () => {});
-        client.onSessionFollowRulesChanged(change => { followChanges.push(change); });
+        client.onSessionFollowRulesChanged(async change => {
+            if (change && (change.full || change.workflowRunIds.length || change.discussionIds?.length)) {
+                await dispatcher.dispatchAccountSourceRange(change.full ? { configurationChanged: true } : {
+                    workflowRunIds: change.workflowRunIds, discussionIds: change.discussionIds,
+                });
+            }
+        });
+        const exactRead = (runId: string) => ({ v: 1, source: { kind: 'workflow_run', runId } });
+        const ackChange = (nextCursor: number, runId: string, previousCursor: number) => ({
+            cursor: nextCursor, kind: 'account', entityId: `workflow-run:${runId}`, changedAt: nextCursor,
+            hint: { workflowRun: {
+                summary: { sourceArtifactId: null, automationId: null }, attentionChanged: false,
+                previousCursor, originDeliveryAckOnly: true,
+            } },
+        });
         const sync = client as unknown as { syncChangesOnConnect(options: { reason: 'reconnect' | 'live' }): Promise<void> };
         try {
             await sync.syncChangesOnConnect({ reason: 'reconnect' });
-            followChanges.length = 0;
+            routeReads.length = 0;
 
-            // 1. Live progress-only workflow-run writes (previousCursor <= after) -> 0 Follow notifications.
+            // Contiguous live progress is already covered by the existing Follow cursor proof.
             changes = [
                 { cursor: 1, kind: 'account', entityId: 'workflow-run:run-progress-1', changedAt: 1,
                     hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: null } } },
@@ -409,34 +443,51 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             ];
             cursor = 2;
             await sync.syncChangesOnConnect({ reason: 'live' });
-            expect(followChanges).toEqual([]);
+            expect(routeReads).toEqual([]);
 
-            // 2. Live coalesced progress-only write whose previousCursor > after -> must wake Follow (fail open).
+            cursor = 3;
+            changes = [ackChange(cursor, 'run-ack-contiguous', 2)];
+            await sync.syncChangesOnConnect({ reason: 'live' });
+            expect(routeReads).toEqual([]);
+
+            // A coalesced write can hide an unseen Follow occurrence.
             changes = [
                 { cursor: 5, kind: 'account', entityId: 'workflow-run:run-coalesced', changedAt: 5,
                     hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: 4 } } },
             ];
             cursor = 5;
             await sync.syncChangesOnConnect({ reason: 'live' });
-            expect(followChanges).toEqual([{ full: false, workflowRunIds: ['run-coalesced'], discussionIds: [] }]);
-            followChanges.length = 0;
+            expect(routeReads).toEqual([exactRead('run-coalesced')]);
+            routeReads.length = 0;
 
-            // 3. Live attention/summary/absent-hint workflow-run writes -> all wake Follow.
-            changes = [
-                { cursor: 6, kind: 'account', entityId: 'workflow-run:run-attention', changedAt: 6,
-                    hint: { workflowRun: { summary: null, attentionChanged: true, previousCursor: 5 } } },
-                { cursor: 7, kind: 'account', entityId: 'workflow-run:run-terminal', changedAt: 7,
-                    hint: { workflowRun: { summary: { sourceArtifactId: null, automationId: null }, attentionChanged: false, previousCursor: 5 } } },
-                { cursor: 8, kind: 'account', entityId: 'workflow-run:run-unhinted', changedAt: 8 },
-            ];
-            cursor = 8;
+            cursor = 7;
+            changes = [ackChange(cursor, 'run-ack-gap', 6)];
             await sync.syncChangesOnConnect({ reason: 'live' });
-            expect(followChanges).toEqual([{
-                full: false,
-                workflowRunIds: ['run-attention', 'run-terminal', 'run-unhinted'],
-                discussionIds: [],
-            }]);
+            expect(routeReads).toEqual([exactRead('run-ack-gap')]);
+            routeReads.length = 0;
+
+            // Attention, ordinary summaries, and unknown writes still reach Follow.
+            changes = [
+                { cursor: 8, kind: 'account', entityId: 'workflow-run:run-attention', changedAt: 8,
+                    hint: { workflowRun: { summary: null, attentionChanged: true, previousCursor: 7 } } },
+                { cursor: 9, kind: 'account', entityId: 'workflow-run:run-terminal', changedAt: 9,
+                    hint: { workflowRun: { summary: { sourceArtifactId: null, automationId: null }, attentionChanged: false, previousCursor: 7 } } },
+                { cursor: 10, kind: 'account', entityId: 'workflow-run:run-unhinted', changedAt: 10 },
+            ];
+            cursor = 10;
+            await sync.syncChangesOnConnect({ reason: 'live' });
+            expect(routeReads).toEqual(['run-attention', 'run-terminal', 'run-unhinted'].map(exactRead));
+            routeReads.length = 0;
+
+            followedOnReconnect = 'run-ack-reconnect';
+            cursor = 11;
+            changes = [ackChange(cursor, followedOnReconnect, 10)];
+            await sync.syncChangesOnConnect({ reason: 'reconnect' });
+            expect(routeReads).toEqual([exactRead('run-ack-reconnect')]);
         } finally {
+            lifetime.abort();
+            dispatcher.dispose();
+            axiosPost.mockReset();
             await client.shutdown();
             clearActiveAccountSettingsSnapshot();
             if (previous) setActiveAccountSettingsSnapshot(previous);

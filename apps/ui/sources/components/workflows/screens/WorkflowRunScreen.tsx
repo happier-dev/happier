@@ -40,6 +40,7 @@ import type {
 import { readWorkflowSourceDefinitionId, type WorkflowRunAcceptedContextV1, type WorkflowRunOwnerCancelResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { createWorkflowRunUsageAccumulatorV1, isWorkflowNotSetUpCodeV1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
@@ -65,7 +66,7 @@ import { t } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { workflowBlockReferenceLabel, workflowStepNamesPreview } from '@/sync/domains/workflows/workflowBlockLabel';
-import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useArtifact, useServerScopedMachine, useServerScopedMachineLabelState, useWorkflowRun } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useArtifact, useServerScopedMachine, useServerScopedMachineLabelState, useSessionSelector, useWorkflowRun } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
@@ -171,9 +172,12 @@ import { readWorkflowInvocationAttempt, readWorkflowInvocationId, readWorkflowRu
 import { useOpenProject } from '@/components/projects/useOpenProject';
 import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
 import { readManagedMachineNameReference } from '@/utils/sessions/machineDisplayNames';
-import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { normalizeWorkflowRunResultPreview } from '../presentation/resultPreview';
+import { readScheduleDate } from '../run/waitingOccurrence';
 import { useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
 import { formatWorkflowUsageLabel } from '../presentation/workflowUsagePresentation';
 import {
@@ -470,6 +474,10 @@ export function WorkflowRunScreen(props: Readonly<{
     </>;
 }
 
+const selectSessionMachineId = (session: Session | null): string | null =>
+    session === null ? null : resolveSessionMachineId(readSessionOwnerMetadataView(session));
+const sameReportComputerPresence = (left: MachinePresenceSummary, right: MachinePresenceSummary): boolean =>
+    left.presenceOnline === right.presenceOnline && left.name === right.name;
 const selectMachineId = (machine: Machine | null): string | null => machine?.id ?? null;
 const selectMachineConfirmedUnmanaged = (machine: Machine | null): boolean => machine?.managedMachineRef === null;
 const selectMachineNeedsManagedName = (machine: Machine | null): boolean => readManagedMachineNameReference(machine) !== undefined;
@@ -1213,6 +1221,17 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     // The Account-scoped subscription already owns summary currentness. Start
     // acknowledgements and pushed rows can render before the private exact read.
     const summary: WorkflowRunSummaryV1 | null = cachedRow?.summary ?? null;
+    const pendingOriginSessionId = activelyViewed && !historyOnly
+        && summary !== null && summary.ownerAccountId === activeAccountScope?.accountId
+        && readScheduleDate(summary) !== null && summary.originDeliveryAckRevision !== null
+        && summary.originDeliveryAckRevision < summary.revision
+        && WORKFLOW_RUN_WORKER_REPORT_STATES_V1.some(state => state === summary.state)
+        ? summary.origin.originSessionId ?? '' : '';
+    const originMachineId = useSessionSelector(pendingOriginSessionId, activeAccountScope?.serverId, selectSessionMachineId);
+    const originMachinePresence = useMachinePresenceSummary(activeAccountScope?.serverId, originMachineId,
+        accountLifetime, sameReportComputerPresence);
+    const originReportWaitingForComputer = originMachineId !== null && originMachinePresence.presenceOnline === false
+        ? { machineId: originMachineId, machineName: originMachinePresence.name } : null;
     // The approvals this Run's result publication waits on, read from the approval inventory for the viewed Run only.
     const publicationRequests = useWorkflowRunPublicationRequests({
         scope: activeAccountScope, runId: runId ?? '', active: activelyViewed && !historyOnly && summary !== null
@@ -3206,6 +3225,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 onCancel={canStop ? () => { void submitControl('cancel'); } : undefined}
                 usageLabel={visibleUsageLabel}
                 resultLabel={visibleResultLabel}
+                originReportWaitingForComputer={originReportWaitingForComputer}
                 result={visibleResult}
                 // Its Review says what was found again; the Run then only says that it finished.
                 loopOutcome={resultReview?.foundAgain ? null : loopOutcome}

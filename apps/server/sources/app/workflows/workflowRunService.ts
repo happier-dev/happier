@@ -2103,7 +2103,10 @@ export async function ackWorkflowRunOriginDelivery(params: Readonly<{ accountId:
     if (!Number.isSafeInteger(params.revision) || params.revision < 0) throw new WorkflowRunServiceError("invalid_input");
     return await inTx(async (tx) => {
         await loadAccountModeTx(tx, params.accountId);
-        const row = await tx.automationRun.findFirst({ where: workflowRunIdentityWhere(params), select: { revision: true, originDeliveryAckRevision: true, updatedAt: true } });
+        const row = await tx.automationRun.findFirst({
+            where: workflowRunIdentityWhere(params),
+            select: { ...workflowRunSummaryTargetSelect, state: true, revision: true, originDeliveryAckRevision: true, updatedAt: true },
+        });
         if (!row) throw new WorkflowRunServiceError("run_not_found");
         if (row.originDeliveryAckRevision === null || params.revision > row.revision) throw new WorkflowRunServiceError("invalid_input");
         if (params.revision <= row.originDeliveryAckRevision) {
@@ -2114,6 +2117,11 @@ export async function ackWorkflowRunOriginDelivery(params: Readonly<{ accountId:
             data: { originDeliveryAckRevision: params.revision, updatedAt: row.updatedAt },
         });
         if (updated.count === 1) {
+            if (params.revision === row.revision && WORKFLOW_RUN_WORKER_REPORT_STATES_V1.some(state => state === row.state)) {
+                await publishWorkflowRunChangeTx(tx, [params.accountId], params.runId, {
+                    summary: workflowRunSummaryTarget(row), attentionChanged: false, originDeliveryAckOnly: true,
+                });
+            }
             return { acknowledgedRevision: params.revision };
         }
         return { acknowledgedRevision: (await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: { originDeliveryAckRevision: true } })).originDeliveryAckRevision! };

@@ -36,6 +36,7 @@ import { subscribeAutomationScheduleWake } from "@/app/automations/automationSch
 import { runAutomationScheduleWorkerPass } from "@/app/automations/automationScheduleWorker";
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
+import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import {
     bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
@@ -937,6 +938,129 @@ describe("Automation current transport and retained 0.2 data", () => {
             expect(denied.statusCode, denied.body).toBe(409);
             expect(denied.json()).toEqual({ error: "target_unavailable" });
         });
+    });
+
+    it("saves a chat schedule at the owner's existing Session Project on a granted computer", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const guest = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, installationId: randomUUID(), active: true,
+            metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
+                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        const id = randomUUID();
+        await db.session.create({ data: {
+            id, accountId: guest.id, tag: id, encryptionMode: "plain", active: true,
+            projectKey: randomUUID(), workspaceId: randomUUID(),
+            metadata: JSON.stringify({ machineId: machine.id, path: "/chat" }),
+            runtimeMachineTarget: { homeId: "test-home", accountId: guest.id, sessionId: id,
+                machineId: machine.id, installationId: machine.installationId },
+        } });
+        const grant = { actorAccountId: owner.id, machineId: machine.id,
+            principal: { kind: "account" as const, accountId: guest.id } };
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: "view" }))).toMatchObject({ kind: "saved" });
+        await inTx(tx => ensureOtherComputerSignInInTx(tx, guest.id, machine.id));
+
+        const template = createAutomationWorkflowRecipeFixture({
+            templateVersion: 1, directory: "/chat", prompt: "Write a report", conversation: { kind: "fresh" },
+        });
+        if (template.workflow.t !== "plain") throw new Error("Expected the plain Workflow recipe fixture");
+        const recipe = { ...template, workflow: { t: "plain", v: {
+            ...template.workflow.v, onComplete: { kind: "originating_session" },
+        } } };
+        const token = await createAccountTokenForTests(guest.id, { kind: "account", authority: "present_user", signIn: "new" });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const headers = { authorization: `Bearer ${token}` };
+            const assignments = [{ machineId: machine.id }];
+            const fields = { name: "Chat report", description: null, enabled: true };
+            const saved = await app.inject({ method: "POST", url: "/v3/automations", headers, payload: {
+                ...fields, automationId: randomUUID(), scopeSessionId: id, assignments, executionRecipe: recipe,
+                triggers: [{ triggerId: randomUUID(), trigger: { kind: "schedule", enabled: true,
+                    schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null } } }],
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const original = AutomationDefinitionDetailSchema.parse(saved.json());
+            expect(original).toMatchObject({ scopeSessionId: id, assignments });
+            const edited = await app.inject({ method: "PUT", url: `/v3/automations/${original.id}`, headers, payload: {
+                ...fields, name: "Renamed chat report", expectedTemplateVersion: original.templateVersion, assignments,
+                removedTriggers: [], triggers: original.triggers.map(trigger => ({
+                    kind: "existing", triggerId: trigger.id, expectedRevision: trigger.revision,
+                })),
+            } });
+            expect(edited.statusCode, edited.body).toBe(200);
+            expect(AutomationDefinitionDetailSchema.parse(edited.json())).toMatchObject({ scopeSessionId: id, assignments });
+        }, { authentication: "real" });
+    });
+
+    it("refuses to add or edit a chat schedule on another Account's shared computer", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const guest = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machine = (accountId: string) => db.machine.create({ data: {
+            id: randomUUID(), accountId, installationId: randomUUID(), active: true,
+            metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
+                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        const [shared, chatMachine, ownDestination] = [await machine(owner.id), await machine(guest.id), await machine(guest.id)];
+        const chatId = randomUUID();
+        const chat = await db.session.create({ data: {
+            id: chatId, accountId: guest.id, tag: randomUUID(), encryptionMode: "plain",
+            metadata: JSON.stringify({ machineId: chatMachine.id, path: "/chat" }),
+            runtimeMachineTarget: { homeId: "test-home", accountId: guest.id, sessionId: chatId,
+                machineId: chatMachine.id, installationId: chatMachine.installationId },
+        } });
+        const grant = { actorAccountId: owner.id, machineId: shared.id,
+            principal: { kind: "account" as const, accountId: guest.id } };
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: "view" }))).toMatchObject({ kind: "saved" });
+        await inTx(tx => ensureOtherComputerSignInInTx(tx, guest.id, shared.id));
+
+        const template = createAutomationWorkflowRecipeFixture({
+            templateVersion: 1, directory: "/repo", prompt: "Write a report", conversation: { kind: "fresh" },
+        });
+        if (template.workflow.t !== "plain") throw new Error("Expected the plain Workflow recipe fixture");
+        const recipe = { ...template, reportOnly: true, workflow: { t: "plain", v: {
+            ...template.workflow.v, reportOnly: true, onComplete: { kind: "originating_session" },
+        } } };
+        const token = await createAccountTokenForTests(guest.id, { kind: "account", authority: "present_user", signIn: "new" });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const headers = { authorization: `Bearer ${token}` };
+            const schedule = { kind: "schedule", enabled: true,
+                schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null } };
+            const fields = { name: "Report", description: null, enabled: true };
+            const add = (automationId: string, scopeSessionId: string | null, machineId: string) =>
+                app.inject({ method: "POST", url: "/v3/automations", headers, payload: {
+                    ...fields, automationId, scopeSessionId, assignments: [{ machineId }],
+                    executionRecipe: scopeSessionId ? recipe : template,
+                    triggers: [{ triggerId: randomUUID(), trigger: schedule }],
+                } });
+
+            const unscoped = await add(randomUUID(), null, shared.id);
+            expect(unscoped.statusCode, unscoped.body).toBe(200);
+            const saved = await add(randomUUID(), chat.id, ownDestination.id);
+            expect(saved.statusCode, saved.body).toBe(200);
+            const original = AutomationDefinitionDetailSchema.parse(saved.json());
+            expect(original.assignments).toMatchObject([{ machineId: ownDestination.id }]);
+
+            const refusedId = randomUUID();
+            const refusedAdd = await add(refusedId, chat.id, shared.id);
+            const refusedEdit = await app.inject({ method: "PUT", url: `/v3/automations/${original.id}`, headers, payload: {
+                ...fields, expectedTemplateVersion: original.templateVersion, assignments: [{ machineId: shared.id }],
+                removedTriggers: [], triggers: original.triggers.map(trigger => ({
+                    kind: "existing", triggerId: trigger.id, expectedRevision: trigger.revision,
+                })),
+            } });
+            for (const refusal of [refusedAdd, refusedEdit]) {
+                expect.soft(refusal.statusCode, refusal.body).toBe(400);
+                expect.soft(refusal.json()).toEqual({ error: "session_trigger_project_mismatch" });
+            }
+            expect(await db.automation.findUnique({ where: { id: refusedId } })).toBeNull();
+            const reopened = await app.inject({ method: "GET", url: `/v3/automations/${original.id}`, headers });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(AutomationDefinitionDetailSchema.parse(reopened.json())).toMatchObject({
+                templateVersion: original.templateVersion, assignments: [{ machineId: ownDestination.id }],
+            });
+        }, { authentication: "real" });
     });
 
     it("says a schedule doesn't run because its owner's access to the computer ended", async () => {

@@ -67,7 +67,7 @@ import {
 import { AccountEncryptionMigrateAutomationsDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { automationAssignmentsMatch, automationCreateHeaderMatches, AutomationCloudGscTargetSchema, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
-import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, SESSION_TRIGGER_PROJECT_MISMATCH, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { parseWorkflowStoredContentEnvelopeV1, WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
@@ -105,6 +105,8 @@ import {
     emitAutomationRunUpdated,
 } from "./automationChangePublisher";
 import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
+import { readStoredSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
+import { isAutomationPlacementCustodyAllowed } from "./automationScopedTrigger";
 import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
@@ -5254,11 +5256,23 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
             && automationAssignmentsMatch(params.existingAssignments, params.assignments))) {
         throw new AutomationValidationError("A workflow trigger set requires exactly one machine assignment");
     }
-    if (params.scopeSessionId !== null && !await tx.session.findFirst({
-        where: { id: params.scopeSessionId, accountId: params.accountId }, select: { id: true },
-    })) {
-        throw new AutomationValidationError("Workflow trigger scope session is unavailable");
-    }
+    const { accountId, scopeSessionId } = params;
+    if (scopeSessionId === null) return;
+    const session = await tx.session.findFirst({
+        where: { id: scopeSessionId, accountId },
+        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true },
+    });
+    if (!session) throw new AutomationValidationError("Workflow trigger scope session is unavailable");
+    const sessionMachineId = readStoredSessionMachineBinding(session)?.machineId;
+    const machineIds = [...new Set(params.assignments.map(assignment => assignment.machineId))]
+        .filter(machineId => machineId !== sessionMachineId);
+    if (machineIds.length === 0) return;
+    const machines = await tx.machine.findMany({
+        where: { id: { in: machineIds } }, select: { accountId: true },
+    });
+    if (machines.length !== machineIds.length || machines.some(machine => !isAutomationPlacementCustodyAllowed({
+        accountId, scopeSessionId, custodianAccountId: machine.accountId, executionKind: "workflow",
+    }))) throw new AutomationValidationError(SESSION_TRIGGER_PROJECT_MISMATCH);
 }
 
 function isHostedDeploymentReceiptTrigger(

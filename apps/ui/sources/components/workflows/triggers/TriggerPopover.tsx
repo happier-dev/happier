@@ -183,6 +183,8 @@ type TriggerPopoverBaseProps = Readonly<{
     savedScheduleHold?: ScheduleHold;
     /** A retained Automation that cannot be edited remains visible with its owner's refusal. */
     submitRefusal?: string;
+    /** The last occurrence's recorded refusal leaves the schedule editable. */
+    savedScheduleProblem?: WorkflowProblemPresentation | null;
     /** Opens the file that refusal is about. */
     onOpenFile?: () => void;
     /**
@@ -736,6 +738,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         || committedSchedule ? failure.message : `${t('workflows.triggers.section.saveFailed')} ${refusedPreset
             ? t('workflows.triggers.custody.refusals.presetManagedByOtherMemberNamed', { preset: refusedPreset.name })
             : scheduleNeedsEncryption ? t('workflows.triggers.custody.refusals.scheduleNeedsEncryption') : failure.message}`);
+    const problemMessage = failureMessage ?? props.savedScheduleProblem?.message ?? null;
     const commandScope = props.currentUiContextCommandScope;
     const commands = useCurrentUiContextLocalCommands(commandScope === undefined ? [] : [{
         key: 'submit', title: props.submitLabel ?? t('workflows.triggers.popover.done'),
@@ -808,7 +811,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             ) : (
                 // The floating theme surface every popover shares (DESIGN.md floating glass).
                 <FloatingOverlay maxHeight={maxHeight} scrollEnabled edgeFades={TRIGGER_POPOVER_EDGE_FADES} surfaceChrome="theme" arrow={placement ? { placement } : false} footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={styles.foot}>
-                            {failureMessage === null ? null : <Text testID={`${props.testID}-failure`} accessibilityLiveRegion="polite" style={styles.failure}>{failureMessage}</Text>}
+                            {problemMessage === null ? null : <Text testID={`${props.testID}-failure`} accessibilityLiveRegion="polite" style={styles.failure}>{problemMessage}</Text>}
                             {!isNew && failureMessage !== null && props.submitRefusal === undefined ? <View>{completion}</View> : null}
                             {isNew ? (
                                 <>
@@ -1101,11 +1104,16 @@ const REPEATS_BESIDE_WIDTH = 436;
 /** The fields that stand beside their labels share one width; a longer value widens its own. */
 const BESIDE_FIELD_STYLE = { minWidth: 174, maxWidth: '100%' } as const;
 
-/** A short choice beside its label on every screen, a phone too. */
-export function BesideSelect(props: Readonly<Pick<React.ComponentProps<typeof ValueFieldSelect>, 'testID' | 'items' | 'selectedId' | 'onSelect'> & { title: string }>) {
-    return <Item title={props.title} showChevron={false} accessoryLayout="inline" accessoryMaxWidth="row"
-        rightElement={<View style={BESIDE_FIELD_STYLE}><ValueFieldSelect fill testID={props.testID} label={props.title} items={props.items}
-            selectedId={props.selectedId} onSelect={props.onSelect} /></View>} />;
+/** A field beside its label on every screen, a phone too. */
+export function BesideField(props: Readonly<{ testID?: string; title: string; children: React.ReactNode }>) {
+    return <Item testID={props.testID} title={props.title} showChevron={false} accessoryLayout="inline" accessoryMaxWidth="row"
+        rightElement={<View style={BESIDE_FIELD_STYLE}>{props.children}</View>} />;
+}
+
+/** A short choice in such a field. */
+export function BesideSelect(props: Readonly<Pick<React.ComponentProps<typeof ValueFieldSelect>, 'testID' | 'items' | 'selectedId' | 'onSelect' | 'onOpenChange' | 'keepsOpen' | 'emptyLabel' | 'invalid'> & { title: string }>) {
+    const { title, ...field } = props;
+    return <BesideField title={title}><ValueFieldSelect fill {...field} label={title} /></BesideField>;
 }
 
 /** Repeat · Day · At, or the expression a schedule was written with when it is not a simple one. */
@@ -1412,8 +1420,13 @@ const RUNS_IN_KINDS = ['newSession', 'session', 'backgroundRun'] as const;
  * Runs in (07 S16b, X12): A new session · A session… · A background run, over existing leaf
  * capabilities. "A session…" lists the sessions on Runs on's machine (01 §5.5).
  */
-function RunsInRows(props: Readonly<{
+export function RunsInRows(props: Readonly<{
     testID: string;
+    /** The choices this host can keep; absent, all of them. */
+    kinds?: readonly TriggerRunsIn['kind'][];
+    /** The Session the work belongs to: the first of "A session…", and the only one unless `others`. */
+    ownSession?: Readonly<{ sessionId: string; machineId: string; title: string; others: boolean }>;
+    fieldsBeside?: true;
     runsIn: TriggerRunsIn;
     machineId: string | null;
     serverId: string | null;
@@ -1423,26 +1436,29 @@ function RunsInRows(props: Readonly<{
     const serverId = props.serverId ?? activeServerId;
     const [runsInOpen, setRunsInOpen] = React.useState(false);
     const [sessionOpen, setSessionOpen] = React.useState(false);
-    const demanded = runsInOpen || sessionOpen;
+    const own = props.ownSession;
+    const demanded = (runsInOpen || sessionOpen) && own?.others !== false;
     const { existingSessions, sessionOptionsStatus, retrySessionOptions } = useWorkflowExistingSessionOptions({ serverId,
         machineId: props.machineId, enabled: demanded });
-    const first = existingSessions[0];
+    const first = own ?? existingSessions[0];
     const choice = resolveWorkflowSessionChoice(sessionOptionsStatus, first !== undefined);
     const keepsOpen = React.useCallback((id: string) => choice === 'failed'
         && (id === 'session' || id === WORKFLOW_SESSION_RETRY_ITEM_ID), [choice]);
     const storedSessionId = props.runsIn.kind === 'session' ? props.runsIn.sessionId : '';
     const stored = useStoredSessionItem({ sessionId: storedSessionId, serverId,
-        offered: existingSessions.some((option) => option.sessionId === storedSessionId),
+        offered: storedSessionId === own?.sessionId || existingSessions.some((option) => option.sessionId === storedSessionId),
         settled: demanded && sessionOptionsStatus === 'ready' });
     const sessionMenu = workflowSessionMenuState(choice, t('workflows.triggers.then.noSessionOnMachine'));
+    const Select = props.fieldsBeside ? BesideSelect : FieldSelect;
+    const others = own ? existingSessions.filter((option) => own.others && option.sessionId !== own.sessionId) : existingSessions;
     return (
         <>
             {/* Three long choices: a select, not a segmented bar that cannot fit a popover or a phone (DESIGN-18 T1). */}
-            <FieldSelect
+            <Select
                 testID={`${props.testID}-runs-in`}
                 onOpenChange={setRunsInOpen}
                 title={t('workflows.triggers.then.runsIn')}
-                items={RUNS_IN_KINDS.map((kind) => ({
+                items={RUNS_IN_KINDS.filter((kind) => props.kinds?.includes(kind) ?? true).map((kind) => ({
                     id: kind,
                     testID: `${props.testID}-runs-in:${kind}`,
                     title: t(`workflows.triggers.then.runsInChoice.${kind}`),
@@ -1468,20 +1484,20 @@ function RunsInRows(props: Readonly<{
                 }}
             />
             {props.runsIn.kind === 'session' ? (
-                <FieldSelect
+                <Select
                     testID={`${props.testID}-runs-in-session`}
                     onOpenChange={setSessionOpen}
                     title={t('workflows.triggers.then.session')}
-                    listsNames
-                    items={[...(sessionMenu.retryItem ? [sessionMenu.retryItem] : []), ...(stored === null ? [] : [stored]),
-                        ...existingSessions.map((option) => ({ id: option.sessionId, title: option.label, ...workflowSessionOptionRow(option) }))]}
+                    {...(props.fieldsBeside ? {} : { listsNames: true })}
+                    items={[...(sessionMenu.retryItem ? [sessionMenu.retryItem] : []), ...(own ? [{ id: own.sessionId, title: own.title }] : []), ...(stored === null ? [] : [stored]),
+                        ...others.map((option) => ({ id: option.sessionId, title: option.label, ...workflowSessionOptionRow(option) }))]}
                     {...(sessionMenu.emptyLabel === undefined ? {} : { emptyLabel: sessionMenu.emptyLabel })}
                     selectedId={props.runsIn.sessionId}
                     keepsOpen={keepsOpen}
                     invalid={stored?.disabled === true}
                     onSelect={(sessionId) => {
                         if (sessionId === WORKFLOW_SESSION_RETRY_ITEM_ID) { retrySessionOptions(); return; }
-                        const option = existingSessions.find((candidate) => candidate.sessionId === sessionId);
+                        const option = own?.sessionId === sessionId ? own : existingSessions.find((candidate) => candidate.sessionId === sessionId);
                         if (option) props.onChange({ kind: 'session', sessionId: option.sessionId, machineId: option.machineId });
                     }}
                 />

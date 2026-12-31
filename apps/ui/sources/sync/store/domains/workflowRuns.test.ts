@@ -588,6 +588,16 @@ describe('workflow run body store', () => {
         expect(history()[0]).toBe(latest);
     });
 
+    it('keeps an acknowledged result delivered after a delayed same-revision read', () => {
+        const run = { ...summary({ id: 'run-1', revision: 4, state: 'succeeded' }), originDeliveryAckRevision: 0 };
+        const waiting = workflowRunRowFromSummary(run);
+        const acknowledged = workflowRunRowFromSummary({ ...run, originDeliveryAckRevision: 4 });
+        const stored = mergeWorkflowRunBodies({}, [waiting]);
+        const delivered = mergeWorkflowRunBodies(stored, [acknowledged]);
+        expect(delivered['run-1']?.summary).toMatchObject({ revision: 4, originDeliveryAckRevision: 4 });
+        expect(mergeWorkflowRunBodies(delivered, [waiting])).toBe(delivered);
+    });
+
     it('refreshes server attention independently of unchanged parent revision and timestamp', () => {
         const run = summary({ id: 'run-1', revision: 4 });
         const clear = { ...run, invocationAttentionRequired: false, attentionRequired: false };

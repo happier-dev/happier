@@ -4,12 +4,14 @@ import { describe, expect, it } from 'vitest';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
+import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+
 import type { ReturnedResultRow } from '../../results/useReturnedResults';
 
 import { buildTriggerDefinition, buildTriggerTarget } from '../triggers/sessionTriggerForm';
 import {
     buildRepeatResultRunRequest, buildRepeatResultWrite, createRepeatResultForm, findRepeatResultSchedules,
-    followRepeatResultSchedule, readRepeatResultForm, readRepeatResultMonths,
+    followRepeatResultSchedule, readRepeatMadeRunIds, readRepeatResultForm, readRepeatResultMonths,
     readRepeatResultPeriod, readRepeatResultRunOutcome, type RepeatResultSession,
 } from './repeatResult';
 
@@ -57,6 +59,10 @@ function readSavedSet(automationId: string, scopeSessionId: string | null, retai
 describe('repeating a returned result', () => {
     it('saves an ordinary first-Monday schedule whose Session prompt consumes the occurrence period', () => {
         const form = createRepeatResultForm({ result: row, session, timezone });
+        expect(form.project).toBeNull();
+        const write = buildRepeatResultWrite(form, row, sessionId);
+        if (write?.kind !== 'add') throw new Error('test needs a new repeat');
+        expect(write.request.lifetimeSession).toEqual({ sessionId });
         const trigger = buildTriggerDefinition({ when: form.when, enabled: form.enabled, sessionId });
         const target = buildTriggerTarget(form.then);
         expect(trigger).toMatchObject({
@@ -97,6 +103,7 @@ describe('repeating a returned result', () => {
         const form = createRepeatResultForm({ result: row, session, timezone });
         const period = readRepeatResultPeriod({ at: Date.parse('2026-03-01T04:30:00Z'), timezone });
         const request = buildRepeatResultRunRequest(form, sessionId, period);
+        expect(request).not.toHaveProperty('onComplete');
         expect(request).toMatchObject({ originSessionId: sessionId, inputs: { period: {
             startDate: '2026-02-01', endDate: '2026-02-28',
         } } });
@@ -146,18 +153,69 @@ describe('repeating a returned result', () => {
         expect(readRepeatResultForm(found[0]!)?.when.schedule?.repeat).toBe('daily');
     });
 
+    it.each([
+        { machineId: 'other-machine', directory: '/other/shop' },
+        { directory: '~', sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'cloud' } },
+    ] satisfies WorkflowRunsOnTargetV1[])('reopens the same repeat on %j and can switch it back to the chat', project => {
+        const originProject = { machineId: 'chat-machine', directory: '/chat/shop' };
+        const form = createRepeatResultForm({ result: row, session, timezone });
+
+        const added = buildRepeatResultWrite({ ...form, project }, row, sessionId);
+        if (added?.kind !== 'add') throw new Error('test needs a new repeat');
+        expect(added.request).toMatchObject({
+            lifetimeSession: { sessionId, onComplete: { kind: 'originating_session' } }, project,
+            target: { definition: { defaults: { conversation: { kind: 'fresh' } } } },
+        });
+        expect(added.request.trigger).toMatchObject({ kind: 'schedule', schedule: { timezone } });
+
+        const savedSet = { ...readSavedSet('repeat', sessionId, added.request.target), project: added.request.project };
+        const schedules = findRepeatResultSchedules([savedSet], sessionId);
+        expect(schedules).toHaveLength(1);
+        const existing = schedules[0]!;
+        const reopened = readRepeatResultForm(existing);
+        if (!reopened) throw new Error('test needs the reopened repeat');
+        expect(reopened.project).toEqual(project);
+
+        const period = readRepeatResultPeriod({ month: '2024-02' });
+        expect(buildRepeatResultRunRequest(reopened, sessionId, period)).toMatchObject({
+            project, originSessionId: sessionId, onComplete: { kind: 'originating_session' }, inputs: { period },
+            source: { definition: { defaults: { conversation: { kind: 'fresh' } } } },
+        });
+        expect(buildRepeatResultWrite(reopened, row, sessionId, existing)).toMatchObject({
+            kind: 'update', request: { automationId: 'repeat', patch: { project, onComplete: { kind: 'originating_session' } } },
+        });
+
+        const thisChat = { ...reopened, project: null };
+        expect(buildRepeatResultWrite(thisChat, row, sessionId, existing)).toBeNull();
+        const updated = buildRepeatResultWrite(thisChat, row, sessionId, existing, originProject);
+        if (updated?.kind !== 'update') throw new Error('test needs to edit the same repeat');
+        expect(updated.request.patch).toHaveProperty('onComplete', null);
+        expect(updated.request).toMatchObject({
+            automationId: 'repeat', triggerId: 'schedule', expectedRevision: 1,
+            patch: { project: originProject, target: { definition: { defaults: { conversation: { kind: 'origin_session' } } } } },
+        });
+        const [backHome] = findRepeatResultSchedules([{ ...readSavedSet('repeat', sessionId, updated.request.patch.target),
+            project: updated.request.patch.project }], sessionId);
+        expect(backHome && readRepeatResultForm(backHome)?.project).toBeNull();
+    });
+
     it('marks a completed month only when the exact returned Artifact and accepted dates match', () => {
         const run = (id: string, startDate: string, endDate: string) => ({
             run: { id }, acceptedContext: { inputs: { period: { startDate, endDate } } },
         });
         const fromRun = (id: string): ReturnedResultRow => ({ ...row, returned: { ...row.returned,
-            by: { kind: 'workflow_run', id, sessionId } } });
+            by: { kind: 'workflow_run', id, sessionId: 'worker-session' }, forSessionId: sessionId } });
+        const returned = [fromRun('exact'), fromRun('partial'), row];
+        const held: RepeatResultSession = { ...session, turns: [{
+            ...session.turns[0]!, workflowInvocation: { runId: 'session-only', invocationRecordId: 'invocation' },
+        }] };
         expect(readRepeatResultMonths([
             run('exact', '2024-02-01', '2024-02-29'),
             run('partial', '2024-03-01', '2024-03-11'),
             run('session-only', '2024-04-01', '2024-04-30'),
-        ], ['exact', 'partial'])).toEqual(['2024-02']);
-        expect(readRepeatResultRunOutcome('exact', [fromRun('exact'), row])).toEqual({
+            run('other', '2024-05-01', '2024-05-31'),
+        ], readRepeatMadeRunIds(held, returned))).toEqual(['2024-02', '2024-04']);
+        expect(readRepeatResultRunOutcome('exact', returned, held)).toEqual({
             results: [fromRun('exact')], turnIds: [], saved: [],
         });
     });

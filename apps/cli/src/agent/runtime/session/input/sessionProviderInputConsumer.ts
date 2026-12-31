@@ -250,8 +250,9 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   const collection: CollectionDrain = { collecting: false, released: false };
   let collectionWake: ReturnType<typeof createCollectionWake> | undefined;
   // A quiet note this queue already holds waits for the next turn itself; it is no input ahead of one.
-  const hasPendingInputAheadOfContext = () => !collection.collecting && opts.session.hasPendingProviderInput?.(
-    opts.messageQueue.getContextOnlyMessages().flatMap(message => opts.readInputLocalIds?.(message) ?? [])) === true;
+  const hasPendingInputAheadOfContext = () => hasHeldPendingInput(opts.session)
+    || (!collection.collecting && opts.session.hasPendingProviderInput?.(
+      opts.messageQueue.getContextOnlyMessages().flatMap(message => opts.readInputLocalIds?.(message) ?? [])) === true);
   let waitForNextInputTurn: Promise<void> = Promise.resolve();
   let pendingMaterializationTurn: Promise<void> = Promise.resolve();
   let reservedBatch: MessageBatch<Mode, Message> | null = null;
@@ -430,6 +431,14 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     for (const notify of [...admissionWaiters]) notify();
   };
 
+  const releaseAdmission = (key: string): void => {
+    admissions.delete(key);
+    // A dirty pass can skip its idle wake handler, so resume retained context here.
+    deferredContextOnlyWaitingForChange = false;
+    markPassDirty();
+    notifyAdmissionChanged();
+  };
+
   const waitForAdmissionChange = async (abortSignal: AbortSignal): Promise<boolean> => {
     if (abortSignal.aborted) return false;
     return await new Promise<boolean>((resolve) => {
@@ -559,9 +568,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     };
     const releaseExactAdmission = (): void => {
       if (!hasExactAdmission()) return;
-      admissions.delete(key);
-      markPassDirty();
-      notifyAdmissionChanged();
+      releaseAdmission(key);
     };
 
     while (true) {
@@ -782,9 +789,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       )) {
         return { status: 'not_matched' };
       }
-      admissions.delete(key);
-      markPassDirty();
-      notifyAdmissionChanged();
+      releaseAdmission(key);
       return { status: 'cleared' };
     },
     readProviderInputAdmission() {
@@ -1101,27 +1106,14 @@ async function waitForNextInput<Mode, Message>(
       const canTakeContext = !opts.hasPendingInputAheadOfContext() && opts.isAdmitted();
       // Context changes retained behind Pending custody must be read once it drains.
       if (!canTakeContext) contextOnlyNeedsRead = true;
-      const contextOnlyWake =
-        // Context sources can remain ready until taken. Pending custody prevents
-        // taking them below, so arm only queue/metadata/admission wakes until
-        // Pending changes; otherwise the same retained wake spins this runner.
-        !canTakeContext ? undefined
-          : opts.waitForContextOnlyInputChange?.(controller.signal)
-            .then(changed => {
-              if (changed) contextOnlyNeedsRead = true;
-              return { kind: 'context_only' as const, changed };
-            });
-      const armedWake = Promise.race([
-        armedInputWake,
-        ...(contextOnlyWake ? [contextOnlyWake] : []),
-      ]).then((winner) => {
-        if ((winner.kind === 'meta' && winner.ok)
-          || (winner.kind === 'queue' && winner.hasMessages)
-          || ((winner.kind === 'context_only' || winner.kind === 'admission') && winner.changed)) {
-          opts.resumeDeferredContextOnlyBatch();
-        }
-        return winner;
-      });
+      const armContextOnlyWake = () => opts.waitForContextOnlyInputChange?.(controller.signal)
+        .then(changed => {
+          if (changed) contextOnlyNeedsRead = true;
+          return { kind: 'context_only' as const, changed };
+        });
+      // A context source can stay ready until taken. Wait on queue/metadata/admission
+      // alone while a foreground Pending input has priority.
+      const contextOnlyWake = canTakeContext ? armContextOnlyWake() : undefined;
 
       let contextOnlyBatch = canTakeContext ? opts.takeDeferredContextOnlyBatch() : null;
       if (!contextOnlyBatch
@@ -1165,6 +1157,21 @@ async function waitForNextInput<Mode, Message>(
         continue;
       }
 
+      // The claim can establish that only quiet context remains even when the
+      // Home count stays the same. Subscribe before going idle at that version.
+      const nextContextOnlyWake = opts.isAdmitted() && !opts.hasPendingInputAheadOfContext()
+        ? contextOnlyWake ?? armContextOnlyWake() : undefined;
+      const armedWake = Promise.race([
+        armedInputWake,
+        ...(nextContextOnlyWake ? [nextContextOnlyWake] : []),
+      ]).then((winner) => {
+        if ((winner.kind === 'meta' && winner.ok)
+          || (winner.kind === 'queue' && winner.hasMessages)
+          || ((winner.kind === 'context_only' || winner.kind === 'admission') && winner.changed)) {
+          opts.resumeDeferredContextOnlyBatch();
+        }
+        return winner;
+      });
       if (opts.beforeWaitingForInput) await opts.beforeWaitingForInput();
       const retryAfterMs = materialization?.type === 'retryable_transport' ? materialization.retryAfterMs : undefined;
       // The Pending owner retains a transport claim until settlement. Its retry hint
@@ -1467,6 +1474,11 @@ async function reconcilePendingProviderInputCustodyBeforeMaterialization(
     beforeClaim: true, retainedFollowWakeLocalIds,
     ...(collectedSessionMessageLocalIds ? { collectedSessionMessageLocalIds } : {}),
   }) ?? true);
+}
+
+function hasHeldPendingInput(session: SessionProviderInputConsumerSession): boolean {
+  const pending = session.getPendingQueueState?.();
+  return pending?.known === true && pending.pendingCount > 0 && isSessionPendingDrainBlocked(session);
 }
 
 function isSessionPendingDrainBlocked(session: SessionProviderInputConsumerSession): boolean {

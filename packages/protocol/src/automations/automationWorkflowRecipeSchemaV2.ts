@@ -146,6 +146,8 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
   testSelection: z.optional(WorkflowTriggerTestSelectionV1Schema),
   /** Lifetime Session selected when this Trigger was saved. Earlier definitions omit it. */
   scopeSessionId: z.optional(z.string().check(z.minLength(1))),
+  /** An alternate execution place uses the lifetime Session only as the report address. */
+  reportOnly: z.optional(z.literal(true)),
   /** Preview Environment selected when this Trigger was saved, including whose it is. */
   deploymentPreview: z.optional(z.strictObject({
     ...DeploymentPreviewTemplateRefV1Schema.shape,

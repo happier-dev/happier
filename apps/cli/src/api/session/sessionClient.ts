@@ -2556,6 +2556,7 @@ export class ApiSessionClient extends EventEmitter {
             applyPendingCustodyDeliveryStatuses: (localIds, statuses) => this.applyPendingProviderInputCustodyStatuses(
                 localIds, new Map(statuses.map(entry => [entry.localId, entry.deliveryStatus]))),
             observePendingCustodyStatusesCurrentAt: (pendingVersion, localIds) => this.observePendingCustodyStatusesCurrentAt(pendingVersion, localIds),
+            observeRetainedPendingContext: (state, localIds) => this.observeRetainedPendingContext(state, localIds),
             readRetainedContextLocalIds: () => this.readUndispatchedRetainedContextLocalIds(),
             readQuietReportLocalIds: () => this.providerInputConsumer?.readQuietReportLocalIds?.() ?? [],
             setProviderInputConsumer: (callback) => {
@@ -3800,6 +3801,7 @@ export class ApiSessionClient extends EventEmitter {
                             this.materializationRuntime.rebasePendingQueueState(state);
                             this.updateRuntime.clearPendingWakeVersions();
                             this.pendingCustodyStatusesCurrentAt = null;
+                            this.retainedPendingContext = null;
                             this.emit('metadata-updated');
                         } else if (this.materializationRuntime.applyPendingQueueState(state)) {
                             this.emit('metadata-updated');
@@ -7174,6 +7176,36 @@ export class ApiSessionClient extends EventEmitter {
 
     getPendingQueueState(): PendingQueueState {
         return this.materializationRuntime.getPendingQueueState();
+    }
+
+    private retainedPendingContext: Readonly<{
+        pendingVersion: number;
+        connectionEpoch: number;
+        localIds: readonly string[];
+    }> | null = null;
+
+    private observeRetainedPendingContext(state: KnownPendingQueueState, localIds: readonly string[]): void {
+        // Home counted exactly the retained IDs it verified. An overtake may also have
+        // offered a held wake, which is not parked next-turn context.
+        if (state.pendingCount !== localIds.length || !this.holdsRetainedPendingContext(localIds)) return;
+        const connectionEpoch = this.sessionConnectionEpoch;
+        const current = this.retainedPendingContext;
+        if (current?.connectionEpoch === connectionEpoch && current.pendingVersion >= state.pendingVersion) return;
+        this.retainedPendingContext = { pendingVersion: state.pendingVersion, connectionEpoch, localIds };
+    }
+
+    private holdsRetainedPendingContext(localIds: readonly string[]): boolean {
+        const retained = this.readUndispatchedRetainedContextLocalIds();
+        return localIds.every(localId => retained.includes(localId));
+    }
+
+    hasOnlyRetainedPendingContext(state: KnownPendingQueueState): boolean {
+        const current = this.retainedPendingContext;
+        return current !== null && this.socket?.connected === true
+            && current.connectionEpoch === this.sessionConnectionEpoch
+            && current.pendingVersion === state.pendingVersion
+            && current.localIds.length === state.pendingCount
+            && this.holdsRetainedPendingContext(current.localIds);
     }
 
     /** An authoritative snapshot was read on the current live connection, whose pushes keep it current. */

@@ -4026,6 +4026,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           roleOverrides: storedDefinition.data.roleOverrides,
           automationSettings: storedDefinition.data.settings,
           admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf,
+            ...(storedDefinition.data.reportOnly ? { reportOnly: true as const } : {}),
             ...(eventOccurrence ? { eventOccurrence } : {}) },
           context: {
             ...(testSelection ? { testSelection } : {}),

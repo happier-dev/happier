@@ -9267,10 +9267,10 @@ export class ApiMachineClient {
                     if (change.kind !== 'account' || !change.entityId.startsWith('workflow-run:')) return [];
                     if (reason === 'live') {
                         const hint = readWorkflowRunChangeHintV1(change.hint);
-                        // Intermediate non-attention step progress writes cannot produce a
-                        // Follow occurrence. Unknown/absent hints or coalesced windows that
-                        // replaced an unseen cursor retain the canonical Follow route read.
-                        if (hint !== null && hint.summary === null && hint.attentionChanged === false
+                        // Progress and origin delivery ACKs cannot produce a Follow occurrence.
+                        // Unknown hints or replaced unseen cursors still require the exact route read.
+                        if (hint !== null && (hint.summary === null || hint.originDeliveryAckOnly === true)
+                            && hint.attentionChanged === false
                             && (hint.previousCursor === null || (hint.previousCursor < change.cursor && hint.previousCursor <= after))) {
                             return [];
                         }

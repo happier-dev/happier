@@ -609,6 +609,48 @@ describe('createSessionProviderInputConsumer', () => {
     }
   });
 
+  it('resumes deferred context-only custody when a generation hold clears in an idle session', async () => {
+    const batch = { message: 'retained workflow report', mode: { id: 'mode' }, isolate: true, hash: 'report-1' };
+    const takeContextOnlyInput = vi.fn<() => Promise<typeof batch | null>>(async () => null)
+      .mockResolvedValueOnce(batch);
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: new MessageQueue2<{ id: string }, string>(() => 'hash'),
+      session: { waitForMetadataUpdate: () => new Promise<boolean>(() => {}) },
+      takeContextOnlyInput,
+    });
+    const abortController = new AbortController();
+    const abortSignal = abortController.signal;
+    let resumed: ReturnType<typeof consumer.waitForNextInput> | undefined;
+    try {
+      await expect(consumer.waitForNextInput({ abortSignal })).resolves.toEqual(batch);
+      consumer.deferContextOnlyInput(batch);
+      consumer.releaseInputBatch();
+
+      const scope = { serviceId: 'service', groupId: 'group', epochId: 'generation-1' };
+      await consumer.enforceProviderInputAdmission({ ...scope, kind: 'action_required', reason: 'generation_pending' });
+      const waitingForAdmission = createDeferred<void>();
+      const parkedAfterAdmission = createDeferred<'parked'>();
+      resumed = consumer.waitForNextInput({
+        abortSignal,
+        beforeWaitingForInput: async () => {
+          if (consumer.readProviderInputAdmission().kind === 'admitted') {
+            parkedAfterAdmission.resolve('parked');
+          } else {
+            waitingForAdmission.resolve();
+          }
+        },
+      });
+      await waitingForAdmission.promise;
+      await expect(consumer.clearProviderInputAdmission(scope)).resolves.toEqual({ status: 'cleared' });
+
+      await expect(Promise.race([resumed, parkedAfterAdmission.promise])).resolves.toEqual(batch);
+      expect(takeContextOnlyInput).toHaveBeenCalledTimes(1);
+    } finally {
+      abortController.abort();
+      await resumed;
+    }
+  });
+
   it('preserves a late context preparation failure for the next wait after user input', async () => {
     const started = createDeferred<void>();
     const prepared = createDeferred<void>();

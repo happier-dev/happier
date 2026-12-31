@@ -88,8 +88,17 @@ describe('Account transition Automation recovery', () => {
             encryptionMode: 'plain' as const, visibleTeamId: null, ownerAccountCurrentness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null },
             dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] },
             acceptedSnapshotEnvelope, checkpointEnvelope: null, invocations: [] };
+        const reportRecipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            v: 2, templateVersion: 4, reportOnly: true, triggerEvidence: null,
+            workflow: { t: 'plain', v: {
+                workspace: { directory: '/chosen-project' }, executionTarget: { kind: 'session' },
+                scopeSessionId: 'origin-chat', reportOnly: true,
+            } },
+        });
+        if (reportRecipe.kind !== 'available') throw new Error('Expected report-only schedule recipe');
         const inventory: AccountEncryptionMigrateAutomationsInventoryResponse = {
-            templates: [{ ...row(AUTOMATION_TEMPLATE_V02_MCP_PLAIN), triggerDefinitionEnvelopes: [] }],
+            templates: [{ ...row(AUTOMATION_TEMPLATE_V02_MCP_PLAIN), triggerDefinitionEnvelopes: [] },
+                { ...row(reportRecipe.serialized), automationId: 'automation-report', triggerDefinitionEnvelopes: [] }],
             runs: [scheduled, { ...retainedRun, workflow }],
         };
         const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 });
@@ -120,6 +129,13 @@ describe('Account transition Automation recovery', () => {
         expect(off.runs[0]!.occurrenceEvidenceEqualityTag).toBeNull();
         expect(JSON.parse(off.runs[0]!.executionInputEnvelope!)).toEqual(JSON.parse(recipe.serialized));
         expect(off.runs[1]!.workflow?.acceptedSnapshotEnvelope).toBe(acceptedSnapshotEnvelope);
+        expect([on, off].map(switchResult => {
+            const report = switchResult.templates.find(template => template.automationId === 'automation-report');
+            return parseAutomationStoredWorkflowDefinitionRecipeV2(report?.templateCiphertext);
+        })).toMatchObject([
+            { kind: 'available', recipe: { reportOnly: true, workflow: { t: 'encrypted' } } },
+            { kind: 'available', recipe: { reportOnly: true, workflow: { t: 'plain', v: { reportOnly: true, scopeSessionId: 'origin-chat' } } } },
+        ]);
     });
 
     it('keeps retained public Home monitor occurrences public through both mode changes', async () => {

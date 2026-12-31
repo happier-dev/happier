@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { ReturnedResultRow } from '@/components/results/useReturnedResults';
+import { useReturnedResults, type ReturnedResultRow } from '@/components/results/useReturnedResults';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { findRepeatResultTurn, readRepeatMadeRunIds, readRepeatResultMonths, readRepeatRunPrompt, readRepeatTurnPrompt, type RepeatResultSession } from './repeatResult';
@@ -42,16 +42,22 @@ export function useRepeatResultOrigin(row: ReturnedResultRow, readSession: () =>
 /** The months this conversation has made already, as each Run's own dates say. Read once when somebody asks for another. */
 export function useRepeatMadeMonths(readSession: () => RepeatResultSession): readonly string[] {
     const accountLifetime = useActiveServerAccountScopeLifetime();
+    const session = React.useMemo(() => readSession(), [readSession]);
+    const { serverId, sessionId } = session;
+    const { rows } = useReturnedResults({ kind: 'session', serverId, sessionId }, { enabled: true });
+    const runIds = React.useMemo(() => readRepeatMadeRunIds(session, rows), [session, rows]);
     const [months, setMonths] = React.useState<readonly string[]>(NO_MONTHS);
     React.useEffect(() => {
-        const runIds = readRepeatMadeRunIds(readSession());
-        if (runIds.length === 0) return;
+        if (runIds.length === 0) {
+            setMonths(NO_MONTHS);
+            return;
+        }
         const asking = new AbortController();
         const actions = createWorkflowRunDetailActions({ accountLifetime });
         // One that can't be read is offered again; its card is only a second one of the same month.
         void Promise.all(runIds.map(runId => actions.getRun(runId, asking.signal, { includeUsage: false }).then(run => [run], () => [])))
             .then(runs => { if (!asking.signal.aborted) setMonths(readRepeatResultMonths(runs.flat(), runIds)); });
         return () => asking.abort();
-    }, [accountLifetime, readSession]);
+    }, [accountLifetime, runIds]);
     return months;
 }

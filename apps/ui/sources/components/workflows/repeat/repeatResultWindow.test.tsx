@@ -250,6 +250,22 @@ describe('the ways into it', () => {
         expect(page.findByTestId('artifact:use-again')).toBeTruthy();
     });
 
+    it('reopens the addressed chat schedule from a report made in a fresh Session', async () => {
+        saved = [savedSet(true, readTarget())];
+        const header = { ...HEADER, returned: { v: 1, at: 25,
+            by: { kind: 'workflow_run', id: 'report-run', sessionId: 'fresh-worker-session' }, forSessionId: SESSION } };
+        const artifact = { ...ARTIFACT, header, rawHeader: header };
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small" iconOnly={false}
+            artifact={artifact} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
+        expect(screen.findByTestId('artifact:use-again')).toBeTruthy();
+        await screen.pressByTestIdAsync('artifact:use-again');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.every')).toBeTruthy());
+        await screen.pressByTestIdAsync('use-again.every');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.turn-off')).toBeTruthy());
+        expect(server.calls).toEqual(expect.arrayContaining([expect.objectContaining({ actionId: 'workflow.trigger.list',
+            input: expect.objectContaining({ lifetimeSession: { sessionId: SESSION } }) })]));
+    });
+
     it('offers nothing to somebody who may only read the conversation', async () => {
         const held = getStorage().getState().sessions[SESSION]!;
         getStorage().setState({ sessions: { [SESSION]: { ...held, accessLevel: 'view' } } });

@@ -7,7 +7,7 @@ import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperati
 import { createWorkflowAccountRunActionOwner } from './workflowRunActions.js';
 import { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentV1 } from '../../workflows/workflowDocumentV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from '../../workflows/builtins/catalog.js';
-import { WorkflowActionFailureV1Schema, WorkflowOperationErrorCodeV1Schema } from '../../workflows/workflowProgressV1.js';
+import { WorkflowActionFailureV1Schema, WorkflowHttpErrorDetailsV1Schema, WorkflowOperationErrorCodeV1Schema } from '../../workflows/workflowProgressV1.js';
 import { bindAgentExistingExecutionRunAuthority, resolveWorkflowActionContext } from './callerContext.js';
 
 const definitionId = '11111111-1111-4111-8111-111111111111';
@@ -141,6 +141,15 @@ describe('workflow Action refusal classification', () => {
       ok: false, errorCode: 'invalid_input', details: { code: 'automation_assignment_required' },
       error: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',
     });
+  });
+  it('carries Home’s chat placement refusal through Workflow authoring', () => {
+    const code = 'session_trigger_project_mismatch';
+    const raw = Object.assign(new Error(code), { code, status: 400 });
+    const details = { code };
+
+    expect(WorkflowHttpErrorDetailsV1Schema.safeParse({ status: 400, code }).success).toBe(true);
+    expect(normalizeWorkflowActionThrownError(raw, undefined, false, 'workflow.trigger.update'))
+      .toMatchObject({ ok: false, errorCode: 'invalid_input', details });
   });
   it('retains the original code and class of an unclassified trigger failure', () => {
     const error = Object.assign(new TypeError('Failed to open trigger material'), { code: 'unclassified_trigger_failure' });
