@@ -499,7 +499,65 @@ describe('QA overview', () => {
         expect(last.library?.value?.definitions).toMatchObject([{ definitionId: 'first' }]);
     });
 
-    it('builds one called-workflow Set per Project while keeping one cross-project verdict batch', async () => {
+    it('publishes a ready checkout’s latest verdict while another checkout is reloading and retains the previous verdict', async () => {
+        const slow = '/work/slow';
+        const listed = Promise.withResolvers<void>();
+        const waiting = new Error('target_unavailable');
+        const result = (outcome: string) => ({ purpose: 'test', outcome, at: timestamp });
+        const host = (latestRun: ReturnType<typeof run>, slowFiles: readonly object[] | Error): QaHostFixture => ({
+            projects: [projectRow('ledger', checkout), projectRow('slow', slow)],
+            branches: { [checkout]: 'main', [slow]: 'main' },
+            files: { [checkout]: [testFile], [slow]: slowFiles },
+            fileRuns: { [checkout]: { [testFile.workflow]: latestRun }, [slow]: { [testFile.workflow]: run('slow-red', 'failed', 1) } },
+            results: { 'old-green': result('passed'), 'new-red': result('failed'), 'slow-red': result('failed') },
+        });
+        const previous = await historyReader(host(run('old-green', 'succeeded', 2), [testFile])).read();
+        const refreshed = host(run('new-red', 'failed', 0), waiting);
+        let last = previous;
+        const executeAction = async (id: string, input: { repositoryOnly?: boolean }, options?: { externalActionTarget?: { project?: { directory?: string } } }) => {
+            const directory = options?.externalActionTarget?.project?.directory;
+            if (id === 'workflow.definition.list' && input.repositoryOnly && directory === slow) await listed.promise;
+            return answerQaRead(refreshed, id, input, directory);
+        };
+        const reading = readQaOverview({ hostApi: { executeAction } as unknown as QaHostApi, active: true, serverId: 'home',
+            previous, signal: new AbortController().signal, onChange: next => { last = next; } });
+        const runs = () => needsYou(last).flatMap(row => row.runs).sort();
+        try {
+            await vi.waitFor(() => expect(runs()).toEqual(['new-red', 'slow-red']));
+            expect(listQaNeedsYou(last).complete).toBe(false);
+        } finally {
+            listed.resolve();
+            await reading;
+        }
+        expect(last.tests.get('slow')).toEqual({ error: waiting });
+        expect(runs()).toContain('new-red');
+        expect(listQaNeedsYou(last).complete).toBe(false);
+    });
+
+    it.each([2, 20])('uses the same verdict reads per Project across %s Projects', async count => {
+        const checkouts = Array.from({ length: count }, (_, i) => ({ key: `project-${i}`, path: `/work/project-${i}`, runId: `run-${i}` }));
+        const reader = historyReader({
+            projects: checkouts.map(({ key, path }) => projectRow(key, path)),
+            files: Object.fromEntries(checkouts.map(({ path }) => [path, [testFile]])),
+            branches: Object.fromEntries(checkouts.map(({ path }) => [path, 'main'])),
+            fileRuns: Object.fromEntries(checkouts.map(({ path, runId }) => [path, { [testFile.workflow]: run(runId, 'failed', 0) }])),
+            results: Object.fromEntries(checkouts.map(({ runId }) => [runId, { purpose: 'test', outcome: 'failed', at: timestamp }])),
+        });
+        expect(listQaNeedsYou(await reader.read()).complete).toBe(true);
+        const calls = reader.executeAction.mock.calls;
+        for (const { path, runId } of checkouts) {
+            const matching = calls.filter(([, input]) => Array.isArray(input.repositoryWorkflows)
+                && input.repositoryWorkflows[0]?.projectIdentity === path);
+            expect(matching.map(([id]) => id)).toEqual(['workflow.run.summaries', 'workflow.run.list', 'workflow.run.list']);
+            const addressed = calls.filter(([id, input]) => id === 'workflow.run.summaries'
+                && Array.isArray(input.runIds) && input.runIds.includes(runId));
+            expect(addressed.map(([, input]) => input.runIds)).toEqual([[runId]]);
+        }
+        expect(calls.filter(([id]) => id === 'workflow.run.summaries')).toHaveLength(2 * count);
+        expect(reader.pages()).toHaveLength(2 * count);
+    });
+
+    it('batches verdict reads within each Project regardless of its number of workflows', async () => {
         const measure = async (size: number) => {
             const filesFor = (prefix: string) => Array.from({ length: size }, (_, i) => ({
                 workflow: `repo:.happier/workflows/${prefix}-${i}.yaml`,
@@ -579,16 +637,21 @@ describe('QA overview', () => {
 
         const small = await measure(2);
         const large = await measure(20);
-        expect(small.summaryCalls).toHaveLength(2);
-        expect(large.summaryCalls).toHaveLength(2);
-        expect(small.historyCalls).toHaveLength(2);
-        expect(large.historyCalls).toHaveLength(2);
+        for (const result of [small, large]) {
+            for (const [project, runId] of [['/work/ledger', 'run-ledger'], ['/work/storefront', 'run-store']]) {
+                expect(result.summaryCalls.filter(([, input]) => input.repositoryWorkflows?.[0]?.projectIdentity === project)).toHaveLength(1);
+                expect(result.summaryCalls.filter(([, input]) => input.runIds?.includes(runId))).toHaveLength(1);
+                expect(result.historyCalls.filter(([, input]) => input.repositoryWorkflows?.[0]?.projectIdentity === project)).toHaveLength(2);
+            }
+            expect(result.summaryCalls).toHaveLength(4);
+            expect(result.historyCalls).toHaveLength(4);
+        }
         expect(large.workflowSetCount).toBe(small.workflowSetCount);
         expect(large.workflowSetCount).toBe(2);
-        expect(large.last.repositoryVerdicts?.value?.complete).toBe(true);
-        expect(large.last.repositoryVerdicts?.value?.byKey.get('project:ledger:repo:.happier/workflows/shared-1.yaml')?.run.runId).toBe('run-ledger');
-        expect(large.last.repositoryVerdicts?.value?.byKey.get('project:storefront:repo:.happier/workflows/shared-1.yaml')?.run.runId).toBe('run-store');
-        expect(large.last.repositoryVerdicts?.value?.byKey.has('project:ledger:repo:.happier/workflows/missing.yaml')).toBe(false);
+        expect(listQaNeedsYou(large.last).complete).toBe(true);
+        expect(large.last.repositoryVerdicts?.get('ledger')?.byKey.get('project:ledger:repo:.happier/workflows/shared-1.yaml')?.run.runId).toBe('run-ledger');
+        expect(large.last.repositoryVerdicts?.get('storefront')?.byKey.get('project:storefront:repo:.happier/workflows/shared-1.yaml')?.run.runId).toBe('run-store');
+        expect(large.last.repositoryVerdicts?.get('ledger')?.byKey.has('project:ledger:repo:.happier/workflows/missing.yaml')).toBe(false);
 
         // Missing source on a Project with files marks complete: false; empty definitions without source keeps complete: true.
         const missingSource = async (withFile: boolean) => {
@@ -599,7 +662,7 @@ describe('QA overview', () => {
                     repoWorkflows: withFile ? [{ workflow: 'repo:.happier/workflows/a.yaml', path: '.happier/workflows/a.yaml', status: 'available', consent: 'trusted', purpose: 'test' }] : [],
                 }),
             });
-            return (await read()).last.repositoryVerdicts?.value?.complete;
+            return (await read()).last.repositoryVerdicts?.get('ledger')?.complete;
         };
         expect(await missingSource(true)).toBe(false);
         expect(await missingSource(false)).toBe(true);

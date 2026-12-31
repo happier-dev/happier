@@ -119,7 +119,7 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
         }
         return definitions.map(({ workflow, purpose, title, path, consent }): QaTest => {
             const key = repositoryTestKey(project.key, workflow);
-            const verdict = overview.repositoryVerdicts?.value?.latestByKey.get(key);
+            const verdict = overview.repositoryVerdicts?.get(project.key)?.latestByKey.get(key);
             return {
                 key, purpose,
                 title: title ?? fileTitle(path), path,
@@ -163,20 +163,22 @@ export function listQaNeedsYou(
     tests: readonly QaTest[] = listQaTests(overview),
 ): Readonly<{ rows: readonly QaNeedsYouRow[]; complete: boolean }> {
     const saved = overview.library?.value?.verdicts;
-    const repository = overview.repositoryVerdicts?.value;
-    const verdictOf = (key: string) => saved?.byKey.get(key) ?? repository?.byKey.get(key);
+    const repository = overview.repositoryVerdicts;
     const isRed = (verdict: QaVerdict | undefined): verdict is QaVerdict => verdict?.outcome === 'failed' || verdict?.outcome === 'not_set_up';
     const rows = new Map<string, QaNeedsYouRow>();
     for (const test of tests) {
-        const verdict = verdictOf(test.key);
-        if (!isRed(verdict) || verdict.redTests.some(key => isRed(verdictOf(key)))) continue;
+        const verdicts = test.project ? repository?.get(test.project.key) : saved;
+        const verdict = verdicts?.byKey.get(test.key);
+        if (!isRed(verdict) || verdict.redTests.some(key => isRed(verdicts?.byKey.get(key)))) continue;
         const { run, outcome, errorCode, failedStepTitle, missingControl } = verdict;
         const problem = missingControl ? JSON.stringify([test.project?.key ?? QA_SAVED_GROUP, missingControl], sortedKeys) : test.key;
         const row = rows.get(problem);
         rows.set(problem, row ? { ...row, tests: [...row.tests, test], runs: row.runs.some(({ runId }) => runId === run.runId) ? row.runs : [...row.runs, run] }
             : { tests: [test], runs: [run], outcome, errorCode, failedStepTitle, missingControl });
     }
-    return { rows: [...rows.values()], complete: saved?.complete === true && overview.projects?.value !== undefined && repository?.complete === true };
+    const complete = saved?.complete === true
+        && overview.projects?.value?.every(project => repository?.get(project.key)?.complete === true) === true;
+    return { rows: [...rows.values()], complete };
 }
 
 /** The page of the Workflow behind a test, on the Home this page is open for. */

@@ -97,8 +97,8 @@ export type QaOverview = Readonly<{
     projects?: QaRead<readonly QaProject[]>;
     library?: QaRead<QaLibrary>;
     tests: ReadonlyMap<string, QaRead<QaProjectTests>>;
-    /** The results of all Projects' tests, read together once their files are listed. */
-    repositoryVerdicts?: QaRead<RepositoryVerdicts>;
+    /** Each Project's results arrive as soon as its checkout answers. */
+    repositoryVerdicts?: ReadonlyMap<string, RepositoryVerdicts>;
 }>;
 
 export const EMPTY_QA_OVERVIEW: QaOverview = Object.freeze({ tests: new Map() });
@@ -450,28 +450,25 @@ async function readProjectTests(hostApi: QaHostApi, project: QaProject, signal: 
     return { definitions, issues, truncated: page.repoWorkflowsTruncated === true, source: page.repoSource };
 }
 
-/** Every Project's tests in one question; this device turns the names into keys before it asks the Home. */
-async function readRepositoryVerdicts(hostApi: QaHostApi, projects: readonly Readonly<{ key: string; tests: QaRead<QaProjectTests> }>[],
-    serverId: string | undefined, signal: AbortSignal, previous: QaVerdicts | undefined,
+async function readRepositoryVerdicts(hostApi: QaHostApi, key: string, tests: QaProjectTests,
+    serverId: string | undefined, signal: AbortSignal, previous: RepositoryVerdicts | undefined,
     publish: (verdicts: RepositoryVerdicts) => void): Promise<void> {
-    let complete = projects.every(({ tests }) => tests.value && !tests.value.truncated);
-    const files = projects.flatMap(({ key, tests }) => {
-        const definitions = tests.value?.definitions ?? [];
-        if (definitions.length === 0) return [];
-        const source = tests.value?.source;
-        if (!source) { complete = false; return []; }
-        const called = new Set(definitions.map(definition => definition.workflow));
-        const keyOf = (ref: string) => called.has(ref) ? repositoryTestKey(key, ref) : undefined;
-        return definitions.map(({ workflow, purpose }) => ({
-            key: repositoryTestKey(key, workflow),
-            keyOf, purpose,
-            asked: { projectIdentity: source.checkout.projectKey, branch: source.branch, normalizedRef: workflow },
-        }));
-    });
-    if (files.length === 0) {
-        publish({ byKey: new Map(), latestByKey: new Map(), complete });
+    const { definitions, source, truncated } = tests;
+    if (definitions.length === 0) {
+        publish({ byKey: new Map(), latestByKey: new Map(), complete: !truncated });
         return;
     }
+    if (!source) {
+        publish({ byKey: previous?.byKey ?? new Map(), latestByKey: previous?.latestByKey ?? new Map(), complete: false });
+        return;
+    }
+    const called = new Set(definitions.map(definition => definition.workflow));
+    const keyOf = (ref: string) => called.has(ref) ? repositoryTestKey(key, ref) : undefined;
+    const files = definitions.map(({ workflow, purpose }) => ({
+        key: repositoryTestKey(key, workflow),
+        keyOf, purpose,
+        asked: { projectIdentity: source.checkout.projectKey, branch: source.branch, normalizedRef: workflow },
+    }));
     const repositoryWorkflows = files.map(({ asked }) => asked);
     const cardRead = await readSource(async () => {
         const page = await hostApi.executeAction('workflow.run.summaries', { repositoryWorkflows }, { signal });
@@ -500,7 +497,7 @@ async function readRepositoryVerdicts(hostApi: QaHostApi, projects: readonly Rea
         publish: (verdicts, results, historyError) => {
             latestByKey ??= latestRepositoryResults(cards, results);
             publish({ ...verdicts, byKey: historyUnsupported(historyError) ? latestByKey : verdicts.byKey,
-                latestByKey, complete: complete && verdicts.complete && cardRead.error === undefined });
+                latestByKey, complete: !truncated && verdicts.complete && cardRead.error === undefined });
         },
     });
 }
@@ -523,6 +520,13 @@ export async function readQaOverview(input: Readonly<{
         overview = { ...overview, ...next };
         input.onChange(overview);
     };
+    if (input.previous) {
+        const library = overview.library?.value;
+        settle({
+            ...(library ? { library: { value: { ...library, verdicts: { ...library.verdicts, complete: false } } } } : {}),
+            repositoryVerdicts: new Map([...overview.repositoryVerdicts ?? []].map(([key, result]) => [key, { ...result, complete: false }])),
+        });
+    }
     await Promise.all([
         readSource(() => readLibrary(hostApi, serverId, signal, input.previous?.library?.value?.verdicts, value => settle({ library: { value } }))).then(({ error }) => {
             if (error !== undefined) settle({ library: { error } });
@@ -532,16 +536,19 @@ export async function readQaOverview(input: Readonly<{
                 : await readSource(() => readProjects(hostApi, serverId, signal));
             const listed = projects.value ?? [];
             const keys = new Set(listed.map(project => project.key));
-            settle({ projects, tests: new Map([...overview.tests].filter(([key]) => keys.has(key))) });
-            const files = await Promise.all(listed.map(async project => {
+            settle({
+                projects,
+                tests: new Map([...overview.tests].filter(([key]) => keys.has(key))),
+                repositoryVerdicts: new Map([...overview.repositoryVerdicts ?? []].filter(([key]) => keys.has(key))),
+            });
+            await Promise.all(listed.map(async project => {
                 const tests = await readSource(() => readProjectTests(hostApi, project, signal));
                 settle({ tests: new Map(overview.tests).set(project.key, tests) });
-                return { key: project.key, tests };
+                if (signal.aborted || !tests.value) return;
+                await readSource(() => readRepositoryVerdicts(hostApi, project.key, tests.value, serverId, signal,
+                    input.previous?.repositoryVerdicts?.get(project.key),
+                    value => settle({ repositoryVerdicts: new Map(overview.repositoryVerdicts).set(project.key, value) })));
             }));
-            if (signal.aborted) return;
-            const { error } = await readSource(() => readRepositoryVerdicts(hostApi, files, serverId, signal, input.previous?.repositoryVerdicts?.value,
-                value => settle({ repositoryVerdicts: { value } })));
-            if (error !== undefined) settle({ repositoryVerdicts: { error } });
         })(),
     ]);
 }
