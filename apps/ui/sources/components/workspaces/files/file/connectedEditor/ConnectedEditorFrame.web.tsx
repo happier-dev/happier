@@ -49,8 +49,13 @@ export function ConnectedEditorFrame(props: ConnectedEditorFrameProps): React.Re
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
             allow={`clipboard-read ${editorOrigin}; clipboard-write ${editorOrigin}; fullscreen ${editorOrigin}`}
             referrerPolicy="no-referrer" style={style}
-            // The person pressed Open to type here: the keyboard goes along.
-            onLoad={() => { if (handedOver.current) frame.current?.focus(); }}
+            onLoad={() => {
+                if (!handedOver.current) return;
+                // The person pressed Open to type here: the keyboard goes along.
+                frame.current?.focus();
+                // Only the App's own start page can be read from here; it loads first and shows nothing.
+                if (!frame.current?.contentDocument) props.onShown();
+            }}
         />
     );
 }

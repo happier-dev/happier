@@ -27,6 +27,7 @@ export function ConnectedEditorFrame(props: ConnectedEditorFrameProps): React.Re
             setSupportMultipleWindows={false}
             accessibilityLabel={props.title}
             testID={props.testID}
+            onLoadEnd={props.onShown}
             onError={fail}
             onHttpError={fail}
         />

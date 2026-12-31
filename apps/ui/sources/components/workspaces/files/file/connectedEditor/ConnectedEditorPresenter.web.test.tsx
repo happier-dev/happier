@@ -46,6 +46,8 @@ function FileOnPage() {
 }
 /** The mounted iframe's window: the browser's own object, so a stand-in here. */
 const view = Object.assign(new EventTarget(), { postMessage: vi.fn() }) as unknown as Window;
+/** What the App may read of the frame: its own start page, and nothing once another server's page is in it. */
+const inside: { document: object | null } = { document: {} };
 const onClose = vi.fn();
 const onFrameEvent = vi.fn();
 const onTryAgain = vi.fn();
@@ -63,7 +65,7 @@ async function show(state: ConnectedEditorState, props: { readingSaved?: boolean
     else screen = await renderScreen(element, { createNodeMock: (node) => {
         if (node.type !== 'iframe') return null;
         mountedFrame();
-        return { contentWindow: view, focus: () => {} };
+        return { contentWindow: view, focus: () => {}, get contentDocument() { return inside.document; } };
     } });
 }
 const ended = (outcome: Extract<ConnectedEditorState, { kind: 'ended' }>['outcome']): ConnectedEditorState => ({ kind: 'ended', review, outcome });
@@ -81,6 +83,7 @@ afterEach(async () => {
     await screen?.unmount();
     screen = null;
     viewport.width = 1440;
+    inside.document = {};
     vi.clearAllMocks();
 });
 
@@ -274,11 +277,33 @@ describe('a document in the person’s own editor', () => {
         expect(String(frame()!.allow).split('; ').filter(value => value.startsWith('fullscreen'))).toEqual([`fullscreen ${editorOrigin}`]);
     });
 
+    it('says it is opening until the frame shows what the editor’s server answered, and Close stays at hand', async () => {
+        const load = () => act(async () => { (frame()!.onLoad as () => void)(); });
+        const opening = () => screen!.findByTestId('connected-editor-opening');
+        await show({ kind: 'opening' });
+        await show({ kind: 'open', launch });
+        expect(frame()).toBeDefined();
+        expect(opening()).not.toBeNull();
+        await say(ready, window.origin);
+        await load();
+        expect(opening()).not.toBeNull();
+        await screen!.pressByTestIdAsync('connected-editor-close');
+        expect(onClose).toHaveBeenCalledOnce();
+        inside.document = null;
+        await load();
+        expect(opening()).toBeNull();
+        expect(frame()).toBeDefined();
+        expect(mountedFrame).toHaveBeenCalledOnce();
+    });
+
     it('says under the open editor’s head where typed letters are while the computer is away, and keeps the same frame through recovery', async () => {
         const open = { kind: 'open', launch } as const;
-        const away = t('files.pane.page.computerOff', { machine: 'Shop computer' });
+        // The same words as the line of the page above it.
+        const away = t('projects.checkouts.outOfReach', { machine: 'Shop computer' });
         await show(open);
         await say(ready, window.origin);
+        inside.document = null;
+        await act(async () => { (frame()!.onLoad as () => void)(); });
         await show(open, { awayComputer: 'Shop computer' });
         const line = () => screen!.getTextContent(screen!.findByTestId('connected-editor-away')!);
         expect(line()).toContain(away);
