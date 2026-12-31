@@ -12511,3 +12511,409 @@ it.each(['second-pass', 'handover', 'late-post'] as const)('uses every accepted 
     .toEqual(['work', 'clean-a', used ? 'new-settings' : 'old-settings']);
   expect(checkpoint.kind === 'available' ? Number(checkpoint.content.definitionRevision ?? 0) : checkpoint.kind).toBe(used ? 1 : 0);
 });
+
+type AuthoredFixtureTurn = { text: string } | { code: string; message: string } | { cancelled: true };
+
+async function authoredNativeWorkflowFixture(
+  respond: (prompt: string, localId: string) => AuthoredFixtureTurn | Promise<AuthoredFixtureTurn>,
+  localIds = ['default'],
+) {
+  const native = await installedNativeWorkflowFixture();
+  const pluginId = 'acme.authored-workflow-example';
+  const starts: Array<{ label: string; runId: string; localId: string }> = [];
+  const runtime: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime = { sessions: {
+    open: createFixtureConversationOpener((request, context) => {
+      let listener: ((event: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunConversationEventV1) => void) | undefined;
+      return {
+        async send({ input, inputIds, delivery }) {
+          const { turnId } = delivery;
+          const localId = context.contribution.id;
+          starts.push({ label: leafLabel(input.text), runId: request.runId, localId });
+          listener?.({ kind: 'input-accepted', inputIds, delivery });
+          listener?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+          const answer = await respond(input.text, localId);
+          if ('code' in answer) {
+            listener?.({ kind: 'turn-failed', turnId, diagnostic: { ...answer, severity: 'error',
+              details: { failureCause: { code: answer.code, phase: 'turn', failureReason: 'unknown',
+                providerErrorMessage: answer.message } } },
+            });
+          } else if ('cancelled' in answer) {
+            listener?.({ kind: 'turn-cancelled', turnId, cause: 'user' });
+          } else {
+            listener?.({ kind: 'message-delta', turnId, channel: 'assistant', text: answer.text });
+            listener?.({ kind: 'turn-complete', turnId });
+          }
+          return { status: 'admitted' };
+        },
+        async cancel({ turnId, reason }) {
+          listener?.({ kind: 'turn-cancelled', turnId, cause: reason });
+          return { status: 'requested', turnId };
+        },
+        watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+        async dispose() {},
+      };
+    }),
+  } };
+  const plugin = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+    agents: Object.fromEntries(localIds.map(localId => [localId, {
+      declaration: { title: localId, runtime: { kind: 'custom' }, primary: 'sessions',
+        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny',
+          executionRunContext: { versions: [1] } } } },
+      factory: async () => runtime,
+      sessionRunnerFactory: { module: './agent.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+    }])) });
+  const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
+  const { resolveExecutablePluginRuntimeRegistry } = await import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry');
+  const { createActionSettingsProvider } = await import('@/settings/actionsSettingsProvider');
+  const baseline = readCurrentContributionRegistry();
+  const admitted = await createAuthoredAdmittedPluginRuntimeFixture({
+    happyHomeDir: native.directory, controller: pluginReloadController,
+    runtimeOptions: { scopedActionRuntime: { credentials: native.credentials, actionsSettingsProvider: createActionSettingsProvider() } },
+    plugins: [{ manifest: plugin.manifest, files: {
+      'agent.mjs': 'let create; export function configure(callback) { create = callback; } export function createRuntime() { return create(); }',
+      'daemon.mjs': `import * as leaf from './agent.mjs';
+        export function configure(callback) { leaf.configure(callback); return { activate }; }
+        export function activate(api) {
+          for (const id of ${JSON.stringify(localIds)}) api.agents.register(id, leaf.createRuntime, {
+            sessionRunnerFactory: { module: './agent.mjs', export: 'createRuntime', runtimeApiVersion: 1 } });
+        }`,
+    }, instantiateCommittedModule(module) {
+      if (typeof module.configure !== 'function') throw new Error('Missing fixture factory');
+      const configured: unknown = module.configure(() => runtime);
+      if (!configured || typeof configured !== 'object' || !('activate' in configured) || typeof configured.activate !== 'function') {
+        throw new Error('Missing fixture activation');
+      }
+      return configured as import('@/plugins/runtime/types').PluginDaemonModuleNamespace;
+    } }],
+  });
+  onTestFinished(async () => {
+    await admitted.dispose();
+    await pluginReloadController.adoptPreparedRuntimeRegistry({
+      registry: await resolveExecutablePluginRuntimeRegistry({ contributes: baseline, pluginIds: [] }),
+      changedPluginIds: [pluginId], runningSessionDisposition: 'retainRunningSessions',
+    });
+    vi.unstubAllEnvs();
+    reloadConfiguration();
+  });
+  const getRun = (runId: string) => native.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+    { runId, includeStructured: true }, { rpcContext: native.rpcContext });
+  return { ...native, pluginId, starts, getRun, defaultLocalId: localIds[0]! };
+}
+
+function authoredNativeWorkflowRun(native: Awaited<ReturnType<typeof authoredNativeWorkflowFixture>>) {
+  const { directory, machineId, accountId, credentials } = native;
+  const runId = randomUUID();
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId,
+    origin: { kind: 'direct', originSessionId: sessionId } });
+  const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+  const owner = createWorkflowRunActionOwner({
+    resolveAgentStartContext: async () => ({ caller, baseline: { machineId, directory, configuration: {
+      agentTarget: { kind: 'agent', identity: { pluginId: native.pluginId, localId: native.defaultLocalId } },
+      permissionMode: 'default',
+    } }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'safe-yolo' }),
+    resolveAccountId: async () => accountId, storage, definitions: unexpectedWorkflowDefinitions(),
+    resolveRunReportPolicy: async () => ({ preset: 'important' }),
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+    observeRecovery: ({ progress }) => observeWorkflowInvocationRecoveryEvidence({
+      runId, progress, machineId, credentials, getRun: ({ runId }) => native.getRun(runId),
+    }),
+  });
+  const actions = createWorkflowActionExecutor({
+    isWorkflowFeatureEnabled: async () => true, definitions: unexpectedWorkflowDefinitions(), runs: owner,
+  });
+  const person = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } as const;
+  const start = async (definition: WorkflowDefinitionV1, fromPerson = false) => {
+    await expect(actions({
+      actionId: 'workflow.run.start',
+      input: { runId, source: { kind: 'inline', definition }, inputs: {} },
+      context: { ...(fromPerson ? person : { surface: 'agent', authority: 'account_automation',
+        callerPermissionMode: 'safe-yolo', actionCaller: caller, defaultSessionId: sessionId,
+        sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 }),
+        externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } },
+    })).resolves.toMatchObject({ admission: 'created', run: { id: runId, sourceArtifactId: null } });
+  };
+  const coordinate = async (attempt = 0, overrides: Partial<Parameters<typeof workflowDaemonProcess>[0]> = {}) => {
+    const acceptedEnvelope = storage.acceptedEnvelope();
+    if (!acceptedEnvelope) throw new Error('Missing Action-admitted Workflow');
+    if (attempt > 0 && storage.run().state === 'queued') {
+      await storage.execute({ operation: 'transition', runId, parentAttempt: attempt,
+        expectedRevision: storage.run().revision, state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+    }
+    return await workflowDaemonProcess({
+      directory, machineId, accountId, credentials, storage,
+      detachedRun: { actionExecutor: native.executor,
+        buildActionContext: () => ({ surface: 'agent', authority: 'account_automation',
+          authenticatedLocalRootCustody: native.localRootCustody }) },
+      ...overrides,
+    })({ runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope });
+  };
+  return { runId, start, coordinate, storage, actions, person };
+}
+
+const authoredResultOf = (blockId: string) => ({
+  kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path: [],
+});
+
+it('CARTS retries the failed trial, holds the remaining carts for review, then combines their real turns', async () => {
+  const cartIds = Array.from({ length: 24 }, (_, i) => `cart-${i + 1}`);
+  const native = await authoredNativeWorkflowFixture(prompt => {
+    const label = leafLabel(prompt);
+    if (label === 'cart-2') return { code: 'cart_fixture_failed', message: 'Replacement axle missing' };
+    if (label === 'corrected-cart-2') return { text: 'fixed cart-2' };
+    if (label === 'combined') {
+      const expected = cartIds.map(id => `fixed ${id}`);
+      for (const answer of expected) expect(prompt).toContain(answer);
+      return { text: expected.join(', ') };
+    }
+    return { text: `fixed ${label}` };
+  });
+  const run = authoredNativeWorkflowRun(native);
+  const defaults = { permissionMode: 'default' as const, agentTarget: {
+    kind: 'agent' as const, identity: { pluginId: native.pluginId, localId: 'default' },
+  } };
+  const detached = { executionTarget: { kind: 'detached_run' as const }, conversation: { kind: 'fresh' as const } };
+  const labels = () => native.starts.map(start => start.label);
+  await run.start({ version: 1, inputs: [], defaults, blocks: [
+    ...cartIds.map((id, index) => step(id, { execution: detached,
+      ...(index === 1 ? { pauseForReview: true } : {}),
+      ...(index > 1 ? { input: [authoredResultOf('cart-1'), authoredResultOf('cart-2')] } : {}),
+    })),
+    step('combined', { execution: detached, input: cartIds.map(authoredResultOf) }),
+  ], finalOutput: authoredResultOf('combined') });
+
+  await expect(run.coordinate()).resolves.toMatchObject({ state: 'interrupted' });
+  expect(labels()).toEqual(['cart-1', 'cart-2']);
+  const failed = rowFor(run.storage, 'cart-2')!;
+  expect(failed.lifecycle).toBe('failed');
+  expect(openRowProgress(run.storage, failed).reason).toMatchObject({ code: 'cart_fixture_failed' });
+
+  const other = authoredNativeWorkflowRun(native);
+  await other.start({ version: 1, inputs: [], defaults, blocks: [step('inventory', { execution: detached })] });
+  await expect(other.coordinate()).resolves.toMatchObject({ state: 'succeeded' });
+  expect(labels()).toEqual(['cart-1', 'cart-2', 'inventory']);
+
+  const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await run.actions({
+    actionId: 'workflow.run.invocations.get', context: run.person, input: { runId: run.runId, invocationId: failed.id },
+  }));
+  const retry = details.invocation.recoveryAvailability?.retry;
+  if (retry?.kind !== 'available') throw new Error(`Trial retry unavailable: ${JSON.stringify(retry)}`);
+  const replacement = WorkflowActionOutputSchemasV1['workflow.run.invocations.retry'].parse(await run.actions({
+    actionId: 'workflow.run.invocations.retry', context: run.person, input: {
+      runId: run.runId, expectedRevision: run.storage.run().revision, invocation: { recordId: failed.id },
+      causalInvocationIds: retry.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'replacement',
+        value: { document: { text: 'corrected-cart-2', references: [], attachments: [] }, input: [] } },
+    },
+  }));
+  await expect(run.coordinate(1)).resolves.toMatchObject({ state: 'waiting_for_review' });
+  expect(labels()).toEqual(['cart-1', 'cart-2', 'inventory', 'corrected-cart-2']);
+  const held = run.storage.rowById(replacement.invocation.id)!.index;
+  expect(held.lifecycle).toBe('waiting_for_review');
+  await run.actions({ actionId: 'workflow.run.invocations.complete_review', context: run.person, input: {
+    runId: run.runId, invocation: { recordId: held.id }, expectedContentRevision: held.contentRevision,
+    mode: 'use_result', value: 'fixed cart-2',
+  } });
+  await expect(run.coordinate(2)).resolves.toMatchObject({
+    state: 'succeeded', finalOutput: cartIds.map(id => `fixed ${id}`).join(', '),
+  });
+  expect(labels()).toEqual(['cart-1', 'cart-2', 'inventory', 'corrected-cart-2', ...cartIds.slice(2), 'combined']);
+  expect(run.storage.run().sourceArtifactId).toBeNull();
+  expect(vi.mocked(axios.request).mock.calls.filter(([request]) =>
+    /\/v1\/tasks(?:[/?]|$)/u.test(request.url ?? '')
+  )).toEqual([]);
+});
+
+it.each([
+  { scenario: 'partial', count: 12 },
+  { scenario: 'failed', count: 2 },
+  { scenario: 'cancelled', count: 2 },
+  { scenario: 'restarted', count: 2 },
+  { scenario: 'scale', count: 2 },
+  { scenario: 'scale', count: 20 },
+] as const)('CARTS settles $count real awaited helper turns ($scenario)', async ({ scenario, count }) => {
+  const { readActionCompletionRunObservationV1 } = await import('@happier-dev/protocol/actions/actionCompletion');
+  const { ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
+  const ids = Array.from({ length: count }, (_, i) => `picture-${i + 1}`);
+  const issues = [
+    { code: 'fixture_palette_missing', message: 'Palette is missing' },
+    { code: 'fixture_canvas_invalid', message: 'Canvas dimensions are invalid' },
+  ] as const;
+  const failIds = ids.slice(-2);
+  let retrying = false;
+  const native = await authoredNativeWorkflowFixture((_prompt, id) => {
+    if (scenario === 'cancelled') return { cancelled: true };
+    if (!retrying && (scenario === 'failed' || scenario === 'partial' && failIds.includes(id))) {
+      return failIds[0] === id ? issues[0] : issues[1];
+    }
+    return { text: JSON.stringify({ summary: `${id}.png`, sections: [{ title: 'Image', items: [`${id}.png`] }] }) };
+  }, ids);
+  const backendKey = (localId: string) => buildBackendTargetKeyV2({
+    kind: 'agent', identity: { pluginId: native.pluginId, localId },
+  });
+  const plan = (backendTargetKeys: string[]): WorkflowDefinitionV1['blocks'][number] => ({
+    kind: 'action', id: 'pictures', actionId: 'subagents.plan.start', input: {
+      target: { kind: 'literal', value: { kind: 'detached' } },
+      backendTargetKeys: { kind: 'literal', value: backendTargetKeys },
+      instructions: { kind: 'literal', value: 'Return the picture location' },
+    },
+  });
+  const starts: string[] = [];
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    machinesList: async () => ({ items: [] }),
+    executionRunCheckProtocolV2: async () => ({ ok: true }),
+    executionRunStart: async (sessionId, request, options) => {
+      const result = await native.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START,
+        { sessionId, ...request }, {
+          rpcContext: native.rpcContext,
+          localActionContext: { ...options?.runtimeAccountContext, bypassApprovals: true,
+            authenticatedLocalRootCustody: native.localRootCustody,
+            ...(options?.agentStartContext ? { agentStartContext: options.agentStartContext } : {}),
+            ...(options?.workflowRunId ? { executionRunWorkflowRunId: options.workflowRunId } : {}),
+            ...(options?.signal ? { signal: options.signal } : {}) },
+        });
+      const parsed = ExecutionRunStartResponseSchema.safeParse(result);
+      if (parsed.success) starts.push(parsed.data.runId);
+      return result;
+    },
+  });
+  let lostRunId: string | undefined;
+  const action: NonNullable<Parameters<typeof workflowDaemonProcess>[0]['action']> = {
+    executor,
+    buildContext: async execution => ({
+      ...buildWorkflowActionContext(execution),
+      serverId: 'server-1', runtimeAccountId: native.accountId,
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      agentStartContext: { caller: { kind: 'originless', runId: execution.runId, runDepth: execution.workDepth },
+        baseline: { machineId: native.machineId, directory: native.directory }, roles: {}, ledSubtreeSessionIds: [],
+        workDepthLimit: 4, callerPermissionCeiling: execution.authorization.admittedPermissionCeiling },
+      externalActionTarget: { kind: 'machine', machineId: native.machineId,
+        project: { machineId: native.machineId, directory: native.directory } },
+    }),
+    observeRun: async (run, { signal }) => {
+      const raw = await native.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
+        { runId: run.runId }, { rpcContext: native.rpcContext, signal });
+      const waited = ExecutionRunWaitResultSchema.parse(raw);
+      if (!waited.ok || waited.status === 'running' || waited.result.run.runId !== run.runId) {
+        throw new Error(`Fixture did not get a terminal native Run: ${JSON.stringify(waited)}`);
+      }
+      if (scenario === 'restarted' && run.key === backendKey('picture-2')) {
+        lostRunId = run.runId;
+        return { kind: 'observation_pending', code: 'execution_run_observation_unavailable' };
+      }
+      return readActionCompletionRunObservationV1(waited.result);
+    },
+  };
+  const run = authoredNativeWorkflowRun(native);
+  const continued = { kind: 'action' as const, id: 'continued', actionId: 'machines.list' as const, input: {} };
+  await run.start({ version: 1, inputs: [], defaults: {}, blocks: [plan(ids.map(backendKey)), continued] }, true);
+  const result = await run.coordinate(0, { action });
+  const read = async (target: typeof run) => {
+    const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(await target.actions({
+      actionId: 'workflow.run.invocations.list', context: target.person, input: { runId: target.runId, includeContent: true },
+    })).invocationDetails;
+    const pictures = details?.find(row => row.progress.invocationPath.blockId === 'pictures');
+    if (!pictures) throw new Error('Missing awaited Action from Home');
+    return pictures;
+  };
+  const pictures = await read(run);
+  expect(new Set(starts).size).toBe(count);
+  expect(native.starts.map(({ localId }) => localId).sort()).toEqual([...ids].sort());
+
+  if (scenario === 'scale') {
+    const reads = new Set(['origin-input.home', 'run-key.census', 'accepted-snapshot.resolve', 'get', 'list',
+      'summaries', 'invocations.current', 'invocations.list', 'invocations.get', 'run-revisions.read', 'wait']);
+    const queries = run.storage.operations().filter(op => reads.has(op));
+    const queryCounts = Object.fromEntries([...new Set(queries)].map(op => [op, queries.filter(query => query === op).length]));
+    console.info('CARTS fan-out counts', { count, starts: starts.length, home: queries.length, queryCounts });
+    expect(queryCounts).toEqual({ get: 2, 'invocations.list': 1 });
+  }
+
+  if (scenario === 'restarted') {
+    expect(result.state).toBe('interrupted');
+    expect(lostRunId).toBeDefined();
+    expect(pictures.progress.execution).toMatchObject({
+      output: { retainedRunObservations: [{ outcome: { kind: 'completed', result: { summary: 'picture-1.png' } } }] },
+    });
+    await native.shutdown();
+    const restarted = native.restart();
+    const recoveredReads: string[] = [];
+    const reconcileInvocation = createWorkflowInvocationRecoveryObserver({
+      credentials: native.credentials, machineId: native.machineId, actionExecutor: restarted.executor,
+      nativeActionRuns: {
+        get: async runId => {
+          recoveredReads.push(runId);
+          // Home still has the Workflow records, but this restarted native service
+          // has lost one record and the other terminal observation is already durable.
+          return runId === lostRunId ? { ok: false, errorCode: 'execution_run_not_found', error: 'Run not found' }
+            : restarted.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+              { runId, includeStructured: true }, { rpcContext: native.rpcContext });
+        },
+        wait: async () => { throw new Error('No active Run remains'); },
+        stop: async () => { throw new Error('Recovery is observation only'); },
+      },
+    });
+    await createWorkflowRunRecoveryReader({
+      accountId: native.accountId, machineId: native.machineId, resolveAccountEncryption: async () => ({
+        kind: 'available', witness: currentness,
+      }),
+      storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+        ? { candidates: [{ run: run.storage.run(), parentAttempt: 0 }] } : run.storage.execute(operation, options) },
+      reconcileInvocation,
+    })('startup');
+    expect(recoveredReads).toContain(lostRunId);
+    expect(await read(run)).toMatchObject({
+      index: { lifecycle: 'outcome_uncertain' },
+      progress: { result: { plans: [{ key: backendKey('picture-1'), value: { summary: 'picture-1.png' } }],
+        uncertainOutcomes: [{ key: backendKey('picture-2'), runId: lostRunId, errorCode: 'execution_run_not_found' }] } },
+    });
+    expect(rowFor(run.storage, 'continued')).toBeUndefined();
+    expect(starts).toHaveLength(count);
+    return;
+  }
+
+  if (scenario === 'failed' || scenario === 'cancelled') {
+    expect(pictures).toMatchObject({
+      index: { lifecycle: scenario },
+      progress: { result: { plans: [], perEngineOutcome: ids.map(() => ({ outcome: scenario })) } },
+    });
+    expect(rowFor(run.storage, 'continued')).toBeUndefined();
+    return;
+  }
+
+  const succeeded = scenario === 'partial' ? ids.slice(0, -2) : ids;
+  expect(result.state).toBe('succeeded');
+  expect(pictures).toMatchObject({ index: { lifecycle: 'completed' }, progress: { result: {
+    plans: succeeded.map(id => ({ value: { summary: `${id}.png` } })),
+  } } });
+  expect(rowFor(run.storage, 'continued')?.lifecycle).toBe('completed');
+
+  if (scenario === 'scale') return;
+
+  const pictureResult = pictures.progress.result;
+  if (!pictureResult || typeof pictureResult !== 'object' || Array.isArray(pictureResult)
+    || !('perEngineOutcome' in pictureResult) || !Array.isArray(pictureResult.perEngineOutcome)) {
+    throw new Error('Missing per-engine outcomes');
+  }
+  const failed = pictureResult.perEngineOutcome.flatMap(outcome =>
+    outcome && typeof outcome === 'object' && !Array.isArray(outcome)
+      && outcome.outcome === 'failed' && typeof outcome.key === 'string'
+      ? [{ ...outcome, key: outcome.key }] : []);
+  expect(failed).toMatchObject(failIds.map((id, i) => ({
+    key: backendKey(id), outcome: 'failed', errorCode: issues[i]!.code, error: issues[i]!.message,
+  })));
+  retrying = true;
+  const retry = authoredNativeWorkflowRun(native);
+  await retry.start({ version: 1, inputs: [], defaults: {}, blocks: [plan(failed.map(({ key }) => key))] }, true);
+  await expect(retry.coordinate(0, { action })).resolves.toMatchObject({ state: 'succeeded' });
+  expect((await read(retry)).progress.result).toMatchObject({
+    plans: failIds.map(id => ({ value: { summary: `${id}.png` } })),
+  });
+  expect(native.starts.slice(count).map(({ localId }) => localId).sort()).toEqual([...failIds].sort());
+  expect(starts).toHaveLength(count + 2);
+  expect((await read(run)).progress.result).toEqual(pictures.progress.result);
+});

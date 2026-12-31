@@ -651,9 +651,12 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       return { id: exactIndex.id, expectedLifecycle: currentLifecycle, lifecycle: currentLifecycle,
         expectedContentRevision: exactIndex.contentRevision, observationDeadline: progress.observationDeadline };
     }
+    // An uncertain fan-out result carries the completion owner's exact loss and settled sibling outputs.
+    const lostAwaitedRunResult = observation.kind === 'outcome_uncertain' && observation.result !== undefined
+      && execution?.kind === 'action' && Boolean(execution.awaitedRuns?.length);
     if (observation.kind === 'unresolved' && !setupConsent && !quotaWait && !observationDeadline
       || (params.expectedRevision !== undefined && observation.kind === 'outcome_uncertain'
-        && !lostActionOperation)) return null;
+        && !lostActionOperation && !lostAwaitedRunResult)) return null;
     if (currentLifecycle === 'outcome_uncertain' && observation.kind === 'outcome_uncertain'
       && (!lostActionOperation || progress.reason?.code === LOST_ACTION_OPERATION_CODE)) {
       // Another leaf may have kept custody pending after this fact was committed.
