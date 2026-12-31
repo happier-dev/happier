@@ -457,8 +457,12 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
     const unavailableReason = !props.shared || props.openHereOnly || props.access === 'see' || props.inputDenied ? undefined : props.agentless ? t('computerUse.presentation.unavailableBodyMachine') : t('computerUse.presentation.unavailableBody', { agent: agentName });
     const recoveryPermission = recovery?.permission;
     const checkAgain = (onPress: () => void) => ({ label: t('computerUse.permission.checkAgain'), onPress, busy: props.checking, disabled: props.checking });
+    // A picture that stopped by itself opens again only through its own stream: checking the Machine doesn't restart it.
+    const retriesPicture = props.failure == null && stream.onRetry !== undefined
+        && !needsDriverRepair && recovery?.action !== 'choose_source' && recovery?.action !== 'open_settings';
     const recoveryAction = stopFailed
         ? { label: t('common.retry'), onPress: props.onStopSharing, busy: props.stopping, disabled: props.stopping }
+        : retriesPicture ? { label: t('common.retry'), onPress: stream.onRetry }
         : needsDriverRepair
         ? props.onRepairDriver ? { label: t('computerUse.presentation.repairDriver'), onPress: props.onRepairDriver, busy: props.repairingDriver, disabled: props.repairingDriver } : undefined
         : recovery?.action === 'choose_source' ? { label: t('computerUse.request.choose'), onPress: props.onChooseWindow }

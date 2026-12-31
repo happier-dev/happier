@@ -1132,6 +1132,24 @@ describe('ComputerScreenViewer', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
+  it('opens the picture again from the line that says why it stopped, although the share itself is fine', async () => {
+    const onRetry = vi.fn();
+    const onRefresh = vi.fn();
+    const stoppedBy = (reasonCode: string) => props({ onRefresh, stream: { machineName: 'mac-vm-1', onRetry,
+      playerState: { phase: 'error', selectedCodec: null, activeRenderer: null, avccChunks: [new Uint8Array([0])],
+        lastFrameUrl: 'blob:last-frame', lastFrameAtMs: Date.UTC(2026, 9, 10, 14, 2), decodedFrames: 1, droppedFrames: 0,
+        bufferedBytes: 0, diagnostic: { reasonCode } } } });
+    // Without an install hint the driver line had no way out; the Machine's own check never restarts the picture.
+    for (const reasonCode of ['driver_unavailable', 'machine_unreachable']) {
+      onRetry.mockClear();
+      const screen = await renderScreen(<ComputerScreenViewer {...stoppedBy(reasonCode)} />);
+      await screen.pressByTestIdAsync('v-recovery-action');
+      expect(onRetry).toHaveBeenCalledTimes(1);
+      await screen.unmount();
+    }
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
   it('never says a Machine that answers isn\u2019t answering when its screen read fails before anything is shared', async () => {
     // The Machine is reachable (presence says so) but the Computer read failed: the cause is its
     // screen, not the Machine. "isn't answering" stays for a Machine that is actually unreachable.
