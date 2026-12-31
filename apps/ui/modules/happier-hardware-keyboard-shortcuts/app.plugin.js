@@ -132,7 +132,8 @@ function addSwiftPressesBegan(contents) {
   }
 
   const insertAt = appDelegate.index + appDelegate[0].length;
-  return `import HappierHardwareKeyboardShortcuts
+  // Expo's generated module provider imports it as internal; Swift refuses a second, different access level.
+  return `internal import HappierHardwareKeyboardShortcuts
 import UIKit
 ${contents.slice(0, insertAt)}
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
