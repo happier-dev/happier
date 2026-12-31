@@ -76,7 +76,7 @@ export async function sendQuestionAnswer(input: Readonly<{
             id: request.id,
             answers: payload.answers,
             ...questionHandoverClaim(request),
-            ...(input.liveQuestionAnswer ? { liveQuestionAnswer: true } : {}),
+            ...(input.liveQuestionAnswer ? { liveQuestionAnswer: true as const } : {}),
             ...(request.turnId ? { turnId: request.turnId } : {}),
             ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
             ...(Object.keys(payload.answerDetails).length > 0 ? { answerDetails: payload.answerDetails } : {}),
