@@ -2,6 +2,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 import { enqueueSessionOpenRequest } from '@/sync/api/session/sessionOpenRequestApi';
+import { sync } from '@/sync/sync';
 import { observeServerScopedMachine } from '@/sync/domains/machines/observeServerScopedMachine';
 import { resolveMachineReachability, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isPendingOutboxProjectionForIdentity } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
@@ -66,7 +67,7 @@ export async function openSessionAtHome({ account, sessionId, machineId, onAccep
     readActive: () => Promise<boolean>;
     signal?: AbortSignal;
 }>): Promise<OpenedAtHome> {
-    const { accountLifetime } = account;
+    const { accountLifetime, serverId } = account;
     const readSession = () => storage.getState().sessions[sessionId];
     const earlier = readSession()?.pendingActivationAuthorization;
     const waiting = await enqueueSessionOpenRequest({ accountLifetime, sessionId });
@@ -88,8 +89,11 @@ export async function openSessionAtHome({ account, sessionId, machineId, onAccep
         const start = session.pendingActivationAuthorization;
         if (start?.status === 'failed' && !(earlier?.status === 'failed'
             && earlier.requestId === start.requestId && earlier.requestedAt === start.requestedAt)) {
-            return { ok: false, errorCode: session.pendingActivationFailureDetails?.spawnErrorCode ?? start.failureCode ?? 'action_failed',
+            const result = { ok: false as const, errorCode: session.pendingActivationFailureDetails?.spawnErrorCode ?? start.failureCode ?? 'action_failed',
                 error: t('session.resumeFailed') };
+            await sync.discardPendingMessage(sessionId, waiting.localId, { serverId, accountLifetime, reason: 'resume_failed' })
+                .catch(() => undefined);
+            return result;
         }
         if (machine === 'removed') return unavailable;
         // The request also ends when the Session took it, and that can show here before the Session does.

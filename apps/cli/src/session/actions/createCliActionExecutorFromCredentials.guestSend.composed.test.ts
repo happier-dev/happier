@@ -347,6 +347,12 @@ it.each([
           }
           return { status: 200, data: { didWrite: true, terminal: false } };
         }
+        const discardPrefix = `/v2/sessions/${sessionId}/pending/`;
+        if (pathname.startsWith(discardPrefix) && pathname.endsWith('/discard')) {
+          const localId = pathname.slice(discardPrefix.length, -'/discard'.length);
+          queued = queued.filter(id => id !== localId);
+          return { status: 200, data: { didWrite: true } };
+        }
         if (pathname === `${inputPath}/reply`) {
           disposition = Reflect.get(Object(body), 'kind') === 'inline' ? 'inline' : 'released';
           return { status: 200, data: { v: 1, ok: true, progress: progress() } };
@@ -540,6 +546,7 @@ it.each([
       stopSession('refuses');
       const refused = await executor.execute(...resumeRun, { ...person, actionRequestId: randomUUID() });
       expect.soft(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'resume_failed' });
+      expect.soft(queued, JSON.stringify(refused)).toEqual([]);
       expect.soft(routed).toEqual([]);
       if (mode === 'e2ee') {
         // Home keeps the accepted request queued while telling the person what their next step is.

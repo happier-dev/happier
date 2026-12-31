@@ -865,6 +865,11 @@ describe('default Action executor mode and catalog contracts', () => {
     homes.answer(serverId, `POST ${pendingPath}`, { select: input => {
       waitingInputs.push(input);
       sessionCalls.push('waits');
+      const localId = input && typeof input === 'object' && 'localId' in input ? input.localId : null;
+      if (typeof localId === 'string') {
+        homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending/${localId}/discard`, { body: {} });
+        homes.answer(serverId, `GET ${pendingPath}`, { body: { pending: [] } });
+      }
       return { body: { requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'without-sign-in', ...(recipient ? { recipient } : {}) } } };
     } });
     homes.answer(serverId, `/v1/sessions/${sessionId}`, { body: { success: true } });
@@ -1020,6 +1025,9 @@ describe('default Action executor mode and catalog contracts', () => {
       && !JSON.stringify((request.input as { ownerMetadata?: unknown }).ownerMetadata).includes('stop-before-send'));
     if (isResume && kind !== 'resume by an automation') await vi.waitFor(() => expect(stopEnded()).toBe(true));
     else if (afterStop) expect(stopEnded()).toBe(false);
+    if (kind === 'resume, start refused') {
+      expect(homes.requests.filter(request => request.method === 'POST' && request.path.endsWith('/discard'))).toHaveLength(1);
+    }
     // The person's message starts a Session that no longer runs; one they only queued doesn't.
     if (ended && !queued && !hasFiles) expect(waitingInputs[0]).toMatchObject({ resumeWhenAvailable: true });
     if (queued) expect(waitingInputs[0]).not.toHaveProperty('resumeWhenAvailable');

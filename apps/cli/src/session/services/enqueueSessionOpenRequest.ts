@@ -8,7 +8,7 @@ import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/se
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 
 import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
-import { enqueuePendingQueueV2MessageViaHttp, readPendingQueueV2DeliveryEntryByLocalIdFromServer, type PendingQueueV2DeliveryStatusEntry } from '@/api/session/pendingQueueV2Transport';
+import { enqueuePendingQueueV2MessageViaHttp, readPendingQueueV2DeliveryEntryByLocalIdFromServer, settlePendingQueueV2ResumeFailure, type PendingQueueV2DeliveryStatusEntry } from '@/api/session/pendingQueueV2Transport';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 import { sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -107,11 +107,14 @@ export async function waitForRequestedSessionStart(params: Readonly<{
     const start = session.pendingActivationAuthorization;
     if (start?.status === 'failed' && start.requestId === params.localId) {
       const failure = session.pendingActivationFailureDetails;
-      return { ok: false, code: 'resume_failed',
+      const result = { ok: false as const, code: 'resume_failed' as const,
         message: 'The computer of this Session could not start it',
         ...(failure ? { details: failure } : {}),
         ...(failure?.spawnErrorCode ? { spawnErrorCode: failure.spawnErrorCode } : {}),
         ...(failure?.runtimeReason ? { runtimeFailureReason: failure.runtimeReason } : {}) };
+      await settlePendingQueueV2ResumeFailure({ token: params.token, sessionId: params.sessionId, localId: params.localId,
+        ...(params.signal ? { signal: params.signal } : {}), reason: 'resume_failed' }).catch(() => undefined);
+      return result;
     }
     if (request === null || request.status === 'discarded') {
       return session.active === true ? { ok: true }
