@@ -86,7 +86,7 @@ export function classifyTailscaleServeRootSlot(
   internalServerUrl: string,
 ): TailscaleServeRootSlot {
   let currentHttpsUrl: string | null = null;
-  let currentIsDefaultHttpsPort = true;
+  let currentIsDefaultHttpsPort = false;
   let pendingExposure: 'serve' | 'funnel' = 'serve';
   let currentExposure: 'serve' | 'funnel' = 'serve';
   const lines = String(statusText ?? '').split(/\r?\n/u);
@@ -103,10 +103,10 @@ export function classifyTailscaleServeRootSlot(
       continue;
     }
 
-    const maybeHttps = line.match(/^(https:\/\/\S+)/iu)?.[1];
-    if (maybeHttps && !line.toLowerCase().includes('proxy')) {
-      currentHttpsUrl = normalizeHttpsUrl(maybeHttps);
-      currentIsDefaultHttpsPort = isDefaultHttpsPort(maybeHttps);
+    const maybeSectionUrl = line.match(/^(https?:\/\/\S+)/iu)?.[1];
+    if (maybeSectionUrl && !line.toLowerCase().includes('proxy')) {
+      currentHttpsUrl = normalizeHttpsUrl(maybeSectionUrl);
+      currentIsDefaultHttpsPort = isDefaultHttpsPort(maybeSectionUrl);
       if (/\bfunnel\b/iu.test(line)) {
         currentExposure = 'funnel';
       } else if (/\btailnet\s+only\b/iu.test(line)) {

@@ -64,6 +64,21 @@ describe('classifyTailscaleServeRootSlot', () => {
       httpsUrl: 'https://machine.tailnet.ts.net',
     });
   });
+
+  it('does not classify a plain HTTP root mapping as the :443 slot', () => {
+    expect(classifyTailscaleServeRootSlot([
+      'http://machine.tailnet.ts.net (tailnet only)',
+      '|-- / proxy http://127.0.0.1:8080',
+    ].join('\n'), 'http://127.0.0.1:3005')).toEqual({ kind: 'free' });
+
+    expect(classifyTailscaleServeRootSlot([
+      'https://machine.tailnet.ts.net (tailnet only)',
+      '|-- /api proxy http://127.0.0.1:8080',
+      '',
+      'http://machine.tailnet.ts.net (tailnet only)',
+      '|-- / proxy http://127.0.0.1:9090',
+    ].join('\n'), 'http://127.0.0.1:3005')).toEqual({ kind: 'free' });
+  });
 });
 
 describe('parseTailscaleServeHttpsBaseUrlForPort', () => {
