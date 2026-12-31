@@ -29,8 +29,8 @@ export type LocalServicesInventoryActionInputById = {
 export type LocalServicesInventoryActionResultById = {
     readonly "localServices.inventory.list": {
         summary: {
-            runningCount: number;
             ports: number[];
+            runningCount: number;
             programs: {
                 id: string;
                 label: string;
