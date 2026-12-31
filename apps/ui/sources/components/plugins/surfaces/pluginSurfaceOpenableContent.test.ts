@@ -202,8 +202,8 @@ describe('plugin surface openable content', () => {
             machineId: TARGET.machineId, rootPath: TARGET.rootPath, request: { path: 'selected.zip' },
         }));
 
-        workspaceStatFileMock.mockResolvedValue({ success: false, error: 'workspace stat unavailable' });
-        await expect(call('readOpenableContent', read)).resolves.toEqual({ status: 'unavailable' });
+        workspaceReadFileMock.mockResolvedValueOnce({ success: false, error: 'Machine RPC timed out', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
+        await expect(call('readOpenableContent', read)).resolves.toEqual({ status: 'unavailable', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE });
     });
 
     it.each([
@@ -352,6 +352,7 @@ describe('plugin surface openable content', () => {
         });
         const initial = await binding.stat();
         expect(initial).toMatchObject({ status: 'ready', revision: `workspace-file:5:${HELLO_HASH}` });
+        workspaceReadFileMock.mockResolvedValue({ success: true, content: 'd29ybGQ=' });
 
         await expect(binding.read({
             ref: binding.ref,
@@ -381,17 +382,30 @@ describe('plugin surface openable content', () => {
         })).resolves.toEqual({ status: 'changed' });
     });
 
-    it('uses the size from the revision stat to route a small file under a large preview ceiling', async () => {
-        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/README.md' });
+    it('opens an Office file with one stat and one read', async () => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/letter.docx' });
+        const stat = await binding.stat();
+        if (stat.status !== 'ready') throw new Error('Expected an openable revision');
+        const read = () => binding.read({
+            ref: binding.ref,
+            expectedRevision: stat.revision,
+            maxBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
+        });
+        const opened = { status: 'ready', revision: stat.revision, content: { kind: 'base64', base64: 'aGVsbG8=' } };
+
+        await expect(read()).resolves.toEqual(opened);
+        expect(workspaceReadFileMock).toHaveBeenCalledTimes(1);
+        expect(workspaceStatFileMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads an already observed Office revision with one read and no stat', async () => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/letter.docx' });
 
         await expect(binding.read({
-            ref: binding.ref,
-            expectedRevision: `workspace-file:5:${HELLO_HASH}`,
-            maxBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
-        })).resolves.toEqual({ status: 'ready', revision: `workspace-file:5:${HELLO_HASH}`,
-            content: { kind: 'utf8', text: 'hello' } });
+            ref: binding.ref, expectedRevision: `workspace-file:5:${HELLO_HASH}`, maxBytes: HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
+        })).resolves.toMatchObject({ status: 'ready' });
         expect(workspaceReadFileMock).toHaveBeenCalledTimes(1);
-        expect(workspaceStatFileMock).toHaveBeenCalledTimes(2);
+        expect(workspaceStatFileMock).not.toHaveBeenCalled();
     });
 
     it('does not memoize unknown-extension classification for probe bytes that disagree with the stat digest', async () => {
@@ -423,7 +437,8 @@ describe('plugin surface openable content', () => {
             ref: binding.ref,
             expectedRevision: 'workspace-file:5:100',
             maxBytes: 5,
-        }))).resolves.toEqual({ status: 'unsupported' });
+        }))).resolves.toEqual({ status: 'changed' });
+        expect(workspaceStatFileMock).toHaveBeenCalledTimes(1);
         expect(workspaceReadFileMock).not.toHaveBeenCalled();
     });
 
@@ -511,101 +526,92 @@ describe('plugin surface openable content', () => {
         }));
     });
 
-    it('does not disclose a read that is too large or changed while the host reads it', async () => {
-        const binding = createWorkspaceFileOpenableContentBinding({
-            target: TARGET,
-            filePath: 'notes/README.md',
+    it('refuses a revision already larger than the requested ceiling without reading it', async () => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/README.md' });
+        workspaceStatFileMock.mockResolvedValue({
+            success: true, exists: true, kind: 'file', sizeBytes: 6, modifiedMs: 100, contentHash: HELLO_HASH,
         });
-        const handlers = createPluginSurfaceOpenableContentHandlers({ binding });
 
-        workspaceStatFileMock.mockResolvedValueOnce({
-            success: true,
-            exists: true,
-            kind: 'file',
-            sizeBytes: 6,
-            modifiedMs: 100,
-            changedMs: 100,
-            contentHash: HELLO_HASH,
-        });
-        await expect(handlers.readOpenableContent!(request('readOpenableContent', {
-            ref: binding.ref,
-            expectedRevision: `workspace-file:6:${HELLO_HASH}`,
-            maxBytes: 5,
-        }))).resolves.toEqual({ status: 'tooLarge', sizeBytes: 6 });
+        await expect(binding.read({
+            ref: binding.ref, expectedRevision: `workspace-file:6:${HELLO_HASH}`, maxBytes: 5,
+        })).resolves.toEqual({ status: 'tooLarge', sizeBytes: 6 });
         expect(workspaceReadFileMock).not.toHaveBeenCalled();
-
-        workspaceStatFileMock.mockResolvedValueOnce({
-            success: true,
-            exists: true,
-            kind: 'file',
-            sizeBytes: 5,
-            modifiedMs: 100,
-            changedMs: 100,
-            contentHash: HELLO_HASH,
-        }).mockResolvedValueOnce({
-            success: true,
-            exists: true,
-            kind: 'file',
-            sizeBytes: 5,
-            modifiedMs: 101,
-            changedMs: 101,
-            contentHash: WORLD_HASH,
-        });
-        await expect(handlers.readOpenableContent!(request('readOpenableContent', {
-            ref: binding.ref,
-            expectedRevision: `workspace-file:5:${HELLO_HASH}`,
-            maxBytes: 5,
-        }))).resolves.toEqual({ status: 'changed' });
+        expect(workspaceStatFileMock).not.toHaveBeenCalled();
     });
 
-    it('detects a same-sized edit when high-precision mtime changes within one millisecond', async () => {
-        const binding = createWorkspaceFileOpenableContentBinding({
-            target: TARGET,
-            filePath: 'notes/README.md',
+    it.each([
+        ['equal-size replacement', 'd29ybGQ='],
+        ['growth within the ceiling', 'aGVsbG8h'],
+        ['shrinkage', 'aGVsbA=='],
+    ])('refuses %s that happens during the read', async (_change, content) => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/letter.docx' });
+        const initial = await binding.stat();
+        if (initial.status !== 'ready') throw new Error('Expected an openable revision');
+        workspaceReadFileMock.mockResolvedValueOnce({ success: true, content });
+
+        await expect(binding.read({
+            ref: binding.ref, expectedRevision: initial.revision, maxBytes: 6,
+        })).resolves.toEqual({ status: 'changed' });
+        expect(workspaceStatFileMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        'workspace-file:5:no-digest',
+        `workspace-file:5:${HELLO_HASH}\n`,
+    ])('refuses a noncanonical revision without asking the computer', async (expectedRevision) => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/letter.docx' });
+
+        await expect(binding.read({
+            ref: binding.ref, expectedRevision, maxBytes: 5,
+        })).resolves.toEqual({ status: 'changed' });
+        expect(workspaceStatFileMock).not.toHaveBeenCalled();
+        expect(workspaceReadFileMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps growth past the byte ceiling unavailable when the bounded read refuses it', async () => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/letter.docx' });
+        const initial = await binding.stat();
+        if (initial.status !== 'ready') throw new Error('Expected an openable revision');
+        workspaceReadFileMock.mockResolvedValueOnce({ success: true, content: 'aGVsbG8h' });
+
+        await expect(binding.read({
+            ref: binding.ref, expectedRevision: initial.revision, maxBytes: 5,
+        })).resolves.toEqual({ status: 'unavailable' });
+        expect(workspaceStatFileMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['deleted', { success: false, error: 'File does not exist', errorCode: 'ENOENT' },
+            { status: 'unavailable', errorCode: 'ENOENT' }],
+        ['replaced by a directory', { success: false, error: 'Path is a directory' },
+            { status: 'unavailable', errorCode: 'action_failed' }],
+        ['unreachable', { success: false, error: 'Machine RPC timed out', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE },
+            { status: 'unavailable', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE }],
+    ])('keeps the typed answer for a file that is %s', async (_change, reply, expected) => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/letter.docx' });
+        const initial = await binding.stat();
+        if (initial.status !== 'ready') throw new Error('Expected an openable revision');
+        workspaceReadFileMock.mockResolvedValueOnce(reply);
+
+        await expect(binding.read({
+            ref: binding.ref, expectedRevision: initial.revision, maxBytes: 5,
+        })).resolves.toEqual(expected);
+        expect(workspaceStatFileMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('settles an in-flight read when the computer has not responded and the caller cancels', async () => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/letter.docx' });
+        const controller = new AbortController();
+        workspaceReadFileMock.mockImplementationOnce(() => {
+            controller.abort();
+            return new Promise(() => {});
         });
-        const handlers = createPluginSurfaceOpenableContentHandlers({ binding });
-        workspaceStatFileMock
-            .mockResolvedValueOnce({
-                success: true,
-                exists: true,
-                kind: 'file',
-                sizeBytes: 5,
-                modifiedMs: 100.125,
-                changedMs: 100.125,
-                contentHash: HELLO_HASH,
-            })
-            .mockResolvedValueOnce({
-                success: true,
-                exists: true,
-                kind: 'file',
-                sizeBytes: 5,
-                modifiedMs: 100.125,
-                changedMs: 100.125,
-                contentHash: HELLO_HASH,
-            })
-            .mockResolvedValueOnce({
-                success: true,
-                exists: true,
-                kind: 'file',
-                sizeBytes: 5,
-                modifiedMs: 100.875,
-                changedMs: 100.875,
-                contentHash: WORLD_HASH,
-            });
 
-        const parsedInitial = OpenableContentStatResultV1Schema.safeParse(
-            await handlers.statOpenableContent!(request('statOpenableContent', { ref: binding.ref })),
-        );
-        if (!parsedInitial.success || parsedInitial.data.status !== 'ready') {
-            throw new Error('expected the initial workspace stat to be ready');
-        }
-        const initial = parsedInitial.data;
-
-        await expect(handlers.readOpenableContent!(request('readOpenableContent', {
-            ref: binding.ref,
-            expectedRevision: initial.revision,
-            maxBytes: 5,
-        }))).resolves.toEqual({ status: 'changed' });
+        await expect(binding.read({
+            ref: binding.ref, expectedRevision: `workspace-file:5:${HELLO_HASH}`, maxBytes: 5,
+        }, { signal: controller.signal })).resolves.toEqual({ status: 'cancelled' });
+        expect(workspaceReadFileMock).toHaveBeenCalledTimes(1);
+        expect(workspaceStatFileMock).not.toHaveBeenCalled();
     });
 
     it('keeps filesystem failures typed unavailable', async () => {

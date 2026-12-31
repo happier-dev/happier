@@ -1,6 +1,7 @@
 import {
     artifactOpenableContentRevision,
     HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
+    parseWorkspaceFileRevision,
     revisionFromWorkspaceStat,
     OpenableContentReadRequestV1Schema,
     OpenableContentReadResultV1Schema,
@@ -494,7 +495,7 @@ function appendOpenableCopySuffix(name: string, suffix: string): string {
 }
 
 export function readWorkspaceOpenableContentRevisionSha256(revision: string): string | undefined {
-    return /^workspace-file:\d+:([0-9a-f]{64})$/.exec(revision)?.[1];
+    return parseWorkspaceFileRevision(revision)?.sha256;
 }
 
 function createWorkspaceOpenableContentSave(input: Readonly<{
@@ -659,61 +660,36 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
         return result;
     };
 
-    const statMetadata = async (signal: AbortSignal | undefined): Promise<WorkspaceOpenableContentMetadata> => (
-        await statWorkspaceFileMetadata({
-            target: input.target,
-            filePath,
-            ...(signal ? { signal } : {}),
-        })
-    );
-
     const read = async (
         request: OpenableContentReadRequestV1,
         options?: PluginSurfaceHostApiRequestOptions,
     ): Promise<OpenableContentReadResultV1> => {
         const signal = options?.signal;
-        const before = await statMetadata(signal);
-        if (before.status === 'unavailable') return { status: 'unavailable', ...(before.errorCode ? { errorCode: before.errorCode } : {}) };
-        if (before.status !== 'ready') return before;
-        const readyBefore = before;
-        if (readyBefore.revision !== request.expectedRevision) return { status: 'changed' };
-        if (readyBefore.sizeBytes > request.maxBytes) {
-            return { status: 'tooLarge', sizeBytes: readyBefore.sizeBytes };
+        if (signal?.aborted) return { status: 'cancelled' };
+        const expected = parseWorkspaceFileRevision(request.expectedRevision);
+        if (!expected) return { status: 'changed' };
+        if (expected.sizeBytes > request.maxBytes) {
+            return { status: 'tooLarge', sizeBytes: expected.sizeBytes };
         }
 
         try {
             const readResult = await awaitCancellable(
                 workspaceReadFile(input.target, filePath, {
                     maxBytes: request.maxBytes,
-                    knownSizeBytes: readyBefore.sizeBytes,
+                    knownSizeBytes: expected.sizeBytes,
                     ...(signal ? { signal } : {}),
                 }),
                 signal,
             );
-            if (readResult === CANCELLED) return { status: 'cancelled' };
-            if (!readResult.success) return { status: 'unavailable', ...(readResult.errorCode ? { errorCode: readResult.errorCode } : {}) };
-
-            const after = await statMetadata(signal);
-            if (after.status === 'unavailable') return { status: 'unavailable', ...(after.errorCode ? { errorCode: after.errorCode } : {}) };
-            if (after.status !== 'ready') return after;
-            const readyAfter = after;
-            if (readyAfter.revision !== readyBefore.revision) return { status: 'changed' };
-            if (readyAfter.sizeBytes > request.maxBytes) {
-                return { status: 'tooLarge', sizeBytes: readyAfter.sizeBytes };
+            if (readResult === CANCELLED || signal?.aborted) return { status: 'cancelled' };
+            if (!readResult.success) {
+                return { status: 'unavailable', ...(readResult.errorCode ? { errorCode: readResult.errorCode } : {}) };
             }
 
             const bytes = decodeBase64(readResult.content, 'base64');
-            if (bytes.byteLength > request.maxBytes) {
-                return { status: 'tooLarge', sizeBytes: bytes.byteLength };
-            }
-            // A response whose decoded length conflicts with the owner stat is
-            // not a stable snapshot. Do not reinterpret it as a usable read.
-            if (bytes.byteLength !== readyAfter.sizeBytes) return { status: 'changed' };
-            // Metadata can return to an earlier value while the read is in
-            // flight. Hash the delivered bytes at this owner boundary so an
-            // ABA cannot be disclosed under the old revision.
+            if (bytes.byteLength !== expected.sizeBytes) return { status: 'changed' };
             const digest = bytesToHex(sha256(bytes));
-            if (revisionFromWorkspaceStat(bytes.byteLength, digest) !== readyBefore.revision) return { status: 'changed' };
+            if (digest !== expected.sha256) return { status: 'changed' };
 
             // The bytes in hand are the authority, and they are classified by
             // the same rule the stat metadata used. A file the filename could
@@ -728,7 +704,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             return {
                 status: 'ready',
                 content,
-                revision: readyAfter.revision,
+                revision: request.expectedRevision,
             };
         } catch (error) {
             if (signal?.aborted) return { status: 'cancelled' };

@@ -61,6 +61,13 @@ export function revisionFromWorkspaceStat(
     return `workspace-file:${sizeBytes}:${contentHash}`;
 }
 
+export function parseWorkspaceFileRevision(revision: string): Readonly<{ sizeBytes: number; sha256: string }> | undefined {
+    const match = /^workspace-file:(0|[1-9]\d*):([0-9a-f]{64})$/u.exec(revision);
+    if (!match || match[0] !== revision) return undefined;
+    const sizeBytes = Number(match[1]);
+    return Number.isSafeInteger(sizeBytes) ? { sizeBytes, sha256: match[2] } : undefined;
+}
+
 export function artifactOpenableContentRevision(bodyVersion: number, hash: string): string {
     return `artifact:${bodyVersion}:${hash}`;
 }
