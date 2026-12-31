@@ -4919,6 +4919,7 @@ describe('workflow Session step executor', () => {
       execution: definition.defaults,
       workspace: { machineId: 'machine-1', directory: '/host/fallback', checkoutRootPath: '/host/fallback' },
       input: { text: 'Work', values: [], references: [], attachments: [] },
+      beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
     } satisfies Parameters<WorkflowStepExecutor>[0];
     await expect(owner.materialize(await owner.prepare(step), step)).resolves.toMatchObject({ sessionId: 'new-session' });
     expect(launches).toHaveLength(1);

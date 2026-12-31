@@ -933,13 +933,13 @@ export function bindPluginUiNewSessionStartRefusalV1(
   intent: z.infer<typeof PluginUiNewSessionPostCreateActionV1Schema>,
   result: unknown,
   sessionId: string,
-) {
+): ActionInvokeInput | null {
   const refusal = intent.onStartRefused;
   if (!refusal) return null;
   const receipt = readInputPath(result, refusal.receiptPath);
   if (receipt === undefined) return null;
   const input = writeInputPath(refusal.input, refusal.releasePath, receipt);
-  return { action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) };
+  return ActionInvokeInputSchema.parse({ action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) });
 }
 
 export function rearmPluginUiNewSessionStartPrerequisiteV1(

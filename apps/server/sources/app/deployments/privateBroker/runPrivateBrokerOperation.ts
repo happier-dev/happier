@@ -45,7 +45,6 @@ export async function runPrivateBrokerOperation<T extends { ok: true }>(input: R
     digest: string;
     success: z.ZodMiniType<T>;
     standing?: Parameters<BrokerStore['consume']>[2];
-    requireActiveBindingForReplay?: boolean;
     signal: AbortSignal;
     run: (envelope: PrivateBrokerCredentialEnvelopeV1 | null) => Promise<unknown>;
 }>): Promise<T | z.output<typeof ActionExecuteFailureSchema>> {
@@ -53,7 +52,7 @@ export async function runPrivateBrokerOperation<T extends { ok: true }>(input: R
         ...input,
         operationId: input.request.operationId,
         consume: () => input.store.consume(input.request, input.digest, input.standing),
-        readOutcome: () => input.store.readOutcome(input.request.operationId, input.requireActiveBindingForReplay ? input.request : undefined),
+        readOutcome: () => input.store.readOutcome(input.request.operationId),
         run: consumed => input.run(consumed.envelope),
     });
 }

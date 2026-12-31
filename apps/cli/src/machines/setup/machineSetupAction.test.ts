@@ -271,7 +271,8 @@ describe('admitted Machine setup snapshot lifetime', () => {
     nativeTerminal.autoExit = true;
     const direct = { kind: 'direct' as const, setup: {} };
     const setup = { scripts: [{ body: 'echo private-one-off-setup', affects: 'none' as const }] };
-    const managedContinuation = { managedId: 'managed-one-off', creationRequestId: 'original-creation', expectedIntentRevision: 0 };
+    const managedContinuation = { managedId: 'managed-one-off', creationRequestId: 'original-creation', expectedIntentRevision: 0,
+      controller: { machineId: 'controller', installationId: 'controller-installation' }, acquireRequestEnvelopeDigest: 'b'.repeat(43) };
     const contextForPlan = () => {
       const context = fixture.context('machines.setup.plan');
       return { ...context, externalActionExecutionAuthorization: { ...context.externalActionExecutionAuthorization!,
