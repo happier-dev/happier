@@ -471,7 +471,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             triggers: [], templateCiphertext: 'opaque-retained-recipe',
         } });
         const definition = { version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
-            input: { message: { kind: 'literal', value: 'Hello' } } }] };
+            input: { message: { kind: 'literal', value: 'Hello' } } },
+            { kind: 'code', id: 'tell', name: 'Tell me', code: 'return await mcp.docs.search({});' }] };
         if (actionId === 'workflow.run.start') answerDaemonCarriedReview(serverId, 'srv_workflow_disclosure', actionId);
         const project = { machineId: 'alice-machine', directory: '/repo' };
         const scheduledTrigger = { kind: 'schedule', enabled: true,
@@ -530,11 +531,14 @@ describe('requester credential disclosure at the human Action front door', () =>
             const fullSignIn = t('machineRequester.fullSignIn', {
                 machine: 'alice-machine', retention: actionId === 'workflow.run.start' ? 'run' : 'trigger',
             });
+            const codeStep = t('workflows.start.codeStepTools', { steps: 'Tell me', count: 1 });
             if (scopedStart) {
+                expect(summary).toContain(codeStep);
                 expect(summary).not.toContain(fullSignIn);
                 expect(summary).toContain(t('machineRequester.scopedRunSignIn', { machine: 'alice-machine' }));
             } else {
                 expect(summary).toContain(fullSignIn);
+                expect(summary).not.toContain(codeStep);
             }
             expect(machineDispatch).not.toHaveBeenCalled();
             expect(harness.requestsFor(`/v1/actions/${actionId}`)).toEqual([]);

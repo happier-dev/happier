@@ -73,7 +73,7 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key, params) => {
         if (key === 'workflows.start.minimumItems' && params) return `${params.name} (at least ${params.count})`;
-        return (key.startsWith('machineRequester.') || key === 'workflows.start.addToStart') && params
+        return (key.startsWith('machineRequester.') || key === 'workflows.start.addToStart' || key === 'workflows.start.codeStepTools') && params
             ? `${key}:${JSON.stringify(params)}` : key;
     } });
 });
@@ -376,6 +376,29 @@ describe('workflow composer admission', () => {
             expect(screen.getTextContent()).not.toContain('machineRequester.signInPurposes');
         }
         expect(count(t('machineRequester.scopedRunSignIn', { machine: 'tester.local' }))).toBe(1);
+    });
+
+    it.each([
+        { on: 'a shared computer with Restricted access', owner: 'machine-owner', accessClass: 'restricted', code: "return await tools.call({ source: 'happier', tool: 'notifications.notify_me', args: {} });", says: true },
+        { on: 'a shared computer with Restricted access, without tools', owner: 'machine-owner', accessClass: 'restricted', code: 'return 1;', says: false },
+        { on: 'a shared computer with Full access', owner: 'machine-owner', accessClass: 'full', code: 'return await mcp.docs.search({});', says: false },
+        { on: 'my own computer', owner: 'account-a', accessClass: undefined, code: 'return await mcp.docs.search({});', says: false },
+    ] as const)('names a Code step whose tools will be refused before the start, on $on', async ({ owner, accessClass, code, says }) => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { AccessibleMachineAccessV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const machine = createMachineFixture({ ...(accessClass ? { accessClass } : {}), access: AccessibleMachineAccessV1Schema.parse({
+            custodian: { accountId: owner, displayName: 'Machine owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+            ...(accessClass ? { effectiveAccessClass: accessClass } : {}),
+        }) });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [appliedHome.serverId]: [machine] } });
+        const definition = createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS, blocks: [
+            { kind: 'group', id: 'checks', body: [{ kind: 'code', id: 'tell', name: 'Tell me', code, input: [] }] }] });
+        const screen = await renderScreen(<WorkflowRunComposer machineId={machine.id} serverId={appliedHome.serverId} definition={definition}
+            inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        const sentence = t('workflows.start.codeStepTools', { steps: 'Tell me', count: 1 });
+        expect(screen.getTextContent().split(sentence)).toHaveLength(says ? 2 : 1);
+        if (!says) expect(screen.getTextContent()).not.toContain('workflows.start.codeStepTools');
     });
 
     it.each([undefined, { serverId: 'other-home', sessionId: 'explicit-review-session' }])(

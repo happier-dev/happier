@@ -121,6 +121,8 @@ export type ActionApprovalPresentationInput = Readonly<{
     heldByProvider?: boolean;
     /** What a Restricted Workflow start sends to the shared computer, by name (`readWorkflowRunSignInPurposes`). */
     signInPurposes?: readonly string[];
+    /** Its Code steps whose tools that computer refuses, by name (`readStartCodeStepsWithTools`). */
+    codeStepsWithTools?: readonly string[];
     /** The provider being removed uses a saved key, which removing it leaves under Secrets. */
     providerKeyStays?: boolean;
 }>;
@@ -186,7 +188,7 @@ function readGovernanceSummaryFromInput(spec: ReturnType<typeof getActionSpec>, 
 
 export type ApprovalSummaryInput = Readonly<{ actionId: string; actionArgs: unknown; status?: ApprovalRequest['status'];
     executionOriginV1?: StoredApprovalRequestV2['executionOriginV1']; execution?: ApprovalRequest['execution'];
-    approval?: ApprovalRequest['approval']; heldByProvider?: boolean; signInPurposes?: readonly string[];
+    approval?: ApprovalRequest['approval']; heldByProvider?: boolean; signInPurposes?: readonly string[]; codeStepsWithTools?: readonly string[];
     machineAccessNames?: MachineAccessApprovalNames }>;
 
 export function readCarriedApprovalSummary(preview: unknown): string | null {
@@ -439,6 +441,7 @@ function describeRequesterAppWorkflowStart(input: ActionApprovalPresentationInpu
     const directory = target.project?.directory ?? null;
     return [t('machineRequester.startsFromApp', { machine, directory: directory && (input.formatPath?.(directory) ?? directory) }), formatRequesterDisclosureCopy({
         owner: known?.access?.custodian.displayName?.trim() || (readNonEmptyString(readRecord(custodian).displayName) ?? null), retention: 'run', machine, signInPurposes: input.signInPurposes,
+        codeStepsWithTools: input.codeStepsWithTools,
         signIn: readRequesterSignIn(known?.accessClass ?? effectiveAccessClass, 'run'),
     }).description].join('\n\n');
 }

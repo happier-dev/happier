@@ -121,6 +121,7 @@ import {
 } from './WorkflowRunRoles';
 import { useWorkflowRunRolePrefill } from './useWorkflowRunRolePrefill';
 import { useWorkflowRunSignInPurposes } from './useWorkflowRunSignInPurposes';
+import { readCodeStepsWithTools } from '@/sync/domains/workflows/workflowCodeStepTools';
 import { useWorkflowRunVisibility } from './useWorkflowRunVisibility';
 import { formatWorkflowRunTargetReviewSummary, projectWorkflowRunTargetReview } from './workflowRunTargetReview';
 import type { WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
@@ -705,6 +706,8 @@ export function WorkflowRunComposer(
       inputs: Object.fromEntries(Object.entries(values).flatMap(([name, value]) => value === undefined ? [] : [[name, value] as const])) },
     machineId: scopedRequesterMachineId, directory: reviewedProject?.directory,
   } : null, [scopedRequesterMachineId, reviewedDefinition, retainedReplay, replayRunId, agentOverride, startRoleOverrides, values, reviewedProject?.directory]));
+  const codeStepsWithTools = React.useMemo(() => scopedRequesterMachineId && reviewedDefinition
+    ? readCodeStepsWithTools(reviewedDefinition) : undefined, [scopedRequesterMachineId, reviewedDefinition]);
   const changeValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
     if (!directoryInput || !ownsPlacementDirectory) { props.onChangeValues(next); return; }
     const directory = next[directoryInput];
@@ -1634,7 +1637,7 @@ export function WorkflowRunComposer(
             {...(props.maxWidthCap === undefined ? {} : { maxWidthCap: props.maxWidthCap })}
           />
         </PluginContextualResourceStoreProvider>
-        {canChooseOwnMachine ? null : <WorkflowRequesterDisclosureView model={requesterDisclosure && signInPurposes ? { ...requesterDisclosure, signInPurposes } : requesterDisclosure} />}
+        {canChooseOwnMachine ? null : <WorkflowRequesterDisclosureView model={requesterDisclosure && { ...requesterDisclosure, signInPurposes, codeStepsWithTools }} />}
       </View>
       <View style={[columnStyle, phoneSheet ? styles.footerAtFoot : null]}>
         <View

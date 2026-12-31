@@ -17,6 +17,7 @@ export const en = {
     computerStaysOn: 'The machine this start got stays on. If you choose another place, you can stop or delete it.',
     chooseOwnMachine: 'Choose one of my Machines',
     accountOnlyStep: ({ step }: { step: string }) => `Step “${step}” needs your Account. Choose one of your own computers with Full access.`,
+    codeStepTools: ({ steps, count }: { steps: string; count: number }) => `${count === 1 ? `Step “${steps}” uses` : `The steps ${steps} use`} tools that don’t work with Restricted access. Choose your own computer or one with Full access.`,
     answerCount: ({ count }: { count: number }) => count === 1 ? '1 answer' : `${count} answers`,
     participantTitle: 'Choose who takes part', participantSearch: 'Find a session or model', participantSession: 'Each answers with its own setup', participantModel: ({ agent, machine }: { agent: string; machine: string }) => `New ${agent} session on ${machine}`, participantDone: 'Done', choicesFailed: 'Couldn’t load the choices', choicesNeedOwnComputer: 'Turn on one of your own computers to load these choices.', choicesNeedField: ({ field }: { field: string }) => `Choose ${/^[aeiou]/i.test(field) ? 'an' : 'a'} ${field} first`,
     workflow: 'Workflow', inputs: 'Inputs', start: 'Start', starting: 'Starting…', stillStarting: 'Still starting…',

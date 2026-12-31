@@ -70,6 +70,14 @@ it('names what a Workflow an Agent asked for brings to a Restricted computer, in
     expect(isHeld(screen, 84)).toBe(true);
 });
 
+it.each(['restricted', 'full'] as const)('says before Approve which Code step can’t use its tools there (%s)', async access => {
+    const screen = await renderScreen(ask({ kind: 'inline', definition: { ...definition, blocks: [...definition.blocks,
+        { kind: 'code', id: 'tell', name: 'Tell me', code: 'return await mcp.docs.search({});' }] } }, access));
+    const sentence = t('workflows.start.codeStepTools', { steps: 'Tell me', count: 1 });
+    expect(sentence).toContain('Tell me');
+    expect(readShown(screen).split(sentence)).toHaveLength(access === 'restricted' ? 2 : 1);
+});
+
 it('keeps the sentence without names when what goes along can not be read', async () => {
     homes.answer(serverId, workflowStorage, { status: 500, body: { error: 'unavailable' } });
     const screen = await renderScreen(ask({ kind: 'inline', definition, replay: { runId: 'ada793c2-d4ee-4ee9-8938-d4619c526ee0' } }));

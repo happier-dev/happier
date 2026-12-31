@@ -39,6 +39,7 @@ import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ReservedShape } from '@/components/ui/lists/ReservedShape';
 import { useWorkflowRunSignInPurposes } from '@/components/workflows/run/useWorkflowRunSignInPurposes';
+import { readStartCodeStepsWithTools } from '@/sync/domains/workflows/workflowCodeStepTools';
 import { isRequesterAppWorkflowStartV1 } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { useMachineListForServer, useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -286,9 +287,10 @@ function RequesterWorkflowStartPreview(props: Readonly<{ preview: unknown; reque
         return input && target?.kind === 'machine' ? { request: input, machineId: target.machineId, directory: target.project?.directory } : null;
     }, [asked, request]);
     const names = useWorkflowRunSignInPurposes(props.serverId, start);
+    const codeStepsWithTools = React.useMemo(() => start ? readStartCodeStepsWithTools(start.request.source) : undefined, [start]);
     const heldHeight = React.useRef(0);
     const say = (signInPurposes?: readonly string[]) => <ApprovalPreviewText summary={[
-        readApprovalPreviewSummary(preview, { ...request, signInPurposes }), profileLine].filter(Boolean).join('\n') || null} />;
+        readApprovalPreviewSummary(preview, { ...request, signInPurposes, codeStepsWithTools }), profileLine].filter(Boolean).join('\n') || null} />;
     if (!start) return say();
     return names ? <View style={{ minHeight: heldHeight.current }}>{say(names)}</View>
         : <View onLayout={event => { heldHeight.current = event.nativeEvent.layout.height; }}>

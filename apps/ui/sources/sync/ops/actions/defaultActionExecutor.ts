@@ -2840,12 +2840,14 @@ function deferActionPort<T>(create: () => T): () => T {
           // The start itself refuses with the reason when one of these can't be read.
           const signInPurposes = scopedRun && await import('./readWorkflowRunSignInPurposes').then(owner => owner.readWorkflowRunSignInPurposes(accountContext,
             scopedRun, { machineId: disclosure.machineId, directory: context.workflowStartProject?.directory }, context.signal)).catch(() => undefined);
+          const codeStepsWithTools = scopedRun && (await import('@/sync/domains/workflows/workflowCodeStepTools')).readStartCodeStepsWithTools(scopedRun.source);
           accountContext.assertCurrent();
           const requesterDisclosureSummary = disclosures.map(({ custodian, machineId, fullSignIn }) => formatRequesterDisclosureCopy({
             owner: custodian.displayName?.trim() || null,
             signIn: fullSignIn ? 'full' : 'scoped',
             retention: actionId === 'workflow.run.start' ? 'run' : 'trigger',
             signInPurposes,
+            codeStepsWithTools,
             machine: readDisplayedMachineName(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId)) ?? machineId,
           }).description).join('\n\n');
           return { ...defaultPreview, requesterCredentialDisclosure: disclosure, requesterDisclosureSummary,

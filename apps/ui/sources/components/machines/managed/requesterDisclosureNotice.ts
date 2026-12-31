@@ -27,6 +27,8 @@ export type RequesterDisclosureModel = Readonly<{
   retention?: 'run' | 'trigger';
   /** Safe names from the resolved launch purpose projection, never credentials or Account ids. */
   signInPurposes?: readonly string[];
+  /** Code steps of this Run whose tools Restricted access refuses, by name (`readCodeStepsWithTools`). */
+  codeStepsWithTools?: readonly string[];
 }>;
 
 /**
@@ -74,9 +76,12 @@ export function formatRequesterDisclosureCopy(
     ? ` ${t('machineRequester.signInPurposes', { purposes: model.signInPurposes.join(', '),
         ...(model.retention === 'run' ? { retention: 'run' as const } : {}) })}`
     : '';
+  const codeSteps = model.signIn === 'scoped' && model.retention === 'run' && model.codeStepsWithTools?.length
+    ? `${t('workflows.start.codeStepTools', { steps: joinList(model.codeStepsWithTools), count: model.codeStepsWithTools.length })}\n`
+    : '';
   return {
     title,
-    description: `${signIn} ${visibility}${purposes}`,
+    description: `${codeSteps}${signIn} ${visibility}${purposes}`,
   };
 }
 
