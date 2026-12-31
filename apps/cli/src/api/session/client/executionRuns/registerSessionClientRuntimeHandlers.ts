@@ -543,6 +543,11 @@ export function registerSessionClientRuntimeHandlers(
             }
             return facts.settings;
         } : undefined;
+    // A guest's Session without their sign-in: this computer kept what the guest brought for the admitted helper.
+    const readGuestHelperRunSettings: ExecutionRunRpcHandlerContext['readGuestHelperRunSettings'] =
+        guestSessionRequesterAccountId && !protectedRequesterLaunch ? async (start, signal) =>
+            await (await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient'))
+                .readCurrentRunnerGuestHelperRunSettings(start, signal, runnerEnvironment) : undefined;
     const isSessionRunContributor = (requesterAccountId: string | undefined) => protectedRequesterLaunch
         ? isProtectedSessionContributor(requesterAccountId)
         : requesterAccountId !== undefined && requesterAccountId !== runtimeAccountId;
@@ -1700,6 +1705,7 @@ export function registerSessionClientRuntimeHandlers(
         },
         resolveAccountSettingsSnapshot: resolveRunAccountSettingsSnapshot,
         ...(readProtectedRunSettings ? { readProtectedRunSettings } : {}),
+        ...(readGuestHelperRunSettings ? { readGuestHelperRunSettings } : {}),
         ...(resolveProtectedVoicePromptPreparation ? { resolveProtectedVoicePromptPreparation } : {}),
         get savedSecretOperationContext() { return ownerAccountOperationContext; },
         actionsSettingsProvider,

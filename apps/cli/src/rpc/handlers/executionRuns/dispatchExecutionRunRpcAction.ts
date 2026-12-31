@@ -260,6 +260,7 @@ type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machine
   resolveAccountSettings?: ExecutionRunRpcHandlerContext['resolveAccountSettings'];
   readRetainedCrewRunStarts?: ExecutionRunRpcHandlerContext['readRetainedCrewRunStarts'];
   readProtectedRunSettings?: ExecutionRunRpcHandlerContext['readProtectedRunSettings'];
+  readGuestHelperRunSettings?: ExecutionRunRpcHandlerContext['readGuestHelperRunSettings'];
   /** Session-owned Run listing dependency, injected by the runtime principal owner. */
   sessionList?: ActionExecutorDeps['sessionList'];
   /** Exact target-host role/context owner for a present-user start. */
@@ -2415,6 +2416,7 @@ export function createExecutionRunRpcActionExecutor(
       if (readsProtectedSettings || encryptedGuestRun || admittedRestrictedStart || admittedScopedReview) {
         try {
           if (readsProtectedSettings) protectedSettings = await readProtectedRunSettings(callerContext);
+          else if (admittedRestrictedStart) protectedSettings = await params.context.readGuestHelperRunSettings?.(restrictedStart, callerContext?.signal);
           if (admittedRestrictedStart && !protectedSettings?.settingsWithheld) {
             throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE, message: 'Requester Run settings are unavailable' });
           }

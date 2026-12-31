@@ -11,6 +11,8 @@ import { basename, dirname } from 'node:path';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ReadGuestSessionFollowSourceProjection } from '@/agent/runtime/session/follow/sessionFollowSourceHydrator';
 import { decodeBase64 } from '@/api/encryption';
+import type { ProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import type { AdmittedRestrictedSessionRunStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { configuration } from '@/configuration';
 import type { BoundSessionAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 
@@ -62,6 +64,9 @@ import { readMcpRequestAuthDiagnosticCode } from '@/mcp/runtime/mcpRequestAuth';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { logger } from '@/ui/logger';
+
+type AdmittedFactsDemand = Extract<AgentRuntimeDaemonServiceOperationV1, { kind: 'admitted_facts.read' }>['demand'];
+type AdmittedFacts = Extract<Extract<AgentRuntimeDaemonServiceResponseV1, { ok: true }>['result'], { kind: 'admitted_facts' }>['facts'];
 
 export const RUNNER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_TRANSITION_CODE =
   'runner_agent_runtime_daemon_service_authority_transition';
@@ -177,24 +182,38 @@ export const readCurrentRunnerGuestSessionFollowSourceProjection: ReadGuestSessi
   return { projection: page, dataKey };
 };
 
-/** Ask this runner's daemon for the key its person sealed here when they invited the Session to this Discussion. Null when there is none; throws when that can't be told now. */
-export async function readCurrentRunnerGuestSessionDiscussionKey(
-  sessionId: string, discussionId: string, signal?: AbortSignal, environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),
-): Promise<string | null> {
+/** Ask this runner's daemon for one fact the Session was admitted with; its typed refusal passes through. */
+async function readCurrentRunnerAdmittedFacts<K extends AdmittedFactsDemand['kind']>(
+  sessionId: string, demand: Extract<AdmittedFactsDemand, { kind: K }>, signal: AbortSignal | undefined, environment: NodeJS.ProcessEnv,
+): Promise<Extract<AdmittedFacts, { kind: K }>> {
   const path = environment[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
   const response = path ? await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
     authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId },
     signal,
     timeoutMs: null,
-    createRequest: token => ({ v: 1, context: { token, sessionId },
-      operation: { kind: 'admitted_facts.read', demand: { kind: 'guest_session_discussion_key', discussionId } } }),
+    createRequest: token => ({ v: 1, context: { token, sessionId }, operation: { kind: 'admitted_facts.read', demand } }),
   }) : null;
   signal?.throwIfAborted();
-  if (response?.ok && response.result.kind === 'admitted_facts' && response.result.facts.kind === 'guest_session_discussion_key') {
-    return response.result.facts.dataKey;
+  if (response?.ok && response.result.kind === 'admitted_facts' && response.result.facts.kind === demand.kind) {
+    return response.result.facts as Extract<AdmittedFacts, { kind: K }>;
   }
   throw new PluginError(response && !response.ok ? { code: response.error.code, message: response.error.message, retryable: response.error.retryable ?? false }
     : { code: 'service_unavailable', message: "This computer's service doesn't answer now.", retryable: true });
+}
+
+/** Ask this runner's daemon for the key its person sealed here when they invited the Session to this Discussion. Null when there is none; throws when that can't be told now. */
+export async function readCurrentRunnerGuestSessionDiscussionKey(
+  sessionId: string, discussionId: string, signal?: AbortSignal, environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),
+): Promise<string | null> {
+  return (await readCurrentRunnerAdmittedFacts(sessionId, { kind: 'guest_session_discussion_key', discussionId }, signal, environment)).dataKey;
+}
+
+/** What a guest's Session brought along for the one helper its own start was admitted for. */
+export async function readCurrentRunnerGuestHelperRunSettings(
+  admittedRestrictedSessionRunStart: AdmittedRestrictedSessionRunStartV1, signal?: AbortSignal, environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),
+): Promise<ProtectedSessionRunSettings> {
+  return (await readCurrentRunnerAdmittedFacts(admittedRestrictedSessionRunStart.sessionId,
+    { kind: 'execution_run_settings', admittedRestrictedSessionRunStart }, signal, environment)).settings;
 }
 
 /** The existing Session capability selects the policy's Account and source. */
