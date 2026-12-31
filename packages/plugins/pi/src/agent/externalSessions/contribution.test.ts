@@ -134,7 +134,8 @@ describe('Pi pure External Sessions contribution leaf', () => {
     await writeFile(filePath, transcript);
     await writeFile(join(sessionRoot, 'notes.jsonl'), transcript);
     const touched = new Date('2026-07-24T10:00:00.000Z');
-    await utimes(filePath, touched, touched);
+    const fractionalMtimeSeconds = touched.getTime() / 1_000 + 0.0005;
+    await utimes(filePath, fractionalMtimeSeconds, fractionalMtimeSeconds);
     const canonicalFilePath = await realpath(filePath);
     const canonicalSessionsRoot = await realpath(join(agentDir, 'sessions'));
     const contribution = createPiExternalSessionsContribution({ env: {} });
