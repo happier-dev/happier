@@ -40,6 +40,8 @@ export type TriageJobTopProps = Readonly<{
   readingEntry?: boolean;
   /** The Session that works on a piece, where a question of its agent would wait. */
   questionSessionId?: (piece: TriageJobPiece) => string | undefined;
+  /** The Session that leads the job waits for the person, and no Task here says so. */
+  leadNeedsYou?: boolean;
   /** The page is a phone's column: what matters now stands under how far it is. */
   narrow?: boolean;
   /** Who does it: a face or an Agent's mark. */
@@ -96,7 +98,7 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
   const head = model.complete
     ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
     : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' });
-  const now = words.now(model.pieces);
+  const now = words.now(model.pieces, props.leadNeedsYou);
   const empty = model.complete && total === 0;
   const byHeld = (group: TriageJobPiece['group']) => model.pieces.filter(piece => piece.group === group)
     .sort((left, right) => right.heldCount - left.heldCount);

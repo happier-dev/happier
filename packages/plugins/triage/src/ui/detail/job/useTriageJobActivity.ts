@@ -7,11 +7,16 @@ import type { TriageJobActivity, TriageJobModel } from './jobModel.js';
 
 export type TriageJobPieceActivity = TriageJobActivity & Readonly<{ sessionId: string; agentId?: string; agentName?: string; brandPluginId?: string }>;
 const NO_IDS: readonly string[] = [];
+// `pending_input` is a message the agent hasn't taken yet: nobody waits for the person.
+const waitsForPerson = (state: ReturnType<typeof selectAgentState> | null | undefined): boolean => state?.taskClaimFacts?.questionPending === true
+  || state?.operational === 'permission_required' || state?.operational === 'action_required';
 
-/** Reuse the list's admitted reads when it stays mounted beside this job. */
+/** Each Task's Session under its key, and the one that leads the job under the job's. Reuses the reads of a list beside it. */
 export function useTriageJobActivity(model: TriageJobModel | null, listReads?: TriageListSessionReads): ReadonlyMap<string, TriageJobPieceActivity> {
   const visible = usePluginSurfaceVisible();
   const pieces = model?.pieces;
+  const rootKey = model?.root.key;
+  const lead = model?.root.leadSessionId;
   const statusPieces = useMemo(() => pieces?.map(piece => ({
     piece, statusIds: selectTodoStatusSessionsV1(piece.takenBySessionId, () => piece.linkedSessionIds, piece.hasEarlierWork),
   })), [pieces]);
@@ -24,8 +29,9 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
         required.add(piece.assignee.sessionId);
       }
     }
+    if (lead !== undefined && !listReads?.has(lead)) required.add(lead);
     return [...required];
-  }, [statusPieces, listReads, visible]);
+  }, [lead, statusPieces, listReads, visible]);
   const { sessions } = useSessionStates(ids, { includeActivity: false, includeArchivedStop: true, select: selectAgentState });
   return useMemo(() => {
     const activity = new Map<string, TriageJobPieceActivity>();
@@ -55,11 +61,13 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
         running: states.some(({ pieceFacts }) => pieceFacts.running === true),
         resting: taken?.resting,
         held: taken?.held,
-        // `pending_input` is a message the agent hasn't taken yet: nobody waits for the person.
-        questionWaiting: state?.taskClaimFacts?.questionPending === true || state?.operational === 'permission_required' || state?.operational === 'action_required',
+        questionWaiting: waitsForPerson(state),
         lastAttempt: piece.state === 'completed' ? undefined : failed ? 'failed' : stopped ? 'stopped' : undefined,
       });
     }
+    if (lead !== undefined && rootKey !== undefined) {
+      activity.set(rootKey, { sessionId: lead, questionWaiting: waitsForPerson((listReads?.get(lead) ?? sessions.get(lead))?.state) });
+    }
     return activity;
-  }, [statusPieces, listReads, sessions]);
+  }, [lead, rootKey, statusPieces, listReads, sessions]);
 }

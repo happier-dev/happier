@@ -1291,6 +1291,31 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.getByText(reason)).resolves.toEqual({ content: reason });
     });
 
+    it('draws the order arrow on Age only while the Tasks stand by their age', async () => {
+        const task = (id: string, updatedAt: number): TaskList['todos'][number] => ({
+            id, title: `Task ${id}`, state: 'unstarted', done: false, createdAt: 1, updatedAt, version: 1, readiness: { ready: true },
+        });
+        const harness = createHarness({ noExternalSources: true, readInternalTasks: async () => ({
+            status: 'ok', scope: { serverId: 'home-a', accountId: 'account-a' }, todos: [task('older', 10), task('newer', 20)],
+            undoneOrder: ['older', 'newer'], completedOrder: [],
+        }) });
+        const shell = await mountSurface(renderShellSurface, harness, 'tasks-own-order', sourceContextFixture(harness), { subPath: 'tasks,everyone' });
+        await settleWindow('view', shell);
+        const stage = document.querySelector('[data-testid="triage-shell-fill:stage"]');
+        const onLayout: unknown = stage === null ? null : Reflect.get(stage, '__reactLayoutHandler');
+        if (typeof onLayout !== 'function') throw new Error('Missing RNW Collection layout boundary');
+        await act(async () => { onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 1000 } } }); });
+        const order = () => [...document.querySelectorAll('[data-testid^="triage-entry-row:"]')].flatMap(row => /Task (older|newer)/u.exec(row.textContent ?? '')?.[1] ?? []);
+        await vi.waitFor(() => expect(order()).toEqual(['older', 'newer']));
+        expect(document.querySelector('[aria-sort="descending"], [aria-sort="ascending"]')).toBeNull();
+
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Age' })); });
+        expect(await shell.queryByRole('menuitemradio', { name: 'Newest' })).toBeUndefined();
+        await act(async () => { await shell.press(await shell.getByRole('menuitemradio', { name: 'Updated: newest first' })); });
+        await vi.waitFor(() => expect(order()).toEqual(['newer', 'older']));
+        expect(document.querySelector('[aria-sort="descending"]')?.textContent).toContain('Age');
+    });
+
     it('reaches assignable status columns through the Tasks page View chooser and returns to its list', async () => {
         const harness = createHarness({ tasks: true });
         const dragDropRequests: PluginUiUpdateEntityDragDropRequestV1[] = [];

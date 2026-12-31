@@ -83,7 +83,7 @@ it('leads a whole job to the next phase nobody has begun, and starts nothing by 
   expect(resolveForExecution).not.toHaveBeenCalled();
 });
 
-it('offers no next phase while one that has begun still has Tasks nobody began', async () => {
+it('leads to a begun phase for as long as something in it can start, and then to the next one', async () => {
   const phase = (key: string, title: string, groups: readonly ('done' | 'waiting' | 'can_start')[]) => ({
     ...model.phases[0]!, key, task: { ...model.root, key, title },
     pieces: groups.map((group, index) => ({ ...model.pieces[0]!, key: `${key}-${index}`, phaseKey: key, group })),
@@ -93,8 +93,13 @@ it('offers no next phase while one that has begun still has Tasks nobody began',
   const lead = (shown: typeof begun) => () => <TriageJobStartScope model={shown} sourceInstanceId="11111111-1111-4111-8111-111111111111"
     canStart configuredActions={{ actions, resolveForExecution: vi.fn() }}><TriageJobLead model={shown} isPhase={false} /></TriageJobStartScope>;
   await mount(lead(begun));
-  // Its free Tasks stand under "Can start" and on the phase's own page.
-  expect(document.querySelector('[data-testid="triage-job-start"]')).toBeNull();
+  await fixture.getByRole('button', { name: 'Start Build' });
+  await act(async () => { await fixture.dispose(); });
+
+  // What is left of it only waits: the next phase doesn't stand still for that.
+  const held = [phase('build', 'Build', ['done', 'waiting']), phases[1]!];
+  await mount(lead({ ...begun, phases: held, pieces: held.flatMap(({ pieces }) => pieces) }));
+  await fixture.getByRole('button', { name: 'Start Move' });
   await act(async () => { await fixture.dispose(); });
 
   const built = [phase('build', 'Build', ['done', 'done']), phases[1]!];
@@ -112,7 +117,8 @@ it('offers no next phase while one that has begun still has Tasks nobody began',
     await act(async () => { await fixture.dispose(); });
     return word;
   };
-  expect(await said(begun)).toBe('nothing');
+  const waiting = [phase('build', 'Build', ['done', 'waiting'])];
+  expect(await said({ ...begun, phases: waiting, pieces: waiting.flatMap(({ pieces }) => pieces) })).toBe('nothing');
   expect(await said({ ...begun, phases: built, pieces: built.flatMap(({ pieces }) => pieces) })).toBe('a button');
   await act(async () => { await fixture.dispose(); });
 

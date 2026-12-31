@@ -22,16 +22,9 @@ export function TriageJobStartScope({ children, ...input }: Parameters<typeof us
 }
 export const useTriageJobStartHere = (): Start | null => React.useContext(JobStart);
 
-/** The next phase to start. One that has begun goes on first, for as long as it has Tasks nobody began. */
-function nextPhase(phases: TriageJobModel['phases']): TriageJobTask | null {
-  for (const { task, pieces } of phases) {
-    const left = pieces.filter(({ group }) => group === 'can_start' || group === 'waiting');
-    if (task === null || left.length === 0) continue;
-    if (left.length < pieces.length) return null;
-    if (left.some(({ group }) => group === 'can_start')) return task;
-  }
-  return null;
-}
+/** The first phase with a Task that can start, begun or not: its own page starts them. */
+const nextPhase = (phases: TriageJobModel['phases']): TriageJobTask | null =>
+  phases.find(({ task, pieces }) => task !== null && pieces.some(({ group }) => group === 'can_start'))?.task ?? null;
 
 type JobLead = Readonly<{ model: TriageJobModel; isPhase: boolean }>;
 

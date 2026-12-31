@@ -98,6 +98,46 @@ it('follows the new worker after handover and silences linked Sessions after the
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 
+it.each([
+  ['alone', undefined, 1],
+  ['on a Task that says so itself', { sessionId: 'lead' }, 1],
+  ['beside a Task of another agent', { sessionId: 'worker' }, 2],
+] as const)('counts a lead Session that waits for the person once: %s', async (_name, attemptBinding, expected) => {
+  const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
+  const list: TaskList = { status: 'ok', scope: { serverId: 'home', accountId: 'owner' }, undoneOrder: [], completedOrder: [], todos: [
+    { ...root, group: true, savedLeadSessionId: 'lead' },
+    { ...root, id: 'piece', parentId: 'job', ...(attemptBinding === undefined ? {} : { state: 'started' as const, attemptBinding, claimedAt: 2 }) },
+  ] };
+  function Probe() {
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+    const read = useTriageJob({ entryRef, inventory: useTriageTaskInventory('job') });
+    return <TriageJobStory entryRef={entryRef} sourceInstanceId="internal" read={read} canEdit={false} onApplied={async () => {}}>
+      {job => job?.top}
+    </TriageJobStory>;
+  }
+  const surface = defineUiSurface(() => <Probe />);
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'job-lead' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: renderContext => React.cloneElement(surface({ ...renderContext, activity: { active: true } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+      { dataClient: { watchAccountData: async () => ({ dispose() {} }) } as unknown as PluginUiDataClient }),
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readSession: ({ sessionId }) => ({ sessionId, agent: { agentId: 'codex', displayName: 'Codex' }, lifecycle: 'active',
+        runtime: 'waiting', operational: 'permission_required', workStatus: { state: 'permission_required', bucket: 'needs_you',
+          tone: 'attention', attentionType: 'approval', word: 'Permission required' },
+        pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }] }),
+      watchSession: () => undefined,
+      executeAction: async () => list,
+    },
+  }); });
+  try {
+    expect(document.querySelector('[data-testid="triage-job-top"]')?.textContent).toContain(expected === 1 ? '1 needs you' : `${expected} need you`);
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
 it('says a started piece came back only when that is known of the Session that took it', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;

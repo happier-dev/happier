@@ -20,8 +20,9 @@ export type TriageJobWords = Readonly<{
   phaseSummary: (phase: TriageJobPhase) => string;
   /** The same in its row, always as a count: "0 of 48". */
   phaseCount: (phase: TriageJobPhase) => string;
-  /** What matters now, of a job or one phase: "2 working · 3 can start". Empty when nothing of it moves yet. */
-  now: (pieces: readonly TriageJobPiece[]) => string;
+  /** What matters now, of a job or one phase: "2 working · 3 can start". Empty when nothing of it moves yet.
+   * A job's lead Session that waits for the person counts beside its Tasks. */
+  now: (pieces: readonly TriageJobPiece[], leadNeedsYou?: boolean) => string;
   /** The same under a phase's name, which also says that it is empty or done. */
   phaseNow: (phase: TriageJobPhase) => string;
   /** The one thing a closed phase says beside its count: Tasks that came back, or that need the person. */
@@ -106,8 +107,8 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       can_start: value => count('tasks.job.countCanStart', value, { one: '{count} can start', other: '{count} can start' }),
       stopped: value => count('tasks.job.countStopped', value, { one: '{count} stopped', other: '{count} stopped' }),
     };
-    const now = (pieces: readonly TriageJobPiece[]) => NOW_ORDER.flatMap(key => {
-      const value = pieces.reduce((sum, piece) => sum + Number(piece.group === key), 0);
+    const now = (pieces: readonly TriageJobPiece[], leadNeedsYou = false) => NOW_ORDER.flatMap(key => {
+      const value = pieces.reduce((sum, piece) => sum + Number(piece.group === key), Number(key === 'needs_you' && leadNeedsYou));
       return value === 0 ? [] : [some[key](value)];
     }).join(' · ');
     const pieceReason: TriageJobWords['pieceReason'] = piece => {

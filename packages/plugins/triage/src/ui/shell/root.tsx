@@ -728,6 +728,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const taskAudience = surface.filters.tasks;
   const taskOrderSorted = taskAudience !== undefined && surface.sort !== undefined;
   const personalTaskOrder = usePersonalTaskOrder(taskAudience !== undefined, window.snapshot.taskProjection, refresh);
+  const inOwnOrder = taskAudience !== undefined && personalTaskOrder.value !== null;
   const { doneOpen, collapsedGroups, chooseDoneExpanded } = useTriageTaskGroupDisclosure(taskAudience !== undefined);
   const settledSortSources = window.snapshot.configuredSourcesReady ? window.snapshot.configuredSources : undefined;
   const windowLens = React.useMemo(
@@ -1264,7 +1265,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     selectTriageListSourcesV1(window.snapshot.configuredSources, surface.filters),
   ), [window.snapshot.configuredSources, surface.filters]);
   const orderOptions = React.useMemo(() => readTriageOrderOptionsV1(text, sortFields), [text, sortFields]);
-  const orderColumns = React.useMemo(() => readTriageOrderColumnsV1(orderOptions), [orderOptions]);
+  const orderColumns = React.useMemo(() => readTriageOrderColumnsV1(orderOptions, inOwnOrder), [inOwnOrder, orderOptions]);
   const changeSort = React.useCallback((sort: NonNullable<TriageSurfaceStateV1['sort']>) => {
     applyLensEdit({ kind: 'sortChanged', sort }, 'lens');
   }, [applyLensEdit]);
@@ -2705,7 +2706,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         conditions: filter,
         ...(orderedByTable ? {} : { foldedChoices: readTriageOrderChoicesV1({
           order: surface.order,
-          sort: surface.sort, sortFields, onChangeSort: changeSort,
+          sort: surface.sort, sortFields, onChangeSort: changeSort, ownOrder: inOwnOrder && surface.sort === undefined,
           smartPolicy: surface.smartPolicy,
           text,
           onChangeOrder: changeOrder,
@@ -3183,13 +3184,14 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   };
 
   const collectionSort = React.useMemo(() => nothingToArrange ? undefined : {
-    key: readTriageOrderSelectionV1(surface.order, surface.sort),
+    // No column carries the arrow while the rows stand as the person arranged them.
+    key: inOwnOrder && surface.sort === undefined ? 'own' : readTriageOrderSelectionV1(surface.order, surface.sort),
     direction: surface.sort === undefined ? (surface.order === 'oldest' ? 'ascending' as const : 'descending' as const)
       : surface.sort.direction === 'asc' ? 'ascending' as const : 'descending' as const,
     orders: orderOptions,
     orderColumns,
     onChange: changeCollectionOrder,
-  }, [changeCollectionOrder, nothingToArrange, orderColumns, orderOptions, surface.order, surface.sort]);
+  }, [changeCollectionOrder, inOwnOrder, nothingToArrange, orderColumns, orderOptions, surface.order, surface.sort]);
 
   return (
     <Screen safeArea style={TRIAGE_FILL_STYLE_V1}>
