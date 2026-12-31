@@ -144,8 +144,14 @@ const ModalProviderStack = React.memo(function ModalProviderStack(props: Readonl
     // Subscribed only while at least one modal is mounted so idle app roots hold zero window-dimension subscriptions.
     const deviceType = useDeviceType();
     const { modals, active, routeHref, topVisibleIndex, zIndexBase, zIndexStep, willNavigate, hideModal, removeModalNow } = props;
+    // A window that grows replaces the phone's header, and with it the control a sheet came from. Such a sheet
+    // becomes a centred dialog instead of hanging from a control that is about to leave the page.
+    const [phoneShownIds, setPhoneShownIds] = useState<ReadonlySet<string>>(() => new Set());
+    if (deviceType === 'phone' && modals.some(modal => !phoneShownIds.has(modal.id))) {
+        setPhoneShownIds(new Set(modals.map(modal => modal.id)));
+    }
     const topScrimIndex = modals.reduce((scrimIndex, modal, index) => (
-        modal.visible && !isSuspended(modal, routeHref) && !(modal.type === 'custom' && resolveCustomModalPresentation(modal.chrome, deviceType).anchor) ? index : scrimIndex
+        modal.visible && !isSuspended(modal, routeHref) && !(modal.type === 'custom' && resolveCustomModalPresentation(modal.chrome, deviceType, undefined, phoneShownIds.has(modal.id)).anchor) ? index : scrimIndex
     ), -1);
 
     return (
@@ -174,6 +180,7 @@ const ModalProviderStack = React.memo(function ModalProviderStack(props: Readonl
                                 showBackdrop={showBackdrop}
                                 modalZIndexBase={modalZIndexBase}
                                 topPlacementDepth={topPlacementDepth}
+                                shownOnPhone={phoneShownIds.has(modal.id)}
                                 hideModal={hideModal}
                                 removeModalNow={removeModalNow}
                             />

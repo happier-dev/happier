@@ -136,6 +136,8 @@ export function resolveCustomModalPresentation(
     deviceType: 'phone' | 'tablet',
     /** Content that draws its own phone sheet (no card chrome) still needs the bottom edge on a phone. */
     contentPhonePresentation?: 'sheet',
+    /** It was a phone sheet or page before: the control it came from belongs to the phone's layout. */
+    shownOnPhone = false,
 ): Readonly<{
     card: (Omit<CustomModalChromeCardConfig, 'scrollHost'> & {
         scrollHost?: Exclude<CustomModalChromeCardConfig['scrollHost'], 'body-unless-anchored'>;
@@ -159,7 +161,7 @@ export function resolveCustomModalPresentation(
     // uses the same centred presentation as a programmatic open.
     const missingTrigger = requestedAnchor?.kind === 'view'
         && (trigger == null || ('isConnected' in trigger && trigger.isConnected === false));
-    const anchor = !missingTrigger && deviceType !== 'phone' ? requestedAnchor ?? null : null;
+    const anchor = !missingTrigger && !shownOnPhone && deviceType !== 'phone' ? requestedAnchor ?? null : null;
     const frameScrollHost = card?.scrollHost === 'body-unless-anchored'
         ? (anchor ? 'bounded' : 'body')
         : card?.scrollHost;
