@@ -61,8 +61,6 @@ function createProjectContextActionSpecs() {
     approvalPolicy: {
       uiConfirmation: 'policy',
       uiConfirmationForInput: () => false,
-      deciderRequirementForInput: input =>
-        ProjectSetupSetInputV1Schema.safeParse(input).data?.intent.kind === 'addVariableNames' ? 'person' : undefined,
     },
     hostReviewedChildren: (input: unknown): HostReviewedChildrenPlanV1['children'] => {
       const { intent, workspace } = ProjectSetupSetInputV1Schema.parse(input);

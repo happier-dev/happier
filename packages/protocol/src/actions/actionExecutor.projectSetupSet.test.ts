@@ -6,6 +6,7 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/ap
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from './actionExecutionResult.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
+import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { ArtifactActionInputSchemasV1, type ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { ProjectAccountOrganizationV1Schema } from '../projects/projectAccountRowsV1.js';
 import { ProjectSetupSetInputV1Schema, setProjectSetupV1, type ProjectSetupSetInputV1 } from '../projects/projectSetupSetV1.js';
@@ -30,6 +31,19 @@ describe('setup decision protected Artifact children', () => {
     workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'checkout', rootPath: '/repo' },
     expectedRevision: 'absent', intent: { kind: 'personal', setupOverrides: { version: 1,
       workspace: { setup: [{ kind: 'command', command: 'echo first' }] } } } };
+  it('uses ordinary approval settings for both setup intents', () => {
+    const spec = getActionSpec('projects.setup.set');
+    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'projects.setup.set': ['agent'] } });
+    for (const intent of [
+      root.intent,
+      { kind: 'addVariableNames' as const, names: ['BUILD_KEY'] },
+    ]) {
+      expect(resolveActionApprovalRouting({
+        actionId: spec.id, spec, input: { ...root, intent },
+        context: { surface: 'agent', authority: 'account_automation' }, settings,
+      })).toMatchObject({ required: false });
+    }
+  });
   it('retains the protected Artifact scope in the public reviewed-child declaration', () => {
     const childDeclaration = ActionSpecSchema.shape.hostReviewedChildren;
     expect(childDeclaration.parse([{ action: 'artifact.create', role: 'artifact.create' }]))
@@ -72,14 +86,10 @@ describe('setup decision protected Artifact children', () => {
       throw new Error('Unexpected Artifact operation');
     };
     const deferredApprovals: string[] = [];
-    const addQuestions: unknown[] = [];
     let stored: ApprovalRequestV2 | null = null;
     const executor = createActionExecutor({ artifactAction,
       readProjectSetupApprovalRow: async () => ({ organization, revision }),
-      presentUserActionConfirmation: async ({ input, preview }) => {
-        if (ProjectSetupSetInputV1Schema.safeParse(input).data?.intent.kind === 'addVariableNames') addQuestions.push(preview);
-        return true;
-      },
+      presentUserActionConfirmation: async () => true,
       approvalsCreate: async ({ request }) => {
         deferredApprovals.push(request.actionId);
         stored = ApprovalRequestV2Schema.parse(structuredClone(request));
@@ -130,11 +140,6 @@ describe('setup decision protected Artifact children', () => {
       const result = await executor.execute('projects.setup.set', input, surface === 'ui' && input.intent.kind !== 'addVariableNames'
         ? bindPresentUserActionConfirmationV1('projects.setup.set', input, requestContext) : requestContext);
       const pending = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
-      if (input.intent.kind === 'addVariableNames' && surface !== 'ui') {
-        expect(pending?.success).toBe(true);
-        addQuestions.push(ApprovalRequestV2Schema.parse(stored).preview);
-        expect(acceptedIds).toHaveLength(2);
-      }
       if (!pending?.success) return result;
       expect(pending.data.actionId).toBe('projects.setup.set');
       const decided = await executor.execute('approval.request.decide', {
@@ -172,15 +177,10 @@ describe('setup decision protected Artifact children', () => {
       approvalWaivedSurfaces: { 'projects.setup.set': ['ui', 'cli', 'mcp'] },
     }) };
     const added = await executeSetup(add, addContext);
-    expect(addQuestions).toHaveLength(1);
-    const question = addQuestions[0];
-    const warning = "If the Project has other keys, they will be used again.";
-    if (surface === 'mcp') expect(question).not.toMatchObject({ summary: expect.stringContaining(warning) });
-    else expect(question).toMatchObject({ summary: expect.stringContaining(warning) });
     expect(added, JSON.stringify(added)).toEqual({ ok: true, result: {
       ok: true, revision: 2, addedNames: ['BUILD_KEY'], alreadyPresentNames: [],
     } });
-    expect(deferredApprovals).toEqual(surface === 'ui' ? [] : ['projects.setup.set', 'projects.setup.set', 'projects.setup.set']);
+    expect(deferredApprovals).toEqual(surface === 'ui' ? [] : surface === 'cli' ? ['projects.setup.set', 'projects.setup.set'] : ['projects.setup.set', 'projects.setup.set', 'projects.setup.set']);
     expect(acceptedIds).toEqual(ids);
     expect(documents.size).toBe(4);
     const changedBody = documents.get(ids[1])?.body;
