@@ -241,6 +241,8 @@ export async function writeSessionTeamCredentialBindingsInTx(
         creationAuthorization?: ExternalActionExecutionAuthorizationBindingV1;
         teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
         sealedDirectModelGrant?: string;
+        /** Publication already verified this single brokered pick against the signed Workflow step. */
+        useCurrentWorkflowModelRevision?: boolean;
         /** Agent cutover owns the complete target witness set, including an empty set. */
         replaceExisting?: boolean;
     }>,
@@ -256,6 +258,7 @@ export async function writeSessionTeamCredentialBindingsInTx(
         teamVisibilityGrantConsent: input.teamVisibilityGrantConsent,
         sealedDirectModelGrant: input.sealedDirectModelGrant,
         replaceExisting: input.replaceExisting,
+        useCurrentWorkflowModelRevision: input.useCurrentWorkflowModelRevision,
     });
 }
 
@@ -270,6 +273,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
         teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
         sealedDirectModelGrant?: string;
         replaceExisting?: boolean;
+        useCurrentWorkflowModelRevision?: boolean;
     }>,
 ): Promise<SessionTeamCredentialBindingWriteResult> {
     // Giving up shared models stays possible with the feature off: only a write that chooses one needs it.
@@ -326,6 +330,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             select: { nativeDeliveryJson: true },
         }) : null;
     let directSelection: SessionTeamCredentialProviderModelSelectionV1 | undefined;
+    let acceptedWorkflowModelRevision: number | undefined;
     for (const [index, intent] of input.intents.entries()) {
         if (intent.resourceId === null) continue;
         if (!input.authentication) return { ok: false, reason: "authentication_required" };
@@ -333,7 +338,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             sessionId: input.sessionId,
             accountId: input.accountId,
             resourceId: intent.resourceId,
-            expectedResourceRevision: intent.expectedResourceRevision,
+            expectedResourceRevision: input.useCurrentWorkflowModelRevision ? undefined : intent.expectedResourceRevision,
             deliveryMode: intent.deliveryMode,
             authentication: input.authentication,
         };
@@ -380,6 +385,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             ? { ...intent, providerModelSelection: { ...nextModel, application: retainedApplication,
                 executionMachineId: previous?.executionMachineId } } : intent);
         if (!admitted.ok) return admitted;
+        if (input.useCurrentWorkflowModelRevision && resolved.ok) acceptedWorkflowModelRevision = resolved.resource.revision;
         if (input.sealedDirectModelGrant !== undefined && resolved.ok
             && !matchesAdmittedDirectGrantSource(resolved, input.sealedDirectModelGrant)) {
             return { ok: false, reason: 'source_replaced_or_missing' };
@@ -456,7 +462,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
                 slotKind: persistedSlotKind(intent.slot, intent.deliveryMode),
                 slotKey,
                 resourceId: intent.resourceId,
-                resourceRevision: intent.expectedResourceRevision,
+                resourceRevision: acceptedWorkflowModelRevision ?? intent.expectedResourceRevision,
                 nativeManagedId: native?.safeFacet.managedId ?? null,
                 // The slot kind identifies the payload. Direct retains Home's complete selection in the existing row.
                 nativeDeliveryJson: native ? JSON.stringify(native) : intent.deliveryMode !== 'vendor-native' && intent.providerModelSelection

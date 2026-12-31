@@ -43,7 +43,7 @@ import {
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { homeDomainActionTransportV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
-import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from "@happier-dev/protocol/providers/brokerRouteGrantV1";
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerOpenRequestV1Schema } from "@happier-dev/protocol/providers/brokerRouteGrantV1";
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from "@happier-dev/protocol/teams/credentials/resourceV1";
@@ -134,7 +134,8 @@ export async function admitRestrictedMachineActionRoute(
     sessionRoute: RestrictedMachineSessionRoute | undefined,
 ): Promise<true | false | RestrictedMachineSessionAdmission> {
     const opensTeamBroker = sessionRoute === "team_model" && request.routeOptions?.url === PROVIDER_BROKER_OPEN_HTTP_PATH_V1;
-    if (opensTeamBroker && (action.binding.enrolledWorkflowRunStep || !("authentication" in action.binding))) return false;
+    const step = action.binding.enrolledWorkflowRunStep;
+    if (opensTeamBroker && (step && !step.teamModel || !("authentication" in action.binding))) return false;
     // Another Action of the enrolled Run, which the Home signed for this step. It works like any Action, while this computer runs the Run.
     if (action.binding.enrolledWorkflowRunStep && action.binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
         return action.boundMachineSigned === true && (action.binding.enrolledWorkflowRunStep.pressed
@@ -235,6 +236,12 @@ export async function admitRestrictedMachineActionRoute(
             if (request.url !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1
                 || (consumer?.kind !== "session" && consumer?.kind !== "execution_run")
                 || body.initiatorMachineId !== machineId) return false;
+            if (step?.teamModel) {
+                const exact = ProviderBrokerOpenRequestV1Schema.safeParse(body);
+                if (!exact.success || exact.data.consumer.kind !== "session" || exact.data.poolMember !== undefined
+                    || exact.data.resourceId !== step.teamModel.resourceId
+                    || exact.data.modelId !== step.teamModel.modelId || exact.data.application.agentTargetKey !== step.teamModel.agentTargetKey) return false;
+            }
         } else {
             if (body.executionMachineId !== machineId || body.cursor !== undefined || body.observeSource !== undefined) return false;
             if (request.url === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
@@ -249,7 +256,10 @@ export async function admitRestrictedMachineActionRoute(
                 teamSessionId, { admittedWork: true })) return false;
             const recorded = await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, teamSessionId);
             return !!recorded && recorded.resourceId !== null && recorded.resourceId === resourceId
-                && (opensTeamBroker ? recorded.deliveryMode === "brokered" : recorded.teamId === teamId);
+                && (opensTeamBroker ? recorded.deliveryMode === "brokered" : recorded.teamId === teamId)
+                && (!opensTeamBroker || !step?.teamModel || recorded.teamId === step.teamModel.teamId
+                    && recorded.providerModelSelection?.agentTargetKey === step.teamModel.agentTargetKey
+                    && recorded.providerModelSelection.modelId === step.teamModel.modelId);
         }) ? { kind: sessionRoute } : false;
     }
 
@@ -290,8 +300,9 @@ export async function admitRestrictedMachineActionRoute(
         if (request.body !== undefined || params.machineId !== machineId
             || request.url !== `/v1/access-keys/${encodedSessionId}/${encodeURIComponent(machineId)}`) return false;
     } else if (request.url !== `/v1/sessions/${encodedSessionId}/machine-secret-grants`
-        // Everybody else's accounts come from their own device. A cold computer gives its enrolled step those of the person's sealed start.
-        || body?.operation !== "read" && !(body?.operation === "set" && binding.enrolledWorkflowRunStep)
+        // An enrolled step can publish the person's sealed grants or record the model lent to this step.
+        || body?.operation !== "read" && !(body?.operation === "set" && step)
+            && !(body?.operation === "pick" && step?.teamModel && body.modelChange === undefined)
         || body.sessionId !== sessionId || body.machineId !== machineId
         || body.installationId !== installationId) return false;
 

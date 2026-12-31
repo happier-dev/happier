@@ -445,12 +445,19 @@ it.each([
   { accessClass: 'restricted', signer: 'custodian' },
   { accessClass: 'restricted', signer: 'custodian', runDiscussion: true },
   { accessClass: 'restricted', signer: 'custodian', sharedPool: true },
+  { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true },
+  { accessClass: 'restricted', signer: 'custodian', teamModelReplay: 'present preset' },
+  { accessClass: 'restricted', signer: 'custodian', teamModelReplay: 'deleted preset' },
+  { accessClass: 'restricted', signer: 'custodian', teamModelReplay: 'deleted preset with a secret' },
+  { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true, plain: true },
+  { accessClass: 'restricted', signer: 'custodian', sharedPool: true, plain: true },
+  { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true, sharedPool: true },
   { accessClass: 'restricted', signer: 'unrelated Account' },
   { accessClass: 'full', signer: 'custodian' },
   { accessClass: 'full', signer: 'unrelated Account' },
   { accessClass: 'full', signer: 'custodian', wrongRun: true },
   { accessClass: 'full', signer: 'custodian', namedSession: true },
-] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession, shared Pool: $sharedPool, Discussion: $runDiscussion)', async row => {
+] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession, shared Pool: $sharedPool, Team model: $explicitTeamModel, Team replay: $teamModelReplay, plain: $plain, Discussion: $runDiscussion)', async row => {
   const { accessClass, signer } = row;
   const { randomBytes } = await import('node:crypto');
   const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -458,7 +465,8 @@ it.each([
   const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
   const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
   const secret = new Uint8Array(32).fill(23);
-  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } };
+  const plain = 'plain' in row;
+  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: plain ? null : { type: 'legacy', secret } };
   const receiver = await createSignedFixtureInstallation();
   let installationBinding = receiver.installation.installationBinding;
   if (signer === 'unrelated Account') {
@@ -479,10 +487,24 @@ it.each([
   const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
   const groupId = 'pressed-workflow-pool';
   const poolName = 'Workflow coding';
-  const target = await home('e2ee', events, { originalOwnAction: actionId, machineAccessClass: accessClass,
+  const explicitTeamModel = 'explicitTeamModel' in row;
+  const replay = 'teamModelReplay' in row ? await (async () => {
+    const { createPressedTeamWorkflowReplayFixture } = await import('../../../ui/sources/dev/testkit/fixtures/workflowRunFixtures');
+    return createPressedTeamWorkflowReplayFixture({ accountId: 'bob', machineId: 'alice-machine',
+      serverIdentityId: homeIdentityId, installationId: receiver.installation.installationId,
+      presetSecret: row.teamModelReplay === 'deleted preset with a secret',
+      contentRoot: deriveAccountContentRootV2(secret), randomBytes,
+      contentKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint! });
+  })() : undefined;
+  const teamModel = { kind: 'team_credential_provider_model', teamId: 'workflow-team', resourceId: 'workflow-credential',
+    agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'workflow-model', deliveryMode: 'brokered' } as const;
+  const { kind: _teamModelKind, ...teamModelRef } = teamModel;
+  const presentPreset = 'teamModelReplay' in row && row.teamModelReplay === 'present preset';
+  const target = await home(plain ? 'plain' : 'e2ee', events, { originalOwnAction: actionId, machineAccessClass: accessClass,
     sessionsWithoutSignIn: true, publishedMachineContent: true,
     workflowInstallation: { ...receiver.installation, installationBinding, accessClass },
     ...(sharedPool ? {
+      ...(plain ? { teamPoolDiscovery: (value: unknown) => readSharedPoolDiscoveryFixture(value, service, false) } : {}),
       restrictedProfile: {
         installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
         observeGrants: async () => { throw new Error('The pressed Workflow should not send any sign-in grants'); },
@@ -490,35 +512,60 @@ it.each([
           v: 1, ref: { service, groupId }, incarnation: 'pressed-workflow-incarnation', displayName: poolName,
           policy: { v: 2 }, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'shared',
           generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1,
-          members: [{ v: 1, memberKey: 'shared', teamCredential: { teamId: 'workflow-team', resourceId: 'workflow-credential' },
+          members: [{ v: 1, memberKey: 'shared', teamCredential: {
+            teamId: plain ? sharedPoolModel.teamId : teamModel.teamId,
+            resourceId: plain ? sharedPoolModel.resourceId : teamModel.resourceId,
+          },
             state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 }],
         } } : undefined,
       },
     } : {}),
     wrongWorkflowRunId: 'wrongRun' in row,
-    switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
-    requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes, payload: {},
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-      material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) } }),
-    sealCurrentness: await createAccountSealCurrentnessFixture(credentials, homeIdentityId),
+    ...(replay ? { workflowReplay: replay.body, restrictedProfile: {
+      installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
+      observeGrants: async () => { throw new Error('The pressed Workflow should not send any sign-in grants'); },
+      read(url: URL) {
+        if (url.pathname === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`) return { status: 'absent' };
+        if (url.pathname === `${PROFILE_ROWS_ROUTE_V1}/reference-guard`) return { status: 'ready', revision: 1 };
+        if (url.pathname === '/v1/artifacts') return artifactListResponse(url.toString(), []);
+        if (url.pathname === PROFILE_TRANSFER_ROUTE_V1) return replay.transferControl;
+        if (url.pathname === PROFILE_ROWS_ROUTE_V1) return { status: 'listed',
+          rows: presentPreset ? [replay.profileRow] : [{ id: replay.preset.id, revision: 2, content: null }],
+          nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: replay.transferControl };
+        return undefined;
+      },
+    } } : {}),
+    ...(plain ? { scopedInstallation: { installation: { ...receiver.installation, accessClass }, opener: receiver.opener } } : {
+      switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
+      requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes, payload: {},
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) } }),
+      sealCurrentness: await createAccountSealCurrentnessFixture(credentials, homeIdentityId),
+    }),
     onRequestPath: path => { if (path) paths.push(path); },
   });
   const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
   const targetMachine = { kind: 'machine', machineId: 'alice-machine' } as const;
+  const step = { kind: 'step', document: { text: 'Read the project', references: [], attachments: [] },
+    input: [], result: { kind: 'text' } };
+  const execution = { conversation: { kind: 'fresh' },
+    agentTarget: { kind: 'agent', identity: { pluginId: service.pluginId, localId: 'codex' } } };
   const input = { runId, ...(runDiscussion ? { origin: { kind: 'discussion', discussion: { serverId: homeIdentityId, discussionId },
       addressingMessageId: 'question' }, testSelection: { kind: 'failed_in_run', runId: 'earlier-run' },
       inputs: { reviewRound: { reviewId: 'signed-review', roundOrdinal: 1 } } } : {}),
     ...('namedSession' in row ? { inputs: { sessionId: 'named-guest-session' } } : {}),
-    source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
-    kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
-    input: [], result: { kind: 'text' },
-    ...(sharedPool ? { execution: { conversation: { kind: 'fresh' },
-      agentTarget: { kind: 'agent', identity: { pluginId: service.pluginId, localId: 'codex' } },
-      connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
-        source: 'connected', selection: 'group', groupId,
-      } } },
-    } } : {}),
-  }] } } };
+    source: replay ? { kind: 'inline', replay: { runId: replay.runId }, definition: replay.definition }
+      : { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [
+      ...(explicitTeamModel ? [{ ...step, id: 'model', execution: { ...execution,
+        modelSelection: { v: 2, ref: { source: 'team_resource', ...teamModelRef, expectedResourceRevision: 7 }, updatedAt: 0 },
+      } }] : []),
+      ...(sharedPool ? [{ ...step, id: 'pool', execution: { ...execution,
+        connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+          source: 'connected', selection: 'group', groupId,
+        } } },
+      } }] : []),
+      ...(!explicitTeamModel && !sharedPool ? [{ ...step, id: 'check' }] : []),
+    ] } } };
   const { projectWorkflowRequesterConfirmationInputV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
   const confirmation = projectWorkflowRequesterConfirmationInputV1({ actionId, target: targetMachine, requestId: runId }, input);
   if (!confirmation) throw new Error('Expected the Workflow input confirmation');
@@ -531,12 +578,18 @@ it.each([
   });
 
   const seen = JSON.stringify({ result, events, paths });
-  if (sharedPool) {
+  if (sharedPool && !plain) {
     expect(result, seen).toMatchObject({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
       error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false });
     expect(paths.some(path => path.startsWith('/v4/connect/qualified/group?'))).toBe(true);
     expect(paths).not.toContain(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1);
     expect(target.readReceived()).toBeUndefined();
+    return;
+  }
+  if ('teamModelReplay' in row && row.teamModelReplay === 'deleted preset with a secret') {
+    expect(result, seen).toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable', effectAttempted: false,
+      details: { profileId: 'team-preset' } });
+    expect(events).not.toContain('dispatch');
     return;
   }
   if ('namedSession' in row) {
@@ -559,15 +612,38 @@ it.each([
   expect(events, seen).toContain('dispatch');
   const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
   if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
+  if (explicitTeamModel) expect(executionAuthorization.binding.workflowRequesterConfirmation?.lentTeamModels).toEqual([teamModel]);
+  if (replay) expect(executionAuthorization.binding.workflowRequesterConfirmation?.lentTeamModels).toEqual(replay.models);
   expect(executionAuthorization.binding.workflowRequesterConfirmation?.discussionId).toBe(runDiscussion ? discussionId : undefined);
-  expect(executionAuthorization.binding.workflowRequesterConfirmation?.sourceRunId).toBe(runDiscussion ? 'earlier-run' : undefined);
+  expect(executionAuthorization.binding.workflowRequesterConfirmation?.sourceRunId).toBe(replay?.runId ?? (runDiscussion ? 'earlier-run' : undefined));
   expect(executionAuthorization.binding.workflowRequesterConfirmation?.reviewId).toBe(runDiscussion ? 'signed-review' : undefined);
+  if (plain) {
+    expect(executionAuthorization.binding.accountEncryptionMode).toBe('plain');
+    if (sharedPool) {
+      const { expectedResourceRevision: _revision, ...reference } = sharedPoolModel;
+      expect(executionAuthorization.binding.workflowRequesterConfirmation?.lentTeamModels).toEqual([reference]);
+      const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization,
+        includeInvocation: true, installationXWing: receiver.opener, machineId: 'alice-machine',
+        installationId: 'alice-installation', serverIdentityId: homeIdentityId });
+      expect(opened?.runSignIns?.pools).toEqual([{
+        service, groupId, poolName, models: [{ agentTargetKey: sharedPoolModel.agentTargetKey, selection: sharedPoolModel }],
+      }]);
+      expect(paths.filter(path => path.startsWith('/v4/connect/qualified/group?'))).toHaveLength(1);
+    }
+    return;
+  }
   const opener = { authorization: executionAuthorization, includeInvocation: true, installationXWing: receiver.opener,
     machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId };
   const restricted = accessClass === 'restricted' ? await openManagedControllerActionCodecV1(opener) : undefined;
   const full = accessClass === 'full'
     ? await openExternalActionRequesterAccountContextV1({ ...opener, purpose: { kind: 'external_action' } }) : undefined;
   const birth = restricted?.restrictedWorkflowBirth?.birth ?? full?.workflowRunBirth;
+  if (presentPreset) {
+    const { readWorkflowRunLaunchProfileV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+    expect(readWorkflowRunLaunchProfileV1(birth, 'team-preset')).toMatchObject({
+      id: 'team-preset', extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'team-preset-value' }],
+    });
+  }
   expect(birth).toMatchObject({
     runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
   });
@@ -2785,6 +2861,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   reviewInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** Home binds an encrypted pressed Workflow to the custodian-signed installation. */
   workflowInstallation?: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
+  workflowReplay?: unknown;
   wrongWorkflowRunId?: boolean;
   teamPoolDiscovery?: (input: unknown) => TeamCredentialResourceDiscoveryPageV1;
   /** Home marks an encrypted background Run for this other person's Machine. */
@@ -2882,6 +2959,9 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     options.onRequestPath?.(request.url);
     options.onRequestAuthorization?.(request.headers.authorization);
     const respond = (value: unknown) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value)); };
+    if (options.workflowReplay && request.method === 'POST' && request.url === '/v3/automations/runs/workflow-storage') {
+      return respond(options.workflowReplay);
+    }
     if (options.apiToken && request.url === `/v1/actions/${WORKFLOW_RUN_START_ACTION_ID_V1}`) {
       expect(request.headers.authorization).toBe(`Bearer ${options.apiToken}`);
       const { requestId } = JSON.parse(await text(request));

@@ -16,7 +16,7 @@ import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/prot
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readDetachedStartProviderConnectionIdsV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
-import { CONNECTED_ACCOUNT_NOT_LENDABLE, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, nameSharedPoolStartFailureV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowPoolModelChoiceV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { CONNECTED_ACCOUNT_NOT_LENDABLE, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, nameSharedPoolStartFailureV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, readWorkflowLentBrokeredModelsV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowPoolModelChoiceV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -200,14 +200,16 @@ export async function prepareCliBorrowedBackgroundRunModel(lender: RunLender, in
 }
 
 export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
-  needs: RunSignInNeeds, machineId: string, plainGuest: boolean): Promise<WorkflowRunSignInsV1 | undefined> {
-  const personalNeeds = { ...needs, poolModelChoices: undefined };
+  needs: RunSignInNeeds, machineId: string, plainGuest: boolean): Promise<Readonly<{
+    signIns?: WorkflowRunSignInsV1;
+    lentTeamModels: ReturnType<typeof readWorkflowLentBrokeredModelsV1>;
+  }>> {
   if (plainGuest) {
-    const { signIns } = await readSignIns(lender, personalNeeds, { kind: 'machine', machineId });
+    const { signIns } = await readSignIns(lender, needs, { kind: 'machine', machineId });
     assertRunProviderPlacementV1(signIns);
     const refusal = readPressedWorkflowOwnMachineRefusalV1(signIns);
     if (refusal) throw createActionExecuteFailureError(refusal);
-    return signIns;
+    return { signIns, lentTeamModels: readWorkflowLentBrokeredModelsV1(needs.poolModelChoices ?? [], signIns?.pools) };
   }
   const hostedWorkerUseRefusal = { ok: false as const,
     errorCode: 'hosted_worker_use_not_allowed' as const,
@@ -215,7 +217,7 @@ export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
   let choices: Awaited<ReturnType<typeof readSignInChoices>>['choices'];
   let personal: Awaited<ReturnType<typeof readSignInChoices>>['personal'];
   try {
-    ({ choices, personal } = await readSignInChoices(lender, personalNeeds, machineId));
+    ({ choices, personal } = await readSignInChoices(lender, { ...needs, poolModelChoices: undefined }, machineId));
   } catch (error) {
     if (isActionExecuteFailure(error) && error.errorCode === CONNECTED_ACCOUNT_NOT_LENDABLE) {
       throw createActionExecuteFailureError(hostedWorkerUseRefusal);
@@ -224,10 +226,11 @@ export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
   }
   const [account] = listWorkflowRunLentAccountsV1(choices, personal);
   if (account) throw createActionExecuteFailureError({ ...hostedWorkerUseRefusal, details: { service: account.service } });
-  if (needs.providerConnectionIds.size === 0) return undefined;
+  const lentTeamModels = readWorkflowLentBrokeredModelsV1(needs.poolModelChoices ?? []);
+  if (needs.providerConnectionIds.size === 0) return { lentTeamModels };
   const providers = await lendProviders(lender, needs.providerConnectionIds, { kind: 'machine', machineId });
   assertRunProviderPlacementV1(providers);
-  return { defaultsByAgentTargetKey: {}, accounts: [], ...providers };
+  return { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...providers }, lentTeamModels };
 }
 
 export async function readPlainDetachedStartProviderSignIns(lender: RunLender,

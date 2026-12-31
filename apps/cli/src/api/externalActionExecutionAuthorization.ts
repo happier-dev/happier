@@ -26,7 +26,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartRunsV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowReplaySignInChoicesV1, readWorkflowStartLaunchChoicesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -1671,6 +1671,7 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
   accessClass: 'full' | 'restricted'; accountMode: 'plain' | 'e2ee'; plainGuest: boolean; isCurrent(): Promise<boolean>; signal?: AbortSignal;
   carryRequesterLaunchChoices: boolean;
   originalLaunchChoices?: NonNullable<ReturnType<typeof openRunStartChoicesReceiptV1>>;
+  replay?: Awaited<ReturnType<typeof import('@happier-dev/protocol/actions/executor/workflowRunActions').prepareWorkflowReplaySourceV1>>;
 }) {
   const { machineId, serverHttpBaseUrl, credentials, signal } = input;
   const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');
@@ -1678,15 +1679,16 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
   const startEnvironments: RunStartEnvironmentV1[] = [];
   const launchProfiles = new Map<string, NonNullable<RunStartEnvironmentV1['launchProfile']>>();
   const launchChoices: RunStartChoiceV1[] = [];
-  const selections = input.carryRequesterLaunchChoices
-    ? input.originalLaunchChoices?.filter(choice => 'selector' in choice)
-      ?? readWorkflowRunLaunchSelectionsV1(input).map(selector => ({ selector, sources: undefined }))
-    : [];
-  for (const { selector, sources } of selections) {
+  const selections = !input.carryRequesterLaunchChoices ? []
+    : input.accessClass === 'restricted'
+      ? readWorkflowStartLaunchChoicesV1({ ...input, replay: input.replay, originalChoices: input.originalLaunchChoices, restricted: true }).selectedLaunches
+      : input.originalLaunchChoices?.filter(choice => 'selector' in choice).map(choice => ({ ...choice, allowMissingProfile: false }))
+        ?? readWorkflowRunLaunchSelectionsV1(input).map(selector => ({ selector, sources: undefined, allowMissingProfile: false }));
+  for (const { selector, sources, allowMissingProfile } of selections) {
     const prepared = await requester.prepareRunStartEnvironment({
       launchProfileId: selector.profileId, secretReferenceOverlay: selector.secretReferenceOverlay,
       ...('environmentVariables' in selector ? { environmentVariables: selector.environmentVariables } : {}),
-    }, sources);
+    }, sources, undefined, allowMissingProfile);
     if (!prepared) continue;
     if (!prepared.ok) throw createActionExecuteFailureError(prepared);
     const { values, launchProfile } = prepared.environment;
@@ -1695,7 +1697,8 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
     if (launchProfile) launchProfiles.set(launchProfile.id, launchProfile);
     if (Object.keys(values).length) startEnvironments.push({ selection, values });
   }
-  const choices = { ...input, launchProfiles: [...launchProfiles.values()] };
+  const sources = input.accessClass === 'restricted' ? readWorkflowReplaySignInChoicesV1(input, input.replay) : input;
+  const choices = { ...sources, launchProfiles: [...launchProfiles.values()] };
   const { roleIds } = readWorkflowRunSignInNeedsV1(choices);
   const roles = roleIds.size ? await (async () => {
     const { readCliRequesterRoles } = await import('@/session/roles/roleSources');
@@ -1706,7 +1709,7 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
   const { readFullWorkflowRunSignIns, readRestrictedWorkflowRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
   const lent = input.accessClass === 'restricted'
     ? await readRestrictedWorkflowRunSignIns(input, needs, machineId, input.plainGuest)
-    : await readFullWorkflowRunSignIns(input, needs, machineId);
+    : { signIns: await readFullWorkflowRunSignIns(input, needs, machineId), lentTeamModels: [] };
   const profileIds = readWorkflowRunApprovalProfileIdsV1(input);
   const [{ readCliSavedApprovalProfile }, { bootstrapAccountSettingsContext }] = await Promise.all([
     import('@/settings/actionsSettingsProvider'), import('@/settings/accountSettings/bootstrapAccountSettingsContext'),
@@ -1718,10 +1721,10 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
   }));
   if (snapshot.source !== 'network' || !await input.isCurrent()) throw new Error('Requester Workflow settings unavailable');
   const signIns = input.accessClass === 'restricted' && readAccountIdFromToken(credentials.token) !== input.custodianAccountId
-    ? withWorkflowRunPermissionDefaultsV1(lent, needs.permissionDefaultAgentTargetKeys, snapshot.settings.sessionDefaultPermissionModeByTargetKey)
-    : lent;
-  return { ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}),
-    startEnvironments, launchChoices, launchProfiles: choices.launchProfiles,
+    ? withWorkflowRunPermissionDefaultsV1(lent.signIns, needs.permissionDefaultAgentTargetKeys, snapshot.settings.sessionDefaultPermissionModeByTargetKey)
+    : lent.signIns;
+  return { ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), lentTeamModels: lent.lentTeamModels,
+    startEnvironments, launchChoices, launchProfiles: [...launchProfiles.values()],
     launchFacts: input.accessClass === 'restricted' ? projectArmedWorkflowLaunchFactsV1(snapshot.settings)
       : projectWorkflowMaterializationLaunchFacts(snapshot.settings),
     approvalProfiles: approvalProfiles.flatMap(row => row ? [projectSessionApprovalProfilePolicyV1(row.profile)] : []) };
@@ -2350,13 +2353,14 @@ async function prepareOriginalAccountAction(
       let namedSessionIds = fullGuestWorkflow ? readWorkflowRunNamedSessionIdsV1(choices) : [];
       let choiceRequest: Parameters<typeof readCliWorkflowChoices>[0]['request'] = choices.request;
       let originalLaunchChoices: NonNullable<ReturnType<typeof openRunStartChoicesReceiptV1>> | undefined;
+      let replay: Parameters<typeof readCliWorkflowChoices>[0]['replay'];
       const replayRunId = readWorkflowStartSourceRunIdV1(source);
       const accountMaterial = mode.mode === 'e2ee' && replayRunId ? createCliAccountScopedCryptoMaterialSnapshot(input.credentials, true) : null;
       if (mode.mode === 'e2ee' && replayRunId && !accountMaterial) return fail('requester_account_material_unavailable');
       if (replayRunId && replayRunId !== choices.request.runId) {
         const { prepareWorkflowReplaySourceV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
         const { createWorkflowRunStorageClient } = await import('@/daemon/workflows/workflowRunStorageClient');
-        const replay = await prepareWorkflowReplaySourceV1({ runId: replayRunId, targetMachineId: machine.id, request: choices.request,
+        replay = await prepareWorkflowReplaySourceV1({ runId: replayRunId, targetMachineId: machine.id, request: choices.request,
           storage: createWorkflowRunStorageClient({ token: input.credentials.token, serverHttpBaseUrl: homeUrl }),
           encryption: accountMaterial ? { witness: { mode: 'e2ee' }, material: accountMaterial } : { witness: { mode: 'plain' } },
           signal: input.signal });
@@ -2365,12 +2369,12 @@ async function prepareOriginalAccountAction(
           restrictedWorkflowStepActionIds = replay?.stepActionIds;
           runDiscussionId = replay?.discussionId;
         }
-        if (fullGuestWorkflow && fullReplay && replay) {
-          namedSessionIds = replay.namedSessionIds ?? [];
-          if (replay.replacementReview) {
+        if (fullReplay && replay) {
+          if (fullGuestWorkflow) namedSessionIds = replay.namedSessionIds ?? [];
+          if (fullGuestWorkflow && replay.replacementReview) {
             choiceRequest = { ...choiceRequest,
               source: { kind: 'inline', definition: replay.replacementReview.definition }, inputs: replay.replacementReview.inputs };
-          } else {
+          } else if (!replay.replacementReview) {
             const contentRoot = accountMaterial?.material.contentRoot;
             const receipt = replay.startChoicesReceipt;
             const installationId = installedRead.status === 'fulfilled' ? installedRead.value?.installationId : undefined;
@@ -2406,7 +2410,7 @@ async function prepareOriginalAccountAction(
         if (omissions.length) return { ...fail('requester_account_material_unavailable'),
           error: `Start this Workflow on your own computer to use its ${omissions.join(' and ')}.` };
       }
-      workflowChoices = { ...await readCliWorkflowChoices({ ...launchRequest, originalLaunchChoices, machineId: machine.id,
+      workflowChoices = { ...await readCliWorkflowChoices({ ...launchRequest, originalLaunchChoices, replay, machineId: machine.id,
         credentials: input.credentials, serverHttpBaseUrl: homeUrl, custodianAccountId: machine.access.custodian.accountId,
         accessClass: restrictedWorkflow ? 'restricted' : 'full', accountMode: mode.mode, plainGuest, carryRequesterLaunchChoices,
         isCurrent, signal: input.signal }),
@@ -3132,6 +3136,7 @@ async function prepareOriginalAccountAction(
       ...(runDiscussionId !== undefined ? { discussionId: runDiscussionId } : {}),
       ...(startRuns?.sourceRunId !== undefined ? { sourceRunId: startRuns.sourceRunId } : {}),
       ...(startRuns?.reviewId !== undefined ? { reviewId: startRuns.reviewId } : {}),
+      ...(workflowChoices?.lentTeamModels.length ? { lentTeamModels: workflowChoices.lentTeamModels } : {}),
       requesterDisclosure: { custodianAccountId, effectiveAccessClass: restrictedWorkflow ? 'restricted' as const : 'full' as const },
     } : undefined;
     const refuseGuestAdmission = (issuerPhase: string) => ({
@@ -3367,7 +3372,7 @@ async function prepareOriginalAccountAction(
     if (plainStartRecipient?.kind === 'invalid' || plainRestrictedStart && signedAuthorization.managedFiniteWake) {
       return fail('admission_unavailable', 'dispatch.restricted_run_installation');
     }
-    if ((plainDetachedNeedsRecipient || plainGuestBackgroundStart && workflowChoices?.signIns?.accounts.length)
+    if ((plainDetachedNeedsRecipient || plainGuestBackgroundStart && (workflowChoices?.signIns?.accounts.length || workflowChoices?.signIns?.pools?.some(pool => 'models' in pool)))
       && plainStartRecipient?.kind !== 'available') return fail('recipient_key_unavailable');
     const preparesScopedRunStart = (encryptedScopedRun || plainStartRecipient?.kind === 'available')
       && actionId === EXECUTION_RUN_START_ACTION_ID_V1;

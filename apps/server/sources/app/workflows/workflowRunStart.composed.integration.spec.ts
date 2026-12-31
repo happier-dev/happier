@@ -6,7 +6,7 @@ import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { createWorkflowAccountRunActionOwner } from "@happier-dev/protocol/actions/executor/workflowRunActions";
+import { createWorkflowAccountRunActionOwner, prepareWorkflowReplaySourceV1 } from "@happier-dev/protocol/actions/executor/workflowRunActions";
 import type { ActionExecutorContext } from "@happier-dev/protocol/actions";
 import { projectTriageEntryAutomationSubjectV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from "@happier-dev/protocol/tasks/entryRefV1";
@@ -16,7 +16,7 @@ import { readCompleteActionSpecV1 } from "@happier-dev/protocol/actions/actionCa
 import { createActionExecutor } from "@happier-dev/protocol/actions/actionExecutor";
 import { StrictJsonValueSchema } from "@happier-dev/protocol/json/strictJsonValue";
 import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema } from "@happier-dev/protocol/workflows/workflowDefinitionV1";
-import { WorkflowActionOutputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
+import { WorkflowActionOutputSchemasV1, type WorkflowRunStartRequestV1 } from "@happier-dev/protocol/workflows/actionsV1";
 import { validateWorkflowDefinition } from "@happier-dev/protocol/workflows/workflowValidationV1";
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateWorkflowRunDirectiveSchema } from "@happier-dev/protocol/account/encryptionMigrate";
 import { convertWorkflowRunAccountEncryptionV1 } from "@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1";
@@ -28,6 +28,7 @@ import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from "@/testkit/pluginInstallationPublisherTestkit";
 import { deriveAutomationAccountCurrentnessWitness } from "@/app/automations/automationAccountCurrentness";
@@ -88,6 +89,19 @@ import { registerAutomationV3Routes } from "@/app/api/routes/automations/registe
 import { AUTOMATION_WORKER_CLAIM_HTTP_PATH } from "@/app/api/routes/automations/automationWorkerPublisher";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
 import { inTx } from "@/storage/inTx";
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
+import { registerSessionSecretGrantRoutes } from '@/app/api/routes/session/registerSessionSecretGrantRoutes';
+import { readWorkflowLentBrokeredModelsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readWorkflowReplaySignInChoicesV1, readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { createWorkflowRunStorageClient } from '../../../../cli/src/daemon/workflows/workflowRunStorageClient';
+import { readRestrictedSessionHttpAuthority } from '../../../../cli/src/daemon/spawn/commitRestrictedDaemonSessionBirth';
+import { createScopedSessionTeamModelReads } from '../../../../cli/src/daemon/spawn/scopedSessionHomeCalls';
+import { registerTeamCredentialProviderBrokerRoutes } from '@/app/teams/credentials/providerBrokerRoutes';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WorkflowSessionCompositionError } from '../../../../cli/src/daemon/workflows/workflowConversation';
+import type { ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
 import { resolveMachinePool } from '@/app/machines/pools/machinePoolService';
 import { commitMachineRecipientKeyEnvelopesInTx, readActiveMachineAdmissionInTx, resolveMachineAccessInTx, readMachineRecipientCensusInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
@@ -121,7 +135,11 @@ describe("composed saved Workflow start admission", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-workflow-start-", initAuth: true, initEncrypt: true,
             onSqliteStatementAttempt: () => { statementAttempts += 1; },
-            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" } });
+            env: {
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'workflow-test',
+                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(new Uint8Array(32).fill(42)).toString('base64url'),
+            } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -252,6 +270,10 @@ describe("composed saved Workflow start admission", () => {
         { mode: 'e2ee', miswired: false, omitCleanup: false, otherTaskRequester: true },
         { mode: 'plain', miswired: false, omitCleanup: true },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, teamModel: 'lent-model', teamChange: 'key' },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, teamModel: 'lent-model', teamChange: 'limit', teamWithdrawal: 'model' },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, teamModel: 'lent-model', teamChange: 'limit', teamWithdrawal: 'grant' },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, teamModel: 'lent-model', teamChange: 'limit', teamWithdrawal: 'member' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, accessAfterAdmission: 'withdraw' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, accessAfterAdmission: 'lower' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, accessAfterAdmission: 'begun' },
@@ -264,7 +286,7 @@ describe("composed saved Workflow start admission", () => {
         { mode: 'e2ee', miswired: false, omitCleanup: false, pressed: true },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, rentalHistory: true },
         { mode: 'e2ee', miswired: false, omitCleanup: false, pressed: true, rentalHistory: true },
-    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed, other Task requester: $otherTaskRequester, rental history: $rentalHistory, Full worker: $fullWorker, access: $accessAfterAdmission, placement: $teamPlacement, Cloud credential: $cloudCredential)", async fixture => {
+    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed, other Task requester: $otherTaskRequester, rental history: $rentalHistory, Full worker: $fullWorker, access: $accessAfterAdmission, placement: $teamPlacement, Cloud credential: $cloudCredential, Team model: $teamModel, change before step: $teamChange, next-step withdrawal: $teamWithdrawal)", async fixture => {
         const { mode, miswired, omitCleanup } = fixture;
         const rentalHistory = 'rentalHistory' in fixture;
         const pressed = 'pressed' in fixture;
@@ -299,7 +321,8 @@ describe("composed saved Workflow start admission", () => {
         const installationId = installation?.installationId ?? randomUUID();
         const keyPair = installation ? tweetnacl.sign.keyPair.fromSecretKey(Buffer.from(installation.privateKey, 'base64url'))
             : tweetnacl.sign.keyPair();
-        const installationSeed = encryptedPressed && installation ? await readOrCreateInstallationXWingSeed(installation) : undefined;
+        const installationSeed = (encryptedPressed || 'teamModel' in fixture) && installation
+            ? await readOrCreateInstallationXWingSeed(installation) : undefined;
         const installationXWing = installationSeed ? await createXWingDraft11Recipient(installationSeed) : undefined;
         const installationBinding = custodian && custodianSecret && custodianEnrollment && installationXWing
             ? await signMachineInstallationBindingV1({ recoverySecret: custodianSecret, randomBytes: tweetnacl.randomBytes,
@@ -315,15 +338,15 @@ describe("composed saved Workflow start admission", () => {
         await createTrustedMachineInstallation({ accountId: custodian?.id ?? account.id, machineId, installationId, keyPair });
         await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(),
             ...(pressed ? { accessClass: fullWorker ? 'full' : 'restricted', operationProtocolCapabilitiesRevision: 1 } : {}),
-            ...(installationXWing && installationBinding ? {
-                installationXWingPublicKey: Buffer.from(installationXWing.publicKey), installationBinding,
-            } : {}),
+            ...(installationXWing ? { installationXWingPublicKey: Buffer.from(installationXWing.publicKey) } : {}),
+            ...(installationBinding ? { installationBinding } : {}),
             dataEncryptionKey: mode === 'plain' ? new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER))
                 : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineDataKey,
                     recipientPublicKey: custodianKeys?.publicKey ?? contentKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
             metadata: mode === 'plain' ? encodePlainMachineStoredContent(machineMetadata)
                 : privacyKit.encodeBase64(encryptWithDataKey(machineMetadata, machineDataKey)),
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                ...('teamModel' in fixture ? { irohMachineEndpoint: { protocolVersions: [1], endpointId: '1'.repeat(64) } } : {}),
                 ...(pressed ? { requesterExecutionIsolation: { protocolVersions: [1] },
                     sessionInputAdmission: { protocolVersions: [1, 2] } } : {}) },
         } });
@@ -366,6 +389,83 @@ describe("composed saved Workflow start admission", () => {
         machinesRoutes(app);
         const agentTarget = { kind: "agent" as const, identity: { pluginId: "external.workflow-test", localId: "agent" } };
         const document = { text: "Return the requested value.", references: [], attachments: [] };
+        const pressedAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+        const teamWithdrawal = 'teamWithdrawal' in fixture ? fixture.teamWithdrawal : undefined;
+        const sharedModel = 'teamModel' in fixture ? await (async () => {
+            registerSessionSecretGrantRoutes(app);
+            registerTeamCredentialProviderBrokerRoutes(app);
+            const lender = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const team = await db.team.create({ data: { name: 'Workflow model Team' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: lender.id, role: 'owner' } });
+            const borrower = await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+            const broker = await db.machine.create({ data: {
+                id: randomUUID(), accountId: lender.id, active: true, kind: 'persistent', metadata: '{}',
+                operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] },
+                    irohMachineEndpoint: { protocolVersions: [1], endpointId: '2'.repeat(64) } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+            const sourceBinding = { v: 1, kind: 'provider_connection', connectionId: 'pc_workflow',
+                connectionSecurityFingerprint: 'connection-security:v1:' + 'a'.repeat(64), credentialSlotId: 'apiKey' };
+            const limit = { subjectKind: 'resource', subjectId: '', period: 'day', metric: 'inference_requests' };
+            const resource = await db.teamCredentialResource.create({ data: {
+                teamId: team.id, custodianAccountId: lender.id, displayName: storedPlainPrivateLabel('Workflow Team model'),
+                disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', brokerMachineId: broker.id,
+                sourceBindingJson: JSON.stringify(sourceBinding),
+                memberGrants: { create: { teamMembershipId: borrower.id, deliveryMode: 'brokered' } },
+                usageLimits: { create: { ...limit, maximum: '100' } },
+            } });
+            const changeResource = () => db.teamCredentialResource.update({
+                where: { id: resource.id }, data: { revision: { increment: 1 },
+                    ...(fixture.teamChange === 'key'
+                        ? { sourceBindingJson: JSON.stringify({ ...sourceBinding, connectionSecurityFingerprint: 'connection-security:v1:' + 'b'.repeat(64) }) }
+                        : { usageLimits: { updateMany: { where: limit, data: { maximum: '90' } } } }),
+                },
+            });
+            const model = { kind: 'team_credential_provider_model', teamId: team.id, resourceId: resource.id,
+                expectedResourceRevision: resource.revision, deliveryMode: 'brokered',
+                agentTargetKey: buildBackendTargetKeyV2(pressedAgent), modelId: fixture.teamModel } as const satisfies TeamCredentialProviderModelSelectionV1;
+            const application = { agentTargetKey: model.agentTargetKey,
+                implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+                endpointTemplateId: 'openai-responses', protocol: 'openai-responses' } as const;
+            const sourceRevision = 'fixture-source';
+            // The neighboring daemons' presence and Provider catalog are the remote boundaries.
+            app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => [
+                { data: { clientType: 'machine-scoped', userId: custodian!.id, machineId } },
+                { data: { clientType: 'machine-scoped', userId: lender.id, machineId: broker.id } },
+            ] }) };
+            app.forwardRpcForUser = async ({ userId, method }: Parameters<typeof app.forwardRpcForUser>[0]) => {
+                expect({ userId, method }).toEqual({ userId: lender.id, method: broker.id + ':' + RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION });
+                return { ok: true, result: { status: 'success', agentTargetKey: application.agentTargetKey, groups: [{
+                    connectionId: sourceBinding.connectionId, providerName: 'CLIProxyAPI', connectionName: 'Work',
+                    connectionRole: 'named', connectionDisplayNameMode: 'custom', connectionRevision: 1,
+                    sourceAuthority: { provider: { identity: application.implementationIdentity, definitionRevision: 1 },
+                        connectionSecurityFingerprint: 'connection-security:v1:' + (fixture.teamChange === 'key' ? 'b' : 'a').repeat(64) },
+                    sourceRevision, modelLoadAction: 'available', modelLoadPreflightPolicy: null,
+                    authorization: { authorized: true }, manualModelPolicy: 'allowed', supportsFreeformModelIds: false, suppressedConnectedServiceIds: [],
+                    rows: [{ ref: { agentTargetKey: application.agentTargetKey, providerConnectionId: sourceBinding.connectionId, modelId: model.modelId },
+                        descriptor: { id: model.modelId, name: model.modelId }, application,
+                        sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
+                        compatibility: { result: { status: 'verified', selectedProtocol: application.protocol,
+                            evidence: { sourceUrls: ['https://example.com/provider'], verifiedAt: '2026-09-10' } },
+                            compatibilityFingerprint: 'compatibility:v1:current', confirmed: false },
+                        endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' }],
+                }] } };
+            };
+            const withdraw = async () => {
+                if (teamWithdrawal === 'model') {
+                    await db.teamCredentialResource.update({ where: { id: resource.id }, data: { revision: { increment: 1 },
+                        requestPolicyJson: JSON.stringify({ allowedModelIds: ['another-model'], allowedProtocolKinds: null, reasoningEffort: null }) } });
+                }
+                if (teamWithdrawal === 'grant') await db.teamCredentialMemberGrant.deleteMany({
+                    where: { resourceId: resource.id, teamMembershipId: borrower.id },
+                });
+                if (teamWithdrawal === 'member') await db.teamMembership.delete({ where: { id: borrower.id } });
+            };
+            const { kind: _kind, ...ref } = model;
+            return { model, changeResource, withdraw, disable: () => db.teamCredentialResource.update({
+                where: { id: resource.id }, data: { enabled: false },
+            }), application, sourceRevision, lentTeamModels: readWorkflowLentBrokeredModelsV1([{ agentTarget: pressedAgent, useAgentDefault: false, teamCredentialModel: model }]), selection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...ref } } };
+        })() : undefined;
         const childId = randomUUID();
         const sourceId = randomUUID();
         const runId = randomUUID();
@@ -378,9 +478,12 @@ describe("composed saved Workflow start admission", () => {
             finalOutput: { kind: "result", producer: { blockId: "child-reply", scope: { kind: "current" } }, path: [] } });
         // R63's authored kinds, binding topology, role and mixed target classes.
         const definition = pressed ? normalize({ version: 1, inputs: [],
-            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            defaults: { agentTarget: pressedAgent },
             blocks: [
-                { kind: 'step', id: 'reply', document, result: { kind: 'text' } },
+                { kind: 'step', id: 'reply', document, result: { kind: 'text' },
+                    ...(sharedModel ? { execution: { modelSelection: sharedModel.selection } } : {}) },
+                ...(sharedModel && teamWithdrawal ? [{ kind: 'step', id: 'next', document, result: { kind: 'text' },
+                    execution: { conversation: { kind: 'fresh' }, modelSelection: sharedModel.selection } }] : []),
                 { kind: 'action', id: 'list-triggers', actionId: WORKFLOW_TRIGGER_LIST_ACTION_ID,
                     input: { workflow: { kind: 'literal', value: childId } } },
             ],
@@ -563,28 +666,39 @@ describe("composed saved Workflow start admission", () => {
         const otherTaskAccountId = taskSubject
             ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id : undefined;
         const taskRequesterId = 'otherTaskRequester' in fixture ? otherTaskAccountId : undefined;
-        const input = { runId, source: { kind: "saved" as const, definitionId: sourceId, revision: { headerVersion: 1, bodyVersion: 1 },
+        const replayPriorRunId = 'teamChange' in fixture && fixture.teamChange === 'key' ? randomUUID() : undefined;
+        let input: WorkflowRunStartRequestV1 = { runId: replayPriorRunId ?? runId, source: { kind: "saved", definitionId: sourceId, revision: { headerVersion: 1, bodyVersion: 1 },
             ...(guestTeam ? { visibleTeamId: guestTeam.id } : {}) },
             ...(taskSubject ? { subject: taskSubject } : {}) };
         const requestId = randomUUID();
         const scopedProviderKey = 'fixture-shared-provider-key-for-this-run';
         const workflowRunProviderSignIns = { providerKeys: [{ ref: 'shared-secret:fixture', content: { value: scopedProviderKey } }] };
-        const plainEnvelope: ExternalActionRequestEnvelopeV1 = { v: 1, requestId, target: externalTarget, input,
+        let plainEnvelope: ExternalActionRequestEnvelopeV1 = { v: 1, requestId, target: externalTarget, input,
             ...(pressed ? { workflowRunProviderSignIns } : {}) };
         const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: {
             serverIdentityId: serverId, accountId: account.id, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
             actionId: 'workflow.run.start', requestId, target: externalTarget }, input,
             material: { type: 'dataKey', machineKey: contentKeys.secretKey, contentRoot }, randomBytes: tweetnacl.randomBytes })
             : plainEnvelope;
-        const issued = await app.inject({ method: "POST", url: "/v1/actions/workflow.run.start/execution-authorization",
-            headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId,
-                envelope, ...(custodian ? { workflowRequesterConfirmation: {
-                    runId, requesterDisclosure: { custodianAccountId: custodian.id, effectiveAccessClass: 'restricted' },
-                    stepActionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_TRIGGER_LIST_ACTION_ID],
-                    inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', input),
-                } } : {}) } });
-        expect(issued.statusCode, issued.payload).toBe(200);
-        const signed = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+        const mintStart = async (args: {
+            input: WorkflowRunStartRequestV1;
+            envelope: typeof envelope;
+            stepActionIds: readonly string[];
+            lentTeamModels?: NonNullable<typeof sharedModel>['lentTeamModels'];
+        }) => {
+            const issued = await app.inject({ method: "POST", url: "/v1/actions/workflow.run.start/execution-authorization",
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId,
+                    envelope: args.envelope, ...(custodian ? { workflowRequesterConfirmation: {
+                        runId: args.input.runId, requesterDisclosure: { custodianAccountId: custodian.id, effectiveAccessClass: 'restricted' },
+                        stepActionIds: args.stepActionIds,
+                        ...(args.lentTeamModels ? { lentTeamModels: args.lentTeamModels } : {}),
+                        inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', args.input),
+                    } } : {}) } });
+            expect(issued.statusCode, issued.payload).toBe(200);
+            return ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+        };
+        const signed = await mintStart({ input, envelope, stepActionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_TRIGGER_LIST_ACTION_ID],
+            lentTeamModels: sharedModel?.lentTeamModels });
         let proof = signed;
         const runDataKey = encryptedPressed ? tweetnacl.randomBytes(32) : undefined;
         const requesterRecipient = requesterEnrollment && projectVerifiedOtherResourceRecipientV1(requesterEnrollment.binding);
@@ -618,15 +732,17 @@ describe("composed saved Workflow start admission", () => {
         storageAuthorization = proof;
         const serverHttpBaseUrl = 'https://workflow-start.test';
         const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl, restoreSignedRequests: pressed });
-        const authorization = await projectRequesterAccountActionAuthorization({ authorization: proof, serverIdentityId: serverId,
+        const projectAuthorization = (signedStart: ExternalActionExecutionAuthorizationV1) => projectRequesterAccountActionAuthorization({
+            authorization: signedStart, serverIdentityId: serverId,
             bootstrap: { credentials: { token, encryption: mode === 'e2ee'
                 ? { type: 'dataKey', machineKey: contentKeys.secretKey, publicKey: contentKeys.publicKey, contentRoot } : null }, serverHttpBaseUrl: "https://workflow-start.test",
                 attribution: { serverId, accountId: account.id, machineId, installationId },
-                isCurrent: async () => Boolean(await auth.verifyExternalActionExecutionAuthorization(proof.token)
-                    && await verifyCurrentExternalActionPrincipal(proof.binding)),
+                isCurrent: async () => Boolean(await auth.verifyExternalActionExecutionAuthorization(signedStart.token)
+                    && await verifyCurrentExternalActionPrincipal(signedStart.binding)),
             } });
+        const authorization = await projectAuthorization(proof);
         expect(authorization?.requesterAccountProjection).toBeDefined();
-        const context: ActionExecutorContext = { surface: "ui", authority: "present_user", actionCaller: { kind: "host" }, callerPermissionMode: "default",
+        let context: ActionExecutorContext = { surface: "ui", authority: "present_user", actionCaller: { kind: "host" }, callerPermissionMode: "default",
             // The Triage observation crosses a host boundary. Start, list and encrypted Home storage are real.
             ...(taskSubject ? { executeOrdinaryChildAction: async (_id, request) => {
                 expect(request).toMatchObject({ input: { v: 1, ...taskSubject } });
@@ -641,6 +757,28 @@ describe("composed saved Workflow start admission", () => {
             externalActionTarget: externalTarget,
             ...(pressed && mode === 'plain' ? { pressedWorkflowEnvelope: plainEnvelope } : {}) };
         try {
+            if (replayPriorRunId && sharedModel) {
+                const earlier = await execute({ actionId: 'workflow.run.start', input, context });
+                expect(earlier).toMatchObject({ admission: 'created', run: { id: replayPriorRunId, state: 'queued' } });
+                // Exercise retry with an earlier terminal Run and the actual accepted snapshot from admission.
+                await db.automationRun.update({ where: { id: replayPriorRunId }, data: {
+                    state: 'succeeded', finishedAt: new Date(), workflowCustodyState: 'settled',
+                } });
+                input = { runId, source: { kind: 'inline', definition, replay: { runId: replayPriorRunId } } };
+                const replay = await prepareWorkflowReplaySourceV1({
+                    runId: replayPriorRunId, targetMachineId: machineId, request: input,
+                    storage: createWorkflowRunStorageClient({ token, serverHttpBaseUrl }), encryption: { witness: { mode: 'plain' } },
+                });
+                if (!replay?.signInChoices || !replay.stepActionIds) throw new Error('Expected the sealed starts from the earlier Run');
+                const { poolModelChoices } = readWorkflowRunSignInNeedsV1(readWorkflowReplaySignInChoicesV1({ request: input, savedSources: [] }, replay));
+                const lentTeamModels = readWorkflowLentBrokeredModelsV1(poolModelChoices);
+                expect(lentTeamModels).toEqual(sharedModel.lentTeamModels);
+                plainEnvelope = { ...plainEnvelope, requestId: randomUUID(), input };
+                proof = await mintStart({ input, envelope: plainEnvelope, stepActionIds: replay.stepActionIds, lentTeamModels });
+                storageAuthorization = proof;
+                context = { ...context, externalActionExecutionAuthorization: (await projectAuthorization(proof)) ?? undefined,
+                    pressedWorkflowEnvelope: plainEnvelope };
+            }
             const forgedInput = { ...input, runId: randomUUID(), authenticatedStarterV1: {
                 requestRef: requestId, requester: { serverId, accountId: randomUUID() },
             } };
@@ -877,6 +1015,8 @@ describe("composed saved Workflow start admission", () => {
                     const controllerContext = { surface: 'cli' as const, authority: 'account_automation' as const };
                     const childBindings = new Map<string, ExternalActionExecutionAuthorizationV1['binding']>();
                     const sessionSteps = new Map<string, Awaited<ReturnType<typeof birthPressedWorkflowStepSession>>>();
+                    let successfulBrokerOpens = 0;
+                    let nextStepRefusal: string | undefined;
                     const executeStep = createWorkflowActionExecutor({ definitions, runs, isWorkflowFeatureEnabled: () => true,
                         triggers: createCliWorkflowTriggerActions({ credentials: { token, encryption: null }, serverHttpBaseUrl,
                             resolveWorkflow: async () => ({ definition: child, owner: { kind: 'account', accountId: account.id } }),
@@ -940,6 +1080,8 @@ describe("composed saved Workflow start admission", () => {
                                         initialAccess: { grants: [{ subject: { kind: 'team', teamId: guestTeam.id }, accessLevel: 'view' }] },
                                         primaryTeamId: guestTeam.id,
                                     });
+                                    const nextStep = !!sharedModel && successfulBrokerOpens > 0;
+                                    const editedResource = nextStep ? undefined : await sharedModel?.changeResource();
                                     const child = await prepareHeldWorkflowSessionStart({
                                         credentials, runId, creationKey, workDepth: request.workDepth ?? 1, admission: actionAdmission,
                                         pressed: pressedRun, serverId, serverIdentityId: serverId, serverHttpBaseUrl, machineId, installation,
@@ -954,8 +1096,75 @@ describe("composed saved Workflow start admission", () => {
                                     const stepSession = await birthPressedWorkflowStepSession({
                                         app, child: child.authorization, privateKey: keyPair.secretKey,
                                         machineBearer: workerBearer, requesterBearer: token,
+                                        ...(sharedModel ? { observePublication: async (publish: () => Promise<void>) => {
+                                            let resourceReads = 0;
+                                            const stop = observeSqliteRequests({ before: ({ model, action }) => {
+                                                if (model === 'TeamCredentialResource' && action === 'findUnique') resourceReads += 1;
+                                            } });
+                                            try {
+                                                await publish();
+                                                expect.soft(resourceReads).toBe(1);
+                                            } finally { stop(); }
+                                        } } : {}),
                                         ...(runDataKey ? { requesterEncryption: { recoverySecret, runDataKey } } : {}),
+                                    }).catch(error => {
+                                        if (nextStep && (teamWithdrawal === 'grant' || teamWithdrawal === 'member')) {
+                                            const failure = parseActionExecuteFailure(error);
+                                            expect.soft(failure, String(error)).toMatchObject({ errorCode: 'team_credential_access_removed' });
+                                            nextStepRefusal = failure?.errorCode;
+                                        }
+                                        throw error;
                                     });
+                                    if (sharedModel) {
+                                        const { resourceId, teamId, agentTargetKey, modelId } = sharedModel.model;
+                                        expect(child.authorization.binding.enrolledWorkflowRunStep).toMatchObject({
+                                            runId, creationKey, pressed: true, teamModel: {
+                                                kind: 'team_credential_provider_model', teamId, resourceId,
+                                                agentTargetKey, modelId, deliveryMode: 'brokered',
+                                            },
+                                        });
+                                        const authority = readRestrictedSessionHttpAuthority(child.authorization, workerBearer);
+                                        if (!authority) throw new Error('Expected the admitted Session HTTP authority');
+                                        const { readRecorded, brokerAuthority: { open } } = createScopedSessionTeamModelReads({
+                                            authority, token: workerBearer, sessionId: stepSession.sessionId,
+                                        });
+                                        const recorded = await readRecorded();
+                                        expect(recorded).toMatchObject({ resourceId, teamId, deliveryMode: 'brokered',
+                                            providerModelSelection: { agentTargetKey, modelId },
+                                            ...(editedResource ? { expectedResourceRevision: editedResource.revision } : {}) });
+                                        if (!recorded?.resourceId || !recorded.providerModelSelection) throw new Error('Expected the published model binding');
+                                        const brokerOpen: ProviderBrokerOpenRequestV1 = {
+                                            v: 1, resourceId: recorded.resourceId, expectedResourceRevision: recorded.expectedResourceRevision,
+                                            modelId: recorded.providerModelSelection.modelId, sourceRevision: sharedModel.sourceRevision,
+                                            initiatorMachineId: machineId, consumer: { kind: 'session', sessionId: stepSession.sessionId },
+                                            application: sharedModel.application,
+                                        };
+                                        await stepSession.whileActive(async () => {
+                                            if (nextStep) {
+                                                const refused = await open(brokerOpen);
+                                                expect.soft(refused).toMatchObject({ ok: false, reasonCode: 'resource_unavailable',
+                                                    failureCause: { errorCode: 'projection_not_current' } });
+                                                if (refused.ok) throw new Error('The removed model opened on the next step');
+                                                nextStepRefusal = refused.reasonCode;
+                                                throw new WorkflowSessionCompositionError(refused.reasonCode, 'Home refused the Workflow step model');
+                                            }
+                                            await expect(open({ ...brokerOpen, modelId: 'unlent-model' })).rejects.toMatchObject({ response: { status: 403 } });
+                                            await expect(open({ ...brokerOpen, consumer: { kind: 'session', sessionId: randomUUID() } }))
+                                                .rejects.toMatchObject({ response: { status: 403 } });
+                                            await expect(open({ ...brokerOpen, initiatorMachineId: randomUUID() })).rejects.toMatchObject({ response: { status: 403 } });
+                                            const opened = await open(brokerOpen);
+                                            expect(opened).toMatchObject({ ok: true, authority: { payload: { resourceId,
+                                                sourceRevision: sharedModel.sourceRevision, application: brokerOpen.application,
+                                                consumer: brokerOpen.consumer } } });
+                                            successfulBrokerOpens += 1;
+                                            if (teamWithdrawal) {
+                                                await sharedModel.withdraw();
+                                            } else {
+                                                await sharedModel.disable();
+                                                expect(await open(brokerOpen)).toMatchObject({ ok: false, reasonCode: 'access_removed' });
+                                            }
+                                        });
+                                    }
                                     sessionSteps.set(stepSession.sessionId, stepSession);
                                     return { sessionId: stepSession.sessionId };
                                 },
@@ -1010,6 +1219,16 @@ describe("composed saved Workflow start admission", () => {
                         expect(begunReclaim.statusCode, begunReclaim.payload).toBe(200);
                         expect(begunReclaim.json()).toMatchObject({ run: { id: runId, attempt: claimedWorkflow.attempt + 1 } });
                         expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'claimed', errorCode: null });
+                        return;
+                    }
+                    if (teamWithdrawal) {
+                        expect(successfulBrokerOpens, JSON.stringify({ result, stepMintResponses })).toBe(1);
+                        expect(nextStepRefusal, JSON.stringify({ result, stepMintResponses })).toBe(teamWithdrawal === 'model' ? 'resource_unavailable' : 'team_credential_access_removed');
+                        expect(result).toMatchObject({ state: 'failed' });
+                        expect(stepMintResponses).toEqual([
+                            { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'pending', status: 200 },
+                            { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'pending', status: 200 },
+                        ]);
                         return;
                     }
                     expect(result, JSON.stringify({ result, stepMintResponses })).toMatchObject({ state: 'succeeded' });

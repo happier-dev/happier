@@ -257,9 +257,8 @@ export async function readWorkflowRunSignInsInContext(account: LazyActionAccount
     needs: ReturnType<typeof readWorkflowRunSignInNeedsV1>, computer: OtherComputer, signal?: AbortSignal,
     access: 'full' | 'restricted' | 'plain-restricted' = 'full', permissionSettings?: Readonly<Record<string, string>>): Promise<WorkflowRunSignInsV1 | undefined> {
     // Pressed Restricted Workflow steps start with sealed sign-ins under their installation's step grant.
-    const personalNeeds = { ...needs, poolModelChoices: undefined };
     if (access === 'plain-restricted') {
-        const { signIns } = await readSignInsInContext(account, personalNeeds, computer, signal);
+        const { signIns } = await readSignInsInContext(account, needs, computer, signal);
         if (signIns) assertRunProviderPlacementV1(signIns);
         const refusal = readPressedWorkflowOwnMachineRefusalV1(signIns);
         if (refusal) throw createActionExecuteFailureError({
@@ -273,7 +272,7 @@ export async function readWorkflowRunSignInsInContext(account: LazyActionAccount
             error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false as const };
         let chosen: Awaited<ReturnType<typeof readSignInChoicesInContext>>;
         try {
-            chosen = await readSignInChoicesInContext(account, personalNeeds, computer.machineId, signal);
+            chosen = await readSignInChoicesInContext(account, { ...needs, poolModelChoices: undefined }, computer.machineId, signal);
         } catch (error) {
             if (isActionExecuteFailure(error) && error.errorCode === CONNECTED_ACCOUNT_NOT_LENDABLE) {
                 throw createActionExecuteFailureError(hostedWorkerUseRefusal);

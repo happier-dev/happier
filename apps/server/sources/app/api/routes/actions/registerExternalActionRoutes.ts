@@ -105,6 +105,7 @@ import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts
 import { readWorkflowStartRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { readWorkflowFullReplayRequestV1, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
@@ -1357,6 +1358,11 @@ export function registerExternalActionRoutes(
                     || requesterMode?.mode !== pressedRun.binding.accountEncryptionMode : requesterMode?.mode !== 'e2ee'))) {
                 return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
             }
+            const stepTeamModel = enrolledWorkflowRunStep?.teamModel;
+            if (stepTeamModel && (actionId.data !== SESSION_SPAWN_NEW_ACTION_ID_V1 || pressedRun?.kind !== 'pressed'
+                || !pressedRun.binding.workflowRequesterConfirmation?.lentTeamModels?.some(lent => sameStrictJsonValue(lent, stepTeamModel)))) {
+                return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
+            }
             const personRootStart = !enrolledWorkflowRunStep && isScopedStartAction && directMachineRoot
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
             const scopedSessionOriginStart = directMachineRoot && !enrolledWorkflowRunStep
@@ -1471,11 +1477,15 @@ export function registerExternalActionRoutes(
             try {
                 const restrictedWorkflowStart = actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
                     && requesterStart?.kind === 'workflow_review' && admission.requesterStart?.placement === 'scoped';
+                if (workflowConfirmation?.lentTeamModels
+                    && (!restrictedWorkflowStart || !isVerifiedPresentPersonRequest(request) || request.authOtherComputer)) {
+                    return sendExternalActionHttpError(reply, 'present_user_required', body.data.envelope.requestId);
+                }
                 if (restrictedWorkflowStart && !workflowConfirmation?.stepActionIds) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
                 if (restrictedWorkflowStart && body.data.envelope.v === 1
-                    && computeActionInputApprovalDigestV1(WORKFLOW_RUN_START_ACTION_ID_V1, body.data.envelope.input) !== body.data.workflowRequesterConfirmation?.inputDigest) {
+                    && computeActionInputApprovalDigestV1(WORKFLOW_RUN_START_ACTION_ID_V1, body.data.envelope.input) !== workflowConfirmation?.inputDigest) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
                 const runDiscussionId = workflowConfirmation?.discussionId;

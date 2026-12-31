@@ -57,12 +57,13 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       return resolved.status === 'ready' ? [[ref, { value: resolved.value, sendable: resolved.source === 'personal' || sendable.has(ref) }] as const] : [];
     }));
   };
-  const readLaunchProfile = async (profileId: string) => {
+  const readLaunchProfile = async (profileId: string, onMissing?: () => void) => {
     const operationContext = await readOperation();
     const { readAccountLaunchProfiles, ProfileCatalogUnavailableError } = await import('@/settings/profiles/readProfilesFromAccountSettings');
     try {
       const snapshot = await readAccountLaunchProfiles(operationContext.readSnapshot()?.settings, credentials, signal, undefined, operationContext);
       const profile = snapshot.visibleProfiles.find(candidate => candidate.id === profileId);
+      if (!profile && snapshot.diagnostics.length === 0 && snapshot.opaqueProfiles.length === 0) onMissing?.();
       return profile && readAiLaunchProfileEnabledV1(profile, snapshot.enabledByProfileId)
         ? { ...profile, secretBindings: snapshot.secretBindingsByProfileId[profileId] ?? {} } : null;
     } catch (error) {
@@ -70,13 +71,17 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       throw error;
     }
   };
-  const prepareRunStartEnvironment = async (input: unknown, expectedSources?: RunStartChoiceV1['sources'], crew?: Readonly<{ roleId?: string }>) => {
+  const prepareRunStartEnvironment = async (input: unknown, expectedSources?: RunStartChoiceV1['sources'],
+    crew?: Readonly<{ roleId?: string }>, allowMissingProfile = false) => {
     const run = readRecord(input);
     const profileId = typeof run.launchProfileId === 'string' ? run.launchProfileId : undefined;
     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(run.secretReferenceOverlay).data;
     if (!profileId && !secretReferenceOverlay) return null;
-    const profile = profileId ? await prepareRestrictedStartLaunchProfileV1(profileId, readLaunchProfile, crew) : undefined;
-    if (profile && !profile.ok) return profile;
+    let missingProfile = false;
+    const resolved = profileId ? await prepareRestrictedStartLaunchProfileV1(profileId,
+      id => readLaunchProfile(id, () => { missingProfile = true; }), crew) : undefined;
+    if (resolved?.ok === false && !(allowMissingProfile && missingProfile)) return resolved;
+    const profile = resolved?.ok ? resolved : undefined;
     const environmentVariables = SessionSpawnEnvironmentVariablesV2Schema.safeParse(run.environmentVariables).data;
     const selection = { profileId, secretReferenceOverlay, environmentVariables };
     const prepared = await prepareRestrictedRunStartEnvironmentV1(selection, profile, async ({ ref, revision }) => {

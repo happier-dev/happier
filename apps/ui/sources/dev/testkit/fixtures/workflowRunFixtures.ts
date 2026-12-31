@@ -60,6 +60,93 @@ export function createWorkflowRunSummaryFixture(overrides: SummaryOverrides = {}
     });
 }
 
+/** The same accepted Workflow row is replayed through both Account transports. */
+export async function createPressedTeamWorkflowReplayFixture(input: Readonly<{
+    accountId: string; machineId: string; serverIdentityId: string; installationId: string;
+    contentRoot: Uint8Array; contentKeyFingerprint: string; presetSecret?: boolean;
+    randomBytes: (length: number) => Uint8Array;
+}>) {
+    const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+    const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+    const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } =
+        await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+    const { prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1 } =
+        await import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1');
+    const { sealRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
+    const { projectRunStartEnvironmentSelectorV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+    const { accountId, machineId, serverIdentityId, installationId, contentRoot, contentKeyFingerprint, randomBytes } = input;
+    const runId = 'ada793c2-d4ee-4ee9-8938-d4619c526ee0';
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const models = ['first-model', 'preset-model'].map(modelId => ({
+        kind: 'team_credential_provider_model', teamId: 'workflow-team', resourceId: 'workflow-credential',
+        agentTargetKey, modelId, deliveryMode: 'brokered',
+    } as const));
+    const selection = (index: number) => {
+        const { kind: _kind, ...ref } = models[index]!;
+        return { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, ...ref, expectedResourceRevision: 7 } };
+    };
+    const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'team-preset', name: 'Team Preset', createdAt: 1, updatedAt: 1,
+        preferredAgentTargetKey: agentTargetKey, preferredModelSelection: selection(1),
+        extraEnvironmentVariables: [
+            { name: 'RUN_FIXTURE', value: 'team-preset-value', isSecret: false },
+            ...(input.presetSecret ? [{ name: 'START_TOKEN', value: 'fixture-token', isSecret: true }] : []),
+        ] });
+    const readPreset = async (id: string) => id === preset.id ? preset : null;
+    const profile = await prepareRestrictedStartLaunchProfileV1(preset.id, readPreset);
+    if (!profile.ok) throw new Error(JSON.stringify(profile));
+    const environment = await prepareRestrictedRunStartEnvironmentV1({}, profile, async () => ({ reason: 'unavailable' }));
+    if (!environment.ok) throw new Error(JSON.stringify(environment));
+    const startChoicesReceipt = sealRunStartChoicesReceiptV1(contentRoot, { serverIdentityId, accountId, installationId, runId },
+        [{ selector: projectRunStartEnvironmentSelectorV1({ profileId: preset.id }), sources: environment.sources }], randomBytes);
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
+        { id: 'first', execution: { agentTarget, modelSelection: selection(0) } },
+        { id: 'preset', execution: { profileId: preset.id } },
+        { id: 'repeated', execution: { agentTarget, modelSelection: selection(0) } },
+    ].map(step => ({ kind: 'step', document: { text: 'Write it' }, ...step })) });
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        effects: { resolveTargetAvailability: async () => true, readLaunchProfile: readPreset },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const runDataKey = randomBytes(32);
+    const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+        purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes,
+    }));
+    const body = {
+        run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId, machineId }),
+        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'e2ee', runDataKey, randomBytes, acceptedSnapshot: { ...accepted.snapshot, startChoicesReceipt },
+            binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        })),
+        checkpointEnvelope: null, resultEnvelope: null,
+        keyCensus: { runId, ownerAccountId: accountId, visibleTeamId: null, encryptionMode: 'e2ee', access: 'owner',
+            ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint },
+            dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [] },
+    };
+    const { ProfileRecordV1Schema, sealProfileRecordContentV1 } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+    const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const sealing = { mode: 'e2ee' as const, randomBytes,
+        material: { type: 'contentRoot' as const, contentRoot },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
+    const revision = 1;
+    const profileContent = sealProfileRecordContentV1({ ...sealing, record: ProfileRecordV1Schema.parse({
+        v: 1, id: preset.id, enabled: true, promptStack: [], secretBindings: {},
+        definition: { kind: 'inline', profile: profile.launchProfile },
+    }) });
+    const transferControl = { status: 'present' as const, revision, content: sealProfileTransferContentV1({ ...sealing,
+        record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0,
+            inventory: [{ kind: 'account_row', id: preset.id, revision }] },
+    }) };
+    return { body, runId, definition, models, runDataKey, preset, profileRow: { id: preset.id, revision, content: profileContent }, transferControl };
+}
+
 type RecentRunSummary = WorkflowRunSourceSummariesResultV1['summaries'][number]['recent'][number];
 
 /** The summary-only projection carries the same admitted attention facts as a full Run row. */

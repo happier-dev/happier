@@ -1,3 +1,5 @@
+import type { prepareWorkflowReplaySourceV1 } from '../actions/executor/workflowRunActions.js';
+import type { RunStartChoiceV1 } from '../execution/runs/runStartChoicesReceiptV1.js';
 import type { WorkflowRunOriginSelectionV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import { readBackgroundRunAgentTargetV1, readRunConnectedServiceSelectionV1 } from '../execution/runs/runPrimitives.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
@@ -41,7 +43,7 @@ import { readRecord } from '../inputs/inputRecords.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { SessionSpawnEnvironmentVariablesV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
-import { readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, WorkflowRunSourceV1Schema, type WorkflowRunStartRequestV1 } from './actionsV1.js';
+import { readWorkflowFullReplayRequestV1, readWorkflowStartRunsV1, readWorkflowRunMaterializationSourceV1, WorkflowRunSourceV1Schema, type WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
 import { readJoinedSessionWorkSuggestionActionV1, readWorkflowFixedReadActionAccountRefV1 } from './builtins/sessionWorkSuggestion.js';
 import { bindWorkflowLeafInputsV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
@@ -302,6 +304,45 @@ export function readRestrictedWorkflowActionRefusalV1(
 export function readWorkflowRunLaunchSelectionsV1(input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0]): readonly WorkflowLaunchSelection[] {
   const choices = readWorkflowRunDefinitionChoicesV1(input);
   return choices ? readWorkflowDefinitionLaunchSelectionsV1(choices) : [];
+}
+
+type WorkflowReplayLaunchSource = Awaited<ReturnType<typeof prepareWorkflowReplaySourceV1>>;
+type WorkflowLaunchSources = Readonly<{
+  request: WorkflowSignInRequest;
+  savedSources: readonly WorkflowRunSavedSourceV1[];
+}>;
+
+export function readWorkflowReplayStartRequestV1(request: WorkflowSignInRequest, replay: WorkflowReplayLaunchSource): WorkflowSignInRequest {
+  const replacement = replay?.replacementReview;
+  const start = replacement ? { source: { kind: 'inline', definition: replacement.definition }, inputs: replacement.inputs } : request;
+  return replay?.roleOverrides === undefined ? start : { ...start, roleOverrides: replay.roleOverrides };
+}
+
+export function readWorkflowReplaySignInChoicesV1(sources: WorkflowLaunchSources, replay: WorkflowReplayLaunchSource) {
+  return replay?.signInChoices ?? { ...sources, request: readWorkflowReplayStartRequestV1(sources.request, replay) };
+}
+
+export function readWorkflowStartLaunchChoicesV1(input: WorkflowLaunchSources & Readonly<{
+  replay: WorkflowReplayLaunchSource;
+  originalChoices?: readonly RunStartChoiceV1[] | null;
+  reviewId?: string;
+  restricted: boolean;
+}>) {
+  const source = WorkflowRunSourceV1Schema.safeParse(input.request.source).data;
+  const replay = source && readWorkflowFullReplayRequestV1(source);
+  const review = input.originalChoices?.find(choice => 'reviewId' in choice);
+  const reviewId = input.reviewId ?? readWorkflowStartRunsV1(input.request)?.reviewId;
+  const originalReview = review?.reviewId === reviewId ? review : undefined;
+  const reuseOriginalChoices = Boolean(replay && !input.replay?.replacementReview);
+  // A frozen Restricted start can outlive a removed Preset if it has no secrets to reopen.
+  const frozenRestrictedStart = input.restricted && Boolean(input.replay?.signInChoices);
+  const selectedLaunches = replay && reuseOriginalChoices
+    ? (replay.intent !== 'another_round' || originalReview ? input.originalChoices ?? [] : [])
+      .filter(choice => 'selector' in choice)
+      .map(choice => ({ ...choice, allowMissingProfile: frozenRestrictedStart && Object.keys(choice.sources).length === 0 }))
+    : readWorkflowRunLaunchSelectionsV1({ ...input, request: readWorkflowReplayStartRequestV1(input.request, input.replay) })
+      .map(selector => ({ selector, sources: undefined, allowMissingProfile: false }));
+  return { selectedLaunches, reuseOriginalChoices, originalReview };
 }
 
 export function readWorkflowDefinitionLaunchSelectionsV1(input: WorkflowDefinitionChoices): readonly WorkflowLaunchSelection[] {

@@ -7,9 +7,10 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { readArmedWorkflowSignInNeedsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from './workflowRunLaunchProfilesV1.js';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, readWorkflowStepAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readWorkflowLentBrokeredModelsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, readWorkflowStepAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
+import { BrokeredWorkflowTeamModelSelectionV1Schema } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { createJoinedSessionWorkSuggestionWorkflowV1 } from './builtins/sessionWorkSuggestion.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 
@@ -41,6 +42,21 @@ const agent = (localId: string) => ({ kind: 'agent' as const, identity: { plugin
 const bindings = (binding: Record<string, unknown>) => ({ v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': binding } });
 const work = { connected: { source: 'connected', selection: 'profile', profileId: 'work' }, pool: { source: 'connected', selection: 'group', groupId: 'pool' } };
 
+it('carries a lent brokered Team model without pinning a resource revision', () => {
+  const selection = {
+    kind: 'team_credential_provider_model' as const,
+    agentTargetKey: 'agent-key', teamId: 'team', resourceId: 'shared-models',
+    expectedResourceRevision: 7, modelId: 'model-a', deliveryMode: 'brokered' as const,
+  };
+  const result = readWorkflowLentBrokeredModelsV1([{ teamCredentialModel: selection }]);
+  expect(result).toEqual([{
+    kind: selection.kind, agentTargetKey: selection.agentTargetKey, teamId: selection.teamId,
+    resourceId: selection.resourceId, modelId: selection.modelId, deliveryMode: selection.deliveryMode,
+  }]);
+  expect(BrokeredWorkflowTeamModelSelectionV1Schema.safeParse(result[0]).success).toBe(true);
+  expect(BrokeredWorkflowTeamModelSelectionV1Schema.safeParse({ ...result[0], expectedResourceRevision: 7 }).success).toBe(false);
+});
+
 it('recovers the Team model admitted for a pool without keeping a credential in the snapshot', () => {
   const agentTarget = agent('claude');
   const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
@@ -52,6 +68,19 @@ it('recovers the Team model admitted for a pool without keeping a credential in 
   }] });
   expect(signIns.pools).toEqual([expect.objectContaining({ poolName: 'Research', models: [{ agentTargetKey, selection }] })]);
   expect(signIns.accounts).toEqual([]);
+});
+
+it('projects the exact brokered Team model resolved for a pool into the lent carrier', () => {
+  const selection = { kind: 'team_credential_provider_model' as const, agentTargetKey: 'agent-key', teamId: 'team',
+    resourceId: 'shared-models', expectedResourceRevision: 7, modelId: 'model-a', deliveryMode: 'brokered' as const };
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [], pools: [{
+    service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, groupId: 'pool', poolName: 'Research',
+    models: [{ agentTargetKey: 'agent-key', selection }],
+  }] });
+  expect(readWorkflowLentBrokeredModelsV1([], signIns.pools)).toEqual([{
+    kind: selection.kind, agentTargetKey: selection.agentTargetKey, teamId: selection.teamId,
+    resourceId: selection.resourceId, modelId: selection.modelId, deliveryMode: selection.deliveryMode,
+  }]);
 });
 
 it('requests the personal Provider without asking for the Agent default', () => {

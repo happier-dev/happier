@@ -2144,21 +2144,25 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requests.some(({ path }) => path.startsWith('/v4/connect/qualified/credential?'))).toBe(false);
     });
 
-    it.each([EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1].flatMap(actionId => ([
+    it.each([... [EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1].flatMap(actionId => ([
         { recipient: 'no installation', mode: 'api-key' },
         { recipient: 'an installation without a binding', mode: 'api-key' },
         { recipient: 'a signed installation', mode: 'api-key' },
         { recipient: 'an installation with another binding', mode: 'api-key' },
         { recipient: 'a signed installation', mode: 'setup-token' },
-    ] as const).map(scenario => ({ actionId, ...scenario }))))(
-        'handles a Plain guest $actionId using $mode when the Home names $recipient', async ({ actionId, recipient, mode }) => {
+    ] as const).map(scenario => ({ actionId, ...scenario }))),
+        { actionId: WORKFLOW_RUN_START_ACTION_ID_V1, recipient: 'a signed installation', mode: 'shared Pool' } as const,
+    ])('handles a Plain guest $actionId using $mode when the Home names $recipient', async ({ actionId, recipient, mode }) => {
         if (!account) throw new Error('Expected the plain Account');
         const { replacePluginAccountAvailabilityProjection } = await loadPackagedPlugins();
         const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
         replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
         const localId = mode === 'setup-token' ? 'claude-subscription' : 'anthropic';
-        homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
+        const model = mode === 'shared Pool'
+            ? answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' }, 'brokered', 'Main')
+            : undefined;
+        if (mode !== 'shared Pool') homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
             ref: { service: { pluginId: 'happier.agent.claude', localId }, accountId: 'guest-api-key' },
             authenticationModeId: mode, revisionSemantics: 'revisioned', credentialRevision: 'csr_guest-workflow-fixture-1234567', configurationRevision: null,
             metadata: { kind: 'token' }, content: await createUiConnectedAccountContent(account).seal('credential', 'plain', { v: 1, values: { token: 'synthetic-guest-api-key' } }),
@@ -2204,13 +2208,19 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, mintPath, { select: body => {
             const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(JSON.stringify(envelope)).not.toContain('synthetic-guest-api-key');
+            if (model) {
+                const { expectedResourceRevision: _revision, ...reference } = model;
+                expect(workflowRequesterConfirmation?.lentTeamModels).toEqual([reference]);
+            }
             return { body: { v: 1, token: 'home-plain-workflow-proof', installationRecipient, binding: { ...root, machineId, installationId,
                 custodianAccountId: custodian.accountId, admittedMachineRole: 'use', accountEncryptionMode: 'plain',
                 restrictedTarget: true, ...(workflow ? { restrictedWorkflowStart: true, workflowRequesterConfirmation } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         } });
-        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-        const connectedServices = { v: 2, bindingsByServiceId: {
+        const agentTarget = { kind: 'agent', identity: model
+            ? { pluginId: 'happier.agent.codex', localId: 'codex' }
+            : { pluginId: 'happier.agent.claude', localId: 'claude' } };
+        const connectedServices = model ? ownCodexPool('pool') : { v: 2, bindingsByServiceId: {
             [`happier.agent.claude/${localId}`]: { source: 'connected', selection: 'profile', profileId: 'guest-api-key' },
         } };
         const input = workflow ? { runId, source: { kind: 'inline', definition: {
@@ -2248,6 +2258,13 @@ describe('captured Account Action response decoding', () => {
         if (!executionAuthorization) throw new Error('Expected the delivered start authorization');
         const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true,
             installationXWing: installationXWingFixture(installedEd.secretKey), machineId, installationId, serverIdentityId: homeId });
+        if (model) {
+            expect(opened?.runSignIns?.pools).toMatchObject([{
+                groupId: 'pool', poolName: 'Main', models: [{ agentTargetKey: model.agentTargetKey, selection: model }],
+            }]);
+            expect(homes.requests.filter(request => request.path.startsWith('/v4/connect/qualified/group'))).toHaveLength(1);
+            return;
+        }
         const accounts = opened?.runSignIns?.accounts;
         expect(accounts?.map(({ account }) => account.accountId)).toEqual(['guest-api-key']);
         expect(JSON.stringify(accounts)).toContain('synthetic-guest-api-key');
@@ -8552,7 +8569,9 @@ it.each([false, true])('reads recovery history only when a detached Run list omi
     expect(homes.requestsFor(ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(retry ? 1 : 0);
 });
 
-it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as const)(
+it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'explicit Team model',
+    'Team model full replay with present preset', 'Team model full replay with deleted preset',
+    'Team model full replay with deleted preset with a secret'] as const)(
     'checks the custodian signature before sealing a pressed Workflow (%s)', async signer => {
     const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
     const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -8564,6 +8583,9 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
     const secret = getRandomBytes(32);
     const captured = await captureEncryptedActionHome(secret, 1);
     const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const model = signer === 'explicit Team model' ? { teamId: 'lender-team', resourceId: 'shared-model',
+        expectedResourceRevision: 7, deliveryMode: 'brokered' as const,
+        agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'workflow-model' } : undefined;
     await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
     homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
         c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
@@ -8594,6 +8616,30 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
     const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
     const replay = signer === 'encrypted occurrence replay'
         ? await answerPressedWorkflowReplay({ account: captured, machineId, secret }) : undefined;
+    const deletedPresetWithSecret = signer === 'Team model full replay with deleted preset with a secret';
+    const presentPreset = signer === 'Team model full replay with present preset';
+    const teamReplay = presentPreset || signer === 'Team model full replay with deleted preset' || deletedPresetWithSecret ? await (async () => {
+        const { createPressedTeamWorkflowReplayFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const fixture = await createPressedTeamWorkflowReplayFixture({ accountId: captured.accountId, machineId,
+            serverIdentityId: homeId, installationId, presetSecret: deletedPresetWithSecret,
+            contentRoot: deriveAccountContentRootV2(secret), randomBytes: getRandomBytes,
+            contentKeyFingerprint: createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials).contentKeyFingerprint! });
+        homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { body: fixture.body });
+        homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { body: { transferControl: fixture.transferControl,
+            row: presentPreset ? { status: 'present', revision: fixture.profileRow.revision, content: fixture.profileRow.content }
+                : { status: 'deleted', revision: 2 },
+        } });
+        if (!presentPreset) {
+            const { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+            const { AUTHORING_MEMORY_ROUTE_V1 } = await import('@happier-dev/protocol/account/authoringMemory');
+            homes.answer(serverId, `GET ${PROFILE_ROWS_ROUTE_V1}`, { body: { status: 'listed',
+                rows: [{ id: fixture.preset.id, revision: 2, content: null }], nextCursor: null, complete: true,
+                referenceGuardRevision: 'absent', transferControl: fixture.transferControl, diagnostics: [] } });
+            homes.answer(serverId, `GET ${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`, { body: { status: 'absent' } });
+            homes.answer(serverId, `GET ${PROFILE_REFERENCE_GUARD_ROUTE_V1}`, { body: { status: 'absent' } });
+        }
+        return fixture;
+    })() : undefined;
     const root = { ...binding, actionId, requestId: runId };
     const actionPath = `/v1/actions/${actionId}`;
     const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
@@ -8603,6 +8649,11 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
         const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         expect(workflowRequesterConfirmation).toMatchObject({ runId,
             requesterDisclosure: { custodianAccountId: custodian.accountId, effectiveAccessClass: 'restricted' } });
+        if (model) {
+            const { expectedResourceRevision: _revision, ...reference } = model;
+            expect(workflowRequesterConfirmation?.lentTeamModels).toEqual([{ kind: 'team_credential_provider_model', ...reference }]);
+        }
+        if (teamReplay) expect(workflowRequesterConfirmation?.lentTeamModels).toEqual(teamReplay.models);
         // The mint envelope already used randomness. Observe the Run handover from here.
         randomBytes.mockClear();
         return { body: { v: 1, token: 'home-restricted-workflow', installationRecipient: {
@@ -8675,9 +8726,14 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
                 runId: replay.runId, intent: 'from_occurrence', fromOccurrencePath: { scope: [], blockId: 'check' },
                 sourceAttemptId: 'check-attempt',
             } } : {}),
-            definition: replay?.definition ?? {
+            ...(teamReplay ? { replay: { runId: teamReplay.runId } } : {}),
+            definition: teamReplay?.definition ?? replay?.definition ?? {
             version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'check',
-                document: { text: 'Read the project', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+                document: { text: 'Read the project', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+                ...(model ? { execution: { conversation: { kind: 'fresh' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    modelSelection: { v: 2, ref: { source: 'team_resource', ...model }, updatedAt: 1 },
+                } } : {}) }],
         } } },
         machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installedEd.publicKey, custodian,
             accessClass: 'restricted', sessionStart: 'scoped' },
@@ -8686,7 +8742,13 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
     expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
     const { workflowRequesterConfirmation: named } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor(mintPath)[0]?.input);
     expect(named?.discussionId).toBe(answersDiscussion ? discussionId : undefined);
-    expect(named?.sourceRunId).toBe(replay?.runId);
+    expect(named?.sourceRunId).toBe(teamReplay?.runId ?? replay?.runId);
+    if (deletedPresetWithSecret) {
+        expect(result).toMatchObject({ ok: false, errorCode: 'profile_launch_unavailable', effectAttempted: false,
+            details: { profileId: 'team-preset' } });
+        expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        return;
+    }
     expect(named?.reviewId).toBe(answersDiscussion ? 'signed-review' : undefined);
     const delivered = homes.requestsFor(actionPath);
     if (signer === 'unrelated Account') {
@@ -8705,6 +8767,12 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
     expect(opened?.restrictedWorkflowBirth?.birth).toMatchObject({
         runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
     });
+    if (presentPreset) {
+        const { readWorkflowRunLaunchProfileV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+        expect(readWorkflowRunLaunchProfileV1(opened?.restrictedWorkflowBirth?.birth, 'team-preset')).toMatchObject({
+            id: 'team-preset', extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'team-preset-value' }],
+        });
+    }
     if (presetSource) {
         const { readWorkflowRunLaunchProfileV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
         const { openWorkflowStartEnvironmentsV1, selectRunStartEnvironmentV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');

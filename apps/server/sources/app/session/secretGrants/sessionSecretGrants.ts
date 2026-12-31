@@ -12,6 +12,7 @@ import {
     type SessionSecretGrantResultV1,
     type SessionSecretGrantWithheldV1,
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isConnectedServiceCredentialHealthStatusUsable } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -222,6 +223,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
 
         const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accessClass: true } });
         let signedPublication = false;
+        let signedStepTeamModel = false;
         let signedMove: { homeId: string; fromMachineId: string; fromInstallationId: string } | undefined;
         if (publicationProof && (admission.custodianAccountId !== actorAccountId || machine?.accessClass === 'restricted')
             && session.runtimeMachineTarget != null) {
@@ -266,6 +268,16 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 }) : null;
                 signedPublication = binding.accountEncryptionMode === 'plain'
                     || Boolean(binding.restrictedSessionSpawnCodec && key?.machineEnvelope);
+                if (signedPublication && actor.enrolledStepIssuer && request.operation === 'pick') {
+                    const model = binding.enrolledWorkflowRunStep?.teamModel;
+                    const [pick] = request.teamCredentialBindings;
+                    if (model && request.teamCredentialBindings.length === 1 && pick
+                        && pick.slot.kind === 'provider_model' && pick.resourceId === model.resourceId
+                        && pick.teamId === model.teamId && pick.deliveryMode === 'brokered' && pick.nativeDelivery === undefined
+                        && sameStrictJsonValue(pick.providerModelSelection, { agentTargetKey: model.agentTargetKey, modelId: model.modelId })) {
+                        signedStepTeamModel = true;
+                    }
+                }
                 if (signedPublication && leaves) {
                     signedMove = { homeId: placement.homeId, fromMachineId: moves.fromMachineId, fromInstallationId: moves.fromInstallationId };
                 }
@@ -305,13 +317,15 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (request.operation === 'pick') {
             // Another person's Machine sends the birth, so the member's own request records their Team picks.
             // It publishes nothing: the member's device opens each direct one for this Session, then `set` carries the grants.
-            // A brokered model has no grant; the Machine reaches it with the member's sign-in.
+            // A brokered model has no secret grant. An enrolled installation can record only the model lent to this step.
+            if (actor.enrolledStepIssuer && !signedStepTeamModel) return failure('grant_invalid', 'authentication_unavailable');
             if (!takesAccounts || request.teamCredentialBindings.some(pick => pick.resourceId === null || pick.teamId === undefined
                 || pick.deliveryMode !== 'direct' && !(pick.slot.kind === 'provider_model' && pick.deliveryMode === 'brokered'))) {
                 return failure('grant_invalid');
             }
             const picked = await writeSessionTeamCredentialBindingsInTx(tx, { sessionId: target.sessionId,
-                accountId: actorAccountId, intents: request.teamCredentialBindings, authentication: actor.authentication });
+                accountId: actorAccountId, intents: request.teamCredentialBindings, authentication: actor.authentication,
+                useCurrentWorkflowModelRevision: signedStepTeamModel });
             return picked.ok ? { ok: true, grants: [] } : failure('grant_invalid', picked.reason);
         }
 

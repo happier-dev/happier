@@ -146,7 +146,7 @@ import type { ProjectAccountWorkspaceRefV1, ProjectRequestRowsV1 } from '../proj
 import type { SourceArtifactRefV1 } from '../projects/sources/projectSourceAttachmentAdmissionV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputMachineTargetV1Schema, SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
-import { EnrolledWorkflowRunStepV1Schema, startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
+import { BrokeredWorkflowTeamModelSelectionV1Schema, EnrolledWorkflowRunStepV1Schema, startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
@@ -2024,6 +2024,7 @@ export type DeploymentReviewedChildPlanEntryV1 = z.infer<typeof DeploymentReview
 const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
   brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
+  lentTeamModels: z.optional(z.array(BrokeredWorkflowTeamModelSelectionV1Schema)),
   inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   stepActionIds: z.optional(z.array(ExternalActionActionIdV1Schema)),
   /** The Discussion a Restricted Run answers on another person's computer. The Run reads no other one. */
@@ -2287,6 +2288,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
       !== (value.restrictedSessionSpawnCodec === true)
     || !value.restrictedTarget || !value.accountEncryptionMode || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
     || value.sessionActionOrigin || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation || value.handoffAdmission
+    || step.teamModel && (!step.pressed || value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1)
     || !step.pressed && (value.accountEncryptionMode !== 'e2ee' || value.accountId !== value.custodianAccountId)
     || step.creationKey !== value.requestId)) {
     context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step binds its effect on the assigned Restricted installation' });
@@ -2351,6 +2353,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value, value.workflowRequesterConfirmation.runId)
     || !('authentication' in value) || !value.restrictedWorkflowStart && value.authentication.kind !== 'account'
+    || value.workflowRequesterConfirmation.lentTeamModels && !value.restrictedWorkflowStart
     || value.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== value.custodianAccountId
     || value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 && (!value.fullRequesterStart || value.accountEncryptionMode !== 'e2ee'
       || value.workflowRequesterConfirmation.requesterDisclosure.effectiveAccessClass !== 'full'))) {

@@ -28,13 +28,14 @@ import type { WorkflowProgressEnvelopeV1 } from './workflowProgressV1.js';
 import { RunStartContentOmissionsV1Schema } from '../sessions/messages/sessionCapabilityNoticeV1.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { BrokeredWorkflowTeamModelSelectionV1Schema, type BrokeredWorkflowTeamModelSelectionV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { addressRunProviderConnectionV1, listSelectedProviderSessionGrantsV1, RunProviderConnectionV1Schema, type SelectedProviderConnectionV1 } from '../providers/connections/selectedConnectionV1.js';
 import { ProviderErrorCodeV1Schema } from '../providers/errors.js';
 import { ProviderConnectionIdSchema, type ProviderConnectionId } from '../providers/ids.js';
 import { PersonalSessionModelRefSchema, type SessionModelRef, type SessionModelSelection } from '../providers/selection/v2.js';
 import { readSessionModelRefProviderConnectionId, readSessionModelSelectionProviderConnectionId } from '../providers/selection/projection.js';
 import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '../teams/credentials/providerModelSelectionV1.js';
-import { readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
+import { readAuthoredSessionModelSelection, readTeamCredentialProviderModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { readTeamCredentialRefusalCodeV1 } from '../teams/credentials/sessionBindingRejectionV1.js';
 
 /** Why a connected account could not be lent, as its export owner says it. */
@@ -403,6 +404,39 @@ export type WorkflowPoolModelChoiceV1 = Readonly<{
   modelRef?: SessionModelRef;
   teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
 }>;
+
+/** The signed Workflow carrier identifies the lent model without pinning a mutable resource revision. */
+export function readWorkflowLentBrokeredModelReferenceV1(
+  selection: TeamCredentialProviderModelSelectionV1 | undefined,
+): BrokeredWorkflowTeamModelSelectionV1 | undefined {
+  if (!selection || selection.deliveryMode !== 'brokered') return undefined;
+  const { expectedResourceRevision: _expectedResourceRevision, nativeDelivery: _nativeDelivery, ...reference } = selection;
+  return BrokeredWorkflowTeamModelSelectionV1Schema.parse(reference);
+}
+
+/** Exact brokered models the requester lends to the signed Workflow start. */
+export function readWorkflowLentBrokeredModelsV1(
+  choices: readonly WorkflowPoolModelChoiceV1[],
+  pools?: WorkflowRunSignInsV1['pools'],
+): BrokeredWorkflowTeamModelSelectionV1[] {
+  const result: BrokeredWorkflowTeamModelSelectionV1[] = [];
+  const add = (selection: TeamCredentialProviderModelSelectionV1 | null | undefined) => {
+    const reference = selection ? readWorkflowLentBrokeredModelReferenceV1(selection) : undefined;
+    if (reference && !result.some(candidate => sameStrictJsonValue(candidate, reference))) result.push(reference);
+  };
+  for (const { modelRef, teamCredentialModel } of choices) {
+    add(teamCredentialModel ?? (modelRef && 'source' in modelRef && modelRef.source === 'team_resource'
+      ? readTeamCredentialProviderModelSelection({ modelSelection: { v: 2, ref: modelRef, updatedAt: 0 } }) : undefined));
+  }
+  for (const pool of pools ?? []) {
+    if (!('models' in pool)) continue;
+    for (const { selection } of pool.models) {
+      if (selection.deliveryMode !== 'brokered') throw createActionExecuteFailureError(sharedPoolRunSignInFailure(pool.poolName));
+      add(selection);
+    }
+  }
+  return result;
+}
 
 type WorkflowPoolStepChoice = Pick<WorkflowPoolModelChoiceV1, 'connectedServices' | 'modelRef' | 'teamCredentialModel'> & Readonly<{
   agentTarget?: AgentExecutionTargetV1 | null;
