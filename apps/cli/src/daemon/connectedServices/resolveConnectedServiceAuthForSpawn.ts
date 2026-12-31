@@ -52,7 +52,8 @@ import type {
 } from './materialization/materializer';
 import { resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds } from './accountGroups/selection/resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds';
 import { selectConnectedServiceAuthGroupCandidate, resolveConnectedServiceAuthGroupModelEligibilityBlocker, projectConnectedServiceAuthGroupQuotaSnapshot } from './accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
-import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES } from './runs/materializeContract';
+import { CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES, EXECUTION_RUN_ACCOUNTS_CHANGED } from './runs/materializeContract';
+import { readPurposePoolSelectionMismatch } from './purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { ConnectedServiceSpawnNoEligibleMemberError } from './accountGroups/selection/ConnectedServiceSpawnNoEligibleMemberError';
 export { ConnectedServiceSpawnNoEligibleMemberError } from './accountGroups/selection/ConnectedServiceSpawnNoEligibleMemberError';
 import { buildQualifiedConnectedAccountAuthGroupSwitchState } from './accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
@@ -1787,6 +1788,7 @@ function admitGrantedConnectedServiceAuthForSpawn(params: Pick<SpawnAuthInput,
 export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput & Readonly<{
   admittedAuth?: ConnectedServiceSpawnAdmission;
   retainAdmittedAccount?: boolean;
+  reportOvertakenPool?: true;
   /** The Session's own granted credential revisions; set only together with the grant-backed `connectedAccountsOwner`. */
   grantedCredentialRevisionsByServiceId?: ReadonlyMap<ConnectedAccountServiceKey, ConnectedServiceCredentialRevisionV1>;
 }>): Promise<Readonly<{
@@ -1923,6 +1925,14 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
           : {}),
       };
     } catch (error) {
+      const mismatch = params.reportOvertakenPool ? readPurposePoolSelectionMismatch(error) : undefined;
+      if (mismatch && groupSelections.get(buildQualifiedPluginContributionKey(mismatch.service))?.groupId === mismatch.groupId) {
+        // The next opening admits the current account and pool through the ordinary launch path.
+        params.signal?.throwIfAborted();
+        if (!params.isAccountRuntimeCurrent || await params.isAccountRuntimeCurrent()) {
+          throw new Error(EXECUTION_RUN_ACCOUNTS_CHANGED);
+        }
+      }
       if (!(error instanceof ConnectedServiceMaterializationBlockedError)) throw error;
       if (params.retainAdmittedAccount || attempt >= maxMaterializationAttempts - 1) throw error;
       const recovered = await maybeRecoverGroupAfterSpawnMaterializationFailure({

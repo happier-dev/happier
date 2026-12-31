@@ -653,6 +653,15 @@ function targetKey(target: QualifiedConnectedAccountPurposeBindingTargetV1): str
   return JSON.stringify(target);
 }
 
+type PurposePoolSelectionMismatch = Extract<QualifiedConnectedAccountPurposeBindingTargetV1, { kind: 'group' }>;
+
+// Keep pool identity out of the public plugin error.
+const purposePoolSelectionMismatches = new WeakMap<object, PurposePoolSelectionMismatch>();
+
+export function readPurposePoolSelectionMismatch(error: unknown): PurposePoolSelectionMismatch | undefined {
+  return error !== null && typeof error === 'object' ? purposePoolSelectionMismatches.get(error) : undefined;
+}
+
 function resourceNotSelected(purpose: QualifiedConnectedAccountPurposeV1): PluginError {
   return new PluginError({
     code: 'plugin_host_access_resource_not_selected',
@@ -1677,7 +1686,9 @@ export function createConnectedAccountPurposeBindingOwner(
       input.expectedAccount
       && !sameQualifiedConnectedAccountRef(input.expectedAccount, resolved.resolved.account)
     ) {
-      throw resourceNotSelected(input.purpose);
+      const error = resourceNotSelected(input.purpose);
+      if (resolved.target.kind === 'group') purposePoolSelectionMismatches.set(error, resolved.target);
+      throw error;
     }
     let materializedCredentialRevision: ConnectedServiceCredentialRevisionV1 | null = null;
     let admittedTeamResource: Readonly<{ teamId: string | null; displayName: string | null; resourceRevision: number }> | null = null;

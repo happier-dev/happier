@@ -1951,7 +1951,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       releaseInput();
       cancelExecutionRunController(controller);
       await settleExecutionRunController({ runId, controller, controllers: this.controllers });
-      const reopened = await this.ensure(runId, { resume: 'if_running', admittedRun, reopenedForInput: localId, pendingReturn: 'caller' });
+      const open = (admittedRun: ExecutionRunState) => this.ensure(runId, {
+        resume: 'if_running', admittedRun, reopenedForInput: localId, pendingReturn: 'caller',
+      });
+      let reopened = await open(admittedRun);
+      if (!reopened.ok && reopened.errorCode === EXECUTION_RUN_ACCOUNTS_CHANGED) {
+        const retained = this.runs.get(runId);
+        if (this.reopeningPendingInput.get(runId) === reopening && retained?.status === 'running'
+          && !this.controllers.has(runId)) {
+          reopened = await open(retained);
+        }
+      }
       if (reopened.ok) {
         reopenedWithInput = reopening.attached;
       } else if (this.reopeningPendingInput.get(runId) === reopening && this.runs.get(runId)?.status === 'failed') {

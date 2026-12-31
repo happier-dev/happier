@@ -76,6 +76,7 @@ import {
 import {
     CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES,
     ConnectedServiceRunCurrentnessErrorCodeSchema,
+    EXECUTION_RUN_ACCOUNTS_CHANGED,
     type ConnectedServiceRunBroughtAgents,
     type ConnectedServiceRunBroughtAgentsReader,
     type ConnectedServiceRunMaterializationHandler,
@@ -113,6 +114,7 @@ type ResolveAuthForSpawnInput = Readonly<{ parentSessionId: string | null;
     | 'admitTeamGroupMember'
     | 'refuseSharedPoolMember'
     | 'resumeReachabilityRequired'
+    | 'reportOvertakenPool'
     | 'modelId'
     | 'resolveQualifiedPurposeBindingSnapshot'
     | 'signal'
@@ -1128,6 +1130,7 @@ export function createExecutionRunConnectedServicesBridge(
                             connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, qualifiedPurposeBindingSnapshot: null };
                     } else resolved = await deps.resolveAuthForSpawn({
                         signal,
+                        reportOvertakenPool: true,
                         ...(memberLaunch ? { agentLaunchTarget: memberLaunch.target } : {}),
                         parentSessionId: runner.parentSessionId,
                         requesterSessionBootstrap: runner.requesterSessionBootstrap,
@@ -1242,6 +1245,10 @@ export function createExecutionRunConnectedServicesBridge(
                             : error instanceof Error ? error.message : null,
                     );
                     if (currentnessCode.success) {
+                        if (currentnessCode.data === EXECUTION_RUN_ACCOUNTS_CHANGED
+                            && (signal?.aborted || !runner.isCurrent() || !contributionLease.isCurrent())) {
+                            return blocked('Execution-run connected services authority is no longer current');
+                        }
                         logger.warn('[DAEMON RUN] Execution-run connected services currentness refused', {
                             runId: input.runId, agentId, errorCode: currentnessCode.data,
                         });

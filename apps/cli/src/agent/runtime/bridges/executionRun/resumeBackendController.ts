@@ -25,7 +25,7 @@ import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunP
 import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunEnsureResult } from './ensureExecutionRun';
 import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/create';
-import { projectExecutionRunError } from './errors';
+import { EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError } from './errors';
 import type { finishExecutionRun } from './finishExecutionRun';
 
 export type ExecutionRunResumeMaterializationHooks = Readonly<{
@@ -434,7 +434,8 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     return { ok: true };
   } catch (error: unknown) {
     const projected = projectResumeFailure(error);
-    if (isMissingProviderState(projected) || projected.code === 'execution_run_protocol_unsupported') {
+    if (isMissingProviderState(projected) || projected.code === 'execution_run_protocol_unsupported'
+      || (projected.code === EXECUTION_RUN_ACCOUNTS_CHANGED && resumeCtrl.runtimeId === null)) {
       rollbackProvisionalResume();
       await retireResumeOccurrence();
       return resumeFailure(error, projected);

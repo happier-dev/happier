@@ -206,7 +206,11 @@ export const CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES = {
     requesterHomeUnavailable: 'requester_agent_credential_isolation_unavailable',
 } as const;
 
+/** The accounts a Run was opened with aren't the ones it would get now. */
+export const EXECUTION_RUN_ACCOUNTS_CHANGED = 'execution_run_connected_service_generation_refresh_required';
+
 export const ConnectedServiceRunCurrentnessErrorCodeSchema = z.enum([
+    EXECUTION_RUN_ACCOUNTS_CHANGED,
     ...CONNECTED_SERVICE_GROUP_MUTATION_CURRENTNESS_FAILURE_CODES,
     ...CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES,
 ]);
