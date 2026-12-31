@@ -4306,6 +4306,25 @@ describe('DocumentShareSheet', () => {
         await hook.unmount();
     });
 
+    it.each(['embedded', 'linked_unsplash'] as const)('offers to refuse the network of %s photos before the first link', async photos => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: photos }, body: '{}' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_preview.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+
+        const photoSwitch = screen.findByTestId('session-public-link-network-off');
+        if (photos === 'embedded') {
+            expect(photoSwitch).toBeNull();
+            return;
+        }
+        expect(photoSwitch?.props.value).toBe(false);
+        await act(async () => { photoSwitch!.props.onValueChange(true); });
+        await screen.pressByTestIdAsync('session-public-link-options-create');
+        await settle();
+        expect(host.publicShare).toMatchObject({ networkOff: true });
+    });
+
     it.each(['embedded', 'linked_unsplash'] as const)('updates a link with its own %s photos and no further question', async photos => {
         host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: photos }, body: '{}' };
         host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },

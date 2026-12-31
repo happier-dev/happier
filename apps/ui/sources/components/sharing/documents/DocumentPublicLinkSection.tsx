@@ -112,7 +112,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
     // Guests load linked photos only when the preview links them and the link itself leaves network access on.
     const canTurnPreviewNetworkOff = link.unsplashPhotoDelivery === 'linked_unsplash' && !link.publication?.networkOff;
     const photoNetworkLabel = t('shareSheet.publicLink.unsplashNetwork', { host: unsplashHost });
-    const networkConsequenceStatus = draftDesignPhotos ? 'ready' : !visual ? undefined : link.loading ? 'loading'
+    const networkConsequenceStatus = draftDesignPhotos || (canTurnPreviewNetworkOff && !link.publication) ? 'ready' : !visual ? undefined : link.loading ? 'loading'
         : link.error || !link.networkPolicy ? 'unavailable' : 'ready';
     const networkPolicyLabel = draftDesignPhotos || canTurnPreviewNetworkOff ? photoNetworkLabel : !visual ? undefined : networkConsequenceStatus === 'ready'
         ? describePublicLinkNetworkConsequence({ visualCount: 1,
