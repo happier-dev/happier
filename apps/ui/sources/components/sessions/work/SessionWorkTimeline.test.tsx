@@ -5,6 +5,7 @@ import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/tes
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -53,6 +54,31 @@ describe('the Timeline of a Session’s work', () => {
         await screen.update(timeline([turn('untold', 'failed', 6, 10), turn('next', 'completed', 20, 30)]));
         expect(said('halt:session:helper:untold')).toBeUndefined();
         expect(said('resumed:session:helper:next')).toBeUndefined();
+        await screen.unmount();
+    }, 180_000);
+
+    it('says of a stopped agent that it was stopped, not that it finished', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { SessionWorkTimelineContent } = await import('./SessionWorkTimeline');
+        const agent = (id: string, status: AgentActivityEntry['status']): AgentActivityEntry => ({
+            id, status, title: id, kind: 'subagent', metaDetail: null, startedAtMs: 5, endedAtMs: status === 'cancelled' ? 40 : 30,
+            provenance: 'local', detailState: 'loaded', parentId: null, runId: null, sidechainId: null,
+            subagentId: id, attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION,
+        });
+        const projection = projectWork({
+            sessionId: 'lead', workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), reportSessions: [],
+            agentEntries: [agent('Read the terms', 'cancelled'), agent('Compare other shops', 'succeeded')],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const history: SessionWorkTimelineHistory = { kind: 'ready', pages: [{ nextCursor: null, exchanges: [], personInputs: [], members: [
+            { sessionId: 'lead', starterSessionId: null, startedAt: 0, endedAt: null, turns: [], models: [] },
+        ] }] };
+        const screen = await renderScreen(<SessionWorkTimelineContent serverId="home" onRetry={() => {}} live={false} size="page" projection={projection}
+            lead={{ key: 'session:lead', title: 'Gift vouchers', agentId: 'claude', startedAtMs: 0 }} onOpenItem={() => {}} history={history} />);
+        await React.act(async () => screen.findHostByTestId('session-work-timeline-scope')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 600 } } }));
+        const said = (name: string) => screen.findByTestId(`session-work-timeline-row:end:agent:${name}`)?.props.accessibilityLabel;
+        expect(said('Read the terms')).toContain('sessionWork.timeline.wasStopped');
+        expect(said('Compare other shops')).toContain('sessionWork.timeline.finished');
         await screen.unmount();
     }, 180_000);
 

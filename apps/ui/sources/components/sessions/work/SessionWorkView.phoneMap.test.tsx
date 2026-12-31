@@ -20,6 +20,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { CurrentSessionPresentationActionInputV1Schema, type CurrentSessionPresentationIntentResultV1 } from '@happier-dev/protocol/sessions';
+import type { WorkPieceSource } from './workPieces';
 import type { PresentationService } from '@happier-dev/plugin-sdk/interactions';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -90,7 +91,7 @@ const { Item } = await import('@/components/ui/lists/Item');
 const { ExpandableItem } = await import('@/components/ui/lists/ExpandableItem');
 const { SessionWorkView } = await import('./SessionWorkView');
 const { SessionWorkerQuestion } = await import('./SessionWorkerQuestion');
-const { groupWorkByState } = await import('./workProjection');
+const { groupWorkByState, projectWork } = await import('./workProjection');
 const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
 const { SessionPresentedSurfacePresentationTarget } = await import('@/components/sessions/companion/presentation/SessionPresentedSurfacePresentationTarget');
 const { readSessionPresentationAdapterAtAddress } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
@@ -125,11 +126,18 @@ function CountedWorkMap(props: Readonly<{ serverId: string; counter: ReturnType<
 function WorkHost(props: Readonly<{ serverId: string; sessionId?: string; onPane?: (pane: AppPaneScopeApi) => void;
     presentationTarget?: boolean; showWork?: boolean; workPresented?: boolean; onRevealComposer?: () => void;
     children?: React.ReactNode; showComposerQuestion?: boolean; leadAsks?: boolean;
-    onSources?: (sources: ReturnType<typeof useSessionWorkSourcesOwner>) => void }>) {
+    onSources?: (sources: ReturnType<typeof useSessionWorkSourcesOwner>) => void;
+    /** The saved pieces of the job, beside what the Session itself shows. */
+    pieceSources?: readonly WorkPieceSource[] }>) {
     const sessionId = props.sessionId ?? 'lead';
     const activity = useSessionAgentActivity({ sessionId, serverId: props.serverId });
-    const sources = useSessionWorkSourcesOwner({ sessionId, serverId: props.serverId,
+    const owned = useSessionWorkSourcesOwner({ sessionId, serverId: props.serverId,
         ownerMetadata: storage.getState().sessions[sessionId]?.metadata ?? null, agentActivity: activity });
+    const { pieceSources } = props;
+    const sources = React.useMemo(() => pieceSources ? { ...owned, projection: projectWork({
+        sessionId, reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries: [], pieceSources,
+        describeAgentStatus: entry => entry.status, describeProgress: () => '',
+    }) } : owned, [owned, pieceSources, sessionId]);
     React.useLayoutEffect(() => props.onSources?.(sources), [props.onSources, sources]);
     const scopeId = createSessionPaneScopeId(sessionId, props.serverId);
     const workView = props.showWork !== false ? <SessionWorkView sessionId={sessionId} serverId={props.serverId} scopeId={scopeId} onRevealComposer={props.onRevealComposer} /> : null;
@@ -1043,6 +1051,47 @@ describe('phone Work List → Map', () => {
         } finally {
             await screen.unmount();
             storage.setState(initial, true);
+            await connection.dispose();
+        }
+    });
+
+    it.each(['phone', 'desktop'] as const)('carries the line to whoever leads through every view of a job where the chat is another screen: %s', async device => {
+        deviceDimensions.width = device === 'phone' ? 390 : 1400;
+        const connection = await restoreServerAccountForTest({
+            serverUrl: `https://work-line-${device}.test`, serverIdentityId: `srv_work_line_${device}`, accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { serverId } = connection;
+        await ensureSessionDraftRepositoryHydrated(getActiveServerAccountScope()!);
+        storage.setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId }) }, sessionListRowsByServerId: {} });
+        const letter: WorkPieceSource['ref'] = { kind: 'task', ownerAccountId: 'account', taskId: 'letter' };
+        const pieceSources: readonly WorkPieceSource[] = [
+            { ref: letter, title: 'The text of the letter', href: '/tasks/letter', classification: { state: 'started' }, workerKeys: [] },
+            { ref: { ...letter, taskId: 'day' }, title: 'Send it on a chosen day', href: '/tasks/day', classification: { state: 'unstarted' }, workerKeys: [], blockedBy: [{ ownerAccountId: 'account', taskId: 'letter' }] },
+        ];
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
+        const screen = await renderScreen(<SessionViewerSourceAccountScopeProvider accountLifetime={captureActiveServerAccountScopeLifetime()}>
+            <WorkHost serverId={serverId} pieceSources={pieceSources} />
+        </SessionViewerSourceAccountScopeProvider>, {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            for (const view of ['list', 'board', 'flow', 'map', 'timeline']) {
+                await screen.pressByTestIdAsync(`session-work-view:${view}`);
+                expect([view, screen.findByTestId('work-message') !== null]).toEqual([view, device === 'phone']);
+            }
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+            resetSessionDraftRepositoryForTests();
             await connection.dispose();
         }
     });

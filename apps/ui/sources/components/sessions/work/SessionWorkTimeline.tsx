@@ -232,6 +232,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                 const failed = members.map(({ key }) => itemByKey.get(key)).filter((work) => work !== undefined && isWorkStatusFailure(work.status));
                 const name = joinList(failed.length > 0 ? failed.map((work) => marked(work!.title)) : nameMembers(members));
                 if (failed.length > 0) return { title: readNames(t('sessionWork.timeline.noResult', { name })), detail: joinHappierFacts(...failed[0]!.facts) || null };
+                if (returnToKey === null && members.every(({ key }) => itemByKey.get(key)?.status.glyph === 'pause')) return { title: readNames(t('sessionWork.timeline.wasStopped', { name })) };
                 return { title: readNames(returnToKey === null ? t('sessionWork.timeline.finished', { name })
                     : t('sessionWork.timeline.cameBack', { name, recipient: marked(nameOf(returnToKey)) })) };
             }

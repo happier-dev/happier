@@ -392,7 +392,7 @@ export type HappierWorkSummaryProps = Readonly<{
   phase: HappierWorkSummaryPhase;
   /** The work's mark (an Agent mark, an avatar), drawn at 30pt. */
   mark: ReactNode;
-  /** The corner's live indicator while `live`; omitted, the shared spinner. */
+  /** The corner's live indicator while `live`; omitted, the shared spinner; `null` leaves it out. */
   liveIndicator?: ReactNode;
   /**
    * The one quiet line, in order, joined by " · ". Lead with the fact that matters (what it needs
@@ -478,7 +478,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
       <View testID={testID ? `${testID}:attention-dot` : undefined} style={INLINE_INDICATOR_STYLE}>
         <View style={[styles.attentionDot, { backgroundColor: theme.colors.attention.foreground }]} />
       </View>
-    ) : phase === 'live' ? (
+    ) : phase === 'live' && props.liveIndicator !== null ? (
       <View testID={testID ? `${testID}:live` : undefined} style={INLINE_INDICATOR_STYLE}>
         {props.liveIndicator ?? <HappierSpinner size={9} color={theme.colors.secondaryText} />}
       </View>
@@ -532,7 +532,7 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
               >
                 <View style={[styles.attentionDot, { backgroundColor: theme.colors.attention.foreground }]} />
               </View>
-            ) : phase === 'live' ? (
+            ) : phase === 'live' && props.liveIndicator !== null ? (
               <View testID={testID ? `${testID}:live` : undefined} style={[styles.badge, { backgroundColor: theme.colors.surface }]}>
                 {props.liveIndicator ?? <HappierSpinner size={9} color={theme.colors.secondaryText} />}
               </View>

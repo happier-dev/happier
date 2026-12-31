@@ -170,6 +170,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginHorizontal: -HAPPIER_WORK_PANE_METRICS.contentInsetPx,
     },
     timeline: { width: '100%', alignSelf: 'center' },
+    // Its words and boxes stand under the rows above them.
+    flow: { paddingHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx },
     content: {
         width: '100%',
         alignSelf: 'center',
@@ -635,9 +637,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
         : projectSessionCrewTree({ rows: roles.crew.rows, branchRowId: roles.crew.branchRowId, groups: fullStateGroups, rowIdByItemKey, rosterByItemKey }),
     [fullStateGroups, hasCrew, roles, rosterByItemKey, rowIdByItemKey]);
     const showsBoard = view === 'board' && projection !== null;
-    // On a phone the chat is another screen: the Board carries the line to whoever leads.
+    // On a phone the chat is another screen: the Board, and every view of a job, carries the line to whoever leads.
     const { selecting, chooseSeveral } = useWorkSelection();
-    const writesHere = phone && showsBoard && !selecting && lifetime;
+    const writesHere = phone && (showsBoard || (projection !== null && projection.pieces.length > 0)) && !selecting && lifetime;
     const [fieldRise, setFieldRise] = React.useState(0);
     const showsFlow = view === 'flow' && projection !== null;
     const showsTimeline = view === 'timeline' && projection !== null;
@@ -1027,7 +1029,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         <SessionWorkOverview projection={projection} size="pane" onOpenItem={pressItem} />
                         <SessionWorkBoard projection={projection} show={show} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
                     </>) : showsFlow && projection ? (
-                        <SessionWorkFlow projection={projection} show={show} lead={timelineLead} onOpenItem={pressItem} />
+                        <View style={styles.flow}><SessionWorkFlow projection={projection} show={show} lead={timelineLead} onOpenItem={pressItem} /></View>
                     ) : view === 'map' && workMap && projection ? (
                         <SessionWorkMapView map={workMap} projection={shownWork ?? projection} showFacts={false} agentsOnly={show === 'agents'} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
                     ) : stateGroups ? (<>

@@ -46,6 +46,15 @@ async function stateWordStyle(status: AgentActivityEntry['status']) {
 }
 
 describe('SessionAgentActivitySummary', () => {
+    it('gives up what turns at the mark together with the mark', async () => {
+        const presentation = resolveSessionAgentActivityPresentation({ entry: { ...entry('running'), endedAtMs: null } });
+        const screen = await renderScreen(<SessionAgentActivitySummary presentation={presentation} testID="row" />);
+        expect(screen.findByTestId('row:live')).not.toBeNull();
+        await screen.update(<SessionAgentActivitySummary presentation={presentation} testID="row" mark={<React.Fragment />} />);
+        expect(screen.findByTestId('row:live')).toBeNull();
+        await screen.unmount();
+    });
+
     it('withdraws the retained live elapsed clock and reopens at the current start and status', async () => {
         const now = Date.parse('2026-09-30T12:00:00.000Z');
         vi.useFakeTimers({ now });

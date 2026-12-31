@@ -74,6 +74,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     wideContent: { paddingHorizontal: 24 },
     wideBoard: { marginHorizontal: -8 },
     tabs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', columnGap: 24, rowGap: 12, minHeight: 56, marginBottom: -16 },
+    // What Show and the menu are for goes to the next line together where the tabs leave no room.
+    controls: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     more: { marginLeft: 'auto' },
     timelineTabs: { paddingHorizontal: 16, paddingBottom: 28 },
 }));
@@ -162,9 +164,11 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
                 activeTabId={view}
                 onSelectTab={setView}
             />
-            {showFilter}
-            {actions.length > 0 ? <View style={styles.more}>
-                <ItemRowActions title={t('sessionWork.title')} actions={actions} overflowOnly overflowTriggerTestID="session-work-wide-more" />
+            {showFilter || actions.length > 0 ? <View style={styles.controls}>
+                {showFilter}
+                {actions.length > 0 ? <View style={styles.more}>
+                    <ItemRowActions title={t('sessionWork.title')} actions={actions} overflowOnly overflowTriggerTestID="session-work-wide-more" />
+                </View> : null}
             </View> : null}
         </View>
     );
