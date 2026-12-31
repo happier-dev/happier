@@ -474,7 +474,12 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     }, [automaticAvailable, automaticService, automaticServiceAction, props.authEntryOptions.requestedHomeTarget,
         props.onContinueWithAccountServiceProvider, runWelcomeAuthenticationAction, stepId]);
     const automaticEntry = props.authEntryOptions.automaticAuthenticationAction;
-    const automaticTarget = props.authEntryOptions.requestedHomeTarget;
+    const automaticTarget = props.authEntryOptions.requestedHomeTarget ?? (
+        automaticEntry?.execution.kind === 'oauth' && wizardPlatform === 'web'
+        && isSameServerUrl(activeServerSnapshot.serverUrl, readConfiguredServerUrlEnv())
+            ? props.authEntryOptions.homeTarget
+            : undefined
+    );
     const authoritativeEntry = props.authEntryOptions.serverAvailability === 'ready' && !props.authEntryOptions.authEntryUnavailable;
     const automaticSelectedHome = props.authEntryOptions.observedHomeServerIdentityId;
     const automaticEntryAvailable = automaticAvailable && authoritativeEntry && !automaticServiceAction

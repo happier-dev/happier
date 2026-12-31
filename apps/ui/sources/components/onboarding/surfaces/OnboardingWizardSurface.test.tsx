@@ -23,6 +23,7 @@ import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCap
 import { PersonalHomeBootstrapRequestContext } from '@/components/personalHome/bootstrap/personalHomeBootstrapRequest';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -1561,6 +1562,64 @@ describe('OnboardingWizardSurface', () => {
             homeTarget, requestedHomeTarget: homeTarget,
         } };
     }
+
+    it.each([
+        { home: 'configured', serverUrl: 'http://127.0.0.1:53288', startsAutomatically: true },
+        { home: 'other', serverUrl: 'http://127.0.0.1:53289', startsAutomatically: false },
+    ])('only starts OAuth for the configured web Home without a selection ($home)', async ({ serverUrl, startsAutomatically }) => {
+        desktopHostMockState.kind = null;
+        vi.stubGlobal('__TAURI_INTERNALS__', undefined);
+        process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = 'http://127.0.0.1:53288';
+        const serverIdentityId = 'srv_automatic_home';
+        const saved = await profiles.upsertServerProfile({ serverUrl, name: 'Example Home' });
+        const profile = await profiles.setServerProfileIdentityForUrl(serverUrl, serverIdentityId, saved.id);
+        if (!profile) throw new Error('Expected the saved Home identity');
+        await seedPersistedHomeProfilesForTests({
+            profiles: [profile], activeServerId: profile.id, activeServerIdIsExplicit: false,
+            browserStorage: window.localStorage,
+        });
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({
+            serverId: serverIdentityId, serverUrl, isSelectionExplicit: false,
+        });
+
+        const operation = { methodId: 'github', action: 'login', mode: 'keyless' } as const;
+        const { createUsableAuthEntryObservation } = await import('@/components/account/auth/useAuthEntryOptions');
+        const observation = createUsableAuthEntryObservation({
+            features: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }),
+            entryProjection: {
+                v: 1, state: 'ready', scope: { kind: 'home' },
+                actions: [{ kind: 'authenticate', ...operation, origin: 'home', presentation: { displayName: 'GitHub' } }],
+                autoRedirect: operation,
+            },
+            authEntryUnavailable: false,
+        });
+        const homeTarget = { kind: 'saved_profile', profileRef: serverIdentityId } as const;
+        const onContinueWithHomeAuthentication = vi.fn();
+        const { useOnboardingWizardController } = await import('./useOnboardingWizardController');
+        const authEntryOptions = {
+            ...implicitHomeAuthOptions, ...observation.options,
+            serverAvailability: observation.serverAvailability, serverUrlForCopy: serverUrl, homeTarget,
+        };
+        const hook = await renderHook(() => useOnboardingWizardController({
+            layout: 'portrait', isDesktopShell: false, isHomeAuthenticated: false,
+            authEntryOptions, onContinueWithHomeAuthentication,
+        }));
+        try {
+            await flushHookEffects({ cycles: 2, turns: 2 });
+            await hook.rerender();
+            await flushHookEffects({ cycles: 2, turns: 2 });
+            if (startsAutomatically) {
+                expect(onContinueWithHomeAuthentication).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    authority: { purpose: 'home', target: homeTarget },
+                    execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' },
+                }), expect.objectContaining({ automatic: true }));
+            } else {
+                expect(onContinueWithHomeAuthentication).not.toHaveBeenCalled();
+            }
+        } finally {
+            await hook.unmount();
+        }
+    });
 
     it.each([
         { methodId: 'github', savedSession: false, admitted: true },

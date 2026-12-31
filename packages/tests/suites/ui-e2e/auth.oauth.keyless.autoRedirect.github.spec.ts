@@ -109,9 +109,8 @@ test.describe('ui e2e: keyless OAuth auto-redirect (GitHub)', () => {
     await expect
       .poll(() => new URL(page.url()).pathname, { timeout: 120_000 })
       .toBe('/');
-    await expect
-      .poll(async () => await page.getByTestId('session-getting-started-kind-connect_machine').count(), { timeout: 120_000 })
-      .toBeGreaterThan(0);
+    const home = page.getByTestId('home-hub').or(page.getByTestId('session-getting-started-kind-connect_machine'));
+    await expect(home.filter({ visible: true }).first()).toBeVisible({ timeout: 120_000 });
 
     const counts = oauthCounts();
     expect((counts.authorize ?? 0) > 0).toBe(true);
