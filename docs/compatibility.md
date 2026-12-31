@@ -2956,6 +2956,12 @@ that fact still fails with `invalid_reference_scope`. Earlier strict
 development readers need the matching 0.3 Action host and daemon to open seeds
 with either field. Ordinary Runs omit both projections.
 
+For an accepted Review with no limit, `workflow.run.get` optionally projects
+`reviewImproveWithoutRoundLimit` from Review admission and the frozen loop.
+Run again keeps the accepted inputs and hides their internal fields. Earlier
+strict SDK readers need a matching development build for this Action result.
+Stored Runs and Home responses use their existing formats.
+
 ## Workflow trigger Event references (unreleased 0.3)
 
 The closed Workflow value-reference union adds `trigger_event`, and the private

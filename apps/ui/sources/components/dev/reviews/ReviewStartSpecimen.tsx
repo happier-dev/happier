@@ -181,6 +181,9 @@ const SCENES: Readonly<Record<string, readonly ReviewDraftStep[]>> = {
   'try-it-no-app': [{ kind: 'review', reviewers: pick('claude'), instructions: '' }, { ...createReviewTryItStep(), reviewers: pick('codex') }],
   'run-qa': [{ ...SPECIMEN_TRY_IT, instructions: 'Renaming a saved filter keeps its results' }],
   improve: [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
+  'improve-no-limit': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
+  'improve-invalid': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
+  'people-only': [{ kind: 'review', reviewers: pick('mika'), instructions: '' }],
   sheet: [
     { kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' },
     {
@@ -356,7 +359,8 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
       <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>
       <RoundButton title={kind === 'qa' ? t('reviewWalkthrough.start.tryIt.runQa') : t('runPage.launcher.start.review', { count: 1 })} onPress={noop} />
     </ModalCardFooterActions> }), [kind, props.onClose]));
-  const [then, setThen] = React.useState<ReviewStartThen>(scene === 'improve' ? 'improve' : 'report');
+  const [then, setThen] = React.useState<ReviewStartThen>(scene.startsWith('improve') ? 'improve' : 'report');
+  const [fixRounds, setFixRounds] = React.useState(scene === 'improve' ? '3' : scene === 'improve-invalid' ? '0' : '');
   const [subject, setSubject] = React.useState<ReviewStartSubjectValue>('uncommitted');
   const [walkthrough, setWalkthrough] = React.useState(false);
   const [narratorEngineId, setNarratorEngineId] = React.useState<string | null>(null);
@@ -429,7 +433,9 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
         />
         {kind === 'qa' ? null : <ReviewStartOptions
           then={then}
-          improvable
+          improvable={steps.some(step => step.reviewers.some(reviewer => reviewer.kind !== 'person'))}
+          automaticFixRounds={{ text: fixRounds, noLimit: fixRounds.trim() === '',
+            invalid: fixRounds.trim() !== '' && !(Number.isSafeInteger(Number(fixRounds)) && Number(fixRounds) > 0), onChange: setFixRounds }}
           onThenChange={setThen}
           walkthrough={walkthrough}
           onWalkthroughChange={setWalkthrough}

@@ -246,6 +246,8 @@ let sequence = 0;
 let screen: Screen;
 let backends: Record<string, { available: boolean; intents: string[] }>;
 let legacyCostQuestion: ReturnType<typeof ReviewEngineListItemSchema.parse>['costConsent'];
+let improveProjectRounds: number | undefined;
+let improveProjectRead: (() => Promise<Response | undefined> | Response | undefined) | undefined;
 let projectWorkspaceRefs: NonNullable<Parameters<typeof createPlainProjectAccountRowListFixture>[0]>['workspaceRefs'] = [];
 let creationAudienceBoundary: ((projectSourceId: string) => Response | Promise<Response>) | null = null;
 const creationAudienceRequests: string[] = [];
@@ -589,6 +591,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         roleOverrides = {};
         legacyCostQuestion = undefined;
         projectWorkspaceRefs = [];
+        improveProjectRounds = undefined;
+        improveProjectRead = undefined;
         creationAudienceBoundary = null;
         creationAudienceRequests.length = 0;
         uninstalledAgentId = null;
@@ -878,6 +882,23 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 if (request.path === '/v1/account/authoring-memory/lastUsedProfile') return Response.json({ status: 'absent' });
                 if (request.path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
                 if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (request.path === '/v1/home/governance/get' && record(request.body).projection === 'session_defaults') {
+                    return Response.json({ homeDefaults: null });
+                }
+                if (request.path === '/v1/account/project-rows/read' && (improveProjectRounds !== undefined || improveProjectRead)) {
+                    const { ProjectAccountRowReadRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+                    const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+                    const { key } = ProjectAccountRowReadRequestV1Schema.parse(request.body);
+                    if (key.kind === 'project-session-defaults' && key.projectKey === 'improve-project') {
+                        const reply = await improveProjectRead?.();
+                        if (reply) return reply;
+                        const cipher = createProjectAccountRowCipherV1({ mode: 'plain' });
+                        return Response.json({ status: 'present', row: { key, revision: 1, content: cipher.seal({
+                            key, value: { settings: improveProjectRounds === undefined ? {} : { automaticFixRounds: { maxRounds: improveProjectRounds } } },
+                        }) } });
+                    }
+                    return Response.json({ status: 'absent' });
+                }
                 if (request.path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: projectWorkspaceRefs }));
                 if (request.path === '/v1/reviews/creation-audience' && creationAudienceBoundary) {
                     const projectSourceId = String(record(request.body).projectSourceId);
@@ -5533,6 +5554,153 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts).toEqual([]);
         expect(screen.getTextContent()).toContain(t('sessionDrafts.executionRunStart.secretReferenceOverlayUpdateRequired'));
     });
+    async function openImproveRounds(me: number | null, project?: number) {
+        const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        retainAccountSettingsRawSnapshot({ serverId, accountId: 'account_1' }, 2, { automaticFixRounds: { maxRounds: me } });
+        if (project !== undefined || improveProjectRead) {
+            improveProjectRounds = project;
+            projectWorkspaceRefs = [{ id: 'improve-checkout', serverId, projectKey: 'improve-project',
+                machineId: 'machine_1', rootPath: '/repo', createdAtMs: 1 }];
+            getStorage().setState(state => ({ sessions: { session_1: { ...state.sessions.session_1!, ownerAccountId: 'account_1' } } }));
+        }
+        await loadProjectRows();
+        await mount({ intent: 'review', comparisonReview: { cwd: '/repo', comparison: { kind: 'workingTree' },
+            comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
+        await reviewers(['claude']);
+        await screen.pressByTestIdAsync('review-start-then:improve');
+    }
+
+    const improveRoundsField = () => screen.findHostByTestId('review-start-automatic-fix-rounds');
+
+    async function saveRoundsRecipe() {
+        await screen.pressByTestIdAsync('review-start-advanced:header');
+        await screen.pressByTestIdAsync('review-start-save-as-workflow');
+        const entry = reviewRouterPush.mock.calls.at(-1)?.[0];
+        expect(entry, screen.getTextContent()).toMatchObject({ pathname: '/workflows/new' });
+        const seed = readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account_1' });
+        if (!seed?.draft) throw new Error('Expected an editable Workflow draft');
+        const block = validateWorkflowEditorDraft(seed.draft).normalizedDefinition?.blocks[0];
+        if (block?.kind !== 'action') throw new Error('Expected the Review start Action');
+        return block.input;
+    }
+
+    it.each([
+        { name: 'Me', me: 5, project: undefined, typed: undefined, expected: 5 },
+        { name: 'Project', me: 5, project: 8, typed: undefined, expected: 8 },
+        { name: 'typed value', me: 5, project: 8, typed: '2', expected: 2 },
+        { name: 'no limit', me: null, project: undefined, typed: undefined, expected: Number.MAX_SAFE_INTEGER - 1 },
+        { name: 'cleared value', me: 5, project: 8, typed: '', expected: Number.MAX_SAFE_INTEGER - 1 },
+    ])('starts and saves the $name automatic fix rounds from the mounted Improve start', async ({ me, project, typed, expected }) => {
+        await openImproveRounds(me, project);
+        const effective = project ?? me;
+        if (effective !== null) await waitFor(() => expect(improveRoundsField()?.props.value).toBe(String(effective)));
+        if (typed !== undefined) await act(async () => improveRoundsField()!.props.onChangeText(typed));
+        if (expected === Number.MAX_SAFE_INTEGER - 1) {
+            await waitFor(() => expect(improveRoundsField()?.props).toMatchObject({ value: '', placeholder: t('planSurface.noLimit') }));
+        }
+        const recipe = await saveRoundsRecipe();
+        expect(recipe.automaticFixRounds).toEqual({ kind: 'literal', value: expected });
+        await send();
+        expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: expected }]);
+    });
+
+    it.each(['pending', 'failed'] as const)('starts with the readable Me rounds while the Project read is %s', async state => {
+        let projectRequested = false;
+        let release = (_response: Response) => {};
+        improveProjectRead = () => {
+            projectRequested = true;
+            return state === 'pending' ? new Promise<Response>(resolve => { release = resolve; })
+                : new Response('Project unavailable', { status: 503 });
+        };
+        try {
+            await openImproveRounds(5);
+            await waitFor(() => expect(projectRequested).toBe(true));
+            const displayedAtPress = improveRoundsField()?.props.value;
+            await send();
+            expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: 5 }]);
+            expect(displayedAtPress).toBe('5');
+        } finally {
+            release(Response.json({ status: 'absent' }));
+        }
+    });
+
+    it('keeps the submitted Improve rounds visible while Start and its child choice are pending', async () => {
+        const projectReply = createDeferred<void>();
+        const startReply = createDeferred<void>();
+        let projectRequested = false;
+        improveProjectRead = async () => {
+            projectRequested = true;
+            await projectReply.promise;
+            return undefined;
+        };
+        reviewReply = startReply.promise;
+        answerReviewStart = request => relayedReviewStarts.length === 1
+            ? reviewStartResults(request, [{ key: reviewReviewerIdForSelectionV1(0), ...childChoiceRefusal('agent:claude') }])
+            : { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+        try {
+            await openImproveRounds(5, 8);
+            await waitFor(() => expect(projectRequested).toBe(true));
+            expect(improveRoundsField()?.props.value).toBe('5');
+            await send('Review with a delayed reply', false);
+            await waitFor(() => expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: 5 }]));
+
+            await act(async () => projectReply.resolve());
+            expect(improveRoundsField()?.props).toMatchObject({ value: '5', editable: false });
+            expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: 5 }]);
+
+            await act(async () => startReply.resolve());
+            await waitFor(() => expect(screen.findByTestId('execution-run-child-choice')).not.toBeNull());
+            expect(improveRoundsField()?.props).toMatchObject({ value: '5', editable: false });
+            await screen.pressByTestIdAsync('execution-run-child-choice.default');
+            await waitFor(() => expect(relayedReviewStarts).toMatchObject([
+                { then: 'improve', automaticFixRounds: 5 }, { then: 'improve', automaticFixRounds: 5 },
+            ]));
+            await waitFor(() => expect(improveRoundsField()?.props).toMatchObject({ value: '8', editable: true }));
+        } finally {
+            projectReply.resolve();
+            startReply.resolve();
+        }
+    });
+
+    it.each([false, true])('uses an arriving Project value only while the person has not edited rounds (edited: %s)', async edited => {
+        let projectRequested = false;
+        let release = () => {};
+        improveProjectRead = async () => {
+            projectRequested = true;
+            await new Promise<void>(resolve => { release = resolve; });
+            improveProjectRead = undefined;
+            return undefined;
+        };
+        try {
+            await openImproveRounds(5, 8);
+            await waitFor(() => expect(projectRequested).toBe(true));
+            expect(improveRoundsField()?.props.value).toBe('5');
+            if (edited) await act(async () => improveRoundsField()!.props.onChangeText('2'));
+            await act(async () => release());
+            await waitFor(() => expect(improveRoundsField()?.props.value).toBe(edited ? '2' : '8'));
+            await send();
+            expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: edited ? 2 : 8 }]);
+        } finally {
+            release();
+        }
+    });
+
+    it('retains the rounds draft across Then changes and omits the invalid value when starting and saving a Report', async () => {
+        await openImproveRounds(5);
+        await act(async () => improveRoundsField()!.props.onChangeText('0'));
+        await screen.pressByTestIdAsync('review-start-then:report');
+        expect(improveRoundsField()).toBeNull();
+        await screen.pressByTestIdAsync('review-start-then:improve');
+        expect(improveRoundsField()?.props.value).toBe('0');
+        await screen.pressByTestIdAsync('review-start-then:report');
+        const recipe = await saveRoundsRecipe();
+        expect(recipe.then).toEqual({ kind: 'literal', value: 'report' });
+        expect(recipe).not.toHaveProperty('automaticFixRounds');
+        await send();
+        expect(relayedReviewStarts).toMatchObject([{ then: 'report' }]);
+        expect(relayedReviewStarts[0]).not.toHaveProperty('automaticFixRounds');
+    });
+
     it('guides an unconfirmed comparison Start to Runs and Session resume without resending', async () => {
         const onStarted = vi.fn();
         loseReviewStartAcknowledgement = true;

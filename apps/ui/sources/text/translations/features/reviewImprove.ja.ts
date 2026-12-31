@@ -7,6 +7,7 @@ export const reviewImprove = createReviewImproveTranslations({
     fixLine: 'このセッションが承認済みの指摘を一度だけ修正します。次のラウンドはあなたが始めます。',
     improve: '確認済みの問題を修正して再レビュー',
     improveLine: 'このセッションが確認済みの問題を修正し、残りがなくなるか修正しても何も変わらなくなるまで再レビューします。',
+    improveTimes: '最大回数',
     working: ({ name }) => `${name} が対応中`,
     nextRound: ({ round }) => `ラウンド ${round} で修正を確認`,
     earlierResult: '下は以前の結果',

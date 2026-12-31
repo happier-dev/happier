@@ -7,6 +7,7 @@ export const reviewImprove = createReviewImproveTranslations({
     fixLine: 'This session fixes what is accepted, once. You start the next round.',
     improve: 'Fix confirmed issues and review again',
     improveLine: 'This session fixes what is confirmed and it is reviewed again, until nothing is left or a fix changes nothing.',
+    improveTimes: 'How many times at most',
     working: ({ name }) => `${name} is on it`,
     nextRound: ({ round }) => `Round ${round} checks the fixes`,
     earlierResult: 'Earlier result below',

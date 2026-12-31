@@ -1,14 +1,29 @@
+import { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, reviewImproveEvaluationCountV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+const REVIEW_IMPROVE_NO_LIMIT_EVALUATIONS = reviewImproveEvaluationCountV1({
+    automaticFixRounds: REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1,
+});
+
+/** The wire progress carries the technical loop bound as the total for No limit. */
+export function describeWorkflowRunUnboundedLoopProgress(progress: WorkflowRunSummaryV1['stepProgress']): string | null {
+    const loop = progress?.currentLoop;
+    return loop?.total === REVIEW_IMPROVE_NO_LIMIT_EVALUATIONS
+        ? formatWithCachedNumberFormatter(loop.completed)
+        : null;
+}
 
 /** FIN's authored-step summary is distinct from public invocation counts. */
 export function describeWorkflowRunProgress(progress: WorkflowRunSummaryV1['stepProgress']): string | null {
-    return progress ? [
+    if (!progress) return null;
+    return describeWorkflowRunUnboundedLoopProgress(progress) ?? [
         progress.skipped !== undefined && progress.skipped > 0
             ? t('workflows.run.completedWithSkipped', { completed: progress.completed, skipped: progress.skipped })
             : t('workflows.list.stepsProgress', progress),
         progress.currentLoop ? t('workflows.list.loopProgress', progress.currentLoop) : null,
-    ].filter(Boolean).join(' · ') : null;
+    ].filter(Boolean).join(' · ');
 }
 
 /**

@@ -7,6 +7,7 @@ export const reviewImprove = createReviewImproveTranslations({
     fixLine: '此工作階段會將已接受的內容修正一次。下一輪由你開始。',
     improve: '修正已確認的問題並再次審查',
     improveLine: '此工作階段修正已確認的問題並再次審查，直到沒有遺留問題或修正沒有帶來任何變更。',
+    improveTimes: '最多幾次',
     working: ({ name }) => `${name} 正在處理`,
     nextRound: ({ round }) => `第 ${round} 輪檢查修正`,
     earlierResult: '下方是先前的結果',

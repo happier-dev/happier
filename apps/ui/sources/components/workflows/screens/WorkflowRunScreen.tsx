@@ -1248,6 +1248,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const failedStartComputer = useWorkflowRunFailedStartComputer(activeAccountScope?.serverId, summary, activelyViewed && !historyOnly);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
+    const reviewImproveWithoutRoundLimit = contentBelongsToActiveScope && detail?.reviewImproveWithoutRoundLimit === true;
     const visibleAuthoredDefinition = contentBelongsToActiveScope ? detail?.authoredDefinition : undefined;
     // Only once its provider confirmed it: this Run's own computer is gone, so nothing in it can be tried again there.
     const runMachineEnded = runManagedMachine?.allocation === 'confirmed-absent';
@@ -2920,6 +2921,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             materializedLeaves: visibleAcceptedContext?.materializedLeaves,
             frozenChildren: visibleAcceptedContext?.frozenChildren,
             replayRunId: summary?.id,
+            reviewImproveWithoutRoundLimit,
             agentOverride: runAgainOverrideShown?.engine === undefined ? undefined : {
                 sourceKey: runAgainOverrideShown.sourceKey, blockId: runAgainOverrideShown.blockId, ...runAgainOverrideShown.engine,
             },
@@ -2968,7 +2970,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             // An ordinary private replay keeps its existing confirmation outside the shared reuse review.
             ...(!sharedRun && runAgainOverrideShown === null ? { notice: t('workflows.recovery.repeatedEffectWarning') } : {}),
         }),
-        [accountLifetime, activeAccountScope?.serverId, admitRunAgain, privateChoice, privateDefinition, privateRawTextValues, privateReview, privateStart.pendingApproval, privateStart.pendingComputer, privateStart.pendingStop, privateStart.retainedRequest, privateTarget, privateValues, reuseReview, startPrivateReuse, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingApproval, runNow.pendingComputer, runNow.pendingStop, sharedRun, sourceRef, summary?.id, visibleAcceptedContext, visibleDefinition],
+        [accountLifetime, activeAccountScope?.serverId, admitRunAgain, privateChoice, privateDefinition, privateRawTextValues, privateReview, privateStart.pendingApproval, privateStart.pendingComputer, privateStart.pendingStop, privateStart.retainedRequest, privateTarget, privateValues, reuseReview, reviewImproveWithoutRoundLimit, startPrivateReuse, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingApproval, runNow.pendingComputer, runNow.pendingStop, sharedRun, sourceRef, summary?.id, visibleAcceptedContext, visibleDefinition],
     );
 
     // One host, one presentation for one composer: Run again anchors to its button on wide layouts and

@@ -28,7 +28,7 @@ import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributi
 import { ActionExecuteFailureSchema,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
-import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { buildReviewStepsWorkflowV1, REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { ActionSessionAddressV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
@@ -4744,6 +4744,53 @@ describe('WorkflowRunScreen', () => {
         await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
         const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
         expect(request.source).toMatchObject({ replay: { runId: routeState.runId } });
+    });
+
+    it.each([
+        { kind: 'ordinary Workflow', reviewOwned: false, noLimit: true },
+        { kind: 'admitted Review with no limit', reviewOwned: true, noLimit: true },
+        { kind: 'admitted Review with a limit', reviewOwned: true, noLimit: false },
+    ])('Run again preserves Review Improve input ownership ($kind)', async ({ reviewOwned, noLimit }) => {
+        const review = ReviewStartInputSchema.parse({
+            sessionId: 'origin-session', instructions: 'Review the release changes', scope: 'repository',
+            reviewers: [{ kind: 'engine', engineId: 'roborev' }],
+            then: 'improve', automaticFixRounds: noLimit ? REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 : 5,
+        });
+        const { definition: reviewDefinition, inputs, correctionStepIds } = buildReviewStepsWorkflowV1(
+            review, { reviewId: 'previous-review', roundOrdinal: 1 });
+        const definition = reviewOwned ? reviewDefinition : { ...DEFINITION, inputs: reviewDefinition.inputs };
+        const origin = reviewOwned
+            ? { ...ACCEPTED_CONTEXT.origin, originSessionId: 'origin-session',
+                reviewCorrectionStepIds: [...requireDefined(correctionStepIds, 'Review correction steps')] }
+            : ACCEPTED_CONTEXT.origin;
+        const admitted = await materializeWorkflowAcceptedSnapshotV1({
+            definition, admission: { kind: 'user' },
+            ingressContext: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            effects: {
+                resolveTargetAvailability: async () => true,
+                readActionContract: async actionId => freezeWorkflowActionContractV1(
+                    actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+            },
+            context: { ...ACCEPTED_CONTEXT, inputs, origin, authorization: { principal: { kind: 'host' } } },
+        });
+        if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+        const screen = await renderRunScreen({ acceptedSnapshot: admitted.snapshot });
+        await reviewRunAgain(screen);
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        const reviewInputId = 'workflow-run-inputs-reviewInput';
+        const evaluationsId = `workflow-run-inputs-${REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1}`;
+        if (reviewOwned && noLimit) {
+            expect(screen.findByTestId(reviewInputId)).toBeNull();
+            expect(screen.findByTestId(evaluationsId)).toBeNull();
+        } else {
+            expect(screen.findByTestId(reviewInputId)).not.toBeNull();
+            expect(screen.findByTestId(evaluationsId)).not.toBeNull();
+        }
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+        const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        expect(request).toMatchObject({ source: { replay: { runId: routeState.runId } }, inputs });
     });
 
     it('reviews the nested Session of a shared repeat, cancels cleanly, and sends the reviewed inputs', async () => {

@@ -101,6 +101,7 @@ import {
   resolveWorkflowInputTitle,
 } from '../presentation/workflowBuiltinInputPresentation';
 import { formatWorkflowInputValue } from '@/sync/domains/workflows/workflowInputText';
+import { REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { describePeriod, WorkflowMonthField } from './WorkflowMonthField';
 import {
   describeWorkflowCommandBlockedReason,
@@ -315,6 +316,8 @@ export type WorkflowRunComposerProps = Readonly<{
   agentOverride?: WorkflowReplayAgentOverrideV1;
   /** The Run this start repeats: what goes along is what that Run brought. */
   replayRunId?: string;
+  /** Accepted Review inputs still travel through submission. */
+  reviewImproveWithoutRoundLimit?: boolean;
   roleOverrides?: readonly RoleOverrideV1[];
   onChangeRoleOverrides?: (overrides: readonly RoleOverrideV1[]) => void;
   visibleTeamId?: string;
@@ -691,9 +694,11 @@ export function WorkflowRunComposer(
           : t('workflows.start.retry.runAgain')
         : t('workflows.start.retry.start');
   // Host-bound inputs (the previous round, a trigger id, a diff fingerprint) are never asked; they keep their defaults.
+  const { reviewImproveWithoutRoundLimit } = props;
   const personFields = React.useMemo(
-    () => fields.filter((field) => isWorkflowPersonInput(field.definition)),
-    [fields],
+    () => fields.filter(({ definition }) => isWorkflowPersonInput(definition)
+      && !(reviewImproveWithoutRoundLimit && (definition.name === 'reviewInput' || definition.name === REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1))),
+    [fields, reviewImproveWithoutRoundLimit],
   );
   const refusedInput = personFields.find((field) => field.definition.name === props.startProblem?.inputField);
   const mainName = findWorkflowMainInput(props.inputs)?.name;

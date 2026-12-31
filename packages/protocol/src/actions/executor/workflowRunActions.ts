@@ -6032,7 +6032,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           wasFrameCompleted: frame => completedFrames.has(JSON.stringify(frame)),
         }) === 'before';
       }).map(fact => fact.progress.invocationPath);
+      const acceptedOrigin = 'origin' in accepted ? accepted.origin : undefined;
+      // Review admission stamps the generated Improve loop's correction steps.
+      const improve = acceptedOrigin?.reviewCorrectionStepIds?.length ? accepted.definition.blocks[0] : undefined;
+      let reviewImproveWithoutRoundLimit: true | undefined;
+      if (improve?.kind === 'loop' && improve.repetition.kind === 'evaluate') {
+        const { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, reviewImproveEvaluationCountV1 } =
+          await import('../../workflows/builtins/reviewAndConverge.js');
+        if (improve.repetition.maxIterations === reviewImproveEvaluationCountV1({ automaticFixRounds: REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 })) {
+          reviewImproveWithoutRoundLimit = true;
+        }
+      }
       return WorkflowActionOutputSchemasV1[args.actionId].parse({
+        ...(reviewImproveWithoutRoundLimit === undefined ? {} : { reviewImproveWithoutRoundLimit }),
         ...(replaySeed === undefined ? {} : { replay: {
           sourceRunId: replaySeed.source.seededFromRunId, reused: reused ?? [],
         } }),
@@ -6042,7 +6054,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             seededFromRunId: testSource.seededFromRunId, sourceAttemptId: testSource.sourceAttemptId,
           } }),
         } }),
-        run: { ...snapshot.run, origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, snapshot.run.origin), stepProgress, stepProgressCurrentness, answerRecording, outsideServiceOrigins, startWaitReason,
+        run: { ...snapshot.run, origin: projectAcceptedOrigin(acceptedOrigin, snapshot.run.origin), stepProgress, stepProgressCurrentness, answerRecording, outsideServiceOrigins, startWaitReason,
           observedAgentTurns: snapshot.run.state === 'skipped' ? observedAgentTurns : undefined,
           skippedSummary,
           ...(heldStep === undefined ? {} : { heldStep }) },

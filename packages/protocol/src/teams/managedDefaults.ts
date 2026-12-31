@@ -448,17 +448,26 @@ function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPla
 
 function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends ManagedSessionRequestPlacementV1>(
   context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[], id: Id,
+  skipUnreadableSharedLayers = false,
 ): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
+  const skipsUnreadable = (source: ManagedSessionDefaultsLayerV1<Placement>['source']) => skipUnreadableSharedLayers
+    && (source === 'personal-project' || source === 'project' || source === 'group' || source === 'team' || source === 'home');
   const fixed = readLeveledSettingChoiceV1(context.teamDefaults?.team.fixedSettings, id);
   const teamFailure = context.readFailures?.team;
   const teamNeedsRepair = context.teamDefaultsStatus === 'repair_required';
   type Choice = NonNullable<ReturnType<typeof readLeveledSettingChoiceV1<Id>>> | { failure: ActionExecuteFailure };
-  const teamRequirement = teamFailure ? { value: { failure: teamFailure }, lock: null }
+  const requirement = teamFailure ? { value: { failure: teamFailure }, lock: null }
     : teamNeedsRepair ? { value: { ok: false as const }, lock: null }
       : fixed ? { value: fixed, lock: { organization: context.teamName ?? context.primaryTeamId ?? '' } } : undefined;
+  const teamRequirement = skipsUnreadable('team') && requirement
+    && ('failure' in requirement.value || !requirement.value.ok) ? undefined : requirement;
   const { value: choice, source, lock, groupConflict } = createManagedSessionFieldDecision(context, layers)<Choice>(
-    defaults => readLeveledSettingChoiceV1(defaults.settings, id),
-    sameStrictJsonValue, failure => ({ failure }), teamRequirement);
+    (defaults, source) => {
+      if (source === 'team' && teamNeedsRepair && skipsUnreadable(source)) return undefined;
+      const choice = readLeveledSettingChoiceV1(defaults.settings, id);
+      return choice?.ok === false && skipsUnreadable(source) ? undefined : choice;
+    },
+    sameStrictJsonValue, (failure, source) => skipsUnreadable(source) ? undefined : { failure }, teamRequirement);
   if (!choice || source === 'none' || source === 'explicit' || source === 'machine') return {
     status: 'available', value: LEVELED_SETTINGS_V1[id].defaultValue as LeveledSettingValueV1<Id>,
     source: 'default', lock, groupConflict,
@@ -485,6 +494,13 @@ export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: Re
   id: Id;
 }>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
   return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, input.id), input.id);
+}
+
+/** An optional proposal uses the best readable choice without waiting for shared settings. */
+export function resolveAdvisoryLeveledSettingV1<Id extends LeveledSettingIdV1>(input: ResolveLeveledSettingInputV1 & Readonly<{
+  id: Id;
+}>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
+  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, input.id), input.id, true);
 }
 
 /** The editor's clear result: the same resolver, with its edited project layer

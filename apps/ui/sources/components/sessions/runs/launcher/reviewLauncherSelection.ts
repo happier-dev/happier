@@ -4,6 +4,7 @@ import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtim
 import { decidePickedReviewToolWritesV1, resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { compileReviewTryItStep, isReviewTryItStep, withoutReviewTesterTargets, type ReviewDraftStep } from '@/components/reviews/start/reviewTryItDraft';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
+import { parseAuthoredNumber } from '@/components/workflows/editor/WorkflowNumberField';
 import { joinList } from '@/utils/text/joinList';
 import { readInitialDetachedReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
@@ -234,10 +235,14 @@ export function canReviewLauncherImprove(input: Record<string, unknown>): boolea
     return readReviewLauncherSteps(input).some(step => !isReviewTryItStep(step) && step.reviewers.some(reviewer => reviewer.kind !== 'person'));
 }
 
+export function readReviewLauncherFixRounds(value: unknown): number | undefined {
+    return typeof value === 'string' ? parseAuthoredNumber(value) : typeof value === 'number' ? value : undefined;
+}
+
 export function compileReviewLauncherInput(input: Record<string, unknown>, instructions: string,
-    sourceSession: Readonly<{ serverId: string; sessionId: string }> | null,
+    sourceSession: Readonly<{ serverId: string; sessionId: string }> | null, effectiveFixRounds?: number,
 ): Record<string, unknown> {
-    const { steps: _steps, outputs, then, ...rest } = input;
+    const { steps: _steps, outputs, then, automaticFixRounds, ...rest } = input;
     const steps = readReviewLauncherSteps(input).flatMap((step): ReviewDraftStep[] => {
         if (!isReviewTryItStep(step)) return [{ ...step, instructions: step.instructions.trim() || instructions }];
         const tried = compileReviewTryItStep(step, { appUrl: null, instructions });
@@ -245,7 +250,11 @@ export function compileReviewLauncherInput(input: Record<string, unknown>, instr
     });
     // Run QA asks neither what follows the findings nor for a walkthrough, so neither is sent.
     const reviews = !reviewLauncherRunsOnlyTryIt(input);
-    return { ...rest, ...(reviews && then !== undefined ? { then: then === 'improve' && !canReviewLauncherImprove(input) ? 'report' : then } : {}),
+    const next = then === 'improve' && !canReviewLauncherImprove(input) ? 'report' : then;
+    const fixRounds = reviews && next === 'improve'
+        ? effectiveFixRounds ?? readReviewLauncherFixRounds(automaticFixRounds) : undefined;
+    return { ...rest, ...(reviews && next !== undefined ? { then: next } : {}),
+        ...(fixRounds !== undefined ? { automaticFixRounds: fixRounds } : {}),
         ...(reviews && Array.isArray(outputs) && outputs.length > 0 ? { outputs } : {}), instructions: steps.length === 1 ? steps[0]!.instructions : instructions,
         // Only a step has targets; the start's own roster names the same people without them.
         reviewers: (steps[0]?.reviewers ?? []).map(withoutReviewTesterTargets),

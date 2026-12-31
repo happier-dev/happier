@@ -10,6 +10,8 @@ export type ReviewImproveCopy = Readonly<{
     fixLine: string;
     improve: string;
     improveLine: string;
+    /** Beside the number under that choice: how many times it fixes and reviews again. */
+    improveTimes: string;
     working: Name;
     nextRound: Round;
     earlierResult: string;

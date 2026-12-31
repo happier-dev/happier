@@ -5,7 +5,7 @@ vi.mock('@/text', async () => {
   return createTextModuleMock();
 });
 
-const { describeWorkflowRunDestinationProgress } =
+const { describeWorkflowRunDestinationProgress, describeWorkflowRunProgress } =
   await import('./workflowRunProgress');
 
 type Progress = Parameters<typeof describeWorkflowRunDestinationProgress>[0];
@@ -31,6 +31,20 @@ const progress = (name: string): Progress =>
       },
     ],
   }) as unknown as Progress;
+
+describe('describeWorkflowRunProgress', () => {
+  it('shows only the finished count for a no-limit Improve loop', () => {
+    expect(describeWorkflowRunProgress({
+      completed: 0, total: 4, currentLoop: { completed: 2, total: Number.MAX_SAFE_INTEGER },
+    })).toBe('2');
+  });
+
+  it('keeps the authored item total for a finite loop', () => {
+    expect(describeWorkflowRunProgress({
+      completed: 0, total: 4, currentLoop: { completed: 2, total: 5 },
+    })).toContain('workflows.list.loopProgress(completed=2,total=5)');
+  });
+});
 
 describe('describeWorkflowRunDestinationProgress', () => {
   it('names the step that writes into this Session', () => {

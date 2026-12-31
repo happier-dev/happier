@@ -1,6 +1,7 @@
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { workflowWaitDateSettlementReasonV1, type WorkflowLoopOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
+import { describeWorkflowRunUnboundedLoopProgress } from '../presentation/workflowRunProgress';
 import { formatReviewImproveEnd, formatWorkflowLoopExhaustion } from '../presentation/workflowTriggerRunFoldPresentation';
 
 import type {
@@ -1021,10 +1022,14 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
         if (onMachine.state === 'stopped') return t('workflows.run.machineAsleepSentence', { machine: params.machine!.name });
         if (onMachine.state === 'starting' || onMachine.state === 'stopping') return onMachine.word;
     }
-    // With no known step the status word says it all: the line reads "Running" alone (owner R2, 2026-11-15).
-    if (run.state === 'running') return params.runningStep
-        ? t('workflows.run.runningStepSentence', { step: params.runningStep })
-        : formatWorkflowRunStateLabel('running');
+    if (run.state === 'running') {
+        const progress = describeWorkflowRunUnboundedLoopProgress(run.stepProgress);
+        if (params.runningStep) {
+            const step = t('workflows.run.runningStepSentence', { step: params.runningStep });
+            return progress === null ? step : `${step} · ${progress}`;
+        }
+        return progress ?? formatWorkflowRunStateLabel('running');
+    }
     // A stopped Run says how far it got, from the server's authored progress the Run row also reads
     // (DESIGN-15 R9); unlike a success count it does not depend on the loaded history pages.
     if (run.state === 'cancelled' && run.stepProgress) {
@@ -1033,6 +1038,8 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
         if (params.historyComplete !== false && coverage.coverage === 'complete' && coverage.observedLeafCounts.failed > 0) {
             return t('workflows.run.stoppedFailedCount', { count: coverage.observedLeafCounts.failed });
         }
+        const progress = describeWorkflowRunUnboundedLoopProgress(run.stepProgress);
+        if (progress !== null) return progress;
         // A loop stopped part-way still says which of its items finished, so an answer that arrived
         // never reads as "nothing finished".
         const loop = run.stepProgress.currentLoop;

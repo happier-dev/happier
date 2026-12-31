@@ -972,6 +972,7 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
     failureCause: zMini.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
     replay: zMini.ZodMiniOptional<typeof WorkflowRunReplayV1Schema>;
     testStep: zMini.ZodMiniOptional<typeof WorkflowRunTestStepCutV1Schema>;
+    reviewImproveWithoutRoundLimit: zMini.ZodMiniOptional<zMini.ZodMiniLiteral<true>>;
     callerAccess: typeof WorkflowRunCallerAccessV1Schema;
     definition: typeof WorkflowDefinitionV1Schema;
     acceptedContext: typeof WorkflowRunAcceptedContextV1Schema;
@@ -992,6 +993,8 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
   replay: z.optional(WorkflowRunReplayV1Schema),
   /** The exact cut and original attempt of an admitted private test. */
   testStep: z.optional(WorkflowRunTestStepCutV1Schema),
+  /** The accepted Review owns an Improve loop that runs without a round limit. */
+  reviewImproveWithoutRoundLimit: z.optional(z.literal(true)),
   /** Effective caller capabilities from the server's live Run access owner. */
   callerAccess: WorkflowRunCallerAccessV1Schema,
   definition: WorkflowDefinitionV1Schema,

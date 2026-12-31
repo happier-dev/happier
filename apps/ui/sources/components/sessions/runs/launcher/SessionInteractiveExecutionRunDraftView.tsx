@@ -38,6 +38,10 @@ import { leafFolderName } from '@/utils/path/pathUtils';
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
 import { useDaemonScopedMachineCapabilitiesCache } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { resolveAdvisoryLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { LEVELED_SETTINGS_V1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
+import { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS, useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
@@ -188,7 +192,7 @@ import { requestActionOperationStop } from '@/components/inbox/actionOperations/
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { ReviewEngineOptionsPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
-import { canStartReviewWithoutAccountInventory, compileReviewLauncherInput, isReviewLauncherReviewerUnavailable, readReviewInventoryItemForReviewer, readReviewLauncherFileChangers, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
+import { canReviewLauncherImprove, canStartReviewWithoutAccountInventory, compileReviewLauncherInput, readReviewLauncherFixRounds, isReviewLauncherReviewerUnavailable, readReviewInventoryItemForReviewer, readReviewLauncherFileChangers, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
 import { isSessionWithoutRequesterSignInCauseV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
@@ -432,6 +436,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const machineAgents = useMachineAgents({ machineId, serverId, load: readsMachineInventory });
     const browserContextRuntime = useSessionBrowserContextRuntimeContext();
     const [phase, setPhase] = React.useState<'idle' | 'starting' | 'reconciling' | 'unresolved'>('idle');
+    const [attemptFixRounds, setAttemptFixRounds] = React.useState<number>();
     const startingText = wakesDetachedMachine ? describeNewSessionStart(detachedWakeMachineName) : t('sessionDrafts.executionRunStart.starting');
     const [error, setError] = React.useState<string | ActionExecuteFailure | null>(null);
     const failurePresentation = error && typeof error !== 'string' ? presentActionExecutionFailure(error,
@@ -479,6 +484,19 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         },
     });
     const { identity, setIdentity, actionInput, setActionInput: setNormalizedActionInput, setUserActionInput: setActionInput } = launcherDraft;
+    const improvingReview = intent === 'review' && !selectingReviewInput && props.sessionId !== null
+        && actionInput.then === 'improve' && canReviewLauncherImprove(actionInput);
+    const improveDefaults = useSessionManagedDefaults({ session, serverId: serverId ?? '', enabled: improvingReview });
+    const automaticFixRounds = improvingReview
+        ? resolveAdvisoryLeveledSettingV1({ ...improveDefaults.read.context, id: 'automaticFixRounds' }) : undefined;
+    const configuredFixRounds = (automaticFixRounds?.value ?? LEVELED_SETTINGS_V1.automaticFixRounds.defaultValue).maxRounds;
+    const roundsDraft = actionInput.automaticFixRounds;
+    const proposedFixRoundsText = configuredFixRounds !== null && configuredFixRounds < REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 ? String(configuredFixRounds) : '';
+    const fixRoundsText = roundsDraft === REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 ? '' : String(roundsDraft ?? proposedFixRoundsText);
+    const displayedFixRounds = improvingReview ? readReviewLauncherFixRounds(fixRoundsText) : undefined;
+    const submittedFixRounds = improvingReview ? displayedFixRounds ?? REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 : undefined;
+    const invalidFixRounds = displayedFixRounds !== undefined
+        && (!Number.isSafeInteger(displayedFixRounds) || displayedFixRounds < 1 || displayedFixRounds > REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1);
     const reviewInventory = useReviewEngineInventory({
         scope: reviewScopeForInput(actionInput),
         actionInput,
@@ -655,6 +673,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const tryItBlock = reviewLauncherNeedsTryItApp(actionInput, shownTryItApp) ? t('reviewWalkthrough.start.tryIt.notReady') : null;
     const reviewStartBlock = intent !== 'review' || selectingReviewInput ? null
         // A sleeping Machine names no running app either, so its testers need the address typed.
+        : invalidFixRounds ? t('workflows.editor.wholeNumberRequired')
         : wakesDetachedMachine ? tryItBlock
         : startsRun && reviewInventory.status !== 'ready' && reviewInventory.status !== 'error'
             ? t('runPage.launcher.checking')
@@ -686,16 +705,18 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             instructions: submission.text,
             ...(secretOverlayState.overlay ? { secretReferenceOverlay: secretOverlayState.overlay } : {}),
         };
+        const { automaticFixRounds: retryFixRounds, ...retryReviewInput } = retry?.reviewInput ?? {};
         const compiled = boundedIntent === 'review' ? compileReviewLauncherInput(
             settleReviewLauncherTryItApp(applyRememberedReviewOptions(draftInput, rememberableReviewOptions), shownTryItApp, shownTryItAppName), submission.text,
-            props.sessionId && serverId ? { sessionId: props.sessionId, serverId } : null) : draftInput;
+            props.sessionId && serverId ? { sessionId: props.sessionId, serverId } : null,
+            readReviewLauncherFixRounds(retryFixRounds) ?? submittedFixRounds) : draftInput;
         const drafted = boundedIntent === 'review' && !selectingReviewInput
             ? nameReviewLauncherAgentDefaults(compiled, options.backendChoices, reviewInheritedModel) : compiled;
         // A chosen default or model is a fresh start of the one refused target it answers (D9).
         const input = retry
             ? applyExecutionRunChildSelection(boundedIntent === 'review'
-                ? selectReviewLauncherRetryReviewers({ ...retry.reviewInput, ...drafted,
-                    reviewers: retry.reviewInput?.reviewers ?? drafted.reviewers }, retry.targetKeys)
+                ? selectReviewLauncherRetryReviewers({ ...retryReviewInput, ...drafted,
+                    reviewers: retryReviewInput.reviewers ?? drafted.reviewers }, retry.targetKeys)
                 : { ...drafted, [targetFieldPath]: retry.targetKeys }, retry.selection)
             : drafted;
         const selectionCapture = launcherDraft.captureSelection();
@@ -715,6 +736,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         submitInFlightRef.current = true;
         childChoice.begin();
         setError(null);
+        setAttemptFixRounds(boundedIntent === 'review' ? readReviewLauncherFixRounds(input.automaticFixRounds) : undefined);
         setPhase('starting');
         // A comparison and a selection belong to their page; a plain Review start outlives it, except for Cancel.
         const reviewCancel = boundedIntent === 'review' && !props.comparisonReview && !props.reviewSelectionProjection ? new AbortController() : null;
@@ -865,7 +887,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             stopWatchingLaunch?.();
             submitInFlightRef.current = false;
         }
-    }, [accountLifetime, childChoice.begin, childChoice.offer, chosenWorkspace, comparisonReview.submit, comparisonReview.launchInput, destinationFocus, isDestinationFocused, launcher, layoutPresentation, machineId, mounted, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, readReviewInventory, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, reviewProjectKey, resolveReviewProfile, rememberableReviewOptions, shownTryItApp, shownTryItAppName, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available, wakesDetachedMachine]);
+    }, [accountLifetime, childChoice.begin, childChoice.offer, chosenWorkspace, comparisonReview.submit, comparisonReview.launchInput, destinationFocus, isDestinationFocused, launcher, layoutPresentation, machineId, mounted, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, submittedFixRounds, readReviewInventory, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, reviewProjectKey, resolveReviewProfile, rememberableReviewOptions, shownTryItApp, shownTryItAppName, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available, wakesDetachedMachine]);
 
     submitBoundedStartRef.current = submitBoundedStart;
 
@@ -1211,6 +1233,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // One exact-model chooser serves both asks: D9's after a refusal (the refused Agent's default or an
     // exact model), and the Run's own model from the route chip. The route's list loads once asked for.
     const pendingChildChoice = childChoice.choice;
+    const pendingFixRounds = phase === 'starting' || pendingChildChoice ? attemptFixRounds : undefined;
+    const shownFixRoundsText = pendingFixRounds === undefined ? fixRoundsText
+        : pendingFixRounds === REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 ? '' : String(pendingFixRounds);
     const childChoiceAgent = pendingChildChoice
         ? options.backendChoices.find((choice) => choiceRunsAgent(choice, pendingChildChoice.agentTargetKey)) ?? null
         : null;
@@ -1440,6 +1465,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         if (!accountLifetime?.isCurrent() || !mountedComposerRef || !serverId) return { ok: false, code: 'stale_surface' };
         const snapshot = readMountedComposerPresentationSnapshot({ ref: mountedComposerRef, scope: accountLifetime.scope });
         if (!snapshot) return { ok: false, code: 'stale_surface' };
+        if (invalidFixRounds) {
+            const message = t('workflows.editor.wholeNumberRequired');
+            setError(message);
+            return { ok: false, code: 'invalid_parameters', message };
+        }
         try {
             const instructions = snapshot.text.trim() || defaultReviewInstructions;
             const seed = buildReviewStartWorkflowDraftSeed({
@@ -1448,6 +1478,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     ...(secretOverlayState.overlay ? { secretReferenceOverlay: secretOverlayState.overlay } : {}),
                 }, rememberableReviewOptions), shownTryItApp, shownTryItAppName)),
                 instructions,
+                effectiveFixRounds: submittedFixRounds,
                 sourceSession: props.sessionId ? { sessionId: props.sessionId, serverId } : null,
                 name: resolveExecutionRunLaunchTitle({ intent: 'review', instructions }),
                 project: whereTarget?.directory ? whereTarget : undefined,
@@ -1462,7 +1493,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             return { ok: false, code: 'internal_error' };
         }
     }, [accountLifetime, mountedComposerRef, serverId, launcher.prepareStartInput, comparisonReview.launchInput,
-        secretOverlayState.overlay, rememberableReviewOptions, shownTryItApp, shownTryItAppName, props.sessionId, whereTarget, router]);
+        secretOverlayState.overlay, rememberableReviewOptions, shownTryItApp, shownTryItAppName, props.sessionId, whereTarget, router, invalidFixRounds, submittedFixRounds]);
     const reviewDraftCommands = useCurrentUiContextLocalCommands(intent === 'review' && !selectingReviewInput && editable ? [{
         key: 'review.start.save_as_workflow',
         title: t('workflows.run.saveAsWorkflow'),
@@ -1945,6 +1976,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 consumerSessionId={props.sessionId} session={session} stepDetails={reviewStepDetails}
                 roles={offeredRoles} ownTargetKey={options.initialBackendChoice?.targetKey ?? null}
                 transcriptAvailable={props.sessionId !== null} fixable={props.sessionId !== null || (selectingReviewInput && !repositoryComposition)} focusInComposer={!sheetHosted}
+                automaticFixRounds={improvingReview ? {
+                    text: shownFixRoundsText,
+                    noLimit: shownFixRoundsText.trim() === '',
+                    invalid: pendingFixRounds === undefined && invalidFixRounds,
+                    onChange: pendingFixRounds === undefined
+                        ? text => setActionInput(previous => ({ ...previous, automaticFixRounds: text })) : undefined,
+                } : undefined}
                 walkthrough={comparisonReview.fields.walkthrough} walkthroughOffered={!repositoryComposition}
                 disabled={!editable} credentials={reviewOptions.controls}
                 onSaveAsWorkflow={sheetHosted && (!phoneSheet || selectingReviewInput) ? undefined : saveMountedReviewAsWorkflow}

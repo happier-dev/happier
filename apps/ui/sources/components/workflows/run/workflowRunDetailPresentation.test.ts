@@ -1196,6 +1196,12 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, stepProgress: { completed: 0, total: 4, currentLoop: { completed: 0, total: 2 } } }, coverage }))
             .toBe(t('workflows.run.stoppedCount', { completed: 0, total: 4 }));
     });
+    it.each(['running', 'cancelled'] as const)('shows finished Improve rounds on a %s no-limit Run', (state) => {
+        const coverage = { observedLeafCounts: { completed: 0, failed: 0, attention: 0 }, coverage: 'partial' as const, knownFailure: false };
+        const run = createWorkflowRunSummaryFixture({ state, workflowCustodyState: 'settled',
+            stepProgress: { completed: 0, skipped: 0, total: 4, currentLoop: { completed: 2, total: Number.MAX_SAFE_INTEGER } } });
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe('2');
+    });
     it('describes a claimed continuation and an accepted Stop from their current facts', () => {
         const coverage = { observedLeafCounts: { completed: 1, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
         const run = createWorkflowRunSummaryFixture({ state: 'claimed' });

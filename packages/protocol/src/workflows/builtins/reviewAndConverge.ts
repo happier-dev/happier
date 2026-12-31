@@ -22,6 +22,8 @@ import { document, input, literal, result } from './definitionParts.js';
 
 export const REVIEW_WORKFLOW_AUTOMATIC_FIX_ROUNDS_INPUT_V1 = 'automaticFixRounds';
 export const REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1 = 'improveEvaluations';
+// The loop's safe-integer count includes the initial Review.
+export const REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 = Number.MAX_SAFE_INTEGER - 1;
 
 /** One initial Review (or settled replay seed), followed by the allowed correction cycles. */
 export function reviewImproveEvaluationCountV1(input: Pick<ReviewStartInput, 'automaticFixRounds'>): number {

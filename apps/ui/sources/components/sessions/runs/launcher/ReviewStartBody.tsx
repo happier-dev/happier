@@ -74,6 +74,7 @@ type Props = Readonly<{
     stepDetails?: (input: Record<string, unknown>, setInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>) =>
         ReadonlyMap<string, () => React.ReactNode>;
     narrator?: ReviewStartOptionsProps['narrator'];
+    automaticFixRounds?: ReviewStartOptionsProps['automaticFixRounds'];
     credentials?: React.ReactNode;
     onSaveAsWorkflow?: () => void;
     /**
@@ -282,7 +283,7 @@ export function ReviewStartBody(props: Props) {
             walkthrough={props.walkthrough}
             onWalkthroughChange={props.walkthroughOffered === false ? null
                 : walkthrough => props.onChange(previous => ({ ...previous, outputs: walkthrough ? ['walkthrough'] : [] }))}
-            narrator={props.narrator} credentials={props.credentials} counts={props.counts} disabled={props.disabled}
+            automaticFixRounds={props.automaticFixRounds} narrator={props.narrator} credentials={props.credentials} counts={props.counts} disabled={props.disabled}
             onSaveAsWorkflow={props.onSaveAsWorkflow} more={props.more}
             audience={<ReviewStartAudienceRow audience={audience} />} />}
     </View>;

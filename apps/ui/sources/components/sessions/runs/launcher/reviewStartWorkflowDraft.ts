@@ -11,12 +11,15 @@ import { compileReviewLauncherInput } from './reviewLauncherSelection';
 export function buildReviewStartWorkflowDraftSeed(params: Readonly<{
     input: Record<string, unknown>;
     instructions: string;
+    effectiveFixRounds?: number;
     sourceSession: Readonly<{ serverId: string; sessionId: string }> | null;
     name: string;
     project: WorkflowDefinitionDraftSeed['project'];
     executionTarget: NonNullable<WorkflowDefinitionDraftSeed['executionTarget']>;
 }>): WorkflowDefinitionDraftSeed {
-    const input = ReviewStartInputSchema.parse(compileReviewLauncherInput(params.input, params.instructions, params.sourceSession));
+    const input = ReviewStartInputSchema.parse(compileReviewLauncherInput(
+        params.input, params.instructions, params.sourceSession, params.effectiveFixRounds,
+    ));
     const recipe = buildWorkflowReviewRecipe(input);
     const draft = buildWorkflowEditorDraftFromDefinition({ draftId: randomUUID(), name: params.name, definition: recipe.definition });
     return { name: params.name, draft, ...(input.sourceSession ? { inputValues: recipe.inputs } : {}),
