@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -9,7 +11,7 @@ import { createExperimentalProviderModelProjectionFixture, createProviderSetting
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
-import { readAgentSignInDefaultsInContext } from './lendConnectedAccounts';
+import { readAgentSignInDefaultsInContext, readWorkflowRunSignInsInContext } from './lendConnectedAccounts';
 import { createPickedAccountStartReads } from './pickedAccountStartReads';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -24,6 +26,36 @@ const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
 const agentTargetKey = 'agent:happier.agent.codex/codex';
 const ref = { source: 'connected_account' as const, purpose: { consumer: { pluginId: 'happier.provider.gateway', localId: 'gateway' }, purpose: 'inference' },
     endpointTemplateId: 'default', agentTargetKey, modelId: 'muse-1' };
+
+it.each(['personal', 'shared pool'] as const)('refuses a %s sign-in for an encrypted restricted Workflow on another computer', async kind => {
+    const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
+        access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready' } });
+    const { serverId } = await account.restore({ accountId: 'workflow-guest', currentAccount: true,
+        serverIdentityId: 'srv_workflow_guest', machines: [shared] });
+    account.home.answer(serverId, 'GET /v4/connect/qualified/group', { body: { group: {
+        v: 1, ref: { service, groupId: 'workflow-pool' }, incarnation: 'workflow-pool-incarnation', displayName: 'Research',
+        policy: { v: 2 }, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'borrowed',
+        generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1,
+        members: [{ v: 1, memberKey: 'borrowed', teamCredential: { teamId: 'lender-team', resourceId: 'lender-account' },
+            state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 }],
+    } } });
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{
+        kind: 'step', id: 'work', document: { text: 'Work' }, execution: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': kind === 'personal'
+                ? { source: 'connected', selection: 'profile', profileId: 'personal-account' }
+                : { source: 'connected', selection: 'group', groupId: 'workflow-pool' } } },
+        },
+    }] });
+    const needs = readWorkflowRunSignInNeedsV1({ request: { source: { kind: 'inline', definition } }, savedSources: [] });
+    const context = await captureLazyActionAccountContext(serverId);
+    try {
+        await expect(readWorkflowRunSignInsInContext(context, needs,
+            { machineId: shared.id, custodianAccountId: 'foreign-custodian' }, undefined, 'restricted')).rejects.toMatchObject(
+            kind === 'personal' ? { errorCode: 'hosted_worker_use_not_allowed', details: { service }, effectAttempted: false }
+                : { errorCode: 'hosted_worker_use_not_allowed', effectAttempted: false });
+    } finally { context.dispose(); }
+});
 
 it('lends a start on somebody else\'s computer the account chosen for the place its Agent runs', async () => {
     const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now() });

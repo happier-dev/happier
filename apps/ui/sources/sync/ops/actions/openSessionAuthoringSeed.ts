@@ -28,6 +28,7 @@ export async function openSessionAuthoringSeed(params: SessionAuthoringSeedInput
         navigateToNewSession: params.navigateToNewSession, createDraftId: params.createDraftId, isCurrent: params.isCurrent,
         continuation: params.continuation, botTemplate: params.botTemplate, workSuggestion: params.workSuggestion,
         recordAssociation: params.recordAssociation,
+        prefillPromptAsContext: params.prefillPromptAsContext,
     } });
     const input: SessionAuthoringOpenV1 = params.sourceSession
         ? { sourceSession: params.sourceSession, seed: params.seed, replay: params.replay, connectedServices: params.connectedServices }

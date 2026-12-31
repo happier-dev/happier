@@ -8,7 +8,7 @@ import type { AdmittedComposerDraftItems, ComposerDraftAppendContent } from '@/c
 import type { NewSessionDraftBotTemplateV1, NewSessionTeamModelSeed } from './newSessionDraftSeed';
 
 type SeedAndOpenNewSessionInput = Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0];
-export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'createDraftId' | 'instructionsDraft' | 'recordAssociation'> & Readonly<{
+export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'createDraftId' | 'instructionsDraft' | 'recordAssociation' | 'prefillPromptAsContext'> & Readonly<{
     /** How the surface opens the seeded draft; without it the ordinary New Session page opens. */
     navigateToNewSession?: SeedAndOpenNewSessionInput['navigateToNewSession'];
     /** The requesting surface can retire while Action admission waits. */
@@ -94,6 +94,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
             ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
             ...(params.teamModelSeed ? { teamModelSeed: params.teamModelSeed } : {}),
             ...(params.presentation?.instructionsDraft ? { instructionsDraft: params.presentation.instructionsDraft } : {}),
+            ...(params.presentation?.prefillPromptAsContext ? { prefillPromptAsContext: true } : {}),
             ...(params.media ? { media: params.media } : {}),
             ...(params.browserTabAttachment ? { browserTabAttachment: params.browserTabAttachment } : {}),
             ...(params.pluginId ? { pluginId: params.pluginId } : {}),
