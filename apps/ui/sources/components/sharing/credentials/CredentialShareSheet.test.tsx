@@ -686,10 +686,17 @@ describe('Credential Share sheet', () => {
         });
 
         it('shares nothing when the value can’t be given either, and says why', async () => {
-            const { row } = await openDevin(MANAGER, { directExportSupport: 'unsupported' });
+            const { screen, row } = await openDevin(MANAGER, { directExportSupport: 'unsupported' });
             await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'locked',
                 reason: { message: expect.stringContaining('teams.credentials.edit.brokeredNativeLoginUse') } }));
             expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+            // The closed row says why, and never names a level the Team wasn't given.
+            const level = screen.findAllByTestId('credential-share:credential-share-level:team:team-1')[0]!;
+            const words = level.findAll(({ children }) => children.every(child => typeof child === 'string')).flatMap(({ children }) => children);
+            expect(words).toContain('shareSheet.accessLevel');
+            expect(words).not.toContain('shareSheet.credentials.levels.canUse');
+            const closed = screen.findAllByTestId('credential-share:credential-share-grant-team:team-1')[0]!;
+            expect(closed.props.accessibilityLabel).toContain('teams.credentials.edit.brokeredNativeLoginUse');
         });
 
         it('asks again before Retry gives away a pool whose accounts changed', async () => {

@@ -40,7 +40,7 @@ export type ShareLevelControlModel<TLevel extends ShareAccessLevel = ShareAccess
      * `blocked`: offered levels that can't be picked here; each level's `help` says why.
      */
     | Readonly<{ kind: 'editable'; value: TLevel; options: readonly TLevel[]; unchosen?: true; blocked?: readonly TLevel[] }>
-    | Readonly<{ kind: 'locked'; value: TLevel; reason: ShareUiReason }>;
+    | Readonly<{ kind: 'locked'; value: TLevel; reason: ShareUiReason; unchosen?: true }>;
 export type ShareRemovalModel =
     | Readonly<{ kind: 'allowed' }>
     /** `consequences` are the owner's own preview of what this removal breaks; empty when none. */

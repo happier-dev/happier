@@ -80,6 +80,9 @@ function createCredentialShareAdapter(
       edit: { label: t('shareSheet.credentials.levels.giveValue'), help: t('shareSheet.credentials.help.value') },
     },
     showsLevelLock: (row) => row.level.kind === 'locked',
+    // A row this sheet wrote nothing for says why without being opened.
+    principalTags: (_principal, row) => row?.level.kind === 'locked' && row.level.unchosen && row.operation.kind === 'idle'
+      ? [row.level.reason.message] : [],
     renderGrantDetails: (row, context) => details.current?.(row, context) ?? null,
   };
 }

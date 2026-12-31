@@ -218,6 +218,9 @@ function rowModel(row: TeamShareRow, ownLoginOnly: boolean): ShareGrantRowModel 
     const { phase } = row;
     const base = { grant: row.principal.ref, principal: row.principal };
     const loading: ShareUiReason = { code: 'resolving', message: t('common.loading') };
+    // Before a write, only a row opened on a saved offer has a level to name.
+    const withoutWrite = (reason: ShareUiReason): ShareGrantRowModel['level'] => row.held === null
+        ? { ...lockedUse(reason), unchosen: true } : lockedUse(reason);
     // A held offer is withdrawn only once its row has opened on it; forgetting the row would not withdraw it.
     // Its reason is the level's own, so the row says it once, with its way out on the same line.
     const removal: ShareGrantRowModel['removal'] = row.confirmingRemove ? { kind: 'confirming', consequences: [] }
@@ -226,9 +229,9 @@ function rowModel(row: TeamShareRow, ownLoginOnly: boolean): ShareGrantRowModel 
             : { kind: 'allowed' };
     switch (phase.kind) {
         case 'resolving':
-            return { ...base, level: lockedUse(loading), removal, operation: { kind: 'saving' } };
+            return { ...base, level: withoutWrite(loading), removal, operation: { kind: 'saving' } };
         case 'placement':
-            return { ...base, level: lockedUse({ code: 'credential_placement_required', message: t('shareSheet.credentials.reasons.choosePlacement') }), removal, operation: { kind: 'idle' } };
+            return { ...base, level: withoutWrite({ code: 'credential_placement_required', message: t('shareSheet.credentials.reasons.choosePlacement') }), removal, operation: { kind: 'idle' } };
         case 'level':
             return { ...base, level: { kind: 'editable', value: 'view', unchosen: true, options: ['view', 'edit'],
                 blocked: blockedLevels(phase.offer, ownLoginOnly, row.members) },
@@ -243,7 +246,7 @@ function rowModel(row: TeamShareRow, ownLoginOnly: boolean): ShareGrantRowModel 
                 operation: { kind: 'saving' },
             };
         case 'refused':
-            return { ...base, level: lockedUse(phase.reason), removal, operation: { kind: 'idle' } };
+            return { ...base, level: withoutWrite(phase.reason), removal, operation: { kind: 'idle' } };
         case 'failed':
             return { ...base, level: lockedUse({ code: 'credential_offer_failed', message: phase.message }, phase.routes), removal,
                 operation: { kind: 'error', error: { code: 'credential_offer_failed', message: phase.message, retryable: true } } };

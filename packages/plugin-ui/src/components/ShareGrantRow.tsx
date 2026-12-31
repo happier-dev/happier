@@ -42,7 +42,7 @@ export function ShareLevelControl<TRow extends ShareGrantRowModel>(props: Readon
     const presentation = useGrantPresentation(props.useHost);
     const { host } = presentation;
     const levels: ShareGrantRowAdapter['levels'] = props.adapter.levels;
-    const unchosen = row.level.kind === 'editable' && row.level.unchosen === true;
+    const unchosen = row.level.unchosen === true;
     const label = (unchosen ? undefined : levels[row.level.value]?.label) ?? presentation.accessLevel;
     return <HappierShareLevelControl host={host} label={label} testID={props.testID}
         // A quiet mark at the row's trailing-glyph step, in the one icon family, beside the level it locks.
