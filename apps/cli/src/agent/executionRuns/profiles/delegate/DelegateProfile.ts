@@ -20,6 +20,8 @@ import { parseTrailingJsonObject } from '../shared/parseTrailingJsonObject';
 import { deriveLooseDelegateDeliverables } from '../shared/deriveLooseDelegateDeliverables';
 import { stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
 
+const DELEGATE_SUMMARY_MAX_LENGTH = 20_000;
+
 /** Delegate output is Agent prose except each deliverable's id, which its readers reference. */
 function redactDelegateProse<D extends Readonly<{ id: string }>>(output: Readonly<{ summary: string; deliverables: readonly D[] }>) {
   return {
@@ -73,7 +75,7 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
 
     const title = clampString(firstLine, 400);
     return {
-      summary: clampString(firstLine, 20_000),
+      summary: clampString(firstLine, DELEGATE_SUMMARY_MAX_LENGTH),
       deliverables: [{ id: 'd1', title }],
     };
   };
@@ -133,10 +135,10 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
     } } : {}),
     generatedAtMs: params.finishedAtMs,
   });
-  const summaryText = redactTranscriptSecrets(trimmed).slice(0, 20_000);
-  const parsed = parsedReport ?? (summaryText ? DelegateOutputV1Schema.safeParse({
+  const plainAnswer = parsedReport ? '' : redactTranscriptSecrets(trimmed);
+  const parsed = parsedReport ?? (plainAnswer ? DelegateOutputV1Schema.safeParse({
     runRef,
-    summary: summaryText,
+    summary: plainAnswer.slice(0, DELEGATE_SUMMARY_MAX_LENGTH),
     deliverables: [],
     generatedAtMs: params.finishedAtMs,
   }) : null);
@@ -176,6 +178,7 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
     toolResultOutput: {
       status: 'succeeded',
       summary,
+      ...(plainAnswer.length > DELEGATE_SUMMARY_MAX_LENGTH ? { truncated: true } : {}),
       runId: params.runId,
       callId: params.callId,
       sidechainId: params.sidechainId,

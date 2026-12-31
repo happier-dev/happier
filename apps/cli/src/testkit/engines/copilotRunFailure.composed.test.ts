@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol';
+import { workerDeliverableResultMaxLengthV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import { reloadConfiguration } from '@/configuration';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
@@ -31,6 +33,38 @@ it('completes a plain delegated answer and sends it back to the Session', () => 
       await run.waitForRunTerminal();
       expect(await run.readAppRun()).toMatchObject({ run: { status: 'succeeded' } });
       expect((await run.takeParentWorkerUpdate())?.update).toMatchObject({ result: answer });
+    } finally { await run.dispose(); }
+  });
+});
+
+it('keeps the complete plain Delegate answer in the Run and marks the shorter result for its parent Agent', () => {
+  const answer = `${'Walk '.repeat(4_000)}\nLast detail from the Delegate.`;
+  return withRecordedCopilotEngine(() => [
+    { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer }, messageId: 'native-model-answer' } },
+    { stopReason: 'end_turn' },
+  ])(async engine => {
+    const parent = createRunParentSession(engine);
+    const run = await startRun(engine, 'Answer in plain words and keep the last detail.', {
+      bounded: true, attached: parent, delegatedByParent: true,
+    });
+    try {
+      await run.waitForRunTerminal();
+      const response = await run.readAppRun();
+      if (!('run' in response)) throw new Error('The App could not read the Run');
+      expect(response.run.status).toBe('succeeded');
+      const answerRows = run.readRunTranscriptSources().rows.flatMap(row => row.role === 'agent'
+        ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []);
+      expect(answerRows.join('')).toContain(answer);
+      const update = (await run.takeParentWorkerUpdate())?.update;
+      expect(update).toMatchObject({
+        truncated: true,
+        transcriptPointer: { kind: 'execution_run', runId: response.run.runId },
+      });
+      expect(update?.result === answer.slice(0, workerDeliverableResultMaxLengthV1())).toBe(true);
+      if (!update) throw new Error('The parent Agent did not receive a worker update');
+      expect(renderWorkerUpdatePromptBlockV1(update)).toContain('truncated=true');
+      const readBack = response.latestToolResult as { truncated?: boolean } | undefined;
+      expect(readBack?.truncated).toBe(true);
     } finally { await run.dispose(); }
   });
 });
