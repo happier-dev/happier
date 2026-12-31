@@ -14,6 +14,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { createLocalServiceInventoryState } from '@/sync/domains/local/services/inventory/store';
+import type { LocalServiceLauncherSnapshotClientInput } from '@/sync/domains/local/services/launch/api';
 import { getLocalServiceLauncherState, invalidateLocalServiceLauncherStore, readLocalServiceLauncherStore, publishLocalServiceLauncherSnapshot, resetLocalServiceLauncherStoreForTests } from '@/sync/domains/local/services/launch/sharedStore';
 import { resetLocalServiceInventoryStoreForTests } from '@/sync/domains/local/services/inventory/sharedStore';
 import { useLocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
@@ -479,7 +480,7 @@ describe('Project Services source feed plus actual native binding', () => {
     let releaseBinding!: () => void;
     const bindingRead = new Promise<void>(resolve => { releaseBinding = resolve; });
     let bindingRequested = false;
-    const snapshotClient = async (input: { machineId: string; projection?: 'managed_bindings' | 'database_finding_sources' }) => {
+    const snapshotClient = async (input: LocalServiceLauncherSnapshotClientInput) => {
       if (input.projection) { bindingRequested = true; await bindingRead; }
       if (input.projection && outcome === 'failed') return { ok: false as const, reason: 'request_failed' as const };
       return { ok: true as const, snapshot: { v: 1 as const, machineId: input.machineId, updatedAt: 1,
@@ -688,7 +689,7 @@ describe('Project Services source feed plus actual native binding', () => {
     let finishRefresh!: () => void;
     const pendingRefresh = new Promise<void>(resolve => { finishRefresh = resolve; });
     let refreshing = false;
-    const snapshotClient = async (input: { machineId: string; projection?: 'managed_bindings' | 'database_finding_sources' }) => {
+    const snapshotClient = async (input: LocalServiceLauncherSnapshotClientInput) => {
       if (input.projection && !running) { refreshing = true; await pendingRefresh; }
       return { ok: true as const,
       snapshot: { v: 1 as const, machineId: input.machineId, updatedAt: running ? 1 : 2,
