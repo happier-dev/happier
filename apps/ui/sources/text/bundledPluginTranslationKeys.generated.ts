@@ -11442,6 +11442,23 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.bulk.starting'
     | 'plugins.triage.surface.bulk.unpin'
     | 'plugins.triage.surface.bulk.updatingPins'
+    | 'plugins.triage.surface.checkFix.agent'
+    | 'plugins.triage.surface.checkFix.another'
+    | 'plugins.triage.surface.checkFix.archived'
+    | 'plugins.triage.surface.checkFix.atWork'
+    | 'plugins.triage.surface.checkFix.choose'
+    | 'plugins.triage.surface.checkFix.chooseBecause'
+    | 'plugins.triage.surface.checkFix.gone'
+    | 'plugins.triage.surface.checkFix.noAction'
+    | 'plugins.triage.surface.checkFix.notOpened'
+    | 'plugins.triage.surface.checkFix.notShared'
+    | 'plugins.triage.surface.checkFix.notStarted'
+    | 'plugins.triage.surface.checkFix.notYours'
+    | 'plugins.triage.surface.checkFix.refusedAgain'
+    | 'plugins.triage.surface.checkFix.sending'
+    | 'plugins.triage.surface.checkFix.sent'
+    | 'plugins.triage.surface.checkFix.unknown'
+    | 'plugins.triage.surface.checkFix.unread'
     | 'plugins.triage.surface.close'
     | 'plugins.triage.surface.column.age'
     | 'plugins.triage.surface.column.agent'
@@ -24184,6 +24201,23 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.bulk.starting",
   "plugins.triage.surface.bulk.unpin",
   "plugins.triage.surface.bulk.updatingPins",
+  "plugins.triage.surface.checkFix.agent",
+  "plugins.triage.surface.checkFix.another",
+  "plugins.triage.surface.checkFix.archived",
+  "plugins.triage.surface.checkFix.atWork",
+  "plugins.triage.surface.checkFix.choose",
+  "plugins.triage.surface.checkFix.chooseBecause",
+  "plugins.triage.surface.checkFix.gone",
+  "plugins.triage.surface.checkFix.noAction",
+  "plugins.triage.surface.checkFix.notOpened",
+  "plugins.triage.surface.checkFix.notShared",
+  "plugins.triage.surface.checkFix.notStarted",
+  "plugins.triage.surface.checkFix.notYours",
+  "plugins.triage.surface.checkFix.refusedAgain",
+  "plugins.triage.surface.checkFix.sending",
+  "plugins.triage.surface.checkFix.sent",
+  "plugins.triage.surface.checkFix.unknown",
+  "plugins.triage.surface.checkFix.unread",
   "plugins.triage.surface.close",
   "plugins.triage.surface.column.age",
   "plugins.triage.surface.column.agent",

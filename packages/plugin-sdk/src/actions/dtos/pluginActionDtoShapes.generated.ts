@@ -47097,6 +47097,9 @@ export type ActionDtoShape_ae2b5fbb171cd02f = [
         serviceRestart?: 'ask' | 'automatic' | 'off' | undefined;
     }
 ][0];
+export type ActionDtoShape_ae2edb6e60a50655 = [
+    undefined | ActionDtoShape_f92ac2880490b899
+][0];
 export type ActionDtoShape_ae31aa42e7cd69d5 = [
     ActionDtoShape_f757478b8eb6199f & Readonly<ActionDtoShape_ac63cf6445c221f9> & Readonly<ActionDtoShape_3ed69941930036d6>
 ][0];
@@ -66880,6 +66883,12 @@ export type ActionDtoShape_f9271b0efd8a14b4 = [
     {
         keys?: string[] | undefined;
         when?: AgentUiConditionV1 | undefined;
+    }
+][0];
+export type ActionDtoShape_f92ac2880490b899 = [
+    {
+        artifactId: string;
+        recipients: (ActionDtoShape_b72d4ec032684819)[];
     }
 ][0];
 export type ActionDtoShape_f92eb699277a30aa = [
