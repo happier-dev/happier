@@ -1,5 +1,5 @@
 import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
-import { COMPUTER_INPUT_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { COMPUTER_INPUT_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ComputerInputResultV1Schema } from '@happier-dev/protocol/computer/v1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { segmentSentencesForSynthesis } from '@happier-dev/protocol/voice/speechText';
@@ -369,7 +369,8 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
           ...(turnIndex === 0 && effectiveTurnOrigin === 'person' ? { includeSharedPicture: true } : {}),
           ...(turnIndex === 0 && params.context ? { context: params.context } : {}),
           onNativeActionResult: (actionId, input, result) => {
-            if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1) return;
+            if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1
+              && (actionId !== SESSION_TURN_CANCEL_ACTION_ID_V1 || readActionReadoutDisposition(result) !== 'told')) return;
             const t = VOICE_ACTION_EXECUTE_TOOL_NAME;
             const args = { actionId, input };
             const settled = summarizeOutcome({ t, args, result });

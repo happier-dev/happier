@@ -861,6 +861,36 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     }
   });
 
+  it.each([2, 0, undefined])('reads the host count after a native Voice Turn Stop (%s)', async (continuingHelperCount) => {
+    await prepareSession();
+    const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
+    const incumbent = sessionRpcWithServerScope.getMockImplementation()!;
+    const receipt = { requested: true, ...(continuingHelperCount === undefined ? {} : { continuingHelperCount }) };
+    const stop = vi.fn(() => receipt);
+    sessionRpcWithServerScope.mockImplementation(async request => {
+      if (request.method === 'abort') return stop();
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2 && wireTurns.length === 0) {
+        const handle = voiceAgentSessions.readVoiceAgentHandle(VOICE_AGENT_GLOBAL_SESSION_ID);
+        if (!handle) throw new Error('Expected the admitted Voice Run');
+        const result = await createVoiceRunActionReverseHandler(handle, VOICE_AGENT_GLOBAL_SESSION_ID)({
+          v: 1, actionId: 'session.turn.cancel', input: { sessionId: 's1' },
+          voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId,
+            turnId: 'native-turn', occurrenceId: 'native-stop', actionRequestId: 'native-stop' },
+        }, { signal: new AbortController().signal });
+        expect(result.execution).toMatchObject({ ok: true, result: receipt });
+      }
+      return incumbent(request);
+    });
+    queueFinal('Stopped.');
+
+    const result = await run('Stop the current turn.');
+
+    expect(stop).toHaveBeenCalledOnce();
+    const stopped = `${t('sessionWork.states.stopped')}.`;
+    const speech = continuingHelperCount ? `${stopped} ${t('sessionWork.strip.stillWorking', { count: continuingHelperCount })}.` : stopped;
+    expect(result.assistantTurns).toEqual([speech]);
+  });
+
   it('asks after an invented target ID and sends once when the person answers in the same conversation', async () => {
     await prepareSession();
     queueSend('first-target-send', 'Reply MAPLE.', { reply: 'none' });

@@ -5743,8 +5743,8 @@ export class ApiSessionClient extends EventEmitter {
         return () => this.executionRunActivityListeners.delete(listener);
     }
 
-    readActiveExecutionRunCount(): number | undefined {
-        return this.executionRunWorkerUpdateSource?.countWorkingDirectExecutionRuns?.(this.sessionId);
+    readActiveExecutionRunCount(stoppingRunIds?: ReadonlySet<string>): number | undefined {
+        return this.executionRunWorkerUpdateSource?.countWorkingDirectExecutionRuns?.(this.sessionId, stoppingRunIds);
     }
 
     async readWorkingManagedSessionCount(signal?: AbortSignal): Promise<number | null> {
@@ -5766,7 +5766,7 @@ export class ApiSessionClient extends EventEmitter {
         await source.restoreRetainedRunWaits(createAttachedExecutionRunWaitRecovery(this.sessionId));
     }
 
-    captureExclusivelyWaitedRuns(requestLocalId: string): (() => void) | undefined {
+    captureExclusivelyWaitedRuns(requestLocalId: string): (() => ReadonlySet<string> | undefined) | undefined {
         return this.executionRunWorkerUpdateSource?.captureExclusivelyWaitedRuns?.({
             kind: 'session', sessionId: this.sessionId, requestLocalId,
         });

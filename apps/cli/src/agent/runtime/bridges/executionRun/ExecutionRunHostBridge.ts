@@ -3470,11 +3470,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return Boolean(run && run.sessionId !== null);
   }
 
-  countWorkingDirectExecutionRuns(sessionId: string): number {
+  countWorkingDirectExecutionRuns(sessionId: string, stoppingRunIds?: ReadonlySet<string>): number {
     let active = 0;
     for (const run of this.runs.values()) {
       // Only the lead's own starts: not a Workflow's, another Run's or a person's.
-      if (run.sessionId !== sessionId || run.originWorkflowRunId || run.parentRunId || run.personStarterAccountId) continue;
+      if (run.sessionId !== sessionId || run.originWorkflowRunId || run.parentRunId || run.personStarterAccountId
+        || stoppingRunIds?.has(run.runId)) continue;
       if (!isExecutionRunActive({ status: run.status, runClass: run.runClass })) continue;
       const controller = this.controllers.get(run.runId);
       if (readExecutionRunUsageLimitWait(run, controller)) continue;
@@ -3805,9 +3806,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
   }
 
-  captureExclusivelyWaitedRuns(stopped: StartedByV1): () => void {
+  captureExclusivelyWaitedRuns(stopped: StartedByV1): () => ReadonlySet<string> | undefined {
     const { requestLocalId } = stopped;
-    if (requestLocalId === undefined) return () => {};
+    if (requestLocalId === undefined) return () => undefined;
     const matchesTurn = (starter: StartedByV1 | undefined) => {
       if (!starter || starter.requestLocalId !== requestLocalId) return false;
       if (stopped.kind === 'execution_run') return starter.kind === 'execution_run' && starter.runId === stopped.runId;
@@ -3820,14 +3821,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         && [...waits].every(wait => matchesTurn(wait.starter))) stoodDown.push(run);
     }
     return () => {
+      let stoppingRunIds: Set<string> | undefined;
       for (const run of stoodDown) {
         const waits = this.activeRunWaits.get(run.runId);
         if (this.runs.get(run.runId) !== run || run.status !== 'running'
           || (waits && [...waits].some(wait => !matchesTurn(wait.starter)))) continue;
+        (stoppingRunIds ??= new Set()).add(run.runId);
         void this.stopWithIntent(run.runId, 'explicit_stop', run).then(result => {
           if (!result.ok) logger.warn('[EXECUTION RUN] Could not stop the waited-for Run', { runId: run.runId });
         }).catch(() => logger.warn('[EXECUTION RUN] Could not stop the waited-for Run', { runId: run.runId }));
       }
+      return stoppingRunIds;
     };
   }
 

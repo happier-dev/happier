@@ -20647,6 +20647,18 @@ describe('runHostSessionRuntime', () => {
         parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => undefined,
       });
       const sessionId = harness.session.sessionId;
+      const accountGet = vi.mocked(axios.get).getMockImplementation();
+      if (!accountGet) throw new Error('Expected the canonical Project Account HTTP boundary');
+      const lead = createSessionRecordFixture({
+        id: sessionId, encryptionMode: 'plain', active: true,
+      });
+      // The managed Session runs independently on its own host. Home publishes its working state.
+      vi.mocked(axios.get).mockImplementation(async (url, config) =>
+        new URL(String(url)).pathname === `/v2/sessions/${sessionId}`
+          ? { status: 200, data: { session: { ...lead,
+            managedSessions: { total: 1, working: 1, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: 'thinking' },
+          } } }
+          : await accountGet(url, config));
       const sourceClient = createTestApiSessionClient(ApiSessionClient, harness.opts.credentials.token,
         createPlainSessionFixture({ id: sessionId, metadata: createTestMetadata({ path: directory }) }), {
           transport: { ...harness.session.getServerBinding(),
@@ -20659,6 +20671,9 @@ describe('runHostSessionRuntime', () => {
       harness.session.prepareExecutionRunWorkerUpdates = sourceClient.prepareExecutionRunWorkerUpdates.bind(sourceClient);
       harness.session.waitForExecutionRunWorkerUpdateChange = sourceClient.waitForExecutionRunWorkerUpdateChange.bind(sourceClient);
       sourceClient.setExecutionRunWorkerUpdateSource(bridge);
+      harness.session.readActiveExecutionRunCount = sourceClient.readActiveExecutionRunCount.bind(sourceClient);
+      harness.session.readWorkingManagedSessionCount = sourceClient.readWorkingManagedSessionCount.bind(sourceClient);
+      harness.session.captureExclusivelyWaitedRuns = sourceClient.captureExclusivelyWaitedRuns.bind(sourceClient);
       harness.session.hasPendingProviderInput = vi.fn(() => false);
       harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
       let agentState: import('@happier-dev/session-core/state').AgentState = {};
@@ -20668,22 +20683,31 @@ describe('runHostSessionRuntime', () => {
       ) => { agentState = updater(agentState); });
       harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
       const turnId = 'lead-turn';
+      const requestLocalId = 'lead-request';
+      harness.runtime.readActiveTurnAdmissionWitness = () => ({
+        turnId, inputId: requestLocalId, userMessageSeq: 1, userMessageSeqs: [1],
+      });
       harness.runtime.cancelTurn = vi.fn(async () => {
         harness.runtime.emitRuntimeMessage({ kind: 'turn-cancelled', sequence: 2, sessionId, emittedAtMs: 2, turnId, cause: 'unknown' });
         return 'runtime_reports_outcome';
       });
-      const finishHelper = async (runId: string, result: string) => {
-        const signal = new AbortController().signal;
-        const run: import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState = {
+      type Run = import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+      const runs = (bridge as unknown as { runs: Map<string, Run> }).runs;
+      const startHelper = (runId: string, waitedForByTurn = false): Run => {
+        const run: Run = {
           runId, callId: `${runId}-call`, sidechainId: `${runId}-side`, sessionId,
           depth: 0, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
           instructions: 'Check the report.', permissionMode: 'read_only', retentionPolicy: 'resumable',
-          runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true, status: 'running', startedAtMs: 1,
-          launch: { launchOrigin: { kind: 'session', sessionId } },
+          runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: !waitedForByTurn, status: 'running', startedAtMs: 1,
+          launch: { launchOrigin: { kind: 'session', sessionId, startedBy: { requestLocalId } } },
         };
+        runs.set(runId, run);
+        return run;
+      };
+      const finishHelper = async (run: Run, result: string) => {
         await finishExecutionRun({
           runId: run.runId, next: { status: 'succeeded', finishedAtMs: 3 }, toolResult: { output: result },
-          runs: new Map([[run.runId, run]]), controllers: new Map(), budgetRegistry: null,
+          runs, controllers: new Map(), budgetRegistry: null,
           parentProvider: 'acme.parent', sendAcp: async () => undefined,
           enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: new Map(),
         });
@@ -20693,8 +20717,21 @@ describe('runHostSessionRuntime', () => {
         harness.runtime.emitRuntimeMessage({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId, startedBy: 'provider' });
         const abort = harness.handlers.get('abort');
         if (!abort) throw new Error('Expected the Session to register its Stop handler');
-        await abort(undefined, { ...ownerRealtimeNetworkContext(sessionId, signal), callerAuthority: authority });
-        await finishHelper('helper-after-stop-one', 'The first helper checked the report.');
+        const helper = startHelper('helper-after-stop-one');
+        const waitedRun = authority === 'present_user' ? startHelper('run-waited-for-by-the-stopped-turn', true) : undefined;
+        const releaseWait = waitedRun && bridge.observeRunWait(waitedRun.runId, { kind: 'session', sessionId, requestLocalId });
+        expect(sourceClient.readActiveExecutionRunCount()).toBe(waitedRun ? 2 : 1);
+        expect(await sourceClient.readWorkingManagedSessionCount(signal)).toBe(1);
+        const receipt = await abort(undefined, { ...ownerRealtimeNetworkContext(sessionId, signal), callerAuthority: authority });
+        if (authority === 'present_user') expect(receipt).toEqual({ requested: true, continuingHelperCount: 2 });
+        else expect(receipt).toBeUndefined();
+        if (waitedRun) {
+          releaseWait?.();
+          await vi.waitFor(() => expect(runs.get(waitedRun.runId)?.status).toBe('cancelled'));
+        }
+        expect(sourceClient.readActiveExecutionRunCount()).toBe(1);
+        expect(await sourceClient.readWorkingManagedSessionCount(signal)).toBe(1);
+        await finishHelper(helper, 'The first helper checked the report.');
         expect(await bridge.prepareWorkerUpdates(sessionId, { signal })).toEqual([
           expect.objectContaining({ update: expect.objectContaining({ workerId: 'helper-after-stop-one', ownerState: 'succeeded' }) }),
         ]);
@@ -20716,7 +20753,8 @@ describe('runHostSessionRuntime', () => {
           return;
         }
         await vi.waitFor(() => expect(agentState.heldContextCount).toBe(1));
-        await finishHelper('helper-after-stop-two', 'The second helper checked the report.');
+        expect(harness.runtime.sendPrompt).not.toHaveBeenCalled();
+        await finishHelper(startHelper('helper-after-stop-two'), 'The second helper checked the report.');
         await params.prepareHostContext?.({ signal, requiredPrompt: 'Please continue.' });
         await vi.waitFor(() => expect(agentState.heldContextCount).toBe(2));
         const [{ SessionFollowInputV1Schema }, admission] = await Promise.all([

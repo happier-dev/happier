@@ -1787,7 +1787,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       stopNote,
     ]);
     if (cancellation.status === 'rejected') throw cancellation.reason;
-    stopWaitedRuns?.();
+    return stopWaitedRuns?.();
   };
   const settleExplicitlyStoppedTurn = async (
     runtimeReleased: boolean,
@@ -1819,7 +1819,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     await drainRuntimeTranscriptProjections();
     await sessionTurnLifecycle.drainHomeLifecycle();
   };
-  params.setAbortRequestedCallback(handleAbort, () => abortController.signal);
+  params.setAbortRequestedCallback(async (...args) => {
+    await handleAbort(...args);
+  }, () => abortController.signal);
   let inkInstance: ReturnType<typeof render> | null = null;
   let staticControl: RemoteModeStaticControl | null = null;
   let terminalDisplayRequested = false;
@@ -2113,8 +2115,18 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     if (runtimeForPromptLoop.explicitTurnCancellationSupported === false) {
       return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
     }
-    await handleAbort(undefined, context?.callerAuthority === 'present_user');
-    return undefined;
+    const stoppedByPerson = context?.callerAuthority === 'present_user';
+    const turnId = activeRuntimeTranscriptTurnId;
+    const stoppingRunIds = await handleAbort(undefined, stoppedByPerson);
+    if (!stoppedByPerson || !turnId) return undefined;
+
+    const workingRuns = params.session.readActiveExecutionRunCount?.(stoppingRunIds);
+    const workingSessions = await params.session.readWorkingManagedSessionCount?.(context?.signal).catch(() => {
+      logger.debug('[session] Could not read the managed Session count after Stop');
+      return undefined;
+    });
+    if (workingRuns === undefined && workingSessions == null) return { requested: true };
+    return { requested: true, continuingHelperCount: (workingRuns ?? 0) + (workingSessions ?? 0) };
   });
   params.session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_COMPACT, async (request: unknown) => {
     const { instructions } = SessionCompactRequestV1Schema.parse(request);

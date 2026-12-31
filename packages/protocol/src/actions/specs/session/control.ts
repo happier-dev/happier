@@ -109,7 +109,10 @@ function createSessionLifetimeControlActionSpecs() {
       fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }],
     },
     inputSchema: SessionTurnCancelInputSchema,
-    outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(z.strictObject({ requested: z.literal(true) }))),
+    outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(z.strictObject({
+      requested: z.literal(true),
+      continuingHelperCount: z.optional(z.int().check(z.nonnegative())),
+    }))),
     cli: { commands: [{ path: ['session', 'turn', 'cancel'], positionals: ['sessionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {

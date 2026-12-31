@@ -1,4 +1,4 @@
-import { DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -132,12 +132,19 @@ export function resolveOpenRequestOutcome(result: unknown, browserOnly = false):
   return [ask.voiceApprovalQuestion, browserForm && summarizeReviewedForm(browserForm), t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
 }
 
+function readTurnStopContinuingHelpers(body: Record<string, unknown>): number | undefined {
+  if (body.requested !== true) return undefined;
+  const count = body.continuingHelperCount;
+  return typeof count === 'number' && count > 0 ? count : undefined;
+}
+
 /** Use the existing exact readout for outcomes that Voice can say directly. */
 export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | undefined {
   if (readSessionSendReplyTimeout(result)) return 'told';
   const envelope = record(result);
   if (envelope?.ok !== true) return;
   const { body } = readOwnerOutput(envelope);
+  if (readTurnStopContinuingHelpers(body) !== undefined) return 'told';
   const sent = readSendPresentation(record(record(body.execution)?.result) ?? body).result;
   if (!sent) return readGitReport(result)?.worked === true ? 'told' : undefined;
   if ('kind' in sent) {
@@ -279,8 +286,15 @@ export function resolveSpokenActionOutcome(
     return t('voiceSurface.approvalAnsweredEarly');
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'approval_rejected') return t('voiceSurface.requestDeclined');
+  const actionId = resolveVoiceExecutionSpec(entry.t, entry.args)?.id;
+  if (envelope?.ok === true && actionId === SESSION_TURN_CANCEL_ACTION_ID_V1) {
+    const count = readTurnStopContinuingHelpers(readOwnerOutput(envelope).body);
+    if (count !== undefined) {
+      return `${t('sessionWork.states.stopped')}. ${t('sessionWork.strip.stillWorking', { count })}.`;
+    }
+  }
   let send: ReturnType<typeof readSendPresentation> | undefined;
-  if (resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+  if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
     const timeout = readSessionSendReplyTimeout(entry.result);
     if (timeout) {
       const noAnswer = t('session.askRecord.noAnswerYet');
