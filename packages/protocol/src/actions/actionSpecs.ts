@@ -2610,27 +2610,27 @@ export function projectVoiceToolParameters(inputSchema: z.core.$ZodType) {
   );
 }
 
-const inlineVoiceToolParameters = new WeakMap<ActionSpec, ReturnType<typeof zodSchemaToJsonSchemaObject>>();
+const voiceToolParameters = new WeakMap<ActionSpec, ReturnType<typeof zodSchemaToJsonSchemaObject>>();
 
 export function projectVoiceActionToolParameters(spec: ActionSpec) {
+  const cached = voiceToolParameters.get(spec);
+  if (cached) return cached;
   const binding = spec.surfaceBindings?.voice;
   const inputSchema = binding?.toolInputSchema ?? binding?.inputSchema ?? spec.inputSchema;
-  if (spec.prompting?.voiceToolSchema !== 'inline') return projectVoiceToolParameters(inputSchema);
-  const cached = inlineVoiceToolParameters.get(spec);
-  if (cached) return cached;
-
-  // Keep nested list items and target discriminants visible. A singleton enum
-  // expresses the same string literal in provider dialects that lack const.
-  const projected = projectActionSchemaForToolAdvertisement(zodSchemaToJsonSchemaObject(inputSchema, {
-    reused: 'inline',
-    override: ({ jsonSchema }) => {
-      if (jsonSchema.type === 'string' && typeof jsonSchema.const === 'string') {
-        jsonSchema.enum = [jsonSchema.const];
-        delete jsonSchema.const;
-      }
-    },
-  }));
-  inlineVoiceToolParameters.set(spec, projected);
+  const projected = spec.prompting?.voiceToolSchema !== 'inline'
+    ? projectVoiceToolParameters(inputSchema)
+    // Keep nested list items and target discriminants visible. A singleton enum
+    // expresses the same string literal in provider dialects that lack const.
+    : projectActionSchemaForToolAdvertisement(zodSchemaToJsonSchemaObject(inputSchema, {
+      reused: 'inline',
+      override: ({ jsonSchema }) => {
+        if (jsonSchema.type === 'string' && typeof jsonSchema.const === 'string') {
+          jsonSchema.enum = [jsonSchema.const];
+          delete jsonSchema.const;
+        }
+      },
+    }));
+  voiceToolParameters.set(spec, projected);
   return projected;
 }
 

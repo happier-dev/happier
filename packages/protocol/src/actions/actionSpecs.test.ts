@@ -202,6 +202,14 @@ it('advertises the distinction between returning an answer later and waiting in 
   }
 });
 
+it('memoizes non-inline Voice tool parameter projections per ActionSpec without re-running JSON Schema generation', () => {
+  const spec = getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1);
+  expect(spec.prompting?.voiceToolSchema).not.toBe('inline');
+  const first = projectVoiceActionToolParameters(spec);
+  const second = projectVoiceActionToolParameters(spec);
+  expect(second).toBe(first);
+});
+
 it('routes a cold prepared preview Create through its canonical Machine approval owner', () => {
   const spec = getActionSpec('deployments.environments.create');
   const input = spec.inputSchema.parse({ serverId: 'home', projectSourceId: 'source', requestKey: 'preview-head-a',
