@@ -183,7 +183,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     if (view === 'timeline') return framed(
         <>
             <View style={wide ? [styles.timelineTabs, styles.wideContent] : styles.timelineTabs}>{tabs}</View>
-            {pause.refused ? pause.line : null}
+            {pause.needsAttention ? pause.line : null}
             <View testID="session-work-wide-width" onLayout={onWidth} />
             {width === 0 ? null : <SessionWorkTimeline fills endSpace={endSpace} lead={lead} live={projection.summary.outstanding > 0} projection={shownWork} size={wide ? 'page' : 'pane'}
                 sessionId={props.sessionId} serverId={props.serverId ?? null} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} />}
@@ -194,7 +194,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
         <ScrollView ref={scrollRef} style={[...page.style]} contentContainerStyle={[styles.content, wide ? styles.wideContent : null, endSpace === undefined ? null : { paddingBottom: endSpace }]} {...pageHandlers}
             {...(onWheel ? { onWheel } as object : {})}>
             {tabs}
-            {pause.refused ? pause.line : null}
+            {pause.needsAttention ? pause.line : null}
             <View testID="session-work-wide-width" onLayout={onWidth} />
             {width === 0 && view !== 'map' ? null : view === 'list' && groups ? <SessionWorkList groups={groups} sessionId={props.sessionId} serverId={props.serverId} projection={projection} show={show} onOpenItem={openItem} />
                 : view === 'board' ? <>

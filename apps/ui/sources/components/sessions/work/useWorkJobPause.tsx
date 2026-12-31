@@ -13,9 +13,10 @@ import { groupWorkForBoard } from './workBoardEntries';
 import { useWorkHold, WorkPauseLine } from './WorkPauseLine';
 
 /** New work of the whole saved job, held and allowed again from the lead's own chat, as on the job's page. */
-export function useWorkJobPause(sources: SessionWorkSources | null | undefined): Readonly<{ action: ItemAction | null; line: React.ReactElement | null; paused: boolean; refused: boolean }> {
+export function useWorkJobPause(sources: SessionWorkSources | null | undefined): Readonly<{ action: ItemAction | null; line: React.ReactElement | null; paused: boolean; needsAttention: boolean }> {
     const jobs = React.useMemo(() => readSavedJobPauses(sources?.taskItems), [sources?.taskItems]);
-    const { busy, error, hold, sayWhy } = useWorkHold(sources?.operationBinding, sources?.sessionId, jobs.map(({ title }) => ({ name: title })));
+    const { busy, error, hold, sayWhy, retry } = useWorkHold(sources?.operationBinding, sources?.sessionId);
+    const targets = React.useCallback((selected: typeof jobs) => selected.map(({ address, title }) => ({ address, named: { name: title } })), []);
     const latestHold = React.useRef(hold);
     React.useLayoutEffect(() => { latestHold.current = hold; });
     const held = jobs.filter(({ pause }) => pause === 'held');
@@ -25,23 +26,24 @@ export function useWorkJobPause(sources: SessionWorkSources | null | undefined):
         const open = jobs.filter(({ pause }) => pause === 'open');
         const entry = { id: 'work.pauseNew', inlineTestID: 'session-work-more.work.pauseNew', disabled: busy } as const;
         return open.length === 0
-            ? { ...entry, icon: 'play', title: t('stayInCharge.allowNew'), onPress: () => latestHold.current(jobs.map(({ address }) => address), null) }
+            ? { ...entry, icon: 'play', title: t('stayInCharge.allowNew'), onPress: () => latestHold.current(targets(jobs), null) }
             : { ...entry, icon: 'pause', title: t('stayInCharge.pauseNew'), subtitle: t('stepIn.pause.agentsFinish'),
-                onPress: () => latestHold.current(open.map(({ address }) => address), {}) };
-    }, [busy, jobs]);
-    if (jobs.length === 0 || (!paused && !error)) return { action, line: null, paused, refused: false };
-    const id = (held[0] ?? jobs[0]!).address.taskId;
+                onPress: () => latestHold.current(targets(open), {}) };
+    }, [busy, jobs, targets]);
+    const needsAttention = error !== null || retry !== undefined;
+    if (!paused && !needsAttention) return { action, line: null, paused, needsAttention };
+    const id = (held[0] ?? jobs[0])?.address.taskId ?? sources?.sessionId ?? 'job';
     const own = held.filter(({ pausedByMe }) => pausedByMe).map(({ address }) => address);
     const working = sources && paused ? groupWorkForBoard(sources.projection, 'agents').filter(({ group }) => group === 'working').length : 0;
-    return { action, paused, refused: error !== null, line: (
+    return { action, paused, needsAttention, line: (
         <View testID={`session-work-paused:${id}`} style={styles.line}>
             {paused ? <View style={styles.said}>
                 <Text variant="label">{t('stayInCharge.newPaused')}</Text>
                 <Text variant="meta" style={styles.quiet}>{working > 0 ? t('stepIn.progress.atWork', { count: working }) : t('stayInCharge.insideNone')}</Text>
             </View> : null}
-            <WorkPauseLine id={id} paused={paused} reason={held.find(({ pauseReason }) => pauseReason)?.pauseReason ?? ''} busy={busy} error={error}
+            <WorkPauseLine id={id} paused={paused} reason={held.find(({ pauseReason }) => pauseReason)?.pauseReason ?? ''} busy={busy} error={error} retry={retry}
                 onSayWhy={own.length > 0 ? reason => sayWhy(own, reason) : undefined}
-                onAllow={() => hold(held.map(({ address }) => address), null)} />
+                onAllow={() => hold(targets(held), null)} />
         </View>
     ) };
 }

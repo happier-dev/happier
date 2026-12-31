@@ -7,10 +7,10 @@ export async function moveSavedJobs({ jobs, from, to, scope }: Readonly<{
     jobs: readonly SavedTaskHandoverSelection[]; from: string; to: string; scope: ServerAccountScope;
 }>): Promise<string | null> {
     for (const job of jobs) {
-        const refusal = await editOwnTask(scope, job, {
+        const { error } = await editOwnTask(scope, job, {
             expectedVersion: job.expectedVersion, expectedLeadSessionId: from, fields: { assignee: { kind: 'session', sessionId: to } },
         });
-        if (refusal !== null) return refusal;
+        if (error !== null) return error;
     }
     return null;
 }

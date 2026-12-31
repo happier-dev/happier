@@ -126,7 +126,7 @@ function SessionWorkUsedPage(props: SessionWorkUsedReadingProps & JobTerms) {
 function SessionWorkUsedReading({ scope, sessionId, workers, omitsJobMembers, job }: SessionWorkUsedReadingProps & JobTerms) {
     const members = React.useMemo(() => workers.map(({ sessionId, accountId }): SessionJobUsageMember => ({ sessionId, accountId, machineId: null })), [workers]);
     const saveAsTasks = React.useContext(SaveWorkAsTasksContext);
-    const edit = job ? (fields: object) => editOwnTask(scope, job.address, { fields }) : null;
+    const edit = job ? async (fields: object) => (await editOwnTask(scope, job.address, { fields })).error : null;
     const terms = useLastWrite<string | null>(job?.limit ? JSON.stringify(job.limit) : null,
         edit && (value => edit({ workSpendingLimit: value === null ? null : JSON.parse(value) })));
     const limit = React.useMemo((): WorkSpendingLimitV1 | null => terms.value === null ? null : JSON.parse(terms.value), [terms.value]);

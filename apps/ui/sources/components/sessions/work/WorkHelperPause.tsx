@@ -42,16 +42,28 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
     const pieces = sources?.projection.piecesByWorkerKey.get(item.key) ?? NO_PIECES;
     const waiting = pieces.filter(piece => piece.pause !== undefined);
     const tasksOf = (some: readonly WorkPiece[]) => some.flatMap(({ ref }) => ref.kind === 'task' ? [ref] : []);
+    const open = waiting.filter(piece => piece.pause === 'open');
     const held = waiting.filter(piece => piece.pause === 'held');
-    const { busy, error, hold, sayWhy } = useWorkHold(lifetime, sources?.sessionId,
-        [{ name: props.name, ...(item.open.kind === 'session' ? { sessionId: item.open.sessionId } : {}) }]);
+    const { busy, error, hold, sayWhy, retry } = useWorkHold(lifetime, sources?.sessionId);
+    const targets = (some: readonly WorkPiece[]) => {
+        const named = { name: props.name, ...(item.open.kind === 'session' ? { sessionId: item.open.sessionId } : {}) };
+        return tasksOf(some).map(address => ({ address, named }));
+    };
     const [asked, setAsked] = React.useState(false);
     const { lead, stop } = useWorkStops();
     const saveAsTasks = React.useContext(SaveWorkAsTasksContext);
     const stopTarget = lead && readSelectedWorkStopTarget(item, lead);
     const paused = held.length > 0;
     const frame = [styles.line, inset === false ? null : styles.inset];
+    const reason = held.find(piece => piece.pauseReason)?.pauseReason ?? '';
+    const own = held.filter(piece => piece.pausedByMe);
+    const line = paused || error || retry ? <View testID={`session-work-paused:${item.key}`} style={frame}>
+        <WorkPauseLine id={item.key} paused={paused} reason={reason} busy={busy} error={error} retry={retry}
+            onSayWhy={own.length > 0 ? value => sayWhy(tasksOf(own), value) : undefined}
+            onAllow={() => hold(targets(held), null)} />
+    </View> : null;
     if (waiting.length === 0) {
+        if (line) return { ...NO_PAUSE, line };
         if (pieces.length > 0 || item.workflowPause || !stopTarget || item.status.bucket !== 'working') return NO_PAUSE;
         const answer = (then: () => void) => () => { setAsked(false); then(); };
         return {
@@ -70,21 +82,15 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
             </View></View> : null,
         };
     }
-    const reason = held.find(piece => piece.pauseReason)?.pauseReason ?? '';
-    const own = held.filter(piece => piece.pausedByMe);
     return {
         paused,
         text: !paused ? null : item.status.bucket === 'working' ? t('stepIn.pause.completes') : t('stepIn.pause.waits', { count: held.length }),
-        actions: held.length === waiting.length || item.workflowPause ? NO_ACTIONS : [{
+        actions: open.length === 0 || item.workflowPause ? NO_ACTIONS : [{
             id: 'pause-new', testID: `session-work-pause:${item.key}`, title: t('stayInCharge.pauseNew'), subtitle: t('stepIn.pause.what'),
             icon: <Icon name="pause" size={18} color={theme.colors.text.primary} />, disabled: busy,
-            onSelect: () => hold(tasksOf(waiting), {}),
+            onSelect: () => hold(targets(open), {}),
         }],
-        line: paused || error ? <View testID={`session-work-paused:${item.key}`} style={frame}>
-            <WorkPauseLine id={item.key} paused={paused} reason={reason} busy={busy} error={error}
-                onSayWhy={own.length > 0 ? value => sayWhy(tasksOf(own), value) : undefined}
-                onAllow={() => hold(tasksOf(held), null)} />
-        </View> : null,
+        line,
     };
 }
 

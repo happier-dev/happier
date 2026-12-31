@@ -47,11 +47,13 @@ beforeEach(async () => {
     hold = null;
     done = false;
     line.mockReset().mockResolvedValue(undefined);
-    execute.mockReset().mockImplementation(async (action: string, input: { fields: { hold: { reason?: string } | null } }) => {
-        if (action !== 'tasks.internal.edit') return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
+    execute.mockReset().mockImplementation(async (action: string, input: { localId?: string; fields?: { hold: { reason?: string } | null } }) => {
+        if (action === 'session.message.send') return { ok: true, result: { status: 'accepted', localId: input.localId } };
+        if (action !== 'tasks.internal.edit' || !input.fields) return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
+        const clearedHold = input.fields.hold === null ? hold : null;
         hold = input.fields.hold && { at: 1, by: { kind: 'person', accountId: 'nora' }, ...input.fields.hold };
         changed();
-        return { ok: true, result: { status: 'applied' } };
+        return { ok: true, result: { status: 'applied', ...(clearedHold ? { clearedHold } : {}) } };
     });
     connection = await restoreServerAccountForTest({
         serverUrl: 'https://work-job-pause.test', serverIdentityId: 'srv_work_job_pause', accountId: 'nora',
@@ -138,9 +140,10 @@ it('pauses new work of the saved job from the menu, says so in the pane, and all
     expect(hold).toBeNull();
     expect(again.findByTestId(PAUSED)).toBeNull();
     expect(entry()?.title).toBe('stayInCharge.pauseNew');
-    // The lead's chat says both, not the reason alone.
     expect(line.mock.calls.map(([{ sessionId, data }]) => [sessionId, data.sessionWorkEventV1.kind, data.sessionWorkEventV1.helpers]))
-        .toEqual([['lead', 'paused', [{ name: 'Gift cards' }]], ['lead', 'allowed', [{ name: 'Gift cards' }]]]);
+        .toEqual([['lead', 'paused', [{ name: 'Gift cards' }]]]);
+    expect(execute.mock.calls.filter(([action]) => action === 'session.message.send').map(([, input]) => input))
+        .toEqual([expect.objectContaining({ sessionId: 'lead', reply: 'none', localId: expect.any(String) })]);
 });
 
 it.each([

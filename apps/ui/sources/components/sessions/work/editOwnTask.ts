@@ -1,7 +1,8 @@
-import { InternalTaskTransitionOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { InternalTaskTransitionOutputSchema, type InternalTaskActionOutput } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ListReorderOutputV1Schema } from '@happier-dev/protocol/actions/listReorderAction';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
-import type { TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import type { TodoItemV1, TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -18,16 +19,21 @@ export function describeTaskRefusal(code: string, message?: string, reason?: Ref
         : resolveActionExecutionErrorMessage({ code, message, details: reason?.details, failureCause: reason?.failureCause }, t('errors.operationFailed'));
 }
 
-/** Changes fields of one Task as the person who presses, and says in words why it was refused; null when it is done. */
-export async function editOwnTask(scope: ServerAccountScope, address: TaskResourceAddressV1, change: Readonly<{ fields: object }> & Readonly<Record<string, unknown>>): Promise<string | null> {
+type TaskEditOutcome = Extract<InternalTaskActionOutput, { status: 'applied' }>;
+type TaskEditReceipt = Readonly<{ error: null; clearedHold?: TodoItemV1['hold'] }> | Readonly<{ error: string }>;
+
+/** Changes fields as the person who presses and returns the Action's hold receipt or the refusal in words. */
+export async function editOwnTask(scope: ServerAccountScope, address: TaskResourceAddressV1, change: Readonly<{ fields: object }> & Readonly<Record<string, unknown>>): Promise<TaskEditReceipt> {
     try {
-        const response = await executeAction('tasks.internal.edit', { ownerAccountId: address.ownerAccountId, taskId: address.taskId, ...change },
+        const response = await executeAction(INTERNAL_TASK_EDIT_ACTION_ID_V1, { ownerAccountId: address.ownerAccountId, taskId: address.taskId, ...change },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: scope.serverId, expectedAccountId: scope.accountId });
-        if (!response.ok) return describeTaskRefusal(response.errorCode, response.error);
-        const result = response.result as Readonly<{ status?: string; reason?: string }>;
-        return result.status === 'applied' ? null : describeTaskRefusal(result.reason ?? 'invalid_action_output');
+        if (!response.ok) return { error: describeTaskRefusal(response.errorCode, response.error) };
+        const result = response.result as TaskEditOutcome | Readonly<{ status?: string; reason?: string }>;
+        return result.status === 'applied'
+            ? { error: null, ...('clearedHold' in result ? { clearedHold: result.clearedHold } : {}) }
+            : { error: describeTaskRefusal('reason' in result ? result.reason ?? 'invalid_action_output' : 'invalid_action_output') };
     } catch {
-        return t('errors.operationFailed');
+        return { error: t('errors.operationFailed') };
     }
 }
 

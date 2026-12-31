@@ -20,9 +20,16 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
     ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(), createFrontDoorActionExecute: () => execute,
 }));
 installSessionSubagentCommonModuleMocks({
+    text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock(),
     storage: () => vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage'),
 });
-beforeEach(() => { line.mockReset().mockResolvedValue(undefined); execute.mockReset().mockResolvedValue({ ok: true, result: { status: 'applied' } }); });
+beforeEach(() => {
+    line.mockReset().mockResolvedValue(undefined);
+    execute.mockReset().mockImplementation(async (action, { fields, localId }) => ({
+        ok: true, result: action === 'session.message.send' ? { status: 'accepted', localId }
+            : { status: 'applied', ...(fields.hold === null ? { clearedHold: { at: 1, ...mine } } : {}) },
+    }));
+});
 afterEach(async () => { await standardCleanup(); });
 
 const writer: AgentActivityEntry = {
@@ -61,8 +68,9 @@ async function setup(hold?: Hold) {
     const screen = await renderScreen(<SessionWorkSourcesProvider value={sources}><Row /></SessionWorkSourcesProvider>);
     return { screen, pause: () => pause };
 }
-const lines = () => line.mock.calls.map(([{ sessionId, data }]) => [sessionId, data.sessionWorkEventV1.kind]);
-const written = () => execute.mock.calls.map(([action, input]) => [action, input]);
+const lines = () => line.mock.calls.map(([{ sessionId, data }]) => [sessionId, data.sessionWorkEventV1.kind, data.sessionWorkEventV1.helpers]);
+const written = () => execute.mock.calls.filter(([action]) => action === 'tasks.internal.edit').map(([action, input]) => [action, input]);
+const notes = () => execute.mock.calls.filter(([action]) => action === 'session.message.send').map(([, input]) => input);
 const edit = (taskId: string, hold: unknown) => ['tasks.internal.edit', { ownerAccountId: 'nora', taskId, fields: { hold } }];
 const mine = { by: { kind: 'person', accountId: 'nora' } } as const;
 
@@ -71,7 +79,8 @@ it('holds what a helper has not begun and lets the piece it is on go through', a
     expect(screen.findByTestId('session-work-paused:agent:writer')).toBeNull();
     await act(async () => { pause().actions[0]!.onSelect(); });
     expect(written()).toEqual([edit('Prices', {}), edit('Checkout', {})]);
-    expect(lines()).toEqual([['lead', 'paused']]);
+    expect(lines()).toEqual([['lead', 'paused', [{ name: 'writer' }]]]);
+    expect(notes()).toEqual([]);
 });
 
 it('takes the reason from whoever paused, and allows all of it again with one press', async () => {
@@ -85,8 +94,10 @@ it('takes the reason from whoever paused, and allows all of it again with one pr
     execute.mockClear();
     await screen.pressByTestIdAsync('session-work-allow:agent:writer');
     expect(written()).toEqual([edit('Prices', null), edit('Checkout', null)]);
-    // The reason alone is no line of its own.
-    expect(lines()).toEqual([['lead', 'allowed']]);
+    expect(lines()).toEqual([]);
+    expect(notes()).toEqual([expect.objectContaining({
+        sessionId: 'lead', reply: 'none', message: 'stayInCharge.allowNotice(names=writer)',
+    })]);
 });
 
 it('shows the reason of somebody else without a field, and keeps the way back after a refusal', async () => {

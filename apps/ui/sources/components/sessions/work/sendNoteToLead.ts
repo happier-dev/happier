@@ -13,7 +13,7 @@ type NoteInput = Readonly<{
     /** What it says when it isn't known whether the message arrived. */
     unconfirmedTitle?: string;
 }>;
-type NoteFailure = Readonly<{ title: string; message?: string }>;
+type NoteFailure = Readonly<{ title: string; message?: string; targetUnavailable?: true }>;
 
 /**
  * Tells a Session something it should know (it leads something now, what comes next in its experiment). Null when it was
@@ -32,15 +32,27 @@ async function sendOnce(input: NoteInput & Readonly<{ localId: string }>): Promi
         const sent = await createFrontDoorActionExecute()('session.message.send', {
             sessionId: input.sessionId, message: input.message, localId: input.localId, reply: 'none',
         }, { surface: 'ui', serverId: input.serverId, expectedAccountId: input.expectedAccountId });
-        if (!sent.ok) return isActionOutcomeUnknownErrorCodeV1(sent.errorCode) ? 'unknown'
-            : { title, message: resolveActionExecutionFailureMessage(sent, t('transcript.selection.sendTo.sendFailed')) ?? undefined };
+        if (!sent.ok) {
+            if (isActionOutcomeUnknownErrorCodeV1(sent.errorCode)) return 'unknown';
+            const targetUnavailable = sent.errorCode === 'session_not_found'
+                || (sent.errorCode === 'session_input_target_unavailable' && sent.effectAttempted === false
+                    && !sent.failureCause && !sent.details);
+            return {
+                title, message: resolveActionExecutionFailureMessage(sent, t('transcript.selection.sendTo.sendFailed')) ?? undefined,
+                ...(targetUnavailable ? { targetUnavailable: true } : {}),
+            };
+        }
         if (ActionApprovalRequestCreatedResultSchema.safeParse(sent.result).success) return null;
         const receipt = SessionMessageSendResultV1Schema.safeParse(sent.result);
         if (!receipt.success || receipt.data.status === 'outcomeUnknown') return 'unknown';
-        const { status } = receipt.data;
-        if (status !== 'rejected' && status !== 'failed' && status !== 'cancelled') return null;
-        return 'code' in receipt.data
-            ? { title, message: resolveActionExecutionFailureMessage({ ok: false, errorCode: receipt.data.code }, title) ?? undefined } : { title };
+        const result = receipt.data;
+        if (result.status !== 'rejected' && result.status !== 'failed' && result.status !== 'cancelled') return null;
+        const targetUnavailable = result.status === 'rejected' && result.code === 'session_input_target_unavailable'
+            && !result.failureCause && !result.details;
+        return {
+            title, message: resolveActionExecutionFailureMessage({ ...result, ok: false, errorCode: result.code }, title) ?? undefined,
+            ...(targetUnavailable ? { targetUnavailable: true } : {}),
+        };
     } catch {
         return 'unknown';
     }
