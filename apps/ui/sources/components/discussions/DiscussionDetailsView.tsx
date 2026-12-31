@@ -2063,8 +2063,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         () => selectableMessages.map(message => message.id),
         [selectableMessages],
     );
+    // Until then the page stays at its top, also when a thread's first rows arrive one after another.
+    const [olderAskedOf, setOlderAskedOf] = React.useState<string | null>(null);
     const loadOlderMessages = React.useCallback(() => {
-        if (discussionId) void repository.loadOlderMessages(discussionId);
+        if (!discussionId) return;
+        setOlderAskedOf(discussionId);
+        void repository.loadOlderMessages(discussionId);
     }, [discussionId, repository]);
     const selectionRoleLabels = React.useMemo(() => ({
         user: t('session.collaboration.discussion.collaborator'),
@@ -2419,7 +2423,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     extraData={rowContextVersion.current.revision}
                     frame={frame}
                     webDomObservation={observation}
-                    page={embeddedItemThread ? { active: threadViewed, revealKey: pageRevealKey } : undefined}
+                    page={embeddedItemThread ? { active: threadViewed, revealKey: pageRevealKey, keepsPlaceOnPrepend: olderAskedOf !== null && olderAskedOf === discussionId } : undefined}
                     keyExtractor={extractDiscussionTimelineItemKey}
                     onViewableItemsChanged={embeddedItemThread ? undefined : onVisible}
                     viewabilityConfig={VIEWABILITY}

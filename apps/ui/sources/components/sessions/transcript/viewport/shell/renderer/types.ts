@@ -331,7 +331,12 @@ export type TranscriptListRendererProps<TItem> = Readonly<{
 
 export type TranscriptListShellProps<TItem> = TranscriptListRendererProps<TItem> & Readonly<{
     /** Position the transcript in the existing page viewport. */
-    page?: Readonly<{ active: boolean; revealKey?: string }>;
+    page?: Readonly<{
+        active: boolean;
+        revealKey?: string;
+        /** The reader asked for older rows: the row under their eyes stays where it is when those arrive. */
+        keepsPlaceOnPrepend?: boolean;
+    }>;
     olderLoadOverlay?: React.ReactNode;
     catchUpOverlay?: React.ReactNode;
     /**

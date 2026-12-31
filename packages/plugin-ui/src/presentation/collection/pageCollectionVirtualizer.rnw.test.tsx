@@ -199,6 +199,32 @@ describe('page collection initial geometry', () => {
     } finally { mount.unmount(); }
   });
 
+  it.each([
+    ['the list begins in view', 200, true, 240 + 20 * 40],
+    ['the list begins below the view', 900, true, 240],
+    ['nobody asked for older rows', 200, false, 240],
+  ] as const)('leaves the first row where it is when older rows come before it: %s', async (_case, listInset, keeps, expected) => {
+    const listeners = new Set<() => void>();
+    let viewport = { top: 240, bottom: 840 };
+    const scrollToOffset = vi.fn((top: number) => { viewport = { top, bottom: top + 600 }; for (const listener of listeners) listener(); });
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport, getVisibleWindow: () => viewport, getLayoutRevision: () => 0,
+      measureSpan: async () => ({ top: 240 + listInset }), invalidateLayout() {}, scrollToOffset,
+    };
+    const widget = (first: number) => <PageCollectionVirtualizer tracker={tracker} tabStopKey={null}
+      geometry={{ width: 390, defaultRowHeight: 40, headerHeight: 0, rowHeight: () => 40 }}
+      request={{ kind: 'flat', items: Array.from({ length: 50 - first }, (_, index) => `row-${first + index}`), keyForItem: item => item,
+        role: 'group', onHandle() {}, renderItem: item => <Text testID={item}>{item}</Text>, preserveVisibleContentPositionOnPrepend: keeps }} />;
+    const mount = mountThroughReactNativeWeb(widget(20));
+    try {
+      await act(async () => {});
+      await mount.render(widget(0));
+      expect(viewport.top).toBe(expected);
+    } finally { mount.unmount(); }
+  });
+
   it('holds the sectioned List draw as retained keys change inside its viewport', async () => {
     let viewport = { top: 0, bottom: 160 };
     const listeners = new Set<() => void>();

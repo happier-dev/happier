@@ -61,7 +61,8 @@ function TranscriptPagePlacement<TItem>({
         renderItem: (item, index) => renderItem({ item, index, separators: noSeparators }),
         endContent: footer,
         extraData,
-    }), [data, extraData, footer, keyExtractor, onHandle, renderItem]);
+        preserveVisibleContentPositionOnPrepend: page?.keepsPlaceOnPrepend,
+    }), [data, extraData, footer, keyExtractor, onHandle, page?.keepsPlaceOnPrepend, renderItem]);
     return <>
         {header}
         <PageCollectionVirtualizer request={request} geometry={pageGeometry} tracker={tracker}
