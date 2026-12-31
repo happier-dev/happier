@@ -1098,7 +1098,6 @@ it.each([
             const midnight = new Date(Date.now());
             midnight.setUTCHours(0, 0, 0, 0);
             const analyticsStartsAt = midnight.getTime() + 36 * hourMs;
-            const analyticsDay = new Date(analyticsStartsAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
             healthyBucket = analyticsStartsAt - hourMs;
             analyticsPartition = `hosted:source:${analyticsEnvironment.projectSourceId}:${analyticsEnvironment.id}`;
             const analyticsView = { id: randomUUID(), revision: 1 };
@@ -1897,9 +1896,13 @@ it.each([
             expect(batchNotice.header).not.toHaveProperty('metricCurve');
             expect(batchNotices[0]).not.toHaveProperty('metricCurve');
             expect(JSON.stringify(phoneAlerts().at(-1))).not.toContain('metricCurve');
+            const batchCrossing = delayedLook - hourMs;
+            expect(batch).toHaveProperty('result.crossings', [delayedLook - 3 * hourMs, batchCrossing]);
+            expect(readPushTapRouteV1(phoneAlerts().at(-1)?.data)).toMatchObject({
+                topic: 'notify_me', data: { crossing: batchCrossing },
+            });
             if (encryptionMode === 'plain') {
-                const points = Array.from({ length: 12 }, (_, index) => {
-                    const offset = index + 1;
+                const points = Array.from({ length: 12 }, (_, offset) => {
                     const periodEnd = analyticsStartsAt + offset * hourMs;
                     const value = offset === 4 || offset === 9 ? observedValue : offset === 11 ? severeValue : limit + 1;
                     return { value, periodStart: periodEnd - hourMs, periodEnd };
@@ -1907,10 +1910,11 @@ it.each([
                 expect(readNoticeBody(batchNotice.body)).toMatchObject({
                     metricCurve: { points, limit: { value: limit, side: 'below' }, pointIndex: 11 },
                 });
-                const body = `It's 753892. It was 641927 at 21:00 on ${analyticsDay} and 641924 at 23:00 on ${analyticsDay}.`;
-                expect(batchNotice.header).toMatchObject({ title: recoveryTitle, source });
-                expect(batchNotice.body).toMatchObject({ body: expect.stringContaining(body) });
-                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: recoveryTitle, body });
+                expect(batchNotice.header).toMatchObject({ title: crossingTitle, source });
+                const body = readNoticeBody(batchNotice.body).body;
+                expect(body).toContain(String(severeValue));
+                expect(body).not.toContain(String(limit + 1));
+                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: crossingTitle, body });
             } else {
                 expect(batch).not.toHaveProperty('result.facts');
                 expect(batch).not.toHaveProperty('result.metricCurve');
@@ -2673,10 +2677,26 @@ it.each([
                 const recoveredAt = resumedAt + 4 * hour;
                 latestApproval = await renew(resumed.permission, resumed.saved, recoveredAt, privateOperand, privateSchedule);
                 await withdraw(resumed.permission);
-                const inboxBeforeCatchUpRecovery = (await inbox()).length;
+                const inboxBeforeCatchUpRecovery = (await inbox()).map(({ id }) => id);
+                const phonesBeforeCatchUpRecovery = phoneAlerts().length;
                 await runDue(privateAutomationId, recoveredAt, 'succeeded');
-                expect(retainedJobs.get(latestApproval.permission.ref.permissionId)).toHaveProperty('result.crossings', [recoveredAt - hour]);
-                expect((await inbox()).length).toBe(inboxBeforeCatchUpRecovery + 1);
+                const crossing = recoveredAt - hour;
+                const catchUp = retainedJobs.get(latestApproval.permission.ref.permissionId);
+                expect(catchUp).toHaveProperty('result.crossings', [crossing]);
+                expect(phoneAlerts().slice(phonesBeforeCatchUpRecovery)).toHaveLength(1);
+                expect(readPushTapRouteV1(phoneAlerts().at(-1)?.data)).toMatchObject({
+                    topic: 'notify_me', data: { crossing },
+                });
+                const writtenNotices = (await inbox()).filter(({ id }) => !inboxBeforeCatchUpRecovery.includes(id));
+                expect(writtenNotices).toHaveLength(1);
+                const newNotice = readNoticeBody((await openNotice(writtenNotices[0]!)).body);
+                expect(newNotice.metricCurve?.points[newNotice.metricCurve.pointIndex]).toMatchObject({ periodEnd: crossing, value: 2 });
+                expect(catchUp).toHaveProperty('result.facts', expect.arrayContaining([
+                    expect.objectContaining({ periodEnd: crossing, value: 2 }),
+                ]));
+                expect(catchUp).toHaveProperty('result.facts', expect.not.arrayContaining([
+                    expect.objectContaining({ periodEnd: recoveredAt }),
+                ]));
                 expect(await investigationPeriods(investigationId)).toEqual([resumedAt]);
                 changedAt = recoveredAt + hour;
             }

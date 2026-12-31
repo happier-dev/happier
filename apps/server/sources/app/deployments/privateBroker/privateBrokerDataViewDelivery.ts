@@ -281,7 +281,11 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
                 : { decision: 'skip' };
             return { ok: true, result: { ...result, ...reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
         }
-        const { kind, state, readings, latestReading, earlierReadings, crossings } = decision;
+        const { kind, state, readings, latestReading: lastObservedReading, earlierReadings, crossings } = decision;
+        const crossing = crossings.at(-1);
+        // Keep the summary on the crossing even when this look also measured a later period.
+        const latestReading = crossing === undefined || lastObservedReading?.periodTo === crossing
+            ? lastObservedReading : earlierReadings.find(reading => reading.periodTo === crossing);
         const includeHomeFacts = includeFacts === true;
         type Fact = NonNullable<BrokerDataViewPrivateAlertResultV1['facts']>[number];
         function toFact({ kind: readingKind, value, crossedLimit, periodTo, periodFrom }: NonNullable<typeof latestReading>): Fact | undefined {
@@ -294,7 +298,10 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             return crossedLimit !== undefined && Number.isFinite(crossedLimit) ? { ...reading, limit: crossedLimit } : undefined;
         }
         const noticeFact = delivers && (includeHomeFacts || telegram) && latestReading ? toFact(latestReading) : undefined;
-        const facts = noticeFact && [...earlierReadings.map(toFact).filter(fact => fact !== undefined), noticeFact];
+        const facts = noticeFact && [
+            ...earlierReadings.filter(reading => reading.periodTo < noticeFact.periodEnd).map(toFact).filter(fact => fact !== undefined),
+            noticeFact,
+        ];
         const metricCurve = includeHomeFacts && delivers && latestReading
             ? buildWorkflowMetricNoticeCurveV1(series.data.periods, latestReading.periodTo,
                 condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
