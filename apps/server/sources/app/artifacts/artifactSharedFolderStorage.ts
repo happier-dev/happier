@@ -63,7 +63,7 @@ export async function readArtifactSharedFolderPathsInTx(tx: Tx, folderIds: reado
 }
 
 export function capFolderInheritance(level: ResourceContributedAccessLevelV1): ResourceContributedAccessLevelV1 {
-    return hasResourceAccessLevelV1(level, 'edit') ? 'edit' : level;
+    return hasResourceAccessLevelV1(level, 'edit') ? 'edit' : 'view';
 }
 
 export const ARTIFACT_FOLDER_OWNER_INHERITED_LEVEL = 'edit' as const;

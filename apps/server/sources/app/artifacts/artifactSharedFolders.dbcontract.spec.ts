@@ -242,14 +242,14 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             const { response: folderRead, folderWalks } = await observeFolderRead(() => listFolder(reader, child));
             expect(folderRead.statusCode, folderRead.body).toBe(200);
             expect(folderRead.json()).toMatchObject({
-                sharedFolderId: child, items: [{ id: item.id, access: 'comment' }], coverage: { unclassifiedCount: 0 },
+                sharedFolderId: child, items: [{ id: item.id, access: 'view' }], coverage: { unclassifiedCount: 0 },
             });
             expect.soft(folderWalks).toEqual(['ancestor path']);
             const teamFolder = await observeFolderRead(() => request(direct, 'GET',
                 `/v1/artifacts?sharedWithTeamId=${team.id}&teamResourceKind=otherArtifacts&sharedFolderId=${child}`));
             expect(teamFolder.response.statusCode, teamFolder.response.body).toBe(200);
             expect(teamFolder.response.json()).toMatchObject({
-                sharedFolderId: child, items: [{ id: item.id, access: 'comment', sharedWithTeamScope: 'team' }],
+                sharedFolderId: child, items: [{ id: item.id, access: 'view', sharedWithTeamScope: 'team' }],
                 coverage: { unclassifiedCount: 0 },
             });
             expect(teamFolder.folderWalks).toEqual(['ancestor path']);
@@ -267,7 +267,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect(itemOnlyFolder.json()).toEqual({ error: 'artifact_folder_not_found' });
             await db.artifactGrant.delete({ where: { id: itemOnlyGrant.id } });
 
-            expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
+            expect((await exact(reader)).json()).toMatchObject({ access: 'view' });
             expect((await exact(reader, approval.id)).statusCode).toBe(404);
             expect((await teamList(reader)).json()).toMatchObject({ items: [{ id: item.id }] });
             expect(await teamCount(reader)).toMatchObject({ ok: true, counts: { otherArtifacts: 1 } });
@@ -290,12 +290,12 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
                 accessLost: [],
             });
             expect(downgrade.accessDowngraded).toEqual(expect.arrayContaining([
-                { accountId: reader.id, displayName: null, fromAccess: 'edit', toAccess: 'comment' },
-                { accountId: direct.id, displayName: null, fromAccess: 'edit', toAccess: 'comment' },
+                { accountId: reader.id, displayName: null, fromAccess: 'edit', toAccess: 'view' },
+                { accountId: direct.id, displayName: null, fromAccess: 'edit', toAccess: 'view' },
             ]));
             expect((await move(item.id, child)).statusCode).toBe(200);
-            expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
-            expect((await exact(direct)).json()).toMatchObject({ access: 'comment' });
+            expect((await exact(reader)).json()).toMatchObject({ access: 'view' });
+            expect((await exact(direct)).json()).toMatchObject({ access: 'view' });
             expect(await audience()).toEqual([owner.id, reader.id, direct.id, editor.id].sort());
             expect(await discussionAudience()).toEqual([owner.id, reader.id, direct.id, editor.id].sort());
             expect(await createThread(reader.id)).toMatchObject({ ok: true });
@@ -331,9 +331,32 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect((await reparent(owner, child, wider)).statusCode).toBe(200);
             expect((await exact(reader)).json()).toMatchObject({ access: 'edit' });
             expect((await reparent(owner, child, root)).statusCode).toBe(200);
-            expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
-            // A6: the same move removes the Team-derived reader but preserves the
-            // independent direct grant. Retained access also includes a lower surviving role.
+            expect((await exact(reader)).json()).toMatchObject({ access: 'view' });
+            const readOnlyFolder = await createFolder('Readers');
+            for (const accountId of [reader.id, direct.id]) {
+                const grant = await request(owner, 'PUT', `/v1/artifact-folders/${readOnlyFolder}/access/grants`, {
+                    principal: { kind: 'account', accountId }, accessLevel: 'view',
+                });
+                expect(grant.statusCode, grant.body).toBe(200);
+            }
+            const editorGrant = await request(owner, 'PUT', `/v1/artifact-folders/${readOnlyFolder}/access/grants`, {
+                principal: { kind: 'account', accountId: editor.id }, accessLevel: 'edit',
+            });
+            expect(editorGrant.statusCode, editorGrant.body).toBe(200);
+            const equivalentParent = await request(owner, 'POST', `/v1/artifact-folders/${child}/parent`, { parentId: readOnlyFolder });
+            expect(equivalentParent.statusCode, equivalentParent.body).toBe(200);
+            expect(equivalentParent.json()).toMatchObject({ losesAccess: false, accessLost: [], accessDowngraded: [] });
+            const equivalentMove = await request(owner, 'POST', `/v1/artifacts/${item.id}/folder/preview?includeAccessDowngrade=1`, {
+                folderId: readOnlyFolder,
+            });
+            expect(equivalentMove.statusCode, equivalentMove.body).toBe(200);
+            const equivalentAudience = ArtifactSharedFolderPlacementPreviewV1Schema.parse(equivalentMove.json());
+            expect(equivalentAudience.accessDowngraded).toEqual([]);
+            expect(equivalentAudience).toMatchObject({ losesAccess: false, accessLost: [] });
+            expect((await move(item.id, readOnlyFolder)).statusCode).toBe(200);
+            expect(await createThread(reader.id)).toMatchObject({ ok: true });
+            expect((await move(item.id, child)).statusCode).toBe(200);
+            // Moving out removes the Team-derived reader and preserves the independent direct reader.
             const moveOutPreview = await request(owner, 'POST', `/v1/artifacts/${item.id}/folder/preview?includeAccessDowngrade=1`, { folderId: null });
             expect(moveOutPreview.statusCode, moveOutPreview.body).toBe(200);
             const moveOutAudience = ArtifactSharedFolderPlacementPreviewV1Schema.parse(moveOutPreview.json());
@@ -343,9 +366,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect(moveOutAudience.accessLost).not.toEqual(expect.arrayContaining([
                 expect.objectContaining({ accountId: direct.id }),
             ]));
-            expect(moveOutAudience.accessDowngraded).toEqual(expect.arrayContaining([
-                { accountId: direct.id, displayName: null, fromAccess: 'comment', toAccess: 'view' },
-            ]));
+            expect(moveOutAudience.accessDowngraded).toEqual([]);
             expect(moveOutAudience).toHaveProperty('accessRetained', expect.arrayContaining([
                 expect.objectContaining({ accountId: direct.id, displayName: null }),
             ]));
@@ -353,7 +374,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
                 expect.objectContaining({ accountId: reader.id }),
             ]));
             // Preview is read-only: the losing reader still opens the document until admission.
-            expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
+            expect((await exact(reader)).json()).toMatchObject({ access: 'view' });
             expect((await move(item.id, null)).statusCode).toBe(200);
             await expectRefusedEverywhere(reader);
             // The preview names whoever the move gives access, and the move's own result names the same people.

@@ -85,7 +85,7 @@ describe("Design collaboration", () => {
         expect(await inTx(tx => moveArtifactToSharedFolderInTx(tx, { ...ownerActor, artifactId, folderId: folder.value.id })))
             .toMatchObject({ ok: true });
         expect(await inTx(tx => resolveArtifactAccessInTx(tx, { actorAccountId: commenter.id, artifactId })))
-            .toMatchObject({ level: 'comment' });
+            .toMatchObject({ level: 'view' });
         const raw = Buffer.from('Replacement package');
         const blobId = crypto.randomUUID();
         const body = encodePlainArtifactStoredContent({ body: {
