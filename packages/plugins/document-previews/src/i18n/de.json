@@ -47,7 +47,7 @@
   "plugins.documentPreviews.officePage.quote": "„{text}“",
   "plugins.documentPreviews.officePage.onSlide": "{slide}, „{text}“",
   "plugins.documentPreviews.officePage.selection": "Ausgewählte Stelle",
-  "plugins.documentPreviews.officePage.addToMessage": "Zur Nachricht hinzufügen",
+  "plugins.documentPreviews.officePage.addToMessage": "In die Nachricht",
   "plugins.documentPreviews.officePage.copy": "Kopieren",
   "plugins.documentPreviews.officePage.copied": "Kopiert",
   "plugins.documentPreviews.officePage.clearSelection": "Auswahl aufheben",

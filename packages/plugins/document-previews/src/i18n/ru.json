@@ -47,7 +47,7 @@
   "plugins.documentPreviews.officePage.quote": "«{text}»",
   "plugins.documentPreviews.officePage.onSlide": "{slide}, «{text}»",
   "plugins.documentPreviews.officePage.selection": "Выбранное место",
-  "plugins.documentPreviews.officePage.addToMessage": "Добавить в сообщение",
+  "plugins.documentPreviews.officePage.addToMessage": "В сообщение",
   "plugins.documentPreviews.officePage.copy": "Копировать",
   "plugins.documentPreviews.officePage.copied": "Скопировано",
   "plugins.documentPreviews.officePage.clearSelection": "Снять выделение",

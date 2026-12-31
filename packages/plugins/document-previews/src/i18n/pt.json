@@ -47,7 +47,7 @@
   "plugins.documentPreviews.officePage.quote": "“{text}”",
   "plugins.documentPreviews.officePage.onSlide": "{slide}, “{text}”",
   "plugins.documentPreviews.officePage.selection": "Local selecionado",
-  "plugins.documentPreviews.officePage.addToMessage": "Adicionar à mensagem",
+  "plugins.documentPreviews.officePage.addToMessage": "Pôr na mensagem",
   "plugins.documentPreviews.officePage.copy": "Copiar",
   "plugins.documentPreviews.officePage.copied": "Copiado",
   "plugins.documentPreviews.officePage.clearSelection": "Limpar seleção",
