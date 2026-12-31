@@ -11,12 +11,13 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { strict as assert } from 'node:assert';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { AgentExecutionRunOpenRequest, AgentExecutionRunRuntime, AgentExecutionRunRuntimeContextV1, AgentSessionRuntimeContext, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunOpenRequest, AgentExecutionRunRuntime, AgentSessionRuntimeContext, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { PluginProtocolClientHandle, PluginProtocolClientSpec } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { AgentMcpToolPolicyContractInput, AgentMcpToolPolicyCallObservation,
   AgentMcpToolPolicyPermissionObservation } from '@happier-dev/plugin-sdk/testing';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectMcpServerMaterializationV1, resolveSessionCapabilitiesV1 } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
 import { TranscriptRawAgentEventV1Schema, type TranscriptRawAgentEventV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
@@ -51,9 +52,10 @@ class ApprovalSession {
 const require = createRequire(import.meta.url);
 // The installed package exports ESM only. Resolve its declared CLI through
 // Node's package search roots, as the existing spawned real-owner fixture does.
-const piCliPath = (require.resolve.paths('pi-coding-agent-0821') ?? [])
+const installedPiCliPath = (require.resolve.paths('pi-coding-agent-0821') ?? [])
   .map(root => join(root, 'pi-coding-agent-0821', 'dist', 'cli.js')).find(existsSync);
-if (!piCliPath) throw new Error('The installed Pi 0.82.1 CLI is unavailable');
+if (!installedPiCliPath) throw new Error('The installed Pi 0.82.1 CLI is unavailable');
+const piCliPath: string = installedPiCliPath;
 const logger = { debug() {}, info() {}, warn() {}, error() {} };
 let cwd = '';
 let sequence = 0;
@@ -133,19 +135,19 @@ async function spawnPi(spec: Extract<PluginProtocolClientSpec, { kind: 'jsonStre
   const lines = createInterface({ input: child.stdout });
   lines.on('line', line => {
     let record: JsonValue = JSON.parse(line);
-    if (record && typeof record === 'object' && !Array.isArray(record) && record.type === 'qa_native_tools'
+    if (isJsonObject(record) && record.type === 'qa_native_tools'
       && typeof record.id === 'string' && Array.isArray(record.names) && record.names.every((name): name is string => typeof name === 'string')) {
       inventoryRequests.get(record.id)?.(record.names);
       inventoryRequests.delete(record.id);
       return;
     }
-    if (record && typeof record === 'object' && !Array.isArray(record) && record.type === 'response') {
+    if (isJsonObject(record) && record.type === 'response') {
       console.info('Real Pi RPC response', JSON.stringify({ command: record.command, elapsedMs: Date.now() - startedAtMs }));
     }
-    if (record && typeof record === 'object' && !Array.isArray(record) && record.type === 'extension_error') console.info('Real Pi extension failure', JSON.stringify(record));
+    if (isJsonObject(record) && record.type === 'extension_error') console.info('Real Pi extension failure', JSON.stringify(record));
     // Sensitivity case at the genuine native RPC transport boundary: leave the
     // installed vendor's tool event and confirmation intact except its id link.
-    if (corruptNativeApprovalCorrelation && record && typeof record === 'object' && !Array.isArray(record)
+    if (corruptNativeApprovalCorrelation && isJsonObject(record)
       && record.type === 'extension_ui_request' && record.method === 'confirm'
       && typeof record.title === 'string' && record.title.startsWith(PI_MCP_APPROVAL_CALL_PREFIX)) {
       record = { ...record, title: `${PI_MCP_APPROVAL_CALL_PREFIX}unmatched-${record.id}` };
@@ -167,7 +169,7 @@ async function spawnPi(spec: Extract<PluginProtocolClientSpec, { kind: 'jsonStre
     lines.close();
   };
   return { client: { write: async record => {
-    console.info('Real Pi RPC command', JSON.stringify({ type: record && typeof record === 'object' && !Array.isArray(record) ? record.type : null,
+    console.info('Real Pi RPC command', JSON.stringify({ type: isJsonObject(record) ? record.type : null,
       elapsedMs: Date.now() - startedAtMs }));
     await write(new TextEncoder().encode(`${JSON.stringify(record)}\n`));
   },
@@ -201,7 +203,8 @@ lines.on('line', async line => {
 
 const executeToolsSet = createMcpServerActionExecuteV1({
   readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
-    readRow: async () => ({ status: 'present', revision, content: { t: 'plain', v: catalog } }) }),
+    // The fixture authors JSON and updates it with the catalog's mutation producer.
+    readRow: async () => ({ status: 'present', revision, content: { t: 'plain', v: catalog as McpServerCatalogV1 & JsonValue } }) }),
   mutate: (change, expectedRevision) => commitMcpServerCatalogMutationV1({ catalog, revision, change, scope: null,
     writeCatalog: async candidate => {
       if (expectedRevision !== revision || candidate.expectedRevision !== revision) return { status: 'conflict', revision };
@@ -291,7 +294,8 @@ export function createPiMcpToolPolicyContractFixture(options: Readonly<{
     } } : {}),
   });
   return {
-  agent: PI_PLUGIN.manifest.contributes.agents.find(agent => agent.id === 'pi')!,
+  // The bundled declaration supplies the fields required by this contract.
+  agent: PI_PLUGIN.manifest.contributes.agents!.find(agent => agent.id === 'pi')! as AgentMcpToolPolicyContractInput['agent'],
   candidateControl: { off: 'hidden', approval: 'host' },
   observeLaunch: () => launch,
   async observeToolShell(runtime) {
@@ -406,15 +410,17 @@ export function createPiMcpToolPolicyContractFixture(options: Readonly<{
     return runtime;
   },
   async openRun(request) {
-    const open = (request: Parameters<typeof openFiniteAgentConversation>[1], context: AgentExecutionRunRuntimeContextV1) =>
-      openFiniteAgentConversation((createPiAgentRuntime().sessions?.open as AgentConversationOpener), request, context);
+    // The finite fixture uses the SDK source types for the same Run overload.
+    type FiniteRunArgs = Parameters<typeof openFiniteAgentConversation>;
+    const open = (request: FiniteRunArgs[1], context: FiniteRunArgs[2]) =>
+      openFiniteAgentConversation(createPiAgentRuntime().sessions?.open as AgentConversationOpener & FiniteRunArgs[0], request, context);
     return await open({ ...request, mcpServers: addBrokenServer(request.mcpServers),
       mcpServersStrictMode: request.mcpServersStrictMode ?? true,
       launchEnvironment: { values: { PI_CODING_AGENT_DIR: cwd }, unset: [] } },
       { signal: controller.signal, services: createRuntimeServices(),
         scope: { kind: 'execution_run', executionRunId: request.runId },
         executionRun: { id: request.runId, services: {} },
-      } as unknown as AgentExecutionRunRuntimeContextV1);
+      } as unknown as FiniteRunArgs[2]);
   },
   observePermissions: () => permissions,
   observeCapabilityNotices: () => capabilityNotices,
