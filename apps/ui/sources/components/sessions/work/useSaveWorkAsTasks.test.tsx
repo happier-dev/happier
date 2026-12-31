@@ -374,6 +374,25 @@ it('drops the line on both Session and Account changes while a reply is in fligh
     expect(write.mock.calls.map(([, accountId]) => accountId)).toEqual(['owner', 'owner', 'colleague']);
 });
 
+it('does not save the old press again when the person comes back to the Session', async () => {
+    const { mount, next } = await setup();
+    const screen = await mount();
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
+    const reads = list.mock.calls.length;
+
+    await screen.show(work(next.id), { session: next });
+    await screen.show(work('lead', { reportSessions: [report('build', 'Build', 'in_progress', 1), report('notes', 'Write notes', 'in_progress', 2)] }));
+
+    expect(screen.findHostByTestId(LINE)).toBeNull();
+    expect(list.mock.calls.length).toBe(reads);
+    expect(write).toHaveBeenCalledTimes(1);
+
+    await screen.save();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+    expect(write.mock.lastCall![0]).toMatchObject({ plan: { tasks: expect.arrayContaining([expect.objectContaining({ title: 'Write notes' })]) } });
+});
+
 it('shows an older Action owner rejecting an unsupported Work save field as a refusal', async () => {
     const { mount } = await setup();
     write.mockResolvedValueOnce({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',

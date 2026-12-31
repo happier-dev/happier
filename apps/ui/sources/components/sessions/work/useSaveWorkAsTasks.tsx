@@ -57,6 +57,9 @@ function SaveWorkOnce(props: Readonly<{
     React.useLayoutEffect(() => {
         finished.current = state.kind !== 'unsaved' && state.kind !== 'saving' && state.kind !== 'unsure' && state.kind !== 'checking';
     }, [finished, state.kind]);
+    // An answer that was given leaves with its place: drawn again, it would save that old press once more.
+    const leave = React.useEffectEvent(() => { if (finished.current) props.onClose(); });
+    React.useEffect(() => () => leave(), []);
     const counts = React.useMemo(() => {
         if (!saved) return countParts(offer.parts);
         const alreadySaved = new Set(saved.alreadySaved);
