@@ -273,7 +273,7 @@ export function createAutomationClaimClient(params: {
       const response = await axios.post<unknown>(`${baseUrl}${path}`, body, {
         headers: await workerHeaders({ method: 'POST', path, body }), signal, timeout: 15_000,
       });
-      if (!AutomationExecutionRunLifecycleReportResponseSchema.parse(response.data).consumed) throw new Error('run_source_admission_ineligible');
+      if (!answerReader(AutomationExecutionRunLifecycleReportResponseSchema).parse(response.data).consumed) throw new Error('run_source_admission_ineligible');
     },
 
     async claimRun(paramsClaim: AutomationV3WorkerClaimRequest & { leaseDurationMs: number }): Promise<AutomationClaimRunResponse> {
@@ -295,7 +295,7 @@ export function createAutomationClaimClient(params: {
         if (!isAmbiguousAutomationClaimTransportFailure(error)) throw error;
         return await postClaim();
       });
-      return toWorkerClaimResponse(AutomationV3WorkerClaimResponseSchema.parse(response.data));
+      return toWorkerClaimResponse(answerReader(AutomationV3WorkerClaimResponseSchema).parse(response.data));
     },
 
     async heartbeatRun(paramsHeartbeat: {
@@ -364,7 +364,7 @@ export function createAutomationClaimClient(params: {
         progress = { ...progress, stage: 'response_decode', stageStartedAtMs: decodeStartedAtMs,
           httpDurationMs: decodeStartedAtMs - httpStartedAtMs };
         observeProgress();
-        const { leaseExpiresAt } = AutomationV3WorkerHeartbeatResponseSchema.parse(response.data);
+        const { leaseExpiresAt } = answerReader(AutomationV3WorkerHeartbeatResponseSchema).parse(response.data);
         remainingBudgetMs();
         if (leaseExpiresAt === null) throw new Error('automation_claim_lease_unavailable');
         return leaseExpiresAt;
@@ -399,7 +399,7 @@ export function createAutomationClaimClient(params: {
       const response = await axios.post(`${baseUrl}${path}`, body, {
         headers: await workerHeaders({ method: 'POST', path, body }), timeout: 15_000,
       });
-      return AutomationV3WorkerStartResponseSchema.parse(response.data).accountCurrentness;
+      return answerReader(AutomationV3WorkerStartResponseSchema).parse(response.data).accountCurrentness;
     },
 
     async succeedRun(paramsSucceed: {

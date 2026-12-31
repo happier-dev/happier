@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readOwnedPendingResetStartReceivers } from '@/api/session/pendingQueueV2Transport';
+import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { ManagedPolicyCensusInputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { PENDING_RESET_START_RECEIVERS_PATH_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readManagedMachinePolicyCensus } from './managedMachinePolicyRuntime';
@@ -32,6 +33,10 @@ it('reads pending reset receivers and managed policy wake offers with additive H
             response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(censusAnswer()));
             return;
         }
+        if (request.method === 'POST' && request.url === '/v2/sessions/home/pending/activation/fail') {
+            response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true, didFail: true, newerAnswer: true }));
+            return;
+        }
         response.writeHead(404).end();
     });
     home.listen(0, '127.0.0.1');
@@ -46,10 +51,14 @@ it('reads pending reset receivers and managed policy wake offers with additive H
             readManagedMachinePolicyCensus({
                 homeId: 'home', controller, custodianAccountId: 'person', privateKey: key, token: 'fixture', serverUrl,
             }),
+            runWithServerHttpBaseUrl(serverUrl, () => reportPendingSessionActivationFailure({
+                token: 'fixture', sessionId: 'home', requestId: 'request', requestedAt: 1, failureCode: 'runtime_start_failed',
+            })),
         ]);
         const expected = [
             { status: 'fulfilled', value: ['session-with-held-reset'] },
             { status: 'fulfilled', value: { machines: [], targets: [], pendingAcquisitions: [pending] } },
+            { status: 'fulfilled', value: { didFail: true } },
         ];
         expect(await read()).toEqual(expected);
         additive = true;

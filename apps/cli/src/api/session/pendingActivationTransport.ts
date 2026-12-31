@@ -1,4 +1,5 @@
 import axios from '@/api/client/credentialAxios';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { PendingActivationFailureDetailsV1Schema, PendingActivationFailureRequestV1Schema, PendingActivationFailureResponseV1Schema, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingActivationFailureCodeV1 } from '@happier-dev/protocol';
 
@@ -29,6 +30,6 @@ export async function reportPendingSessionActivationFailure(params: Readonly<{
       ...(params.failureDetails ? { params: { failureDetails: JSON.stringify(PendingActivationFailureDetailsV1Schema.parse(params.failureDetails)) } } : {}),
     },
   );
-  const parsed = PendingActivationFailureResponseV1Schema.parse(response.data);
+  const parsed = answerReader(PendingActivationFailureResponseV1Schema).parse(response.data);
   return { didFail: parsed.didFail };
 }

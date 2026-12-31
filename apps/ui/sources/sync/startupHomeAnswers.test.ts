@@ -15,6 +15,7 @@ import { fetchSessionOrganizationSnapshot } from '@/sync/api/session/sessionOrga
 import { readAccountProfileForAdmission } from '@/sync/engine/account/syncAccount';
 import { readSessionDetailRefusal } from '@/sync/engine/sessions/sessionHttpCompat';
 import { fetchSettingsV2Content } from '@/sync/engine/settings/accountSettingsBaseline';
+import { readSessionRecordHistoryResponse } from '@/sync/domains/session/listing/recordHistory';
 
 const credentials = { token: 'startup-reader' };
 
@@ -194,6 +195,12 @@ describe.each(['old Home', 'new Home'])('%s startup answers', home => {
                     errorCode: 'not_found',
                 });
                 expect(readSessionDetailRefusal(404, read({ error: 'access-policy-changed' }))).toBeNull();
+            },
+        },
+        {
+            name: 'record Session history page',
+            check: () => {
+                expect(readSessionRecordHistoryResponse(read({ sessions: [], nextCursor: null }))).toEqual({ sessions: [], nextCursor: null });
             },
         },
     ];

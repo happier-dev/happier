@@ -2,9 +2,11 @@ import {
     deriveSessionRecordAssociationKeyV1,
     SESSION_RECORD_HISTORY_PATH_V1,
     SessionRecordHistoryResponseV1Schema,
+    type SessionRecordHistoryResponseV1,
     type SessionRecordHistoryRowV1,
     type SessionRecordRefV1,
 } from '@happier-dev/protocol/sessions/listing/recordHistory';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
@@ -21,6 +23,12 @@ type RecordSessionLookup = Readonly<{
     record: SessionRecordRefV1;
     signal?: AbortSignal;
 }>;
+
+const sessionRecordHistoryAnswer = answerReader(SessionRecordHistoryResponseV1Schema);
+
+export function readSessionRecordHistoryResponse(body: unknown): SessionRecordHistoryResponseV1 {
+    return sessionRecordHistoryAnswer.parse(body);
+}
 
 async function withAdmittedRecordAssociation<T>(input: RecordSessionLookup, usage: 'identity' | 'fresh-authority',
     operation: (input: Readonly<{ authority: ServerAccountRequestAuthority; associationKey: string;
@@ -99,7 +107,7 @@ export async function loadRecordSessionHistory(input: RecordSessionLookup & Read
         if (!response.ok) {
             throw new HappyError('Record Session history is unavailable', true, { status: response.status, kind: 'server' });
         }
-        const page = SessionRecordHistoryResponseV1Schema.parse(await response.json());
+        const page = readSessionRecordHistoryResponse(await response.json());
         checkCurrent();
         return {
             sessions: page.sessions.map(row => ({ ...row, serverId: authority.scope.serverId })),

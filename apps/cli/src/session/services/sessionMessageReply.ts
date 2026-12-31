@@ -108,7 +108,7 @@ export async function readSessionMessageReplyCapability(input: Omit<ReplyAddress
       return 'unsupported';
     }
     if (response.status !== 200) return unavailable({ reason: 'http_error', httpStatus: response.status });
-    const parsed = SessionMessageReplyCapabilityV1Schema.safeParse(response.data);
+    const parsed = answerReader(SessionMessageReplyCapabilityV1Schema).safeParse(response.data);
     if (!parsed.success) return unavailable({ reason: 'invalid_response', httpStatus: response.status });
     return 'supported';
   } catch (error) {
@@ -124,7 +124,7 @@ export async function readSessionMessageReply(input: ReplyAddress & Readonly<{ i
   const path = `${replyPath(input)}${query.size ? `?${query}` : ''}`;
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, requestOptions(input, { method: 'GET', path }));
   if (response.status !== 200) throw new Error('Session reply custody unavailable');
-  return SessionMessageReplyReadResultV1Schema.parse(response.data);
+  return answerReader(SessionMessageReplyReadResultV1Schema).parse(response.data);
 }
 
 /**
@@ -141,9 +141,9 @@ export async function waitForSessionMessageReplySettled(input: ReplyAddress & Re
     + (input.observePublisherLoss ? `&observe=${SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1}` : '');
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, requestOptions(input, { method: 'GET', path }));
   if (response.status !== 200) throw new Error('Session reply custody unavailable');
-  const held = SessionMessageReplyWaitResultV1Schema.safeParse(response.data);
+  const held = answerReader(SessionMessageReplyWaitResultV1Schema).safeParse(response.data);
   if (held.success) return held.data;
-  const reply = SessionMessageReplyReadResultV1Schema.parse(response.data);
+  const reply = answerReader(SessionMessageReplyReadResultV1Schema).parse(response.data);
   return isSessionMessageReplyReadSettledV1(reply) ? { v: 1, settled: 'reply', reply } : 'unsupported';
 }
 
@@ -192,7 +192,7 @@ export async function mutateSessionMessageReplyObservation(input: ReplyAddress &
   const response = await axios.post(`${resolveServerHttpBaseUrl()}${path}`,
     body, requestOptions(input, { method: 'POST', path, body }));
   if (response.status !== 200) throw new Error('Session reply observation unavailable');
-  return SessionMessageReplyMutationResultV1Schema.parse(response.data);
+  return answerReader(SessionMessageReplyMutationResultV1Schema).parse(response.data);
 }
 
 /** Retain publication state on the exact original, without changing the native answer. */
