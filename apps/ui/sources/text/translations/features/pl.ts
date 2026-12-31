@@ -19013,7 +19013,10 @@ const pl: typeof en = {
         reconciling: 'Sprawdzanie, czy ta rozmowa z agentem się rozpoczęła…',
         unresolved: 'Nie udało się potwierdzić, czy ta rozmowa z agentem się rozpoczęła. Uruchomienie kolejnej może utworzyć drugą rozmowę.',
         targetChanged: 'Maszyna tej sesji zmieniła się, zanim rozmowa mogła się rozpocząć. Nic nie zostało uruchomione.',
-        submittedUnknown: 'Nie udało się potwierdzić uruchomienia. Sprawdź uruchomienia. Jeśli proces sesji nie jest już aktywny, wznów sesję.',
+        submittedUnknown: 'Nie udało się potwierdzić uruchomienia. Sprawdź uruchomienia. Jeśli sesja się zatrzymała, wznów ją.',
+        reviewUnconfirmed: 'Nie udało się potwierdzić, czy przegląd się rozpoczął. Uruchom go ponownie: jeśli już istnieje, otworzy się.',
+        unconfirmed: 'Nie udało się potwierdzić uruchomienia. Uruchom ponownie: jeśli rozmowa już istnieje, otworzy się.',
+        startAgain: 'Uruchom ponownie',
         secretReferenceOverlayUpdateRequired: 'Użycie współdzielonych sekretów w rozmowie z agentem wymaga zaktualizowanej maszyny. Nic nie zostało uruchomione.',
     },
     status: {

@@ -293,5 +293,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
         backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, bringsOwnAgents, detachedWakeMachineName, admitExactTarget, prepareStartInput, startAction, withAdmittedStart, startSharedSessionDraft,
         executeAction: executor.execute,
+        /** The last Start's outcome is unknown and its request is kept: the same Start finds what it made. */
+        keepsUnconfirmedStart: () => unconfirmedStart.current !== null,
         isStartCurrent: executor.isCurrent, cancelStart: executor.cancel };
 }

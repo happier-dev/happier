@@ -18990,7 +18990,10 @@ const it: typeof en = {
         reconciling: 'Verifica se questa conversazione con l’agente è stata avviata…',
         unresolved: 'Non siamo riusciti a confermare se questa conversazione con l’agente è stata avviata. Avviarne un’altra può crearne una seconda.',
         targetChanged: 'La macchina di questa sessione è cambiata prima che la conversazione potesse avviarsi. Non è stato avviato nulla.',
-        submittedUnknown: 'Non abbiamo potuto confermare l’avvio. Controlla le esecuzioni. Se il processo della sessione non è più attivo, riprendi la sessione.',
+        submittedUnknown: 'Non abbiamo potuto confermare l’avvio. Controlla le esecuzioni. Se la sessione si è fermata, riprendila.',
+        reviewUnconfirmed: 'Non abbiamo potuto confermare l’avvio della revisione. Avviala di nuovo: se esiste già, si aprirà.',
+        unconfirmed: 'Non abbiamo potuto confermare l’avvio. Avviala di nuovo: se esiste già, si aprirà.',
+        startAgain: 'Avvia di nuovo',
         secretReferenceOverlayUpdateRequired: 'Usare segreti condivisi in una conversazione con l’agente richiede una macchina aggiornata. Non è stato avviato nulla.',
     },
     status: {

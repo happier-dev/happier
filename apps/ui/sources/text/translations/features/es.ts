@@ -18881,7 +18881,10 @@ const es: typeof en = {
         reconciling: 'Comprobando si esta conversación con el agente se inició…',
         unresolved: 'No pudimos confirmar si esta conversación con el agente se inició. Iniciar otra puede crear una segunda conversación.',
         targetChanged: 'La máquina de esta sesión cambió antes de que la conversación pudiera iniciarse. No se inició nada.',
-        submittedUnknown: 'No pudimos confirmar si se inició. Revisa las ejecuciones. Si el ejecutor ya no está activo, reanuda la sesión.',
+        submittedUnknown: 'No pudimos confirmar si se inició. Revisa las ejecuciones. Si la sesión se detuvo, reanúdala.',
+        reviewUnconfirmed: 'No pudimos confirmar si la revisión se inició. Iníciala de nuevo: si ya existe, se abrirá.',
+        unconfirmed: 'No pudimos confirmar si se inició. Iníciala de nuevo: si ya existe, se abrirá.',
+        startAgain: 'Iniciar de nuevo',
         secretReferenceOverlayUpdateRequired: 'Usar secretos compartidos en una conversación con el agente necesita una máquina actualizada. No se inició nada.',
     },
     status: {

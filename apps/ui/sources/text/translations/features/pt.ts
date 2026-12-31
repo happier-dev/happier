@@ -18976,7 +18976,10 @@ const pt: typeof en = {
         reconciling: 'A verificar se esta conversa com o agente foi iniciada…',
         unresolved: 'Não foi possível confirmar se esta conversa com o agente foi iniciada. Iniciar outra pode criar uma segunda conversa.',
         targetChanged: 'A máquina desta sessão mudou antes de a conversa poder começar. Nada foi iniciado.',
-        submittedUnknown: 'Não foi possível confirmar se iniciou. Consulte as execuções. Se o executor já não estiver ativo, retome a sessão.',
+        submittedUnknown: 'Não foi possível confirmar se iniciou. Consulte as execuções. Se a sessão parou, retome-a.',
+        reviewUnconfirmed: 'Não foi possível confirmar se a revisão foi iniciada. Inicie-a novamente: se já existir, será aberta.',
+        unconfirmed: 'Não foi possível confirmar se iniciou. Inicie-a novamente: se já existir, será aberta.',
+        startAgain: 'Iniciar novamente',
         secretReferenceOverlayUpdateRequired: 'Usar segredos partilhados numa conversa com o agente exige uma máquina atualizada. Nada foi iniciado.',
     },
     status: {

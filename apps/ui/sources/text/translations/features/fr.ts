@@ -19018,7 +19018,10 @@ const fr: typeof en = {
         reconciling: 'Vérification du démarrage de cette conversation avec l’agent…',
         unresolved: 'Nous n’avons pas pu confirmer si cette conversation avec l’agent a démarré. En lancer une autre peut en créer une seconde.',
         targetChanged: 'La machine de cette session a changé avant que la conversation puisse démarrer. Rien n’a été lancé.',
-        submittedUnknown: 'Nous n’avons pas pu confirmer le démarrage. Consultez les exécutions. Si le processus de session n’est plus actif, reprenez la session.',
+        submittedUnknown: 'Nous n’avons pas pu confirmer le démarrage. Consultez les exécutions. Si la session s’est arrêtée, reprenez-la.',
+        reviewUnconfirmed: 'Nous n’avons pas pu confirmer le démarrage de la revue. Relancez-la : si elle existe déjà, elle s’ouvrira.',
+        unconfirmed: 'Nous n’avons pas pu confirmer le démarrage. Relancez-la : si elle existe déjà, elle s’ouvrira.',
+        startAgain: 'Relancer',
         secretReferenceOverlayUpdateRequired: 'Utiliser des secrets partagés dans une conversation avec l’agent nécessite une machine à jour. Rien n’a été lancé.',
     },
     status: {

@@ -4344,7 +4344,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', undefined, { title: 'Explain this race' }));
         expect(emittedStarts[0]).toMatchObject({ display: { title: 'Explain this race' } });
     });
-    it('replays a detached Run after an unconfirmed unchanged Start', async () => {
+    it('starts a detached conversation again with its kept request, from the button beside the sentence', async () => {
         startResults.push(uncertain(), started('run_already_admitted'));
         const onRunStarted = vi.fn();
         await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, onRunStarted,
@@ -4352,13 +4352,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 messageIds: ['message_1'], draftCorrelationId: 'selection_1' } });
         await send();
         expect(detachedStartRequestIds).toHaveLength(1);
-        await screen.pressByTestIdAsync('execution-run-conversation-start-another');
-        await settle();
-        await send();
+        const said = screen.getTextContent();
+        expect(said).toContain('sessionDrafts.executionRunStart.unconfirmed');
+        expect(said).toContain('sessionDrafts.executionRunStart.startAgain');
+        expect(said).not.toContain('sessionDrafts.startAnother');
+        await screen.pressByTestIdAsync('execution-run-conversation-start-again');
+        await waitFor(() => expect(onRunStarted).toHaveBeenCalledWith('run_already_admitted', undefined, expect.anything()));
         const [first, second] = detachedStartRequestIds;
         expect(first).toBeTypeOf('string');
         expect(second).toBe(first);
-        expect(onRunStarted).toHaveBeenCalledWith('run_already_admitted', undefined, expect.anything());
     });
     it('keeps Discussion provenance after explicit unresolved recovery', async () => {
         startResults.push(uncertain(), started());
@@ -5938,56 +5940,35 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             reviewViewRoute(admittedReviews.get(requestIds[1]!)!.reviewId, { serverId }));
     });
 
-    it('guides an unconfirmed comparison Start to Runs and Session resume without resending', async () => {
-        const onStarted = vi.fn();
+    it.each([
+        ['a comparison in a Session', { comparisonReview: true }],
+        ['a comparison without a Session', { comparisonReview: true, sessionId: null }],
+        ['a Session as reviewer', { reviewers: 'session' }],
+        ['only people', { reviewers: 'people' }],
+    ] as const)('says that starting an unconfirmed Review again is safe, and it is: %s', async (_name, start) => {
+        const requestIds: Array<string | undefined> = [];
+        answerReviewStart = (request, requestId) => { requestIds.push(requestId); return acceptedReviewStart(request); };
         loseReviewStartAcknowledgement = true;
-        await mount({ intent: 'review', onRunStarted: onStarted, comparisonReview: { cwd: '/repo',
-            comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
-        await reviewers(['claude']);
-        await settle();
+        const onStarted = vi.fn();
+        await mount({ intent: 'review', onRunStarted: onStarted,
+            ...('sessionId' in start ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}),
+            ...('comparisonReview' in start ? { comparisonReview: { cwd: '/repo', comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId,
+                scopeLabel: 'Pending changes', defaultWalkthrough: false } } : { initialActionInput: { scope: 'repository', reviewers: [
+                start.reviewers === 'session' ? { kind: 'session', session: { serverId, sessionId: 'session_1' } }
+                    : { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true } ] } }) });
+        if ('comparisonReview' in start) { await reviewers(['claude']); await settle(); }
         await send('Keep this review request');
-        await waitFor(() => expect(screen.getTextContent()).toContain('sessionDrafts.executionRunStart.submittedUnknown'));
+        await waitFor(() => expect(screen.getTextContent()).toContain('sessionDrafts.executionRunStart.reviewUnconfirmed'));
         expect(screen.getTextContent()).not.toContain('action_outcome_unknown');
-        expect(relayedReviewStarts).toHaveLength(1);
-        expect(outbound).toEqual([]);
+        expect(requestIds).toHaveLength(1);
         expect(onStarted).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Keep this review request');
-        await settle();
-        expect(relayedReviewStarts).toHaveLength(1);
-    });
-    it.each(['Session reviewer', 'Agent in a later step'] as const)('points an unconfirmed Review that starts a Run to Runs (%s)', async roster => {
-        loseReviewStartAcknowledgement = true;
-        const person = { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true } as const;
-        const session = { kind: 'session', session: { serverId, sessionId: 'session_1' } } as const;
-        await mount({ intent: 'review', initialActionInput: { scope: 'repository', ...(roster === 'Session reviewer' ? { reviewers: [session] }
-            : { reviewers: [person], steps: [{ kind: 'review', reviewers: [person], instructions: '' },
-                { kind: 'verify', reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: '' }] }) } });
+        loseReviewStartAcknowledgement = false;
         await send('Keep this review request');
-        await waitFor(() => expect(screen.getTextContent()).toContain('sessionDrafts.executionRunStart.submittedUnknown'));
-        expect(relayedReviewStarts).toHaveLength(1);
-        expect(input().props.value).toBe('Keep this review request');
-    });
-    it('keeps the shared unconfirmed sentence for a Review asked only of people', async () => {
-        loseReviewStartAcknowledgement = true;
-        await mount({ intent: 'review', initialActionInput: { scope: 'repository', reviewers: [
-            { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true } ] } });
-        await send('Keep this review request');
-        await waitFor(() => expect(screen.getTextContent()).toContain('errors.scmOutcomeUnknown'));
-        expect(screen.getTextContent()).not.toContain('sessionDrafts.executionRunStart.submittedUnknown');
-        expect(relayedReviewStarts).toHaveLength(1);
-        expect(input().props.value).toBe('Keep this review request');
-    });
-    it('keeps the shared unconfirmed sentence for a Start that has no Session to resume', async () => {
-        loseReviewStartAcknowledgement = true;
-        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, comparisonReview: { cwd: '/repo',
-            comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
-        await reviewers(['claude']);
-        await settle();
-        await send('Keep this review request');
-        await waitFor(() => expect(screen.getTextContent()).toContain('errors.scmOutcomeUnknown'));
-        expect(screen.getTextContent()).not.toContain('sessionDrafts.executionRunStart.submittedUnknown');
-        expect(relayedReviewStarts).toHaveLength(1);
-        expect(input().props.value).toBe('Keep this review request');
+        await waitFor(() => expect(requestIds).toHaveLength(2));
+        expect(requestIds[0]).toBeTypeOf('string');
+        expect(requestIds[1]).toBe(requestIds[0]);
+        expect(screen.getTextContent()).not.toContain('sessionDrafts.executionRunStart.reviewUnconfirmed');
     });
     it.each([
         { detached: false, findingsOnly: false },

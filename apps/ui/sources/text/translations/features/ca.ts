@@ -18982,7 +18982,10 @@ const ca: typeof en = {
         reconciling: 'S’està comprovant si aquesta conversa amb l’agent s’ha iniciat…',
         unresolved: 'No hem pogut confirmar si aquesta conversa amb l’agent s’ha iniciat. Iniciar-ne una altra en pot crear una segona.',
         targetChanged: 'La màquina d’aquesta sessió ha canviat abans que la conversa pogués començar. No s’ha iniciat res.',
-        submittedUnknown: 'No hem pogut confirmar si s’ha iniciat. Consulta les execucions. Si l’executor ja no està actiu, reprèn la sessió.',
+        submittedUnknown: 'No hem pogut confirmar si s’ha iniciat. Consulta les execucions. Si la sessió s’ha aturat, reprèn-la.',
+        reviewUnconfirmed: 'No hem pogut confirmar si la revisió ha començat. Torna-la a iniciar: si ja existeix, s’obrirà.',
+        unconfirmed: 'No hem pogut confirmar si s’ha iniciat. Torna-la a iniciar: si ja existeix, s’obrirà.',
+        startAgain: 'Torna a iniciar',
         secretReferenceOverlayUpdateRequired: 'Per usar secrets compartits en una conversa amb l’agent cal una màquina actualitzada. No s’ha iniciat res.',
     },
     status: {

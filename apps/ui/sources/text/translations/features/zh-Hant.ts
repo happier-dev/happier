@@ -18892,7 +18892,10 @@ const zhHant: typeof en = {
         reconciling: '正在檢查這次代理對話是否已啟動…',
         unresolved: '無法確認這次代理對話是否已啟動。再次啟動可能會建立第二次對話。',
         targetChanged: '在對話啟動之前，此工作階段的機器已變更。未啟動任何內容。',
-        submittedUnknown: '無法確認是否已啟動。請檢查執行清單。如果執行器已不再活動，請恢復工作階段。',
+        submittedUnknown: '無法確認是否已啟動。請檢查執行清單。如果工作階段已停止，請恢復它。',
+        reviewUnconfirmed: '無法確認審查是否已啟動。請再次啟動：如果它已存在，將直接開啟。',
+        unconfirmed: '無法確認是否已啟動。請再次啟動：如果它已存在，將直接開啟。',
+        startAgain: '再次啟動',
         secretReferenceOverlayUpdateRequired: '在代理對話中使用共用密鑰需要已更新的機器。未啟動任何內容。',
     },
     status: {

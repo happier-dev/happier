@@ -444,7 +444,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // Which Agents the Machine really has; the New Session picker reads the same inventory.
     const machineAgents = useMachineAgents({ machineId, serverId, load: readsMachineInventory });
     const browserContextRuntime = useSessionBrowserContextRuntimeContext();
-    const [phase, setPhase] = React.useState<'idle' | 'starting' | 'reconciling' | 'unresolved'>('idle');
+    const [phase, setPhase] = React.useState<'idle' | 'starting' | 'reconciling' | 'unresolved' | 'unconfirmed'>('idle');
     const [attemptFixRounds, setAttemptFixRounds] = React.useState<number>();
     const startingText = wakesDetachedMachine ? describeNewSessionStart(detachedWakeMachineName) : t('sessionDrafts.executionRunStart.starting');
     const [error, setError] = React.useState<string | ActionExecuteFailure | null>(null);
@@ -581,13 +581,14 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         sessionAgentTitle: options.initialBackendChoice?.title ?? null });
     const sessionAgentId = session ? readSessionPresentationAgentId(session) : null;
     const crewRowRefusal = crewRowId && error && typeof error !== 'string' ? describeCrewRowStartRefusal(error.errorCode, error.details) : null;
-    // An unconfirmed Start in a Session can be looked up: its Runs show it, and resuming the Session reaches its runner.
-    // A Review asked only of people starts no Run, so it keeps the shared sentence.
+    // A Review asked only of people starts no Run.
     const startsRun = intent !== 'review' || reviewReviewerIdsForStartV1({
         reviewers: readReviewLauncherReviewers(actionInput), steps: readReviewLauncherSteps(actionInput).filter(isStartedReviewStep),
     }).length > 0;
-    const failureReason = props.sessionId !== null && startsRun && error && typeof error !== 'string' && isActionOutcomeUnknownErrorCodeV1(error.errorCode)
-        ? t('sessionDrafts.executionRunStart.submittedUnknown') : crewRowRefusal ?? failurePresentation?.reason ?? null;
+    // The sheet keeps an unconfirmed Review's request, so the same press finds it. Another Run in a Session isn't kept: its Runs show it.
+    const unconfirmed = error && typeof error !== 'string' && isActionOutcomeUnknownErrorCodeV1(error.errorCode);
+    const failureReason = unconfirmed && intent === 'review' ? t('sessionDrafts.executionRunStart.reviewUnconfirmed')
+        : unconfirmed && props.sessionId !== null ? t('sessionDrafts.executionRunStart.submittedUnknown') : crewRowRefusal ?? failurePresentation?.reason ?? null;
     const errorMessage = typeof error === 'string' ? error : failureReason;
     // Start sits in the sheet's footer, so a refusal below the fold would leave the press unanswered.
     const errorRef = useRevealSelectedRow<View>(errorMessage, true);
@@ -602,7 +603,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         setActionInput,
         inheritedSelection: options.inheritedDraftTeamCredentialModel,
         onSelectionChange: () => setError(null),
-        busy: phase !== 'idle',
+        busy: phase !== 'idle' && phase !== 'unconfirmed',
     });
     const { teamCredential, secretState: secretOverlayState } = reviewOptions;
     const machine = useExecutionRunMachineName(session, serverId, workspace?.machineId);
@@ -999,10 +1000,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         setPhase('idle');
                         throw new ParticipantComposerSubmissionHeld();
                     }
-                    setPhase(knownNoRun ? 'idle' : 'unresolved');
-                    // An unknown outcome is not a failure: the Run may already exist, so the copy
-                    // says so and warns that another Start may create a second conversation.
-                    setError(knownNoRun ? started : t('sessionDrafts.executionRunStart.unresolved'));
+                    // An unknown outcome is not a failure: the Run may already exist. A kept request finds it; without
+                    // one the copy warns that another Start may create a second conversation.
+                    const kept = !knownNoRun && launcher.keepsUnconfirmedStart();
+                    setPhase(knownNoRun ? 'idle' : kept ? 'unconfirmed' : 'unresolved');
+                    setError(knownNoRun ? started : t(kept ? 'sessionDrafts.executionRunStart.unconfirmed' : 'sessionDrafts.executionRunStart.unresolved'));
                     throw new ParticipantComposerSubmissionHeld();
                 }
                 runIdRef.current = runId;
@@ -1137,7 +1139,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         [intent, submitBoundedStart, submitConversationStart],
     );
 
-    const editable = phase === 'idle';
+    const editable = phase === 'idle' || phase === 'unconfirmed';
     const canSendMessages = props.sessionId === null ? accountLifetime?.isCurrent() === true
         : session !== null && deriveTranscriptInteractionFromSession(session).canSendMessages;
     const capabilityRead = launchUnavailableReason !== null || canLaunchExecutionRuns === true ? 'answered'
@@ -1800,6 +1802,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const folderFixed = contextualComposer.admissible.folder === 'fixed';
     const machineInFooter = sheetHosted && (folderFixed
         || (!selectingReviewInput && !(choosingReviewWorkspace && startingWorkspace === undefined)));
+    const startAgainLabel = t(phase === 'unconfirmed' ? 'sessionDrafts.executionRunStart.startAgain' : 'sessionDrafts.startAnother');
     const footerStartDisabled = unavailable || !editable || !mountedComposerRef;
     const offlineExplainedInFooter = sheetHosted && editable && machineOffline && !sleeping && unavailableReason === blockedReason;
     const offlineInventoryFailure = offlineExplainedInFooter && reviewInventory.status === 'error' && !reviewProfileRefusal
@@ -1896,12 +1899,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         ? t('sessionDrafts.executionRunStart.reconciling')
                         : '')}
             />
-            {phase === 'unresolved' ? (
+            {phase === 'unresolved' || phase === 'unconfirmed' ? (
                 <HappierPressable
                     accessibilityRole="button"
-                    accessibilityLabel={t('sessionDrafts.startAnother')}
-                    testID="execution-run-conversation-start-another"
-                    onPress={() => {
+                    accessibilityLabel={startAgainLabel}
+                    testID={phase === 'unconfirmed' ? 'execution-run-conversation-start-again' : 'execution-run-conversation-start-another'}
+                    disabled={phase === 'unconfirmed' && footerStartDisabled}
+                    onPress={phase === 'unconfirmed' ? startFromFooter : () => {
                         runIdRef.current = null;
                         notifiedRunIdRef.current = null;
                         if (usesSessionSelection && accountLifetime && props.sessionId !== null) {
@@ -1921,7 +1925,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         opacity: pressed ? motionTokens.press.opacity : 1,
                     })}
                 >
-                    <Text style={{ color: theme.colors.text.primary }}>{t('sessionDrafts.startAnother')}</Text>
+                    <Text style={{ color: theme.colors.text.primary }}>{startAgainLabel}</Text>
                 </HappierPressable>
             ) : null}
             {usesSessionSelection ? (

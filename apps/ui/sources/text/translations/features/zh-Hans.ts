@@ -18871,7 +18871,10 @@ const zhHans: typeof en = {
         reconciling: '正在检查这次代理对话是否已启动…',
         unresolved: '无法确认这次代理对话是否已启动。再次启动可能会创建第二次对话。',
         targetChanged: '在对话启动之前，此会话的机器发生了变化。未启动任何内容。',
-        submittedUnknown: '无法确认是否已启动。请检查运行列表。如果运行器已不再活动，请恢复会话。',
+        submittedUnknown: '无法确认是否已启动。请检查运行列表。如果会话已停止，请恢复它。',
+        reviewUnconfirmed: '无法确认审查是否已启动。请再次启动：如果它已存在，将直接打开。',
+        unconfirmed: '无法确认是否已启动。请再次启动：如果它已存在，将直接打开。',
+        startAgain: '再次启动',
         secretReferenceOverlayUpdateRequired: '在代理对话中使用共享密钥需要已更新的机器。未启动任何内容。',
     },
     status: {

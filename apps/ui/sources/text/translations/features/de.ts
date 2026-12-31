@@ -18983,7 +18983,10 @@ const de: typeof en = {
         reconciling: 'Es wird geprüft, ob dieses Agentengespräch gestartet wurde…',
         unresolved: 'Wir konnten nicht bestätigen, ob dieses Agentengespräch gestartet wurde. Ein weiterer Start kann ein zweites Gespräch erzeugen.',
         targetChanged: 'Der Rechner für diese Session hat sich geändert, bevor das Gespräch starten konnte. Es wurde nichts gestartet.',
-        submittedUnknown: 'Wir konnten nicht bestätigen, ob es gestartet wurde. Prüfe die Läufe. Wenn der Runner nicht mehr aktiv ist, setze die Session fort.',
+        submittedUnknown: 'Wir konnten nicht bestätigen, ob es gestartet wurde. Prüfe die Läufe. Wenn die Session angehalten hat, setze sie fort.',
+        reviewUnconfirmed: 'Wir konnten nicht bestätigen, ob das Review gestartet wurde. Starte es noch einmal: Wenn es schon da ist, wird es geöffnet.',
+        unconfirmed: 'Wir konnten nicht bestätigen, ob es gestartet wurde. Starte es noch einmal: Wenn es schon da ist, wird es geöffnet.',
+        startAgain: 'Noch einmal starten',
         secretReferenceOverlayUpdateRequired: 'Geteilte Secrets in einem Agentengespräch brauchen einen aktualisierten Rechner. Es wurde nichts gestartet.',
     },
     status: {
