@@ -312,21 +312,26 @@ export function registerPolarSessions(
         if (!isServerFeatureEnabledForRequest("plans", requestEnv)) return unavailable();
         try {
             if (offerId.startsWith("backup_vault:")) {
-                if (interval !== "month" || intervalChange) return unavailable();
+                if (interval !== "month" || intervalChange === "reviewed") return unavailable();
+                const keeps = intervalChange === "keep";
                 const vault = readVaultOffer(requestEnv, offerId);
                 if (vault.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
                 if (vault.status === "none") return unavailable();
                 const existing = await readBackupVaultSubscription(polar, request.userId, vault.config);
                 if (existing.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
-                if (vaultSubscriptionId !== undefined && (existing.status === "none" || existing.subscription.id !== vaultSubscriptionId)) {
+                if (existing.status === "none") {
+                    return keeps || vaultSubscriptionId !== undefined ? await changedPlan("plan_changed") : unavailable();
+                }
+                if (vaultSubscriptionId !== undefined && existing.subscription.id !== vaultSubscriptionId) {
                     return await changedPlan("plan_changed");
                 }
-                if (existing.status === "none") return unavailable();
                 const smaller = vault.tier.storageBytes < existing.tier.storageBytes;
-                if (smaller && existing.pendingTier?.id === vault.tier.id) return await settled("unchanged");
+                if (!keeps && smaller && existing.pendingTier?.id === vault.tier.id) return await settled("unchanged");
                 const ending = existing.subscription.cancel_at_period_end === true;
-                if (ending && renewalShown !== true) return await changedPlan("plan_ending");
-                if (existing.tier.id === vault.tier.id) {
+                if (ending && (keeps || renewalShown !== true)) return await changedPlan("plan_ending");
+                const holdsSize = existing.tier.id === vault.tier.id;
+                if (keeps && !holdsSize) return await changedPlan("plan_changed");
+                if (holdsSize) {
                     if (existing.pendingTier) {
                         await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(existing.subscription.id));
                     }

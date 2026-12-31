@@ -125,6 +125,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
   // The size this Vault goes on with: the planned one, else the one it has.
   const nextOffer = planned === undefined ? heldOffer : plannedOffer;
   const offer = offers.find((candidate) => candidate.offerId === chosenId) ?? (subscription ? nextOffer : offers[0]);
+  const keeps = offer !== undefined && offer === heldOffer && planned !== undefined;
   const screen = pending && (pending.subscribedAtOpen || !subscription) ? 'pending' : subscription ? 'active' : 'offer';
   // That size is nothing to press for, unless its subscription ends and choosing it renews it.
   const changes = Boolean(subscription && offer && (offer !== nextOffer || subscription.renews === false));
@@ -141,27 +142,27 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
     setBusy('pay');
     setError(null);
     try {
-      const checkout = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, context);
-      if (!scope.isCurrent()) return;
-      if (checkout.ok) {
-        const { checkoutId } = BillingCheckoutOpenResultV1Schema.parse(checkout.result);
-        setPending({ ...(checkoutId ? { checkoutId } : {}), subscribedAtOpen: subscription !== undefined });
-        return;
+      if (!keeps) {
+        const checkout = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, context);
+        if (!scope.isCurrent()) return;
+        if (checkout.ok) {
+          const { checkoutId } = BillingCheckoutOpenResultV1Schema.parse(checkout.result);
+          setPending({ ...(checkoutId ? { checkoutId } : {}), subscribedAtOpen: subscription !== undefined });
+          return;
+        }
+        if (checkout.errorCode !== 'polar_subscription_active') {
+          setError({ message: formatPlanCheckoutActionError(checkout.errorCode) });
+          return;
+        }
       }
-      if (checkout.errorCode !== 'polar_subscription_active') {
-        setError({ message: formatPlanCheckoutActionError(checkout.errorCode) });
-        return;
-      }
-      const plan = await readCurrentAccountPlan();
+      const plan = keeps ? undefined : await readCurrentAccountPlan();
       if (!scope.isCurrent()) return;
-      const current = plan?.backupVaultSubscription;
-      const next = plan?.offers?.backupVault?.find((item) => item.offerId === offerId);
+      const current = keeps ? subscription : plan?.backupVaultSubscription;
+      const next = keeps ? offer : plan?.offers?.backupVault?.find((item) => item.offerId === offerId);
       if (!current || !next) {
         setError({ message: t('planSurface.checkFailed') });
         return;
       }
-      // Keeping a renewing Vault at its current size only clears the planned change.
-      const keeps = plannedBackupVaultBytes(current) !== undefined && next.storageBytes === current.storageBytes;
       const confirmed = keeps || await Modal.confirm(
         t('planSurface.addOnVaultTitle'),
         [
@@ -174,10 +175,11 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
       // The note above says that a subscription set to end renews again.
       const vaultSubscriptionId = current.subscriptionId;
       const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
-        offerId, ...(!keeps && { renewalShown: true }), ...(vaultSubscriptionId && { vaultSubscriptionId }),
+        offerId, ...(keeps ? { intervalChange: 'keep' } : { renewalShown: true }), ...(vaultSubscriptionId && { vaultSubscriptionId }),
       }, context);
       if (!scope.isCurrent()) return;
       if (!result.ok) {
+        if (keeps && result.errorCode === 'plan_changed') setChosenId(null);
         setError({
           message: formatPlanCheckoutActionError(result.errorCode),
           resolvedBy: result.errorCode === 'plan_change_unconfirmed'
@@ -187,8 +189,8 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
         return;
       }
       const change = BillingPlanChangeResultV1Schema.parse(result.result);
-      // The sheet and the Plans row say the new size, planned or present, before anything else is offered.
-      await readCurrentAccountPlan();
+      // The Keep action has already refreshed the plan.
+      if (!keeps) await readCurrentAccountPlan();
       if (!scope.isCurrent()) return;
       setChosenId(null);
       if (keeps) return;
@@ -242,7 +244,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
   const price = offer ? monthlyPrice(offer) : '';
   const primaryTitle = !offer ? ''
     : screen === 'offer' ? t('planSurface.vaultSheet.get', { price })
-      : offer === heldOffer ? planned !== undefined ? t('planSurface.vaultSheet.keepSize', { size: formatStorageBytes(offer.storageBytes) })
+      : offer === heldOffer ? keeps ? t('planSurface.vaultSheet.keepSize', { size: formatStorageBytes(offer.storageBytes) })
         : t('planSurface.vaultSheet.renew', { price })
         : t('planSurface.vaultSheet.changeTo', { size: formatStorageBytes(offer.storageBytes), price });
 

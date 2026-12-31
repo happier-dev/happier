@@ -943,9 +943,14 @@ describe('PlanSupporterScreen', () => {
         const ending = { ...renewing, renews: false };
         const plannedSize = { nextStorageLimitBytes: small.storageBytes };
         let endsBeforeChange = false;
+        let sizeChangesBeforeKeep = false;
         const confirmation = createDeferred<boolean>();
         homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { select: (input) => {
             if (unconfirmed) return { status: 503, body: { error: 'plan_change_unconfirmed' } };
+            if (sizeChangesBeforeKeep) {
+                subscription = { ...renewing, storageBytes: small.storageBytes };
+                return { status: 409, body: { error: 'plan_changed' } };
+            }
             if (endsBeforeChange) {
                 endsBeforeChange = false;
                 subscription = ending;
@@ -1010,8 +1015,8 @@ describe('PlanSupporterScreen', () => {
             const keepInput = { offerId: large.offerId, vaultSubscriptionId: renewing.subscriptionId };
             expect.soft(requests()).toEqual([
                 { ...keepInput, offerId: small.offerId, renewalShown: true },
-                keepInput,
-                keepInput,
+                { ...keepInput, intervalChange: 'keep' },
+                { ...keepInput, intervalChange: 'keep' },
             ]);
 
             await publish({ ...renewing, ...plannedSize });
@@ -1020,7 +1025,7 @@ describe('PlanSupporterScreen', () => {
             endsBeforeChange = true;
             await sheet.pressByTestIdAsync('backup-vault-confirm');
             await vi.waitFor(() => expect(requests()).toHaveLength(4));
-            expect.soft(requests().at(-1)).toEqual(keepInput);
+            expect.soft(requests().at(-1)).toEqual({ ...keepInput, intervalChange: 'keep' });
             expect(modal.confirm!.mock.calls).toHaveLength(confirmations);
             await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(t('planSurface.planEnding')));
             expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(ending));
@@ -1039,6 +1044,17 @@ describe('PlanSupporterScreen', () => {
             await act(async () => confirmation.resolve(true));
             await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(formatBackupVaultSubscription(renewing)));
             expect(requests().at(-1)).toEqual({ ...keepInput, renewalShown: true });
+
+            await publish({ ...renewing, ...plannedSize });
+            await sheet.pressByTestIdAsync(`backup-vault-size:${large.offerId}`);
+            sizeChangesBeforeKeep = true;
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-error')).toBeTruthy());
+            expect.soft(requests().at(-1)).toEqual({ ...keepInput, intervalChange: 'keep' });
+            expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(subscription));
+            expect(row()).toContain(formatBackupVaultSubscription(subscription));
+            expect(sheet.getTextContent()).not.toContain(line);
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
         } finally {
             confirmation.resolve(false);
             await sheet?.unmount();

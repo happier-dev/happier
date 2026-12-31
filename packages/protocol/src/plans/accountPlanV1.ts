@@ -78,7 +78,7 @@ export function billingPlanChangeSourceV1(
 export const BillingPlanChangeInputV1Schema = lazyZodSchema(() => z.strictObject({
   offerId: z.string().check(z.trim(), z.minLength(1)),
   interval: z.optional(PlanIntervalV1Schema),
-  /** Keep clears a pending interval change. Reviewed confirms the price of changing periods. */
+  /** Keep clears a pending change to the billing period or Vault size. Reviewed confirms the price of changing periods. */
   intervalChange: z.optional(z.enum(['keep', 'reviewed'])),
   reviewedSource: z.optional(BillingPlanChangeSourceV1Schema),
   vaultSubscriptionId: z.optional(z.string().check(z.minLength(1))),

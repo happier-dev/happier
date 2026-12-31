@@ -1328,9 +1328,13 @@ so older strict Homes still accept the request. The optional
 product in the verified Vault readback (`SimpleCache`, `billing.polar-backup-vault.v1:<accountId>`).
 The existing `endsAt` is the current period's end. Older clients ignore the new
 field and saved readbacks without it remain valid. Repeating a scheduled
-downgrade leaves billing unchanged. Keeping the current size clears a scheduled
-change on a renewing Vault. For an ending Vault, confirming the current size
-clears any scheduled change and then resumes renewal.
+downgrade leaves billing unchanged. Keeping the current size sends
+`intervalChange: 'keep'` and can only clear a scheduled change on a renewing Vault
+that still holds that size. The Home returns `409 plan_changed` for a different
+size or replaced subscription and `409 plan_ending` for an ending Vault. An
+older Home refuses the Keep request without changing billing. For an ending
+Vault, confirming the current size clears any scheduled change and then resumes
+renewal.
 
 Home Billing uses `endsAt` (including null) for grants and `effectiveAt` with
 `reviewedSource` for a paid change. A stale grant form and a stale paid confirmation

@@ -90,7 +90,9 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_500gb", ending: true, update: { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "invoice" } },
         { existing: VAULT_500GB_PRODUCT_ID, selection: "vault_100gb", ending: true, update: { product_id: VAULT_100GB_PRODUCT_ID, proration_behavior: "next_period" } },
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_100gb", ending: true, update: null },
-    ])("requires a subscription change to select $selection for an existing Vault (ending: $ending)", async ({ existing, selection, ending = false, update }) => {
+        { existing: VAULT_500GB_PRODUCT_ID, selection: "vault_500gb", pending: true, update: null },
+        { existing: VAULT_500GB_PRODUCT_ID, selection: "vault_500gb", ending: true, pending: true, update: null },
+    ])("requires a subscription change to select $selection for an existing Vault (ending: $ending)", async ({ existing, selection, ending = false, pending = false, update }) => {
         const account = await db.account.create({ data: {
             id: randomUUID(), publicKey: `pk-${randomUUID()}`,
         }, select: { id: true } });
@@ -101,14 +103,19 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
                 bucket: "test-vault", bucketId: "test-bucket", applicationKeyId: "test-key-id", applicationKey: "test-key",
             }),
         };
+        let pendingUpdate = pending ? { product_id: VAULT_100GB_PRODUCT_ID } : null;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/") return Response.json({
                 items: [{ id: "sub_existing_vault", status: "active", product_id: existing, cancel_at_period_end: ending,
-                    recurring_interval: "month", metadata: { reference_id: account.id } }],
+                    recurring_interval: "month", metadata: { reference_id: account.id },
+                    pending_update: pendingUpdate }],
                 pagination: { total_count: 1, max_page: 1 },
             });
-            if (url.pathname === "/v1/subscriptions/sub_existing_vault" && init?.method === "PATCH") return Response.json({});
+            if (url.pathname === "/v1/subscriptions/sub_existing_vault" && init?.method === "PATCH") {
+                if (JSON.parse(String(init.body)).pending_update === null) pendingUpdate = null;
+                return Response.json({});
+            }
             if (url.pathname === "/v1/checkouts/" && init?.method === "POST") return Response.json({ url: CHECKOUT_URL });
             return new Response("{}", { status: 404 });
         });
@@ -127,6 +134,27 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
                 method: "POST", url: "/v1/billing/plan-switch", headers: { "x-test-user-id": account.id },
                 payload: { offerId: `backup_vault:${selection}`, ...yes },
             });
+            const providerWrites = () => fetchImpl.mock.calls
+                .filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")
+                .map(([, init]) => JSON.parse(String(init?.body)));
+            const replaced = await change({ intervalChange: "keep", vaultSubscriptionId: "sub_replaced_vault" });
+            expect.soft(replaced.statusCode, replaced.body).toBe(409);
+            expect.soft(replaced.json()).toEqual({ error: "plan_changed" });
+            expect(providerWrites()).toEqual([]);
+            const reviewed = await change({ intervalChange: "reviewed" });
+            expect(reviewed.statusCode, reviewed.body).toBe(404);
+
+            const heldSelection = existing === VAULT_100GB_PRODUCT_ID ? "vault_100gb" : "vault_500gb";
+            const kept = await change({
+                intervalChange: "keep", vaultSubscriptionId: "sub_existing_vault",
+                ...(ending && { renewalShown: true }),
+            });
+            const keepError = ending ? "plan_ending" : selection !== heldSelection ? "plan_changed" : undefined;
+            expect.soft(kept.statusCode, kept.body).toBe(keepError ? 409 : 200);
+            expect.soft(kept.json()).toEqual(keepError ? { error: keepError } : { status: pending ? "changed" : "unchanged" });
+            expect.soft(providerWrites()).toEqual(!keepError && pending ? [{ pending_update: null }] : []);
+            fetchImpl.mockClear();
+
             if (ending) {
                 for (const yes of [{}, { renewalShown: false }]) {
                     const refused = await change(yes);
@@ -146,6 +174,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect(writes.map(([input, init]) => ({
                 path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)),
             }))).toEqual([
+                ...(pending && ending ? [{ path: "/v1/subscriptions/sub_existing_vault", body: { pending_update: null } }] : []),
                 ...(ending ? [{ path: "/v1/subscriptions/sub_existing_vault", body: { cancel_at_period_end: false } }] : []),
                 ...(update ? [{ path: "/v1/subscriptions/sub_existing_vault", body: update }] : []),
             ]);
