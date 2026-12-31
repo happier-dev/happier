@@ -40,7 +40,8 @@ export {
   type AutomationDefinitionDisplayV1,
 } from './automationDefinitionDisplayV1.js';
 
-import { AutomationWorkflowTriggerContextV1Schema, visibleTeamIdSchema } from './automationWorkflowTriggerContextV1.js';
+import { OptionalWorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { AutomationWorkflowTriggerContextV1Schema } from './automationWorkflowTriggerContextV1.js';
 export { AutomationWorkflowTriggerContextV1Schema } from './automationWorkflowTriggerContextV1.js';
 
 const UTF8_ENCODER = new TextEncoder();
@@ -230,7 +231,7 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     /** A private Broker may start this. Readable without its content, so it can be turned off when that can't be opened. */
     privateProvisionArm: z.optional(z.literal(true)),
     /** Selected Run audience, readable without opening the private trigger context. */
-    visibleTeamId: visibleTeamIdSchema,
+    visibleTeamId: OptionalWorkflowVisibleTeamIdV1Schema,
     deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
     triggerEvidence: z.null(),
   }).check(z.superRefine((value, context) => {

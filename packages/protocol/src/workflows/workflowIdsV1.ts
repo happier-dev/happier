@@ -13,6 +13,7 @@ export const WorkflowInvocationRecordIdSchema = preservedBoundedNfcString(191, '
 export const WorkflowDefinitionIdV1Schema = preservedBoundedNfcString(191, 'Workflow definition ids');
 export const WorkflowMachineIdV1Schema = preservedBoundedNfcString(191, 'Workflow Machine ids');
 export const WorkflowVisibleTeamIdV1Schema = preservedBoundedNfcString(191, 'Team ids');
+export const OptionalWorkflowVisibleTeamIdV1Schema = lazyZodSchema(() => z.optional(z.nullable(WorkflowVisibleTeamIdV1Schema)));
 
 export const WorkflowArtifactRevisionV1Schema = lazyZodSchema(() => z.strictObject({
   headerVersion: z.number().check(z.int(), z.nonnegative(), z.int()),

@@ -5,14 +5,14 @@ import { DeploymentPreviewTemplateRefV1Schema } from '../deployments/deploymentE
 import { WorkflowRoleOverridesV1Schema } from '../workflows/workflowRoleOverridesV1.js';
 import { WorkflowResolvedInputsV1Schema } from '../workflows/workflowReferenceV1.js';
 import { WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Schema } from '../workflows/workflowExecutionTargetV1.js';
-import { WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { OptionalWorkflowVisibleTeamIdV1Schema as visibleTeamIdSchema } from '../workflows/workflowIdsV1.js';
 import { PrivateProvisionBrokerArmReferenceV1Schema, WorkflowBrokerRentalArmReferenceV1Schema } from '../machines/managed/privateProvisionBrokerArmReferenceV1.js';
 import { BrokerPermissionRefV1Schema } from '../broker/brokerPermissionV1.js';
 import { AutomationStoredContentEnvelopeV1Schema } from './automationStoredContentEnvelopeV1.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { AutomationDefinitionDisplayV1Schema } from './automationDefinitionDisplayV1.js';
 
-export const visibleTeamIdSchema = lazyZodSchema(() => z.optional(z.nullable(WorkflowVisibleTeamIdV1Schema)));
+export { visibleTeamIdSchema };
 
 /** Authored run context shared by Session triggers and stored Workflow recipes. */
 export const AutomationWorkflowTriggerContextV1Schema = lazyZodSchema(() => z.strictObject({

@@ -90,6 +90,8 @@ import { SessionActiveModelSelectionSchema } from '../../providers/selection/act
 import {
   EXTERNAL_SESSION_OPERATION_METADATA_KEY,
   EXTERNAL_SESSION_OPERATION_PRESENTATION_METADATA_KEY,
+} from '../external/operationMetadataKeysV1.js';
+import {
   ExternalSessionOperationSharedPresentationV1Schema,
   ExternalSessionOperationStateV1Schema,
   projectExternalSessionOperationSharedPresentationV1,
@@ -1605,10 +1607,10 @@ export type SessionOwnerMetadataV1 = z.infer<
   typeof SessionOwnerMetadataV1Schema
 >;
 
-const {
-  runtimeActivity: _sessionOwnerRuntimeActivity,
-  ...SessionOwnerCompatibilityRuntimeShapeV1
-} = SessionOwnerRuntimeV1Schema.shape;
+function readSessionOwnerCompatibilityRuntimeShapeV1() {
+  const { runtimeActivity: _runtimeActivity, ...shape } = SessionOwnerRuntimeV1Schema.shape;
+  return shape;
+}
 
 const SessionOwnerCompatibilityRuntimeDescriptorV1Schema =
   SessionOwnerRuntimeDescriptorV1Schema;
@@ -1647,7 +1649,7 @@ export const SessionOwnerCompatibilityViewV1Schema = lazyZodSchema(() => z.stric
     z.optional(SessionOwnerCompatibilityDirectSessionLinkV1Schema),
   runtimeDescriptorV1:
     z.optional(SessionOwnerCompatibilityRuntimeDescriptorV1Schema),
-  ...SessionOwnerCompatibilityRuntimeShapeV1,
+  ...readSessionOwnerCompatibilityRuntimeShapeV1(),
   runtimeActivityState:
     z.optional(SessionRuntimeActivityProjectionSchema.shape.state),
   runtimeActivityActiveCount:
