@@ -1120,11 +1120,11 @@ describe('detectCliSnapshotOnDaemonPath', () => {
       processEnv: { ...process.env, CODEX_API_KEY: 'fixture-api-key' },
     });
     expect(status).toMatchObject({ state: 'unknown', reason: 'probe_failed' });
-    // Without an admitted occurrence, native auth cannot borrow a disposed callback.
+    // The retained declaration can still report the bundled environment credential.
     expect(await detectNativeAgentCliAuthStatus({ agentId: 'codex',
       resolvedPath: 'unused-for-declaration-only-auth',
-      processEnv: { ...process.env, CODEX_API_KEY: 'fixture-api-key' },
-    })).toBeNull();
+      processEnv: { CODEX_API_KEY: 'fixture-api-key' },
+    })).toMatchObject({ state: 'logged_in', method: 'api_key_env', source: 'env' });
     expect(await detectNativeAgentCliAuthStatus({ agentId: 'missing-fixture-agent', resolvedPath: 'unused-without-authority' })).toBeNull();
   });
 });
