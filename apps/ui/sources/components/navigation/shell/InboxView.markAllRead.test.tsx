@@ -280,8 +280,8 @@ describe('InboxView mark as read', () => {
 
         await waitForHomeGovernance(() => expect(readRequests()).toHaveLength(2));
         expect(readRequests()).toEqual(expect.arrayContaining([
-            { serverId: homeA, input: { sessionIds: ['session-x'] } },
-            { serverId: homeB, input: { sessionIds: ['session-x'] } },
+            { serverId: homeA, input: { sessionIds: ['session-x'], shownSessionSeqs: { 'session-x': 2 } } },
+            { serverId: homeB, input: { sessionIds: ['session-x'], shownSessionSeqs: { 'session-x': 2 } } },
         ]));
         await waitForHomeGovernance(() => expect(nodesByTestId(tree, 'inbox.ready.mark_all_read')).toHaveLength(0));
         expect(tree.root.findAllByType(WebAlertModal)).toHaveLength(0);
@@ -354,7 +354,7 @@ describe('InboxView mark as read', () => {
 
         await press(markAll);
         await waitForHomeGovernance(() => expect(readRequests()).toHaveLength(2));
-        expect(readRequests()[1]).toEqual({ serverId: homeB, input: { sessionIds: ['session-x'] } });
+        expect(readRequests()[1]).toEqual({ serverId: homeB, input: { sessionIds: ['session-x'], shownSessionSeqs: { 'session-x': 2 } } });
         // A repeated press cannot re-submit either in-flight Home address.
         await press(nodesByTestId(tree, 'inbox.ready.mark_all_read')[0]);
         expect(readRequests()).toHaveLength(2);
