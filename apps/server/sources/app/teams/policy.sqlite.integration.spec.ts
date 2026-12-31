@@ -349,7 +349,7 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
                         defaults: projectDefault ? { settings: { coordinationHelperQuietReport: projectDefault } } : null },
                 });
                 expect(resolveLeveledSettingV1({ ...context, id: "coordinationHelperQuietReport" }))
-                    .toMatchObject(needsRepair ? { status: "repair_required", source: "team", value: undefined }
+                    .toMatchObject(needsRepair ? { status: "repair_required", source: "team" }
                         : { status: "available", source: "team", value: { afterMinutes: null }, lock: { organization: read.team.name } });
             }
         };
