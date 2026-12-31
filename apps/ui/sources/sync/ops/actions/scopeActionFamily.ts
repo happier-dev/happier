@@ -337,8 +337,7 @@ export function readFileEditorApprovalDraft(
 ) {
   const parsed = ScopeActionInputSchemas[actionId].safeParse(input);
   if (!parsed.success) return { mounted: false, snapshot: null, subscribe: undefined };
-  const tabId = parsed.data.tabId;
-  const resolution = 'resolution' in parsed.data ? parsed.data.resolution : undefined;
+  const { tabId, resolution }: Readonly<{ tabId?: string; resolution?: FileEditorResolution }> = parsed.data;
   const owner = selectFileEditorActionOwner(tabId, context);
   return { mounted: Boolean(owner?.review), snapshot: readMatchingFileEditorDraft(owner, tabId, resolution, review),
     subscribe: owner?.review?.subscribe };
