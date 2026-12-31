@@ -3244,7 +3244,11 @@ export async function startDaemon(
       materializeSessionProcessEnvironment,
       materializeMemberRunConnectedServices,
     } = await startDaemonSessionControlRuntime({
-      readDaemonRequesterWorkAttribution,
+      // Session stamps name this computer's local Home profile, like the runtime context that checks them.
+      readDaemonRequesterWorkAttribution: () => {
+        const own = readDaemonRequesterWorkAttribution();
+        return own && { ...own, serverId: requesterRuntimeServerId };
+      },
       removeMemberReviewWork,
       ...(startupControl ? { startupControl } : {}),
       ...(startupSessionHosts ? { startupSessionHosts } : {}),
