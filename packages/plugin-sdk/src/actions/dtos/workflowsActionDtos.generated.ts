@@ -2039,6 +2039,7 @@ export type WorkflowsActionResultById = {
         replay?: undefined | {
             sourceRunId: string;
             reused: ActionDtoShape_0269b4fb99fe078f[];
+            reusedFailures?: undefined | ActionDtoShape_0269b4fb99fe078f[];
         };
         testStep?: undefined | {
             fromOccurrencePath: ActionDtoShape_0269b4fb99fe078f;
