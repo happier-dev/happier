@@ -185,7 +185,7 @@ export function useWorkPieceVerbs(input: Readonly<{
                 holders: piece.group === 'working' ? readHolderStops(piece, stops, workers, pieces, selection) ?? [] : [] });
             return start ? [[key, start] as const] : [];
         }));
-        const answers = scope ? await startOwnTasks((actionId, value) => execute(actionId, value, { retainEffectResult: true }), scope, starts) : undefined;
+        const answers = scope ? await startOwnTasks((actionId, value, target) => execute(actionId, value, { retainEffectResult: true, ...target }), scope, starts) : undefined;
         const taken = [...starts].flatMap(([key, { holders }]) => answers?.get(key)?.status === 'ok' ? holders : []);
         if (taken.length > 0) stops.stop([...new Map(taken.map(target => [target.key, target])).values()]);
         return { starts, answers };

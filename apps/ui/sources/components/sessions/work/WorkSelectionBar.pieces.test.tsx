@@ -49,7 +49,7 @@ type Task = { state: string; version: number; returnToAccept?: number; claim?: {
 let tasks: Record<string, Task>;
 let changed: () => void = () => {};
 /** How the Home answers a start of a new agent. */
-let starts: ((action: string, input: unknown) => unknown) | undefined;
+let starts: ((action: string, input: unknown, context?: { externalActionTarget?: unknown }) => unknown) | undefined;
 /** The person's order of open Tasks. */
 let order: string[];
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
@@ -64,14 +64,14 @@ beforeEach(async () => {
         Search: { state: 'started', version: 5, claim: { sessionId: 'search' } },
     };
     // The Home answers at the version the person saw, and refuses any other.
-    execute.mockReset().mockImplementation(async (action: string, input: { taskId: string; expectedVersion: number; state?: string; claim?: { kind: string } }) => {
+    execute.mockReset().mockImplementation(async (action: string, input: { taskId: string; expectedVersion: number; state?: string; claim?: { kind: string } }, context) => {
         if (action === 'tasks.internal.reorder') {
             const { sourceId } = input as unknown as { sourceId: string };
             if (!order.includes(sourceId)) return { ok: true, result: { status: 'refused', reason: 'todo_reorder_stale' } };
             order = [sourceId, ...order.filter(id => id !== sourceId)];
             return { ok: true, result: { status: 'applied' } };
         }
-        const other = starts?.(action, input);
+        const other = starts?.(action, input, context);
         if (other) return other;
         if (action !== 'tasks.internal.transition') return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
         const task = tasks[input.taskId]!;
@@ -214,7 +214,7 @@ it('puts what can start before everything else, in the order it stands in here, 
 it('gives chosen pieces to a new agent, asks a lost start for the same start again, and stops who worked on one', async () => {
     const asked: { taskId: string; input: Record<string, any> }[] = [];
     const lists: unknown[] = [];
-    starts = (action, value) => {
+    starts = (action, value, context) => {
         const { serverId } = connection;
         if (action === 'tasks.internal.list') {
             lists.push(value);
@@ -223,6 +223,8 @@ it('gives chosen pieces to a new agent, asks a lost start for the same start aga
                 readiness: id === 'Pages' ? { ready: false, reason: 'on_hold', taskId: 'Pages', hold: { at: 1, by: { kind: 'person', accountId: 'nora' } } } : { ready: true } })) } };
         }
         if (action !== 'action.invoke') return undefined;
+        // The App knows this Action only from the computer the start names.
+        if (!context?.externalActionTarget) return { ok: false, errorCode: 'plugin_surface_action_projection_unavailable', error: 'plugin_surface_action_projection_unavailable' };
         const { input } = value as { input: Record<string, any> };
         const taskId = input.display.title as string;
         const again = asked.some(ask => ask.taskId === taskId);

@@ -31,7 +31,8 @@ export type OwnTaskStartAnswer =
     /** Nobody knows whether it started. Only the same start again can tell. */
     | Readonly<{ status: 'unknown' }>;
 
-type Execute = (actionId: 'action.invoke' | 'tasks.internal.list', input: unknown) => Promise<ActionExecuteResult>;
+type Execute = (actionId: 'action.invoke' | 'tasks.internal.list', input: unknown,
+    target?: Readonly<{ externalActionTarget: Readonly<{ kind: 'machine'; machineId: string }> }>) => Promise<ActionExecuteResult>;
 
 export function planOwnTaskStart(start: Omit<ReadyTaskStart, 'startKey'>): ReadyTaskStart {
     return { ...start, startKey: randomUUID() };
@@ -71,7 +72,8 @@ async function startOne(execute: Execute, scope: ServerAccountScope, { basis, ti
                     attachments: [{ entryRef, display, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, title }] },
                 finalOpen: 'suppressed',
             },
-        });
+        // No Task page stands behind this press that would name the computer whose plugin starts it.
+        }, { externalActionTarget: { kind: 'machine', machineId: to.machineId } });
         if (response.ok) return readStartAnswer(response.result);
         return isActionOutcomeUnknownErrorCodeV1(response.errorCode) ? { status: 'unknown' }
             : { status: 'failed', why: describePieceRefusal(response.errorCode, response.error, response) };
