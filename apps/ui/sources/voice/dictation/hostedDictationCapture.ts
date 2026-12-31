@@ -6,6 +6,10 @@ import { encodePcm16LeBytesBase64 } from '@/voice/runtime/connection/Pcm16LeBase
 import { createLiveMicSession } from '@/voice/runtime/mic/createLiveMicSession';
 import { classifyVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { classifyHostedVoiceHandshakeError, recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
+import {
+    readServerUnreachableFetchCode,
+    SERVER_UNREACHABLE_ERROR_CODE,
+} from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
 import type { DictationCaptureOwner, VoiceDictationCaptureError } from './VoiceDictationController';
 
@@ -24,11 +28,14 @@ export function createHostedDictationCapture(deps: Readonly<{
     onWithdraw(sessionId: string): Promise<void>;
     onError(error: VoiceDictationCaptureError): void;
     onPartialTranscript(partial: { controlSessionId: string; transcript: string }): void;
+    maxRecordingBytes: number;
 }>) {
     let active: ReturnType<typeof createAttempt> | null = null;
+    let retainedRecording: Readonly<{ sessionId: string; chunks: readonly Uint8Array[]; bytes: number }> | null = null;
 
     function createAttempt(args: Parameters<DictationCaptureOwner['startCapture']>[0]) {
         const { sessionId } = args;
+        const replay = retainedRecording?.sessionId === sessionId ? retainedRecording : null;
         const controller = new AbortController();
         const signal = controller.signal;
         const abort = () => controller.abort(args.signal?.reason);
@@ -45,8 +52,14 @@ export function createHostedDictationCapture(deps: Readonly<{
         let partial = '';
         let stopped: Promise<void> | null = null;
         let finalSettled = false;
+        let networkLostReason: string | null = null;
+        let recordingBytes = replay?.bytes ?? 0;
+        let recordingTooLarge = false;
+        const recordingChunks: Uint8Array[] = replay ? [...replay.chunks] : [];
         let settleFinal: (result: { text: string | null } | { error: Error }) => void;
         const final = new Promise<{ text: string | null } | { error: Error }>(resolve => { settleFinal = resolve; });
+        /** What was said is still here and wasn't written down yet. */
+        const recordingKept = () => recordingChunks.length > 0 && (replay !== null || networkLostReason !== null);
         const settle = (result: { text: string | null } | { error: Error }) => {
             if (finalSettled) return;
             finalSettled = true;
@@ -56,7 +69,12 @@ export function createHostedDictationCapture(deps: Readonly<{
             if (finalSettled || signal.aborted) return;
             settle({ error });
             const typed = classifyVoiceMachineError(error);
-            deps.onError({ controlSessionId: sessionId, kind: typed.kind, reason: typed.reason });
+            deps.onError({ controlSessionId: sessionId, kind: typed.kind, reason: typed.reason, recordingKept: recordingKept() });
+        };
+        const markNetworkLost = (reason = SERVER_UNREACHABLE_ERROR_CODE): void => {
+            if (networkLostReason !== null || signal.aborted) return;
+            networkLostReason = recordingTooLarge ? 'transcription_failed' : reason;
+            if (commitRequested || recordingTooLarge) fail(failure(networkLostReason));
         };
         const pcm = createDaemonSpeechPcmCapture({
             micSession: mic,
@@ -65,9 +83,25 @@ export function createHostedDictationCapture(deps: Readonly<{
             signal,
             onAudioStarted: () => {},
             async onChunk(bytes) {
-                if (!driver || signal.aborted) return;
-                driver.sendAudioChunk(encodePcm16LeBytesBase64(bytes));
+                if (signal.aborted) return;
+                if (!replay && !recordingTooLarge) {
+                    const nextBytes = recordingBytes + bytes.byteLength;
+                    if (nextBytes > deps.maxRecordingBytes) {
+                        recordingTooLarge = true;
+                        if (networkLostReason !== null) fail(failure(networkLostReason));
+                        else recordingChunks.length = 0;
+                    } else {
+                        recordingChunks.push(bytes.slice());
+                        recordingBytes = nextBytes;
+                    }
+                }
                 receivedAudio = true;
+                if (!driver || networkLostReason !== null) return;
+                try {
+                    driver.sendAudioChunk(encodePcm16LeBytesBase64(bytes));
+                } catch {
+                    markNetworkLost();
+                }
             },
             onError: error => fail(failure(error.reason)),
         });
@@ -77,6 +111,9 @@ export function createHostedDictationCapture(deps: Readonly<{
             signal.removeEventListener('abort', onAbort);
             controller.abort();
             if (expires !== null) clearTimeout(expires);
+            if (recordingKept()) {
+                retainedRecording = { sessionId, chunks: recordingChunks, bytes: recordingBytes };
+            }
             settle({ text: null });
             stopped = (async () => {
                 const outcomes = await Promise.allSettled([
@@ -104,7 +141,7 @@ export function createHostedDictationCapture(deps: Readonly<{
             sessionId,
             async start() {
                 try {
-                    await mic.ensureActive();
+                    if (!replay) await mic.ensureActive();
                     const { createBundledHostedConversationService } = await import('@/voice/registry/bundledConversationRuntimeHost');
                     if (signal.aborted) return;
                     hosted = createBundledHostedConversationService({
@@ -164,13 +201,21 @@ export function createHostedDictationCapture(deps: Readonly<{
                                 }
                             }
                         },
-                        onRemoteClose: reason => fail(failure(isHostedVoiceStopCause(reason) ? reason : 'transcription_failed')),
+                        onRemoteClose: reason => {
+                            if (isHostedVoiceStopCause(reason)) fail(failure(reason));
+                            else markNetworkLost();
+                        },
                     }).catch(error => { throw classifyHostedVoiceHandshakeError(error); });
-                    await pcm.start();
+                    if (!replay) await pcm.start();
                 } catch (error) {
                     if (!signal.aborted) {
                         const typed = classifyVoiceMachineError(error);
-                        deps.onError({ controlSessionId: sessionId, kind: typed.kind, reason: typed.reason });
+                        deps.onError({
+                            controlSessionId: sessionId,
+                            kind: typed.kind,
+                            reason: readServerUnreachableFetchCode(error) ?? typed.reason,
+                            recordingKept: recordingKept(),
+                        });
                     }
                     await stop();
                     throw error;
@@ -178,15 +223,34 @@ export function createHostedDictationCapture(deps: Readonly<{
             },
             async finish() {
                 if (signal.aborted) return null;
-                await pcm.finish();
-                if (receivedAudio && driver && !signal.aborted && !finalSettled) {
+                if (!replay) await pcm.finish();
+                if (networkLostReason !== null) {
+                    fail(failure(networkLostReason));
+                } else if (replay && driver && recordingChunks.length > 0 && !finalSettled) {
+                    receivedAudio = true;
+                    try {
+                        for (const bytes of recordingChunks) driver.sendAudioChunk(encodePcm16LeBytesBase64(bytes));
+                    } catch {
+                        markNetworkLost();
+                    }
+                    if (networkLostReason !== null) fail(failure(networkLostReason));
+                }
+                if (receivedAudio && driver && !signal.aborted && !finalSettled && networkLostReason === null) {
                     commitRequested = true;
-                    await driver.sendControl({ type: 'input_audio_buffer.commit' });
+                    try {
+                        await driver.sendControl({ type: 'input_audio_buffer.commit' });
+                    } catch {
+                        markNetworkLost();
+                    }
                 } else {
-                    settle({ text: null });
+                    if (!finalSettled) settle({ text: null });
                 }
                 const outcome = await final;
-                if ('error' in outcome) throw outcome.error;
+                if ('error' in outcome) {
+                    if (networkLostReason !== null) return null;
+                    throw outcome.error;
+                }
+                if (outcome.text !== null) retainedRecording = null;
                 return outcome.text;
             },
             stop,
@@ -207,11 +271,17 @@ export function createHostedDictationCapture(deps: Readonly<{
         async stopCapture(sessionId: string) {
             return active?.sessionId === sessionId ? await active.finish() : null;
         },
-        async stopSession(sessionId?: string | null) {
+        async stopSession(sessionId?: string | null, options?: Readonly<{ preserveRecording?: boolean }>) {
             const attempt = active;
-            if (!attempt || (sessionId && attempt.sessionId !== sessionId)) return;
+            if (!attempt || (sessionId && attempt.sessionId !== sessionId)) {
+                if (!options?.preserveRecording && (!sessionId || retainedRecording?.sessionId === sessionId)) {
+                    retainedRecording = null;
+                }
+                return;
+            }
             active = null;
             await attempt.stop();
+            if (!options?.preserveRecording) retainedRecording = null;
         },
     };
 }
