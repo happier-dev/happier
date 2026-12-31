@@ -1,3 +1,4 @@
+import { SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -1214,12 +1215,15 @@ describe('WorkflowRunContent', () => {
     expect(screen.findByTestId('workflow-run-cancel')).toBeTruthy();
   });
 
-  it('reports the Session that could not resume when delegation could not start', async () => {
+  it.each(['direct failure', 'delegation receipt'])('reports that a Session could not resume from a %s', async (shape) => {
+    const details = { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, reason: 'session_resume_failed' };
+    const refusal = { key: 'delegated-agent', outcome: 'launch_failed', errorCode: 'execution_run_target_unavailable', details };
     const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', parentRecordId: 'root', lifecycle: 'failed' });
     const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
-      invocationPath: { blockId: 'analyze', scope: [] }, blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocation.id,
+      invocationPath: { blockId: 'analyze', scope: [] }, blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+      execution: { kind: 'action', actionId: SUBAGENTS_DELEGATE_START_ACTION_ID_V1, localInputId: 'local-action', actionRequestId: 'action-request', input: {} },
       reason: { code: 'execution_run_target_unavailable', message: 'Inactive session resume identity is incomplete' },
-      result: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, reason: 'session_resume_failed' },
+      result: shape === 'direct failure' ? details : { delegates: [], perEngineOutcome: [refusal] },
     });
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),

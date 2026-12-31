@@ -46,6 +46,8 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { formatExactTurnAutomationError, readWorkflowAuthorizationProblemCopy } from '@/components/automations/automationErrorFormatting';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { presentMissingPresetSecret } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure, isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1018,9 +1020,8 @@ export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): s
  * an answer whose question was closed or replaced, or a delegation whose Session could not resume.
  */
 export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelopeV1, 'reason' | 'execution' | 'result'>): string | null {
-    const { reason, execution } = progress;
-    if (reason?.code === 'execution_run_target_unavailable'
-        && ExecutionRunStartFailureDetailsV1Schema.safeParse(progress.result).data?.reason === 'session_resume_failed') {
+    const { reason, execution, result } = progress;
+    if (reason?.code === 'execution_run_target_unavailable' && isWorkflowSessionResumeFailure(result)) {
         return t('session.inactiveNotResumableNoticeTitle');
     }
     if (reason?.code === 'code_step_timeout') {
@@ -1031,6 +1032,19 @@ export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelo
     }
     return reason?.code === 'stale' && execution?.kind === 'action' && isSessionAttentionResponseActionId(execution.actionId)
         ? t('workflows.recovery.answerCameTooLate') : null;
+}
+
+function isWorkflowSessionResumeFailure(result: WorkflowProgressEnvelopeV1['result']): boolean {
+    const isSessionResumeFailure = (details: unknown) =>
+        ExecutionRunStartFailureDetailsV1Schema.safeParse(details).data?.reason === 'session_resume_failed';
+    if (isSessionResumeFailure(result)) return true;
+
+    const outcomes = isJsonObject(result) ? result.perEngineOutcome : undefined;
+    return Array.isArray(outcomes) && outcomes.length > 0 && outcomes.every(value => {
+        const outcome = ReviewReviewerOutcomeV1Schema.safeParse(value).data;
+        return outcome?.outcome === 'launch_failed' && outcome.errorCode === 'execution_run_target_unavailable'
+            && isSessionResumeFailure(outcome.details);
+    });
 }
 
 export function describeWorkflowActionInputFailure(progress: Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'reason' | 'validationIssues'>): string | null {
