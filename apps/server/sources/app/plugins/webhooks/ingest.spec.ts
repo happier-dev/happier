@@ -159,7 +159,7 @@ describe("plugin webhook durable ingress owner", () => {
             opaqueRouteId: 'opaque-1', rawBody: new TextEncoder().encode(body),
             headers: { ...headers, 'x-telegram-bot-api-secret-token': token }, dependencies: deps, env,
         });
-        await expect(ingest(update, 'secret', { HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://private-broker.test' }))
+        await expect(ingest(update, 'secret', { HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' }))
             .resolves.toEqual({ kind: 'rejected', statusCode: 503, code: 'unavailable' });
         await expect(ingest(update, 'wrong')).resolves.toMatchObject({ statusCode: 401 });
         for (const body of ['{', '{}', '{"update_id":"1001"}', '{"update_id":9007199254740993}']) {
