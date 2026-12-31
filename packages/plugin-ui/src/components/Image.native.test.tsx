@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // React Native is the platform boundary. The presentation and resource path
 // remain real so this validates the style passed to the native Image host.
-vi.mock('react-native', () => ({
+vi.mock('react-native', async () => ({
+  ...(await import('../testing/nativeReactNative.testSupport.js')).nativeReactNativeTestStandIn,
   Image: 'Image',
   Text: 'Text',
   View: 'View',

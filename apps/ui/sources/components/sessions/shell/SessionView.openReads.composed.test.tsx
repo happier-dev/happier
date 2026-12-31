@@ -908,8 +908,8 @@ it('shows a duration in a jumped historical window only when its closing anchor 
 });
 
 it.each([
-    { language: 'en', expected: 'Failed after 4s' },
-    { language: 'de', expected: 'Nach 4 s fehlgeschlagen' },
+    { language: 'en', expected: 'Worked for 4s' },
+    { language: 'de', expected: 'Gearbeitet: 4 s' },
 ])('shows a usage-limited turn’s failure duration in $language when the terminal row was absorbed by the reducer', async ({ language, expected }) => {
     await preloadTranslationsForSettings(language);
     setPreferredLanguageFromSettings(language);

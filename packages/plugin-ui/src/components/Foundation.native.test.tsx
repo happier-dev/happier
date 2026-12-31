@@ -10,7 +10,8 @@ const nativePlatform = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock('react-native', () => ({
+vi.mock('react-native', async () => ({
+  ...(await import('../testing/nativeReactNative.testSupport.js')).nativeReactNativeTestStandIn,
   Platform: nativePlatform,
   View: 'View',
 }));

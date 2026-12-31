@@ -7,7 +7,7 @@ const nativePlatform = vi.hoisted(() => ({ OS: 'ios' }));
 /** `Animated.loop` hands the dots' clock to the native driver; start/stop is the observable boundary. */
 const loops = vi.hoisted(() => [] as Array<{ started: number; stopped: number }>);
 
-vi.mock('react-native', () => {
+vi.mock('react-native', async () => {
   class Value {
     constructor(readonly initial: number) {}
     setValue(_value: number) {}
@@ -16,6 +16,7 @@ vi.mock('react-native', () => {
     }
   }
   return {
+    ...(await import('../testing/nativeReactNative.testSupport.js')).nativeReactNativeTestStandIn,
     ActivityIndicator: 'ActivityIndicator',
     Animated: {
       Value,

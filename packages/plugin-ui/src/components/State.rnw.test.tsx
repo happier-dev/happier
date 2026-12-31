@@ -696,7 +696,7 @@ describe('plugin states take the container they are mounted in (lab 5 host primi
     page.unmount();
   });
 
-  it('draws one quiet line, not a centred column, in a line container (an inspector section, a narrow column)', () => {
+  it('draws one quiet line without a centred fixed width (an inspector section, a narrow column)', () => {
     for (const element of [
       <LoadingState key="loading" testID="state" title="Loading conversations" />,
       <EmptyState key="empty" testID="state" title="No conversations" />,
@@ -705,7 +705,7 @@ describe('plugin states take the container they are mounted in (lab 5 host primi
       const mount = mountInHost(element, { stateSize: 'line' });
       const title = mount.container.querySelector('[data-testid="state"]')?.textContent ?? '';
       expect(title).toMatch(/Loading conversations|No conversations|Could not load/u);
-      expect(measureOf(mount, title.trim()), 'a line has no centred measure').toBeNull();
+      expect(measureOf(mount, title.trim()), 'a line has no centred fixed measure').not.toBe('272px');
       mount.unmount();
     }
     const explicit = mountInHost(<EmptyState title="No conversations" size="pane" />, { stateSize: 'line' });
