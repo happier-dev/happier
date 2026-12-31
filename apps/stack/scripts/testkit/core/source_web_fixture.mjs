@@ -30,7 +30,9 @@ export function readFiniteSourceWebArtifacts(inventoryPath) {
   return module.exports.BUNDLED_PLUGIN_UI_APP_ARTIFACTS;
 }
 
-export async function prepareFiniteSourceWebFixture({ sourceRepo, repoDir, includeBundledPluginSources = true }) {
+export async function prepareFiniteSourceWebFixture({
+  sourceRepo, repoDir, includeBundledPluginSources = true, includeAppBrowserSources = true,
+}) {
   const { files, workspaceDirs } = await readSourceComponentBuildInputs({ repoDir: sourceRepo, component: 'expo' });
   // This fixture authors its own app below and has no native modules. Copy
   // the real compiler/tooling, without first copying the app it replaces. The
@@ -39,8 +41,14 @@ export async function prepareFiniteSourceWebFixture({ sourceRepo, repoDir, inclu
   // The capture-only case authors its complete plugin set below. Other fixtures
   // retain the checkout's plugin sources for their broader compiler assertions.
   const includeWorkspace = path => includeBundledPluginSources || !path.startsWith('packages/plugins/');
+  // The capture-only app has no checkout components or browser bundles.
+  // Keep the remaining sources for the real plugin and source asset tools.
+  const includeAppSource = path => includeAppBrowserSources
+    || (!path.startsWith('apps/ui/sources/components/')
+      && path !== 'apps/ui/scripts/prepareUiBrowserBundles.mjs'
+      && path !== 'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs');
   await captureBuildInputFiles({ sourceDir: sourceRepo, captureDir: repoDir,
-    readPaths: async () => files.filter(path => includeWorkspace(path)
+    readPaths: async () => files.filter(path => includeWorkspace(path) && includeAppSource(path)
       && !path.startsWith('apps/ui/sources/app/') && !path.startsWith('apps/ui/modules/')) });
   await mountCapturedWorkspaceDependencies({ sourceDir: sourceRepo, captureDir: repoDir,
     workspaceDirs: workspaceDirs.filter(includeWorkspace) });

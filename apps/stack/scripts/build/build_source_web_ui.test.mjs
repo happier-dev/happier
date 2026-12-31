@@ -1386,7 +1386,7 @@ test('source web export gives Expo the captured inputs, not those edited meanwhi
     const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
     const repoDir = fixture.path('repo');
     const { uiInput, uiSource, pluginInput, toolInput, toolDigest } = await prepareFiniteSourceWebFixture({
-      sourceRepo, repoDir, includeBundledPluginSources: false,
+      sourceRepo, repoDir, includeBundledPluginSources: false, includeAppBrowserSources: false,
     });
     const uiRemoval = 'apps/ui/sources/removedDuringExport.ts';
     const workspaceInput = 'packages/protocol/src/webExportChurn.ts';
