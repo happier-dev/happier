@@ -80,11 +80,13 @@ function requiredCodeResultFieldIsIncompatible(
   schema: PluginJsonSchemaV2,
   { name, types }: (typeof workflowCodeResultReservedFields)[number],
 ): boolean {
-  const property = schema.properties?.[name];
-  return schema.$ref === undefined && property !== undefined && schema.required?.includes(name) === true
-    && schemaExcludesCodeResult(property, branch => schemaKeywordsExcludeCodeResult(
-      branch, types, value => !codeResultAllowsType(types, readCodeResultValueType(value)),
+  if (!schemaExcludesCodeResult(schema, branch => branch.required?.includes(name) === true)) return false;
+  return schemaExcludesCodeResult(schema, branch => {
+    const property = branch.properties?.[name];
+    return property !== undefined && schemaExcludesCodeResult(property, constraint => schemaKeywordsExcludeCodeResult(
+      constraint, types, value => !codeResultAllowsType(types, readCodeResultValueType(value)),
     ));
+  });
 }
 
 export function findInvalidWorkflowCodeResultDeclaration(

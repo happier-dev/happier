@@ -57,6 +57,11 @@ describe('runWorkflowCodeStep', () => {
       value: { outcome: true }, path: '/properties/outcome',
     },
     {
+      name: 'an outcome required outside the allOf member that limits its type',
+      schema: { type: 'object', required: ['outcome'], allOf: [{ properties: { outcome: { type: 'boolean' } } }] },
+      value: { outcome: true }, path: '/properties/outcome',
+    },
+    {
       name: 'a required numeric summary constant',
       schema: { type: 'object', required: ['summary'], properties: { summary: { const: 1 } } },
       value: { summary: 1 }, path: '/properties/summary',
@@ -82,6 +87,11 @@ describe('runWorkflowCodeStep', () => {
     output?: WorkflowResultContract;
     value: Record<string, string | number | boolean | null>;
   }>([
+    {
+      name: 'an optional Boolean outcome in allOf with no outcome supplied',
+      output: { kind: 'json', schema: { type: 'object', allOf: [{ properties: { outcome: { type: 'boolean' } } }] } },
+      value: { ready: true },
+    },
     { name: 'omitted output', value: { ready: true } },
     { name: 'legacy Text output', output: { kind: 'text' }, value: { ready: true } },
     { name: 'Decision output', output: { kind: 'decision', decisions: ['continue', 'stop'] }, value: { decision: 'continue' } },
