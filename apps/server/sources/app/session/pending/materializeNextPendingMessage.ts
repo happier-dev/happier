@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { teamReachAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
@@ -1073,11 +1075,37 @@ async function materializePendingTargetInTx(
                 collectionReleased = collectionDeferred === undefined
                     && (collectionMinutes === 0 || original?.mayWait || hasUrgentOriginal)
                     && ordered.some(row => row.localId !== selectedId && candidates.get(row.localId)?.mayWait);
-                const successor = ordered[index + 1];
-                const successorFacts = successor && candidates.get(successor.localId);
-                if (successor && original?.canTakeAsContext && successorFacts?.canOpen
-                    && samePendingCollectionRights(original.rights, successorFacts.rights)) {
-                    collectionSuccessorLocalId = successor.localId;
+                let quietContextLocalId: string | undefined;
+                if (collectionReleased && !retainedCollectionRights && retainedFollowWakeSource === undefined
+                    && original?.mayWait && original.rights && !original.retried) {
+                    // Hand quiet notes to the runner's next-turn context before opening the
+                    // collection. Only cross a gap with another compatible opener after it.
+                    let quietGap: string | undefined;
+                    for (let offset = index + 1; offset < ordered.length; offset++) {
+                        const row = ordered[offset]!;
+                        const facts = candidates.get(row.localId);
+                        if (!facts || facts.retried) break;
+                        if (facts.quietFollow && facts.rights?.accountId === original.rights.accountId
+                            && isDeepStrictEqual(facts.rights.admittedTarget, original.rights.admittedTarget)) {
+                            quietGap ??= row.localId;
+                            continue;
+                        }
+                        if (!facts.mayWait || !samePendingCollectionRights(original.rights, facts.rights)) break;
+                        if (quietGap !== undefined) {
+                            quietContextLocalId = quietGap;
+                            break;
+                        }
+                    }
+                }
+                if (quietContextLocalId !== undefined) {
+                    invocationSelection = { localId: quietContextLocalId, providerAction: 'send' };
+                } else {
+                    const successor = ordered[index + 1];
+                    const successorFacts = successor && candidates.get(successor.localId);
+                    if (successor && original?.canTakeAsContext && successorFacts?.canOpen
+                        && samePendingCollectionRights(original.rights, successorFacts.rights)) {
+                        collectionSuccessorLocalId = successor.localId;
+                    }
                 }
             } else if (retainedCollectionRights) {
                 return waitingForCollectionPredecessor();

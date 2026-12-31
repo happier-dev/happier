@@ -5,11 +5,15 @@ import { isSessionFollowReport } from '@/app/session/follow/sessionFollowRulePro
 import { readStoredSessionInputAdmissionReceipt, readVerifiedSessionInputActorAccountId } from '@/app/session/messages/sessionInputAdmission';
 import type { Tx } from '@/storage/inTx';
 
+import { wasRefusedInputSentAgain } from './selectPendingProviderInvocation';
+
 type CollectionRow = Readonly<{
     localId: string;
     inputAdmissionReceipt: unknown;
     autonomousExchangeCause: string | null;
     requestedAction: unknown;
+    predecessorLocalId: string | null;
+    deliveryFailure: unknown;
     deliveryState: string | null;
     deliveryBlockedReason: string | null;
 }>;
@@ -125,7 +129,11 @@ export async function readPendingCollectionCandidatesInTx(
         const canTakeAsContext = canOpen && requested !== 'steer_now' && rights !== null
             && (classification.kind === 'ordinary' || nonLastFinish === true);
         const mayWait = canTakeAsContext && (requested === 'enqueue' || requested === 'steer_if_active');
-        return [row.localId, { rights, canTakeAsContext, mayWait, canOpen, releasesWait: canOpen && !mayWait,
+        const retried = row.predecessorLocalId !== null || wasRefusedInputSentAgain(row.requestedAction);
+        const quietFollow = eligible && !retried && row.deliveryFailure === null
+            && receipt?.followDeliveryV1?.delivery === 'next_turn' && isTogetherPeerInput(receipt)
+            && requested === 'enqueue' && rights !== null;
+        return [row.localId, { rights, canTakeAsContext, mayWait, canOpen, releasesWait: canOpen && !mayWait, retried, quietFollow,
             verifiedPresentUser: receipt?.verifiedPresentUser === true }] as const;
     }));
 }

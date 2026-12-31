@@ -57,6 +57,7 @@ import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdm
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { setSessionFollowSource, observePendingSessionFollowForDestinationInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { materializeNextPendingMessage } from '@/app/session/pending/materializeNextPendingMessage';
 import { readPendingCollectionRights, samePendingCollectionRights } from '@/app/session/pending/pendingSessionMessageCollection';
@@ -113,6 +114,8 @@ import { sendSessionMessage } from '../../../../../../cli/src/session/services/s
 import { createCliApprovalsArtifactStore } from '../../../../../../cli/src/session/actions/approvals/artifactStore';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '../../../../../../cli/src/settings/actionsSettingsProvider';
+import { createSessionFollowOccurrenceDispatcher } from '../../../../../../cli/src/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher.testkit';
+import { createRequesterCurrentnessSocketHarness } from '../../../../../../cli/src/testkit/backends/requesterCurrentnessSocketHarness';
 import { createTestMetadata } from '../../../../../../cli/src/testkit/backends/sessionMetadata';
 
 type Operation = Extract<
@@ -534,7 +537,7 @@ describe('Agent Session message to a Session on another Machine', () => {
         turnDepth: 0,
       },
     };
-    const bridgeFor = (turn: Operation['witness']) => createActionToolExecutorBridge({
+    const bridgeFor = (turn: Operation['witness'], callerSessionId: string) => createActionToolExecutorBridge({
       surface: 'agent',
       executor: {
         execute: (actionId, input) =>
@@ -546,16 +549,16 @@ describe('Agent Session message to a Session on another Machine', () => {
               input,
               witness: turn,
             },
-            { sessionId: s1.id, isCurrent: async () => true },
+            { sessionId: callerSessionId, isCurrent: async () => true },
           ),
       },
     });
-    const callIn = (turn: Operation['witness'], actionId: string, input: Record<string, unknown>) =>
+    const callIn = (turn: Operation['witness'], actionId: string, input: Record<string, unknown>, callerSessionId = s1.id) =>
       runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
-        bridgeFor(turn).executeActionByToolName(
+        bridgeFor(turn, callerSessionId).executeActionByToolName(
           'action_execute',
           { actionId, input },
-          s1.id,
+          callerSessionId,
         ),
       );
     const call = (actionId: string, input: Record<string, unknown>) => callIn(witness, actionId, input);
@@ -664,6 +667,37 @@ describe('Agent Session message to a Session on another Machine', () => {
       }; },
       call,
       callForPerson,
+      callFrom(sessionId: string, actionId: string, input: Record<string, unknown>) {
+        return callIn({ ...witness, agentStartCaller: { kind: 'session', sessionId,
+          starterDepth: 0, turnDepth: 0 } }, actionId, input, sessionId);
+      },
+      async dispatchReceiverFollow(sourceSessionId: string) {
+        const channel = await createRequesterCurrentnessSocketHarness();
+        const signal = new AbortController();
+        const followToken = await auth.createToken(account.id, undefined, {
+          signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const dispatcher = createSessionFollowOccurrenceDispatcher({
+          accountId: account.id, credentials: { token: followToken, encryption: null },
+          serverId: homeId, serverHttpBaseUrl, machineId: m2.id, installationId: m2.installationId,
+          signal: signal.signal, isCurrent: async () => true, isPersonalCurrent: () => false,
+          subscribeInvalidation: () => () => {}, resolveSourceKeyContext: async () => null,
+          dispatchPersonal: async () => {},
+        });
+        try {
+          const { observations } = await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, {
+            principal: { kind: 'destination_runtime', destinationRuntimeAccountId: account.id,
+              authentication: createPresentUserSessionAccessAuthentication() },
+            destinationSessionId: s2.id,
+          }));
+          await dispatcher.dispatchReceiverRange({ destinationSessionId: s2.id, sourceSessionId,
+            observations: observations.filter(row => 'sourceSessionId' in row) });
+        } finally {
+          signal.abort();
+          dispatcher.dispose();
+          await channel.close();
+        }
+      },
       sendOwnerMessage,
       sendForTurn: (turn: Partial<Operation['witness']>, input: Record<string, unknown>) =>
         callIn({ ...witness, ...turn }, 'session.message.send', input),
@@ -1628,6 +1662,86 @@ describe('Agent Session message to a Session on another Machine', () => {
       expect(await materializeNextPendingMessage(claimOptions))
         .toMatchObject({ ok: true, didMaterialize: true, message: { localId: secondPersonLocalId } });
     } finally { await f.close(); }
+  });
+
+  it.each(['quiet Follow', 'another Account', 'quiet Follow set by another Account'] as const)('collects two same-Account Actions across %s only when it is quiet context', async gap => {
+    const f = await journey();
+    try {
+      const sessionId = f.s2.id;
+      const secondSender = await f.createSession(f.m1);
+      const receiver = await registerCollectionPublisher(f);
+      const options = { collectAfterMinutes: 1, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      expect(await f.call('session.message.send', { sessionId, message: 'First peer report' }))
+        .toMatchObject({ ok: true, result: { status: 'accepted' } });
+      if (gap !== 'another Account') {
+        const configuredByColleague = gap === 'quiet Follow set by another Account';
+        const source = configuredByColleague ? f.foreign : await f.createSession(f.m1);
+        if (configuredByColleague) {
+          await grantSharedCollectionAccess(f);
+          await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id,
+            createdByAccountId: f.foreign.accountId, accountId: f.account.id, accessLevel: 'view', canApprovePermissions: false } });
+        }
+        const authentication = createPresentUserSessionAccessAuthentication();
+        expect(await setSessionFollowSource({ accountId: source.accountId, sourceSessionId: source.id,
+          destinationSessionId: sessionId, policy: { preset: 'quiet' }, authentication })).toMatchObject({ ok: true });
+        const localId = crypto.randomUUID();
+
+        await db.sessionMessage.create({ data: { sessionId: source.id, localId, seq: 1,
+          messageRole: 'event',
+          content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: localId,
+            data: { type: 'worker-report', summary: 'Quiet Follow update' } } } },
+          transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' } } });
+        await db.session.update({ where: { id: source.id }, data: { seq: 1 } });
+        await f.dispatchReceiverFollow(source.id);
+      } else {
+        await grantSharedCollectionAccess(f);
+        await f.enqueueCollectionHttpInput(f.foreign, 'Another Account report');
+      }
+      expect(await f.callFrom(secondSender.id, 'session.message.send', { sessionId, message: 'Second peer report' }))
+        .toMatchObject({ ok: true, result: { status: 'accepted' } });
+      const originals = (await f.pending(sessionId)).sort((a, b) => a.position - b.position);
+      expect(originals).toHaveLength(3);
+      const [first, middle, last] = originals;
+      if (!first?.localId || !middle?.localId || !last?.localId) throw new Error('Missing original admissions');
+      expect(first.inputAdmissionReceipt).toMatchObject({ mayWait: true });
+      expect(last.inputAdmissionReceipt).toMatchObject({ mayWait: true });
+      if (gap !== 'another Account') {
+        expect(middle.inputAdmissionReceipt).toMatchObject({ followDeliveryV1: { delivery: 'next_turn' } });
+        if (gap === 'quiet Follow set by another Account') {
+          expect(middle.inputAdmissionReceipt).toMatchObject({ followSetByAnotherPerson: true });
+        }
+      }
+      const deadline = first.createdAt.getTime() + 60_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(deadline - 40_000);
+      expect(await receiver.claimThroughSocket(options)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages', collectUntilMs: deadline,
+      });
+      clock.mockReturnValue(deadline);
+      const claim = await receiver.claimThroughSocket(options);
+      if (gap !== 'quiet Follow') {
+        expect(claim).toMatchObject({ ok: true, didMaterialize: true, message: { localId: first.localId } });
+        expect(claim).not.toHaveProperty('collectionSuccessorLocalId');
+        return;
+      }
+      expect(claim).toMatchObject({ ok: true, didMaterialize: true, collectionReleased: true, message: { localId: middle.localId } });
+      expect(claim).not.toHaveProperty('collectionSuccessorLocalId');
+      const released = { ...options, collectAfterMinutes: 0 };
+      const quiet = { localIds: [middle.localId] };
+      expect(await receiver.claimThroughSocket({ ...released, retainedContext: quiet })).toMatchObject({
+        ok: true, didMaterialize: true, collectionSuccessorLocalId: last.localId, message: { localId: first.localId },
+      });
+      const retained = { localIds: [middle.localId, first.localId], collectedSessionMessageLocalIds: [first.localId],
+        collectionExpectedLocalId: last.localId };
+      const tail = await receiver.claimThroughSocket({ ...released, retainedContext: retained });
+      expect(tail).toMatchObject({ ok: true, didMaterialize: true, message: { localId: last.localId } });
+      expect(tail).not.toHaveProperty('collectionSuccessorLocalId');
+      expect((await f.pending(sessionId)).sort((a, b) => a.position - b.position)
+        .map(row => ({ localId: row.localId, position: row.position, deliveryState: row.deliveryState })))
+        .toEqual(originals.map(({ localId, position }) => ({ localId, position, deliveryState: 'delivering' })));
+    } finally {
+      await f.close();
+    }
   });
 
   it('releases an expired collection into consecutive turns for two different Accounts', async () => {

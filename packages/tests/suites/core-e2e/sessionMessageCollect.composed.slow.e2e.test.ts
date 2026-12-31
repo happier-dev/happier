@@ -7,6 +7,7 @@ import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionMessageCollectV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
@@ -15,7 +16,7 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'session-message-collect' });
-const collectMinutes = 2;
+const collectMinutes = 1;
 const collectMs = collectMinutes * 60_000;
 const timeoutMs = 60_000;
 
@@ -24,9 +25,9 @@ it('collects with the saved Session choice across reopening and delivers immedia
     const home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction' });
     try {
         const owner = await home.createAccount('collect-owner');
-        const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true, scenario: 'session-mcp-tool' });
+        const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true, scenario: 'echo-user-text-with-session-mcp' });
         const machine = await home.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
-        await owner.withPersonActionClient(async (execute, compose) => {
+        await owner.withPersonActionClient(async (execute, compose, openSession) => {
             const anchor = 'coordination.sessionMessageCollect';
             expect(await execute('settings.set', { anchor, value: { afterMinutes: collectMinutes } })).toMatchObject({ ok: true });
             expect(await execute('actions.policy.set', { actionId: 'session.message.send', audience: 'agent', mode: 'allowed' }))
@@ -43,21 +44,46 @@ it('collects with the saved Session choice across reopening and delivers immedia
                     terminal: { mode: 'plain' }, permissionMode: 'default', approvalProfileId: null,
                 });
                 const started = await joinSessionStart({ executeAsPerson: execute }, home.serverId, admitted);
-                if (!started.ok) throw new Error(`Session start refused: ${started.errorCode}`);
+                if (!started.ok) {
+                    const diagnostics = await readDaemonDiagnostics(machine.daemon);
+                    throw new Error(`Session start refused (${started.errorCode}): ${started.error}\n${JSON.stringify(diagnostics)}`);
+                }
                 const result = SessionSpawnNewActionResultV1Schema.parse(started.result);
                 if (result.type !== 'success') throw new Error(`Session start returned ${result.type}`);
                 return result.sessionId;
             };
             const receiver = await launch(true);
             const sender = await launch();
+            const secondSender = await launch();
+            const source = await launch();
+            const followMarker = 'Quiet report from the followed Session';
+            const receiverView = await openSession(receiver);
+            try {
+                const sourceView = await openSession(source);
+                try {
+                    const followed = await execute('follow.set', {
+                        receiver: { kind: 'session', sessionId: receiver }, source: { kind: 'session', sessionId: source },
+                        policy: { preset: 'custom', events: { message: { delivery: 'quiet' } } },
+                    });
+                    if (!followed.ok) {
+                        const details = followed.details;
+                        const cause = details && typeof details === 'object' && 'reason' in details ? String(details.reason) : '';
+                        throw new Error(`Follow setup refused (${followed.errorCode}): ${cause || followed.error || 'no reason reported'}`);
+                    }
+                } finally {
+                    sourceView.close();
+                }
+            } finally {
+                receiverView.close();
+            }
             expect(readSessionMessageCollectV1(await owner.readSessionMetadata(receiver))).toBe(collectMinutes);
 
             const bot = { kind: 'bot' } as const;
             expect(await execute('session.bot.set', { sessionId: receiver, bot })).toMatchObject({ ok: true });
-            const send = async (message: string) => {
+            const send = async (message: string, from = sender) => {
                 const requestId = randomUUID();
                 const request = { requestId, native: true, actionId: 'session.message.send', input: { sessionId: receiver, message, reply: 'none' } };
-                expect(await compose(sender, `Send this report.\nSESSION_MCP_ACTION_JSON:${JSON.stringify(request)}`))
+                expect(await compose(from, `Send this report.\nSESSION_MCP_ACTION_JSON:${JSON.stringify(request)}`))
                     .toMatchObject({ type: 'success' });
                 // Exercise the real Session Action tool, including authenticated Machine admission.
                 const readResult = async () => (await readFakeClaudeLogEvents(native.logPath))
@@ -74,27 +100,46 @@ it('collects with the saved Session choice across reopening and delivers immedia
             const waitForDeadline = () => waitFor(async () => typeof await getDeadline() === 'number', {
                 context: 'the receiver publishes its countdown', timeoutMs,
             });
-            const expectTwoWaitingBefore = async (deadline: number | undefined) => {
+            const readPending = (includeDiscarded = false) => listPendingQueueV2({
+                baseUrl: home.server.baseUrl, token: owner.auth.token, sessionId: receiver, includeDiscarded,
+            });
+            const expectWaitingBefore = async (deadline: number | undefined, count = 2) => {
                 expect(deadline, 'Home published the original deadline').toBeGreaterThan(Date.now());
-                const pending = await listPendingQueueV2({ baseUrl: home.server.baseUrl, token: owner.auth.token, sessionId: receiver });
+                const pending = await readPending();
                 expect(pending.status).toBe(200);
-                expect(pending.data.pending?.filter(row => row.status === 'queued')).toHaveLength(2);
+                expect(pending.data.pending?.filter(row => row.status === 'queued')).toHaveLength(count);
                 expect(await getDeadline()).toBe(deadline);
             };
-            const waitForPair = async (first: string, second: string) => {
+            const waitForPair = async (first: string, second: string, follow = false) => {
                 const text = await waitForFakeClaudeUserText(native.logPath, value => (value.includes(first) || value.includes(second))
                     && !value.includes('SESSION_MCP_ACTION_JSON:'), { timeoutMs: collectMs + timeoutMs });
                 expect([text.includes(first), text.includes(second)], `one provider turn contains ${first} and ${second}`).toEqual([true, true]);
                 expect(text.indexOf(first)).toBeLessThan(text.indexOf(second));
+                expect(text.split(followMarker)).toHaveLength(follow ? 2 : 1);
                 await waitFor(async () => await getDeadline() === undefined, { context: 'the released countdown clears', timeoutMs });
             };
 
             await send('First design report for the receiving Session');
             await waitForDeadline();
             const firstDeadline = await getDeadline();
-            await send('Second test report for the receiving Session');
-            await expectTwoWaitingBefore(firstDeadline);
-            await waitForPair('First design report', 'Second test report');
+            expect(await compose(source, followMarker)).toMatchObject({ type: 'success' });
+            await waitFor(async () => (await readPending()).data.pending?.length === 2, {
+                context: 'the Follow producer admits its quiet update between the peer messages', timeoutMs,
+            });
+            const quiet = (await readPending()).data.pending?.sort((a, b) => a.position - b.position)[1];
+            if (!quiet) throw new Error('Missing admitted Follow note');
+            await waitFor(() => firstDeadline !== undefined && Date.now() >= firstDeadline - 40_000, {
+                context: 'twenty seconds have elapsed in the same Collect window', timeoutMs,
+            });
+            await send('Second test report for the receiving Session', secondSender);
+            await expectWaitingBefore(firstDeadline, 3);
+            await waitForPair('First design report', 'Second test report', true);
+            await waitFor(async () => {
+                const state = await readPending(true);
+                if (state.status !== 200 || !state.data.pending) return false;
+                const note = state.data.pending.find(row => row.localId === quiet.localId);
+                return note === undefined || note.discardedReason === 'provider_accepted';
+            }, { context: 'the turn settles the original Follow note', timeoutMs });
 
             await send('First report before the receiver restart');
             await waitForDeadline();
@@ -105,7 +150,7 @@ it('collects with the saved Session choice across reopening and delivers immedia
             await waitForDeadline();
             expect(await getDeadline()).toBe(previousDeadline);
             await send('Second report after the receiver restart');
-            await expectTwoWaitingBefore(previousDeadline);
+            await expectWaitingBefore(previousDeadline);
             await waitForPair('First report before the receiver restart', 'Second report after the receiver restart');
 
             await send('Report waiting for the person with a chosen model');
