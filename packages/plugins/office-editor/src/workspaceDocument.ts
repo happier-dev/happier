@@ -122,7 +122,14 @@ export async function admitWorkspaceOfficeDocument(
     return {
         opened,
         async write(bytes: Uint8Array, expected: ConnectedHead) {
-            const outcome = await stageConnectedWrite(context, base, source, opened.head, bytes, async () => {
+            let replay: ConnectedWriteResult | undefined;
+            if (sha256(bytes) === expected.sha256) {
+                const current = await readFileVersion(checkout, path).catch(() => undefined);
+                if (current?.sha256 === expected.sha256 && !context.signal.aborted) {
+                    replay = { ok: true, head: expected };
+                }
+            }
+            const outcome = replay ?? await stageConnectedWrite(context, base, source, opened.head, bytes, async () => {
                 try {
                     context.signal.throwIfAborted();
                     const result = await replaceFile({ path, bytes, expectedHash: expected.sha256, confirmOnError: true });
