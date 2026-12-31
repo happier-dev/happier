@@ -74,6 +74,11 @@ export type SessionTranscriptSource = Readonly<{
      * rows (row, Find, copy, navigation) leaves the restart advice out. Absent or undefined: the Session can be restarted.
      */
     useSessionRestart?(): 'unavailable' | undefined;
+    /**
+     * For a transcript whose questions are asked by cards outside it (a Run without a Session): true while the card
+     * for this call stands below, false when none does. Absent or undefined: the question is answered in its row.
+     */
+    useQuestionAskedBelow?(toolCallId: string | null): boolean | undefined;
     useEventEmphasis?(ids: readonly string[] | null, active: boolean): TranscriptEventEmphasisByMessageId | undefined;
     /** The first committed user input, once the owning transcript has covered its start. */
     useInitialUserMessage?(enabled: boolean): UserTextMessage | null;

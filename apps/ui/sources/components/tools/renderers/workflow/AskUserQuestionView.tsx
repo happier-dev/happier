@@ -537,6 +537,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const actions = source.actions;
     const isRunning = tool.state === 'running';
     const toolCallId = resolvePermissionRequestId(tool);
+    const askedBelow = source.useQuestionAskedBelow?.(isRunning && executionRun === undefined ? toolCallId : null);
     const activeMatchingRequest = source.useAgentStateSelection(
         React.useCallback(
             (state) => (isRunning && toolCallId ? state?.requests?.[toolCallId] ?? null : null),
@@ -778,8 +779,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const hasBotMemory = memoryDestination.kind !== 'unavailable' || memoryDestination.reason !== 'not_bot';
     const rememberedInCard = hasBotMemory ? botMemoryState.kind === 'saved' : remembered;
 
-    const disabledMessage =
-        resolvePermissionDisabledMessage(canApprovePermissions && waitsForMachine ? 'machineAway' : interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
+    // A Run's card answers through its own responder, so the transcript around it (read-only) can't say why it waits.
+    const disabledMessage = resolvePermissionDisabledMessage(canApprovePermissions && waitsForMachine ? 'machineAway'
+        : interaction?.permissionDisabledReason ?? (executionRun === undefined ? sourceInteraction.permissionDisabledReason : undefined));
     const attachedTerminalNotice = Boolean(
         declaredDialog?.terminalNotice
         && isRecord(normalizedInput?.happierDialog)
@@ -1363,22 +1365,27 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         );
     }
 
-    if (isRunning && otherPresentation === 'tray') {
+    // Asked outside this row: in the composer's tray, or in a Run's own card.
+    const askedOutside = isRunning && executionRun === undefined && askedBelow !== undefined;
+    if (askedOutside || (isRunning && otherPresentation === 'tray')) {
+        const pointsBelow = !askedOutside || askedBelow;
+        const anchorTestID = askedOutside ? 'ask-user-question.asked-outside' : 'ask-user-question.answering-in-tray';
+        const showsQuestions = !isPhone || !pointsBelow;
         return (
             <ToolSectionView>
                 {/* What was asked stays where it was asked, whole, beside where it is answered (lab R6 A1).
                     A phone shows the row right above the tray, so there only the pointer stays. */}
-                <View testID="ask-user-question.answering-in-tray" style={styles.trayAnchor}>
-                    {isPhone ? null : <View style={styles.trayAnchorQuestions}>
+                <View testID={anchorTestID} style={styles.trayAnchor}>
+                    {!showsQuestions ? null : <View style={styles.trayAnchorQuestions}>
                         {questions.map((question, index) => (
                             <ToolFindText key={`${question.answerKey}:${index}`} messageId={messageId} blockId={`tool-question-${index}-prompt`}
-                                testID="ask-user-question.answering-in-tray.question" text={question.question} style={styles.trayAnchorQuestion} />
+                                testID={`${anchorTestID}.question`} text={question.question} style={styles.trayAnchorQuestion} />
                         ))}
                     </View>}
-                    <View style={[styles.trayAnchorTail, isPhone && styles.trayAnchorTailAlone]}>
+                    {pointsBelow ? <View style={[styles.trayAnchorTail, isPhone && styles.trayAnchorTailAlone]}>
                         <Text style={styles.trayAnchorText}>{t('tools.askUserQuestion.answeringBelow')}</Text>
                         <Icon name="arrow-down" size={14} color={theme.colors.text.tertiary} />
-                    </View>
+                    </View> : null}
                 </View>
             </ToolSectionView>
         );

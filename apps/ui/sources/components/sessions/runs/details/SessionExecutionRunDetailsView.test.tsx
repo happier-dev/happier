@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -2718,6 +2719,69 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await screen.pressByTestIdAsync('permission-footer.allow');
         await vi.waitFor(() => expect(calls(RPC_METHODS.SESSION_PERMISSION_RESPOND)).toEqual([[RPC_METHODS.SESSION_PERMISSION_RESPOND,
             expect.objectContaining({ id: runRequestId, approved: true })]]));
+    });
+
+    it.each(['reachable', 'offline'] as const)('asks a detached Run question once, below its transcript (computer %s)', async computer => {
+        recyclerBoundary.measured = true;
+        const callId = 'toolu_paper';
+        const requestId = buildRunScopedExecutionPermissionRequestId({ runId: 'run_1', controllerOccurrenceId: 'occurrence_1', providerRequestId: callId });
+        const prompt = 'Which paper do the price tags use?';
+        let answered = false;
+        const row = (seq: number, data: Record<string, unknown>) => ({
+            id: `row-${seq}`, seq, localId: `row-${seq}`, messageRole: 'event', createdAt: seq * 100,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data }, meta: { source: 'cli' } } },
+        });
+        getReply = async input => {
+            runState = liveRun({ turnInFlight: !answered,
+                ...(answered ? {} : { attention: { kind: 'user_action_required' as const, requestIds: [requestId] } }) });
+            return {
+                ...wireResult(),
+                ...(answered ? {} : { questionOffers: [{ requestId, questions: [{ id: prompt, type: 'singleChoice', prompt, required: true,
+                    allowCustom: true, choices: [{ id: 'choice-1', label: 'White card' }, { id: 'choice-2', label: 'Brown card' }] }] }] }),
+                ...(input.transcript ? { transcript: { hasMore: false, nextBeforeSeq: null, messages: [
+                    row(1, { type: 'tool-call', callId, name: 'AskUserQuestion', input: { questions: [{ question: prompt, header: 'Paper',
+                        multiSelect: false, options: [{ label: 'White card', description: '' }, { label: 'Brown card', description: '' }] }] } }),
+                    ...(answered ? [row(2, { type: 'tool-result', callId, output: {
+                        content: 'User has answered your questions.', answers: { [prompt]: ['Brown card'] } } })] : []),
+                ] } } : {}),
+            };
+        };
+        const originalCall = boundary.call.getMockImplementation()!;
+        boundary.call.mockImplementation(async (method, input) => {
+            if (method !== RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND) return originalCall(method, input);
+            answered = true;
+            notifyExecutionRunActivity({ serverId, machineId: 'm1' }, { runId: 'run_1', transcriptChanged: true });
+            return { ok: true };
+        });
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        screen = await renderScreen(<AppPaneProvider>
+            <SessionExecutionRunDetailsView sessionId={null} serverId={serverId} runId="run_1" presentation="panel" workspace={{ machineId: 'm1' }} />
+        </AppPaneProvider>);
+        await loaded();
+        const transcript = () => screen.findByType(ChainTranscriptList);
+        const inTranscript = (testID: string) => transcript().findAll(node => typeof node.type === 'string' && node.props.testID === testID);
+        await vi.waitFor(() => expect(inTranscript('ask-user-question.asked-outside'), screen.getTextContent()).toHaveLength(1));
+        if (computer === 'offline') {
+            await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'account-1' }, [
+                createHydratedPlainMachineFixture({ id: 'm1', accountId: 'account-1', machine: { active: false, activeAt: Date.now(), presenceProtocolVersion: 1 } })]); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('session.permissionUnreachable.detail'));
+        }
+        // The question stands in the conversation; its one form stands below it.
+        expect(inTranscript('ask-user-question.asked-outside')).toHaveLength(1);
+        expect(inTranscript('ask-user-question')).toHaveLength(0);
+        expect(screen.findAll(node => typeof node.type === 'string' && node.props.testID === 'ask-user-question')).toHaveLength(1);
+        expect(screen.getTextContent()).not.toContain('session.sharing.permissionApprovalsDisabledPublic');
+        if (computer === 'offline') return;
+        await screen.pressByTestIdAsync('ask-user-question.option:0:1');
+        await screen.pressByTestIdAsync('ask-user-question.submit');
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('user-action-prompt-card')).toBeNull();
+            expect(inTranscript('ask-user-question.asked-outside')).toHaveLength(0);
+        });
+        expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND).at(-1)?.[1]).toMatchObject({ requestId, answers: { [prompt]: ['choice-2'] } });
+        expect(screen.getTextContent()).toContain(prompt);
+        expect(screen.getTextContent()).toContain('Brown card');
+        expect(screen.getTextContent()).not.toContain('White card');
     });
 
     it('answers a detached permission through the Run Action and removes a question answered on another device', async () => {

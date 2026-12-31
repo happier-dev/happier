@@ -19,6 +19,17 @@ describe('Claude remote SDK stream event helpers', () => {
         })).toEqual([{ toolUseId: 'call', output: { content, tool_use_result: native } }]);
     });
 
+    it('gives the answers of a question on its live result, as the saved transcript does', () => {
+        const question = 'Which paper?';
+        const native = { questions: [{ question, header: 'Paper', multiSelect: false,
+            options: [{ label: 'White card', description: '' }, { label: 'Brown card', description: '' }] }], answers: { [question]: 'Brown card' } };
+        const message = (isError?: boolean) => ({ type: 'user', tool_use_result: native, message: { content: [{ type: 'tool_result', tool_use_id: 'call',
+            content: 'User has answered your questions.', ...(isError === undefined ? {} : { is_error: isError }) }] } });
+        expect(extractToolResultBlocksFromSdkMessage(message())).toEqual([{ toolUseId: 'call',
+            output: { content: 'User has answered your questions.', tool_use_result: native, answers: { [question]: ['Brown card'] } } }]);
+        expect(extractToolResultBlocksFromSdkMessage(message(true))[0]?.output).not.toHaveProperty('answers');
+    });
+
     it('keeps plain SDK text blocks as strings and exact native bodies once', () => {
         const message = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'call',
             content: [{ type: 'text', text: 'bo' }, { type: 'text', text: 'dy' }] }] } };

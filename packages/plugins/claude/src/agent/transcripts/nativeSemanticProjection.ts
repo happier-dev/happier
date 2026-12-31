@@ -351,17 +351,12 @@ function readMessageContentParts(value: unknown, row: RawJSONLines, scriptResult
     if (type === 'tool_result') {
       const result = readClaudeNativeToolResultBlock(valuePart);
       const output = result ? withClaudeNativeToolResultMetadata(result.content, row) : undefined;
-      // Claude keeps the actual AskUserQuestion answers in the native tool metadata.
-      // Keep that metadata and expose the normalized answers on the existing result.
-      const native = row.toolUseResult ?? row.tool_use_result;
-      const answers = result && !result.isError && isRecord(native) && Array.isArray(native.questions)
-        ? normalizeNativeAskUserQuestionAnswers(native.questions, native.answers) : null;
       parts.push(result === null
         ? { kind: 'unsupported', source: 'tool_result' }
         : {
             kind: 'tool_result', callId: result.callId,
             output: result.callId === scriptResultId ? { output }
-              : answers && isRecord(output) ? { ...output, answers } : output,
+              : result.isError ? output : withClaudeNativeQuestionAnswers(output, row),
             ...(result.isError === undefined ? {} : { isError: result.isError }),
             ...(sidechainId ? { sidechainId } : {}),
           });
@@ -371,6 +366,17 @@ function readMessageContentParts(value: unknown, row: RawJSONLines, scriptResult
   }
   flushText();
   return parts;
+}
+
+/**
+ * Claude keeps the actual AskUserQuestion answers in the native tool metadata. Keep that metadata and expose the
+ * normalized answers on the existing result, for the live stream and the saved transcript alike.
+ */
+export function withClaudeNativeQuestionAnswers(output: unknown, row: Readonly<Record<string, unknown>>): unknown {
+  const native = row.toolUseResult ?? row.tool_use_result;
+  if (!isRecord(output) || !isRecord(native) || !Array.isArray(native.questions)) return output;
+  const answers = normalizeNativeAskUserQuestionAnswers(native.questions, native.answers);
+  return answers ? { ...output, answers } : output;
 }
 
 function readSingleTextContentBlock(value: unknown): string | null {

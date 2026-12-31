@@ -2,6 +2,7 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 import { useUnistyles } from 'react-native-unistyles';
 
 
@@ -76,7 +77,7 @@ function unavailableMachineDetail(machine: RunListUnavailableMachine | undefined
   return machine?.reason === 'read_failed' ? machineRunReadFailureDetail(machine.errorCode) : undefined;
 }
 
-export default function RunsScreen() {
+export function RunsScreen() {
   const routeParams = useLocalSearchParams<{
     serverId?: string | string[];
     machineId?: string | string[];
@@ -558,3 +559,7 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
     </View>
   );
 }
+
+export { RunsScreen as WorkspaceRouteBody };
+
+export default function RouteEntry() { return <WorkspaceRouteEntry Body={RunsScreen} />; }

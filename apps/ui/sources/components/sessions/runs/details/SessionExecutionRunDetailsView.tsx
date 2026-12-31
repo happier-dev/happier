@@ -1,5 +1,6 @@
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
+import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { ExecutionRunGetRequest, ExecutionRunGetResponse, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -187,24 +188,42 @@ function mergeRunTranscript(
     return retainDeep(previous, { ...older, messages: [...byId.values()].sort((a, b) => a.seq - b.seq) });
 }
 
+/** The native calls whose questions the Run asks in its cards; the transcript's rows only point to them. */
+const OpenRunQuestionCalls = React.createContext<ReadonlySet<string>>(new Set());
+
+function useRunQuestionAskedBelow(toolCallId: string | null): boolean {
+    const calls = React.useContext(OpenRunQuestionCalls);
+    return toolCallId !== null && calls.has(toolCallId);
+}
+
 function DetachedRunTranscriptSource(props: Readonly<{
     runId: string;
+    questionOffers: ExecutionRunGetResponse['questionOffers'];
     serverId: string | null;
     loadOlder: NonNullable<SessionTranscriptSource['history']['loadOlder']>;
     children: React.ReactNode;
 }>) {
     const loadOlder = useEventCallback(props.loadOlder);
-    const [source] = React.useState(() => createReadOnlySessionTranscriptSource({
-        sessionId: props.runId,
-        serverId: props.serverId,
-        messages: NO_TRANSCRIPT_MESSAGES,
-        metadata: null,
-        agentState: null,
-        reducerState: null,
-        loadOlder,
-        sessionRestart: 'unavailable',
+    const [source] = React.useState((): SessionTranscriptSource => ({
+        ...createReadOnlySessionTranscriptSource({
+            sessionId: props.runId,
+            serverId: props.serverId,
+            messages: NO_TRANSCRIPT_MESSAGES,
+            metadata: null,
+            agentState: null,
+            reducerState: null,
+            loadOlder,
+            sessionRestart: 'unavailable',
+        }),
+        useQuestionAskedBelow: useRunQuestionAskedBelow,
     }));
-    return <SessionTranscriptSourceProvider source={source}>{props.children}</SessionTranscriptSourceProvider>;
+    const openCalls = React.useMemo(() => new Set((props.questionOffers ?? []).flatMap(offer =>
+        readRunScopedExecutionPermissionRequestIdentity(offer.requestId)?.providerRequestId ?? [])), [props.questionOffers]);
+    return (
+        <OpenRunQuestionCalls.Provider value={openCalls}>
+            <SessionTranscriptSourceProvider source={source}>{props.children}</SessionTranscriptSourceProvider>
+        </OpenRunQuestionCalls.Provider>
+    );
 }
 
 
@@ -309,6 +328,7 @@ const DetachedRunPendingPrompts = React.memo(function DetachedRunPendingPrompts(
     permissionOffers?: ExecutionRunGetResponse['permissionOffers'];
     questionOffers?: ExecutionRunGetResponse['questionOffers'];
     attention?: ExecutionRunPublicState['attention'];
+    machineAway: boolean;
 }>) {
     const { executionRun, serverId, permissionOffers, questionOffers, attention } = props;
     const requests = React.useMemo((): PendingPermissionRequest[] => {
@@ -330,7 +350,8 @@ const DetachedRunPendingPrompts = React.memo(function DetachedRunPendingPrompts(
     return (
         <ExecutionRunPromptSource runId={executionRun.executionRunId} serverId={serverId}>
             {requests.map(request => <ExecutionRunPromptCard key={request.id} request={request} executionRun={executionRun}
-                serverId={serverId} canApprovePermissions={executionRun.respond !== undefined} />)}
+                serverId={serverId} canApprovePermissions={executionRun.respond !== undefined}
+                disabledReason={props.machineAway ? 'machineAway' : undefined} />)}
         </ExecutionRunPromptSource>
     );
 });
@@ -1471,7 +1492,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 </Text>
             ) : null}
             {props.sessionId === null ? (
-                <DetachedRunPendingPrompts key={runAddressKey} serverId={pendingOutboxScope?.serverId}
+                <DetachedRunPendingPrompts key={runAddressKey} machineAway={detachedMachineOffline} serverId={pendingOutboxScope?.serverId}
                     executionRun={detachedPromptTarget} attention={state.run.attention}
                     permissionOffers={state.permissionOffers} questionOffers={state.questionOffers} />
             ) : null}
@@ -1848,6 +1869,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 <View style={{ flex: 1, minHeight: 0 }}>
                     {props.sessionId === null ? (
                         <DetachedRunTranscriptSource key={runAddressKey} runId={props.runId}
+                            questionOffers={state.status === 'loaded' ? state.questionOffers : undefined}
                             serverId={pendingScopeServerId ?? null} loadOlder={readOlderDetachedRun}>
                             {chainTranscript}
                         </DetachedRunTranscriptSource>

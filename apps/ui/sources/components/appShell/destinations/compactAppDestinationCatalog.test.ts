@@ -597,6 +597,7 @@ describe('resolveCompactAppDestinations', () => {
             ['bot-template', { kind: 'rail', region: 'account' }],
             ['team-setup', { kind: 'rail', region: 'account' }],
             ['changelog', { kind: 'rail', region: 'account' }],
+            ['runs', { kind: 'rail', region: 'account' }],
         ]);
         expect(destinations.find((destination) => destination.id === 'machines'))
             .toMatchObject({ column: 'machines', routePath: '/machines', activation: 'navigate', railControl: 'footer' });
@@ -615,7 +616,7 @@ describe('resolveCompactAppDestinations', () => {
             .toMatchObject({ routePath: '/reviews', activation: 'navigate', band: 'library', column: 'reviews' });
         // Feature-disabled built-ins are omitted, including the Bots roster.
         expect(ids(resolveCompactAppDestinations({ builtins: CORE_BUILTINS, pages: [] })))
-            .toEqual(['sessions', 'sessionsLibrary', 'search', 'projects', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews', 'sessions.compose', 'store.bots', 'plugins', 'machines', 'settings', 'personalize', 'captured-file', 'bot-template', 'team-setup', 'changelog']);
+            .toEqual(['sessions', 'sessionsLibrary', 'search', 'projects', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews', 'sessions.compose', 'store.bots', 'plugins', 'machines', 'settings', 'personalize', 'captured-file', 'bot-template', 'team-setup', 'changelog', 'runs']);
         const everything = resolveCompactAppDestinations({ builtins: { ...ALL_BUILTINS, friends: true, discussions: true }, pages: [pageWith('notes', { requestedPlacement: { kind: 'rail' } })] });
         expect(everything.filter(destination => destination.placement.kind === 'rail')
             .map(destination => [destination.id, resolveAppRailBand(destination)])).toEqual([
@@ -624,7 +625,7 @@ describe('resolveCompactAppDestinations', () => {
             ['discussions', 'together'], ['friends', 'together'], ['bots', 'together'],
             ['deployments', 'library'], ['monitoring', 'library'], ['boards', 'library'], ['artifacts', 'library'], ['reviews', 'library'],
             ['plugins', 'plugins'], ['plugin:acme.notes:notes', 'plugins'],
-            ['machines', 'account'], ['settings', 'account'], ['personalize', 'account'], ['captured-file', 'account'], ['bot-template', 'account'], ['team-setup', 'account'], ['changelog', 'account'],
+            ['machines', 'account'], ['settings', 'account'], ['personalize', 'account'], ['captured-file', 'account'], ['bot-template', 'account'], ['team-setup', 'account'], ['changelog', 'account'], ['runs', 'account'],
         ]);
     });
 
@@ -926,7 +927,7 @@ describe('resolveCurrentAppDestination', () => {
     it('resolves claimed routes to their most specific destination and leaves unclaimed routes without one', () => {
         expect(at('/')).toBe('sessions');
         expect(at('/session/abc/files')).toBe('sessions');
-        expect(at('/runs')).toBeNull();
+        expect(at('/runs')).toBe('runs');
         expect(at('/new/pick/server')).toBeNull();
         expect(at('/workflows')).toBe('workflows');
         expect(at('/workflows/wf-1')).toBe('workflows');

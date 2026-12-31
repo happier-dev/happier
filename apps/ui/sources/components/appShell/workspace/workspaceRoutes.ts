@@ -45,6 +45,10 @@ export const registeredWorkspaceRoutes: Readonly<Record<string, WorkspaceRouteRe
         moduleKey: './(app)/changelog.tsx', destinationId: 'changelog',
         catalogEntry: { titleKey: 'navigation.whatsNew', icon: 'sparkle', visibility: 'hidden' },
     },
+    runs: {
+        moduleKey: './(app)/runs.tsx', destinationId: 'runs',
+        catalogEntry: { titleKey: 'runs.title', icon: 'robot', visibility: 'hidden' },
+    },
 };
 
 /** Workspace-eligible Expo modules; registered configuration routes are a projection, not another inventory. */

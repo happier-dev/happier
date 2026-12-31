@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { ExecutionRunPermissionRespondInputSchema, type ExecutionRunPermissionRespondActionInput } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { buildSessionUserActionAnswerMap, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerItems } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -120,7 +121,8 @@ describe('native Run clarification through the Run and Action owners', () => {
                                     description: `Use the reviewed policy ${reviewQuestionSecret}.`,
                                     type: 'singleChoice', required: true, allowCustom: true,
                                     choices: [{ id: 'choice-1', label: '18' }, { id: 'choice-2', label: `21 (${reviewQuestionSecret})` }] }]
-                                : [{ id: 'scope', prompt: 'Which files should I review?', type: 'text', required: true }] }));
+                                : [{ id: 'scope', prompt: 'Which files should I review?', type: 'text', required: true }] },
+                        completion === 'claudeChoice' ? { toolCallId: 'toolu_adulthood' } : undefined));
                     if (isReview) {
                         decisions.push(await context.services.interactions.requestApproval({ kind: 'approval', title: 'Write workspace',
                             subject: { kind: 'tool', name: 'Write', input: { path: join(directory, 'unsafe.ts'), content: 'unsafe' } } }));
@@ -248,6 +250,8 @@ describe('native Run clarification through the Run and Action owners', () => {
                         }],
                     }],
                 });
+                // The App finds the question's transcript row by this id.
+                expect(readRunScopedExecutionPermissionRequestIdentity(requestId)?.providerRequestId).toBe('toolu_adulthood');
                 const offer = reopened.questionOffers?.[0];
                 const question = offer?.questions[0];
                 const choice = question?.type === 'singleChoice' ? question.choices[1] : undefined;
