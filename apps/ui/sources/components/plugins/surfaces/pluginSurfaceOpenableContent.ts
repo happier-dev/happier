@@ -157,7 +157,8 @@ export function readMountedOpaqueWorkspaceFileViewerLaunch(input: Readonly<{
     const toRead = { ...binding.ref, ref: binding.ref, readOnlySnapshot: true as const };
     if (pageCodeForeign) return Object.freeze(toRead);
     const checkout = readMountedWorkspaceFileViewerLaunch({ target, account, file: binding.workspaceFile, allowNestedRoot: true });
-    const position = input.fileViewerPosition === undefined ? {} : { fileViewerPosition: input.fileViewerPosition };
+    const position: Readonly<Record<string, PluginUiJsonValueV1>> = input.fileViewerPosition === undefined ? {}
+        : { fileViewerPosition: input.fileViewerPosition };
     if (checkout) return Object.freeze({ ...binding.ref, ref: binding.ref, ...checkout, ...position });
     return binding.withoutCheckout ? Object.freeze({ ...toRead, ...position }) : binding.ref;
 }
