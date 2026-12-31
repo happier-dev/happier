@@ -1,3 +1,6 @@
+import { getActionSpec } from '@happier-dev/protocol/actions';
+import { ManagedWorkspaceRefV2WriteSchema, WorkspaceRefV1WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { BrowserStreamedTargetV1Schema } from '@happier-dev/protocol/browser/target/v1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainHeaderV1';
@@ -10,7 +13,7 @@ import type { SessionMessageComposerSubmission } from '@/sync/ops/actions/sessio
 import { prepareDeploymentAnotherRound } from '@/components/projects/deployments/versions/useDeploymentAnotherRound';
 import { usePageEditorScreenOf } from './pageEditorScreen';
 import { submitPageEditorFirstMessage } from './usePageEditorSay';
-import { BrowserDiagnosticsEvalResultV1Schema, type BrowserDiagnosticsEvalRequestV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
+import { BrowserDiagnosticsEvalRequestV1Schema, BrowserDiagnosticsEvalResultV1Schema, type BrowserDiagnosticsEvalRequestV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { DeploymentVersionDraftV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
@@ -126,7 +129,7 @@ it('opens the requested event draft in its exact view and leaves the editor on e
 });
 
 it('keeps the opened change while its new view has no address yet, and leaves it on a page of another kind', async () => {
-    const target = { kind: 'browserStream', sourceId: 'shop-stream' } as const;
+    const target = BrowserStreamedTargetV1Schema.parse({ kind: 'streamedBrowser', targetId: 'shop-target', streamId: 'shop-stream' });
     let browser: PageEditorHostInput['view'] = { ...view, target, currentUrl: null };
     await show({ address: request.address, projectSourceId: request.projectSourceId, environmentId: request.environmentId });
     const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser }));
@@ -165,7 +168,9 @@ it('gives the unpublished changes back when the person returns to the page, and 
         return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [], outcome: 'workspaceTab' } };
     } }); });
     let hook = await visit();
+    const findLast = Object.getOwnPropertyDescriptor(Array.prototype, 'findLast');
     try {
+        Reflect.deleteProperty(Array.prototype, 'findLast');
         await open(page);
         await act(async () => { hook.getCurrent().active?.editor.change(put); });
         // Pressed again while the page is still open: it comes forward, and what it shows is not taken away.
@@ -218,7 +223,59 @@ it('gives the unpublished changes back when the person returns to the page, and 
         expect(hook.getCurrent().active?.request.key).not.toBe(firstKey);
         expect(hook.getCurrent().active?.editor.draft.entries).toEqual([]);
         await act(async () => { hook.getCurrent().active?.close(); });
-    } finally { await hook.unmount(); }
+    } finally {
+        if (findLast) Object.defineProperty(Array.prototype, 'findLast', findLast);
+        await hook.unmount();
+    }
+});
+
+it('looks for a counted part on the machine checkout when a newer checkout is a managed guest', async () => {
+    const before = storage.getState();
+    const page = { ...request, projectSourceId: 'mixed-checkouts', event: {} };
+    const source = { sourceId: page.projectSourceId, revision: 1 };
+    const serverId = lifetime.scope.serverId;
+    const machine = WorkspaceRefV1WriteSchema.parse({
+        id: 'machine-ref', serverId, source, machineId: 'checkout-computer', rootPath: '/store', createdAtMs: 1, lastOpenedAtMs: 1,
+    });
+    const managed = ManagedWorkspaceRefV2WriteSchema.parse({
+        v: 2, kind: 'managed', id: 'guest-ref', serverId, source, managedId: 'guest', rootPath: '/guest-store',
+        controller: { machineId: 'guest-controller', installationId: 'guest-installation' }, createdAtMs: 2, lastOpenedAtMs: 2,
+    });
+    storage.setState({ profileScope: lifetime.scope });
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: [machine, managed] });
+    transport.execute.mockResolvedValue({ ok: false, errorCode: 'not_available' });
+    const diagnostics: PageEditorHostInput['diagnostics'] = { preview: { loaderSource: '/* preview */',
+        execute: async (_id, raw) => {
+            if (typeof raw !== 'object' || raw === null || !('browserSessionId' in raw)) {
+                return { ok: false, errorCode: 'invalid_input' };
+            }
+            const { browserSessionId: _browserSessionId, ...body } = raw;
+            const input = BrowserDiagnosticsEvalRequestV1Schema.safeParse(body);
+            if (!input.success) return { ok: false, errorCode: 'invalid_input' };
+            const { evalRequestId, viewId, navigationGeneration, expression } = input.data;
+            const reply = expression.includes('"kind":"list"')
+                ? { kind: 'parts', parts: [{ kind: 'button', name: 'Buy', under: null }] }
+                : { kind: 'applied' };
+            return { ok: true, result: BrowserDiagnosticsEvalResultV1Schema.parse({
+                v: 1, evalRequestId, viewId, navigationGeneration, status: 'completed', tier: 'cdp', audited: true,
+                result: { type: 'string', value: JSON.stringify(reply) },
+            }) };
+        },
+    } };
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view, diagnostics }));
+    try {
+        await act(async () => { await show(page); });
+        const findPart = hook.getCurrent().active?.findPart;
+        if (!findPart) throw new Error('Expected the page-part lookup');
+        await act(async () => { await findPart('When somebody presses Buy', new AbortController().signal); });
+        expect(transport.execute).toHaveBeenCalledWith(getActionSpec('agents.models.list').id, {
+            purpose: 'llm_task_runner', task: 'page_part', machineId: machine.machineId,
+        }, expect.objectContaining({ expectedAccountId: lifetime.scope.accountId }));
+    } finally {
+        await hook.unmount();
+        storage.setState(before, true);
+        transport.execute.mockReset();
+    }
 });
 
 it.each([false, true])('writes on the second press and keeps the author private (legacy Promise: %s)', async (legacyPromise) => {
@@ -671,9 +728,9 @@ async function liveRound(style: boolean, lifetime: ServerAccountScopeLifetime = 
         }));
         return { hook, active, firstInputs, messages, captures,
             send: async (words: string) => { await act(async () => { await active().editor.say(words); }); },
-            async dispose() { await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot(lifetime.scope.serverId); transport.execute.mockReset(); } };
+            async dispose() { await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot({ serverId: lifetime.scope.serverId }); transport.execute.mockReset(); } };
     } catch (error) {
-        await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot(lifetime.scope.serverId); transport.execute.mockReset();
+        await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot({ serverId: lifetime.scope.serverId }); transport.execute.mockReset();
         throw error;
     }
 }

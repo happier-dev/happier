@@ -2,6 +2,7 @@ import { DeploymentVersionSaveInputV1Schema } from '@happier-dev/protocol/deploy
 import { describe, expect, it } from 'vitest';
 
 import type { PageEditorRecordDraft } from './record';
+import type { PageEditorPublishInput } from './types';
 import { createPageEditorRecordTransport, type AdmittedPageEditorVersionActions } from './recordTransport';
 
 const target = { key: 'checkout-event', environmentId: 'staging' };
@@ -77,7 +78,7 @@ describe('page editor record transport', () => {
         const unchecked = createPageEditorRecordTransport(target, actions, async () => ({
             ok: false, reason: 'addressNotChecked',
         }));
-        const inputs = { audience: 'onlyUs', share: null, compareWithToday: false, name: draft.name } as const;
+        const inputs: PageEditorPublishInput = { audience: 'onlyUs', share: null, compareWithToday: false, name: draft.name };
         expect(await unchecked.publish(null, draft, 'a', inputs)).toEqual({ kind: 'refused', reason: 'addressNotChecked' });
         expect(storedDraft()).toBeUndefined();
 

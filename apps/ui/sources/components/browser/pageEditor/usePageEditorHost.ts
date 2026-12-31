@@ -12,14 +12,17 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { randomUUID } from '@/platform/randomUUID';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { t } from '@/text';
+import { findLast } from '@/utils/findLast';
 import type { PageEditor, PageEditorEventRule, PageEditorOperationResult, PageEditorPick, PageEditorPoint, PageEditorPress, PageEditorPublishedVersion, PageEditorResult, PageEditorView } from '@/sync/domains/browser/pageEdits/types';
 import { readPageEditorAvailability, reopenConnectedPageInManagedBrowser } from '@/sync/domains/browser/pageEdits/availability';
 import { isSamePart } from '@/sync/domains/browser/pageEdits/draft';
 import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
 import { createPageEditorPreview } from '@/sync/domains/browser/pageEdits/preview';
 import { emptyPageEditorRequestRules } from '@/sync/domains/browser/pageEdits/previewDelivery';
+import { storage } from '@/sync/domains/state/storage';
 import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
+import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { useWorkspaceRefsSelector } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -141,7 +144,7 @@ function keepWaiting(draft: OpenDraft): void {
 
 /** What the person changed on this page and the Home doesn't have. A change it doesn't have at all has no key to ask for. */
 function readWaitingDraft(lifetime: ServerAccountScopeLifetime, { projectSourceId, environmentId, address, key, from }: OpenPageEditorRequest): OpenDraft | undefined {
-    return [...waitingDrafts.values()].findLast(({ request, source, asked, lifetime: { scope } }) => {
+    return findLast([...waitingDrafts.values()], ({ request, source, asked, lifetime: { scope } }) => {
         if (!areServerAccountScopesEqual(scope, lifetime.scope) || request.projectSourceId !== projectSourceId
             || request.environmentId !== environmentId || request.address !== address) return false;
         const { saved, changed } = readPageEditorDraftState(source);
@@ -424,9 +427,14 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
             ? readCountedPagePart(part, publishedRules.rules, events.items) : null);
     const listParts = countRequested ? preview?.picker.list : undefined;
     const findPart = useEventCallback(async (sentence: string, signal: AbortSignal): Promise<FoundPagePart> => {
-        const parts = lifetime && checkout && listParts ? await listParts() : null;
-        if (!lifetime || !checkout || !parts || signal.aborted) return { kind: 'failed' };
-        return findPagePart({ lifetime, workspace: checkout, sentence, parts, title: t('pageEditor.lookingFor'), signal });
+        if (!lifetime || !projectSourceId || !listParts) return { kind: 'failed' };
+        const machineCheckout = selectMostRecentSourceCheckout(
+            readProjectWorkspaceRefs(storage.getState()), projectSourceId, lifetime.scope.serverId, 'machine',
+        );
+        if (!machineCheckout) return { kind: 'failed' };
+        const parts = await listParts();
+        if (!parts || signal.aborted) return { kind: 'failed' };
+        return findPagePart({ lifetime, workspace: machineCheckout, sentence, parts, title: t('pageEditor.lookingFor'), signal });
     });
     const publishEvent = useEventCallback((name: string) => countRequested
         ? editor.publish({ audience: 'everybody', compareWithToday: false, name, share: null }) : Promise.resolve(unavailable));

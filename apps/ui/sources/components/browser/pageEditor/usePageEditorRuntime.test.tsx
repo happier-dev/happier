@@ -8,7 +8,7 @@ import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { createPageEditorPreview } from '@/sync/domains/browser/pageEdits/preview';
 import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
-import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import type { downloadDaemonWorkspaceFileToDestination } from '@/sync/domains/transfers/runtime/transferRuntime';
@@ -85,18 +85,20 @@ it('uses only the displayed Account and managed document to pick in CSS pixels o
 
 it('sends the displayed Project page before any Session context model exists and preserves Browser privacy', async () => {
     let blocked = false;
-    const execute: FrontDoorActionExecute = async (id, input) => {
-        expect(id).toBe('browser.context.capturePage');
-        expect(input).toMatchObject({ browserSessionId: view.browserSessionId, viewId: view.viewId,
-            navigationGeneration: view.navigationGeneration });
-        return { ok: true, result: {
-            v: 1, kind: 'browserPageReference', contextId: 'live-page', capturedAtMs: 1000, sourceViewId: view.viewId,
-            sourceAdapterKind: 'chromiumSidecar', fidelity: 'cdp', navigationGeneration: view.navigationGeneration,
-            ...(blocked
-                ? { lifecycleState: 'sensitiveFieldsPresent', redactionLevel: 'blocked', disabledReason: 'Browser policy refused capture' }
-                : { lifecycleState: 'available', redactionLevel: 'metadataOnly', url: view.currentUrl }),
-        } };
-    };
+    const execute = createFrontDoorActionExecute({
+        execute: async (id, input) => {
+            expect(id).toBe('browser.context.capturePage');
+            expect(input).toMatchObject({ browserSessionId: view.browserSessionId, viewId: view.viewId,
+                navigationGeneration: view.navigationGeneration });
+            return { ok: true, result: {
+                v: 1, kind: 'browserPageReference', contextId: 'live-page', capturedAtMs: 1000, sourceViewId: view.viewId,
+                sourceAdapterKind: 'chromiumSidecar', fidelity: 'cdp', navigationGeneration: view.navigationGeneration,
+                ...(blocked
+                    ? { lifecycleState: 'sensitiveFieldsPresent', redactionLevel: 'blocked', disabledReason: 'Browser policy refused capture' }
+                    : { lifecycleState: 'available', redactionLevel: 'metadataOnly', url: view.currentUrl }),
+            } };
+        },
+    });
     const hook = await renderHook(() => {
         const browserDiagnostics = useBrowserDiagnosticsRuntime({
             view, enabled: true, daemonSnapshotMachineId: 'machine', daemonSnapshotServerId: lifetime.scope.serverId,
@@ -131,18 +133,20 @@ it('takes the changed version picture from the displayed document after its edit
     const original = 'Original';
     const variant = 'Version B';
     let displayed = original;
-    const execute: FrontDoorActionExecute = async (id, input) => {
-        if (id !== 'browser.diagnostics.eval') throw new Error(`Unexpected Browser action ${id}`);
-        const request = getActionSpec(id).inputSchema.parse(input);
-        const encoded = /document, (\{[^\n]*\})/u.exec(request.expression)?.[1];
-        const command = JSON.parse(encoded ?? '{}');
-        if (command.kind === 'apply') displayed = command.edits[0]?.text ?? original;
-        return { ok: true, result: {
-            v: 1, evalRequestId: request.evalRequestId, viewId: request.viewId,
-            navigationGeneration: request.navigationGeneration, status: 'completed', tier: 'cdp', audited: true,
-            result: { type: 'string', value: JSON.stringify({ kind: command.kind === 'apply' ? 'applied' : 'removed' }) },
-        } };
-    };
+    const execute = createFrontDoorActionExecute({
+        execute: async (id, input) => {
+            if (id !== 'browser.diagnostics.eval') throw new Error(`Unexpected Browser action ${id}`);
+            const request = getActionSpec(id).inputSchema.parse(input);
+            const encoded = /document, (\{[^\n]*\})/u.exec(request.expression)?.[1];
+            const command = JSON.parse(encoded ?? '{}');
+            if (command.kind === 'apply') displayed = command.edits[0]?.text ?? original;
+            return { ok: true, result: {
+                v: 1, evalRequestId: request.evalRequestId, viewId: request.viewId,
+                navigationGeneration: request.navigationGeneration, status: 'completed', tier: 'cdp', audited: true,
+                result: { type: 'string', value: JSON.stringify({ kind: command.kind === 'apply' ? 'applied' : 'removed' }) },
+            } };
+        },
+    });
     const machine = createMachineFixture({ id: 'machine', metadata: createMachineMetadataFixture({ happyHomeDir: '/machine-home' }) });
     const { machineListByServerId, machineRecordsByServerId, machineListStatusByServerId } = storage.getState();
     let pixels: Uint8Array;

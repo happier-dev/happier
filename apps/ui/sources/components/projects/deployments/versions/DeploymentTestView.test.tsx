@@ -343,7 +343,8 @@ describe('a test with visitors', () => {
         const [input] = start.mock.calls[0]!;
         expect(input.shares).toEqual([{ versionId: 'original', percent: 90 }, { versionId: 'a', percent: 10 }]);
         const weeks = (input.newVisitorsUntilMs! - Date.now()) / (7 * 86_400_000);
-        expect(input.counted?.plan.dates.resultOnMs).toBe(input.resultOnMs);
+        expect(input.counted?.plan.comparison.versions).toHaveLength(2);
+        expect(input.resultOnMs).toBeGreaterThan(input.newVisitorsUntilMs!);
         standardCleanup();
 
         const half = await open(createVisitorVersion({ audience }));

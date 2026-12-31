@@ -441,7 +441,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     keptName: "S’ha quedat: {name}.",
     noDifference: "Cap diferència. Tot ha quedat com estava.",
     stoppedRow: "Aturada. Tot ha quedat com estava.",
-    oldInCode: "La versió antiga encara és al codi.",
+    oldVersionInCode: "La versió antiga encara és al codi.",
     takeItOut: "Treu-la",
     readyRow: "A punt. Encara no ho veu ningú. Comença-la quan vulguis.",
     stepDesigns: "Dissenys",

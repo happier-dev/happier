@@ -24,7 +24,7 @@ const answerSchema = z.strictObject({ part: z.number().int().nonnegative().nulla
 
 /** The person's Agent for small background jobs; Auto where none was chosen. Leaving ends the wait for the settings. */
 function readBackgroundRunner(lifetime: ServerAccountScopeLifetime, signal: AbortSignal) {
-    return new Promise<Parameters<typeof runLlmTaskInWorkspace>[0]['choice']>(resolve => {
+    return new Promise<Parameters<typeof resolveWorkspaceLlmTaskRunner>[1]>(resolve => {
         let release: (() => void) | undefined;
         let settled = false;
         const settle = (choice: Parameters<typeof resolve>[0]) => {

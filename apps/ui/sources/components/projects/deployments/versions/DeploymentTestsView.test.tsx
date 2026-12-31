@@ -34,6 +34,20 @@ it('says in the list what was chosen, instead of asking to start a finished test
     expect(words).not.toContain(t('visitorVersions.waitsForStart'));
 });
 
+it('lets someone take the old code out from a finished test', async () => {
+    const change = createVisitorChanges()[1]!;
+    const version = change.environments[0]!;
+    const done: DeploymentVersionView = { ...version, test: {
+        ...version.test!, state: 'kept', endedAtMs: VISITOR_VERSIONS_NOW, keptVersionId: version.choices.find((choice) => !choice.original)!.id,
+    } };
+    const onTakeOut = vi.fn();
+    const screen = await renderScreen(<DeploymentTestsView nowMs={VISITOR_VERSIONS_NOW} visible
+        entries={[{ change, version: done }]} onOpen={() => {}} onTakeOut={onTakeOut} removable={new Set([change.key])} />);
+    expect(screen.getTextContent()).toContain(t('visitorVersions.oldVersionInCode'));
+    await screen.pressByTestIdAsync(`visitor-tests.${change.key}.takeOut`);
+    expect(onTakeOut).toHaveBeenCalledWith(change.key);
+});
+
 it('leaves a test the results already closed out of what waits for somebody', async () => {
     const change = createVisitorChanges()[1]!;
     const version = change.environments[0]!;

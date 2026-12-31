@@ -148,7 +148,7 @@ function openPageEditorInProject(request: OpenPageEditorRequest, reader: ServerA
         return { kind: 'ok' };
     }
     const newest = (online: boolean | null) => selectMostRecentSourceCheckout(
-        checkouts.filter(checkout => checkout.online === online).map(checkout => checkout.ref), request.projectSourceId, serverId);
+        checkouts.filter(checkout => checkout.online === online).map(checkout => checkout.ref), request.projectSourceId, serverId, 'machine');
     const checkout = newest(true) ?? newest(null);
     if (!checkout) {
         const computer = machines[newest(false)!.machineId]!;

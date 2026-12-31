@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import type { ReactTestInstance } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -217,10 +218,13 @@ it('keeps the place of a page’s picture and every name while the picture comes
     const page = (choices: typeof UNSEEN_PAGES) => <DeploymentFlagView change={createVisitorChange({ environments: [createVisitorVersion({ choices, serving: undefined, audience: { us: true, people: [], groups: [], share: 0 } })] })} environmentId="env-production" nowMs={VISITOR_VERSIONS_NOW}
         actions={createVisitorVersionActions()} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
     const screen = await renderScreen(page(coming.choices));
-    const places = () => screen.tree.findAllByType(VersionPicture).map((tile) => {
-        const { aspectRatio, height, maxHeight } = StyleSheet.flatten((tile.children[0] as typeof tile).props.style);
+    const picturePlace = (tile: ReactTestInstance) => {
+        const child = tile.children[0];
+        if (!child || typeof child === 'string') throw new Error('Expected the picture container');
+        const { aspectRatio, height, maxHeight } = StyleSheet.flatten(child.props.style);
         return { aspectRatio, height, maxHeight };
-    });
+    };
+    const places = () => screen.tree.findAllByType(VersionPicture).map(picturePlace);
     const names = () => screen.tree.findAllByType(FlagPanel)[0]!.props.sides.map((side: { name: string }) => side.name);
     const before = { places: places(), names: names() };
     await act(async () => { coming.hand('original', { ok: true, pngBase64: 'dG9kYXk=', title: null }); });
@@ -230,5 +234,5 @@ it('keeps the place of a page’s picture and every name while the picture comes
     standardCleanup();
 
     const unseen = await renderScreen(page(UNSEEN_PAGES.slice(0, 2)));
-    expect(StyleSheet.flatten((unseen.tree.findAllByType(VersionPicture)[0]!.children[0] as typeof unseen.tree).props.style).aspectRatio).not.toBe(before.places[0]!.aspectRatio);
+    expect(picturePlace(unseen.tree.findAllByType(VersionPicture)[0]!).aspectRatio).not.toBe(before.places[0]!.aspectRatio);
 });

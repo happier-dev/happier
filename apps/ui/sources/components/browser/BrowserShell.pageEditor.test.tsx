@@ -20,7 +20,7 @@ import { usePageBarFoldsChrome } from '@/components/navigation/mobile/chrome/pag
 import { SideChatInFlowLauncherContext, useSideChatTitleRowClaims } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { ProjectPageBackProvider, useProjectPageBack, useProjectPageBackRegistration } from '@/components/projects/detail/projectPageBack';
 import { createBrowserDiagnosticsUiStore } from '@/sync/domains/browser/diagnostics/store';
-import type { PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { openPageEditor, type OpenPageEditorRequest } from './pageEditor/openPageEditor';
 
 const windowSize = vi.hoisted(() => ({ width: 390, height: 844 }));
@@ -79,7 +79,7 @@ const openEditor = (more: Partial<OpenPageEditorRequest> = {}) => act(async () =
 function managedPageWithButton() {
     const part = { kind: 'button', tag: 'button', partName: 'Buy', words: 'Buy', target: { kind: 'selector', selector: '#buy', matchCount: 1 }, styles: {},
         rect: { x: 1, y: 2, width: 30, height: 20 }, fallback: null, matchCount: 1, parents: [], previous: null, next: null, pageColors: [], linkAddress: null, imageAddress: null, sameParts: 1 };
-    const written = Promise.withResolvers<unknown>(), nothingMore = new Promise<never>(() => {});
+    const written = createDeferred<unknown>(), nothingMore = new Promise<never>(() => {});
     const answers: Record<string, unknown> = { pick: { kind: 'picked', part }, write: { kind: 'writing' }, awaitWriting: written.promise, follow: nothingMore, hover: nothingMore };
     const execute = async (_id: string, raw: unknown) => {
         const request = raw as BrowserDiagnosticsEvalRequestV1;
@@ -215,7 +215,8 @@ describe('changing a page in the Browser', () => {
         const page = managedPageWithButton();
         const screen = await browser(page.props);
         await openEditor();
-        const press: PageEditorPress = screen.root.findByType(BrowserViewHost).props.onPagePress;
+        const press = screen.root.findByType(BrowserViewHost).props.onPagePress;
+        if (!press) throw new Error('Expected a page editor press handler');
         await act(async () => { await press({ x: 5, y: 5 }); });
         await vi.waitFor(() => expect(screen.findByTestId('page-editor.selected')).toBeTruthy());
         expect(press.writing).toBe(false);

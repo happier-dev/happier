@@ -135,7 +135,7 @@ export function usePageEditorRuntime({ view, lifetime, browserDiagnostics, brows
             },
             picker: {
                 async pick(point) {
-                    if (!scale || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return unavailable;
+                    if (!scale || !('x' in point) || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return unavailable;
                     const pickerRequestId = randomUUID();
                     const response = await execute('browser.diagnostics.elementPicker.start', {
                         ...requestScope, v: 1, pickerRequestId, tier: 'cdp', action: 'start',

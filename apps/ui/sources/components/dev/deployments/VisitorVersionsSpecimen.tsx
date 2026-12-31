@@ -8,6 +8,7 @@ import { DeploymentFlagsView } from '@/components/projects/deployments/versions/
 import { DeploymentFlagView } from '@/components/projects/deployments/versions/DeploymentFlagView';
 import { DeploymentTestsView, deploymentTestEntries } from '@/components/projects/deployments/versions/DeploymentTestsView';
 import { DeploymentTestView } from '@/components/projects/deployments/versions/DeploymentTestView';
+import type { DeploymentTestReading } from '@/components/projects/deployments/versions/testReading';
 import type { TestNumberParts } from '@/components/projects/deployments/versions/TestNumbers';
 import { openChangeShares } from '@/components/projects/deployments/versions/openChangeShares';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
@@ -47,7 +48,7 @@ const REFUSED = { status: 'refused', reason: 'noRight', code: 'forbidden', failu
 export function VisitorVersionsSpecimen({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     return <View testID="visitor-versions-specimen" style={styles.root}>{state === 'closed' ? <ClosedEnvironment environment={CLOSED} action={{ label: 'Feature flags', onPress: NOOP }} />
         : state === 'tests-many' ? <ManyTests />
-        : state === 'events' || state === 'events-empty' ? <DeploymentEventsView events={state === 'events' ? createVisitorEvents() : []} nowMs={VISITOR_VERSIONS_NOW} onAdd={() => openAddEvent({ onPoint: NOOP, onLetAgent: async () => {} })}
+        : state === 'events' || state === 'events-empty' ? <DeploymentEventsView events={state === 'events' ? createVisitorEvents() : []} nowMs={VISITOR_VERSIONS_NOW} onAdd={() => openAddEvent({ onPoint: NOOP, onLetAgent: async () => false })}
             onOpenUse={NOOP} onPointAgain={NOOP} onMakePartOfCode={NOOP} onUseInTest={NOOP} onTellMe={NOOP} />
         : state === 'flags-many' || state === 'removal' ? <DeploymentFlagsView nowMs={VISITOR_VERSIONS_NOW} changes={createManyVisitorFlags()} visible onOpen={NOOP} onNew={NOOP} onAskAgent={NOOP}
             onRemoveFromCode={(keys) => openFlagsRemoval({ flags: createManyVisitorFlags().filter((change) => keys.includes(change.key)).map((change) => ({ change, version: change.environments[1]! })), nowMs: VISITOR_VERSIONS_NOW,
@@ -163,7 +164,7 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
                 const audience = input.audience ?? { ...version.audience, us: true, share: broad?.kind === 'share' ? broad.percent : broad ? 100 : 0 };
                 const next = createVisitorVersion({ ...version, serving: undefined, off: false, audience });
                 const { share } = version.audience;
-                if (result.status === 'done') update(input.environmentId, { ...next, steps: input.steps ? createVisitorSteps(next, share > 0 ? { kind: 'share', versionId: version.choices[1]!.id, percent: share } : { kind: 'off' }).steps : null });
+                if (result.status === 'done') update(input.environmentId, { ...next, steps: input.steps ? createVisitorSteps(next, share > 0 ? { kind: 'share', versionId: version.choices[1]!.id, percent: share } : { kind: 'off' }).steps : undefined });
                 return result;
             },
             save: answer.save, keepOnPurpose: answer.keepOnPurpose,
@@ -217,7 +218,7 @@ function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     const change = createVisitorChange(four ? { title: createVisitorChanges()[1]!.title } : {});
     const answer = createVisitorVersionActions(state === 'refused' ? REFUSED : undefined);
     const start = async () => {
-        await openTestStart({ change, version, counted, onAddEvent: () => openAddEvent({ onPoint: NOOP, onLetAgent: async () => {} }), numbers: state === 'start-filter' ? { ...createVisitorStartNumbers(), events: createVisitorStartNumbers().events.map((event) => ({ ...event, conditions: [{ key: 'plan', value: 'pro', title: 'Plan is Pro' }] })) } : state === 'start' || state === 'start-slow' ? createVisitorStartNumbers(state === 'start-slow') : null, actions: { start: async (input) => {
+        await openTestStart({ change, version, counted, onAddEvent: () => openAddEvent({ onPoint: NOOP, onLetAgent: async () => false }), numbers: state === 'start-filter' ? { ...createVisitorStartNumbers(), events: createVisitorStartNumbers().events.map((event) => ({ ...event, conditions: [{ key: 'plan', value: 'pro', title: 'Plan is Pro' }] })) } : state === 'start' || state === 'start-slow' ? createVisitorStartNumbers(state === 'start-slow') : null, actions: { start: async (input) => {
             const result = state === 'start-filter' && input.counted?.plan.comparison.goal.step?.propertyFilter ? FILTER_REFUSED : await answer.start(input);
             if (result.status === 'done') setVersion((current) => ({ ...current, test: { ...createVisitorTest('running', current.choices), startedAtMs: VISITOR_VERSIONS_NOW, shares: input.shares } }));
             return result;

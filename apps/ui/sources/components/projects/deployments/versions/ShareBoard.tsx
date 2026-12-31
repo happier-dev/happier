@@ -13,7 +13,7 @@ import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { VersionBadge } from './VersionBadge';
 import { VersionPicture } from './VersionPicture';
 import { useTakenVersionPicture } from './useDeploymentVersionPicture';
-import { hasPicturePlace } from './versionPictureBinding';
+import { hasPicturePlace, type VersionPictureBinding } from './versionPictureBinding';
 import { versionLetter } from './versionWords';
 
 const HANDLE_PX = 16;
@@ -89,7 +89,7 @@ const SharePercent = React.memo(function SharePercent({ testID, share, label, di
 });
 
 /** One version's part of the board. Badge and share turn light once a picture lies under them. */
-function BoardVersion({ choice, index, share, narrow, disabled, onChange }: Readonly<{ choice: DeploymentVersionChoiceView; index: number; share: number; narrow: boolean; disabled?: boolean; onChange: (share: number) => void }>) {
+function BoardVersion({ choice, index, share, narrow, disabled, onChange }: Readonly<{ choice: DeploymentVersionChoiceView & VersionPictureBinding; index: number; share: number; narrow: boolean; disabled?: boolean; onChange: (share: number) => void }>) {
     const { picture } = useTakenVersionPicture(choice);
     const pictured = choice.picture !== null || picture !== null;
     return (

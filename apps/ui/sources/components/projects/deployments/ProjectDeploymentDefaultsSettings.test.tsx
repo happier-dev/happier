@@ -44,7 +44,7 @@ describe('Project deployment defaults', () => {
                     source: { kind: 'plugin', contribution: { pluginId: `happier.deploy.${targetKind}`, localId: targetKind } } }),
                 memberVersions: {}, secretRevisions: [], builtInUrls: [] };
             const screen = await renderScreen(<DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-                definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {} }}
+                definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {}, readDraft: () => null }}
                 demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null} />);
             await screen.pressByTestIdAsync('project-deployments.environment.settings.account-defaults');
             expect(router.spies.push).toHaveBeenLastCalledWith({ pathname: '/settings/deployments', params: { serverId: account.scope.serverId } });

@@ -1,6 +1,8 @@
 import { BrowserDiagnosticsEvalResultV1Schema, type BrowserDiagnosticsEvalRequestV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createDeferred, type Deferred } from '@/dev/testkit/hooks/createDeferred';
+
 import { createPageEditorPreview } from './preview';
 import type { PageEditorEntry } from './types';
 
@@ -71,9 +73,9 @@ describe('managed page preview', () => {
             target: { kind: 'selector', selector: '#checkout', matchCount: 1 }, words: 'Checkout', styles: {},
             rect: { x: 10, y: 20, width: 40, height: 30 }, fallback: null, matchCount: 1, parents: [], previous: null, next: null,
             pageColors: [], linkAddress: null, imageAddress: null, sameParts: 1 };
-        const waits: PromiseWithResolvers<string>[] = [];
+        const waits: Deferred<string>[] = [];
         const execute = async (_id: string, raw: unknown) => {
-            const wait = Promise.withResolvers<string>();
+            const wait = createDeferred<string>();
             waits.push(wait);
             return completed(raw as BrowserDiagnosticsEvalRequestV1, await wait.promise);
         };

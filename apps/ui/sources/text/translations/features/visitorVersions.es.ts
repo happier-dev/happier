@@ -441,7 +441,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     keptName: "Se quedó: {name}.",
     noDifference: "Sin diferencia. Todo quedó como estaba.",
     stoppedRow: "Detenida. Todo quedó como estaba.",
-    oldInCode: "La versión antigua sigue en el código.",
+    oldVersionInCode: "La versión antigua sigue en el código.",
     takeItOut: "Quitarla",
     readyRow: "Lista. Aún no la ve nadie. Empiézala cuando quieras.",
     stepDesigns: "Diseños",

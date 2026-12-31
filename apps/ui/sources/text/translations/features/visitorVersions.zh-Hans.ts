@@ -441,7 +441,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     keptName: "已保留：{name}。",
     noDifference: "没有差别。一切保持原样。",
     stoppedRow: "已停止。一切保持原样。",
-    oldInCode: "旧版本还在代码里。",
+    oldVersionInCode: "旧版本还在代码里。",
     takeItOut: "移除",
     readyRow: "已就绪。还没有人看到。想开始时就开始。",
     stepDesigns: "设计",

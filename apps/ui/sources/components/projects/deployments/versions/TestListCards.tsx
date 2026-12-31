@@ -139,7 +139,7 @@ export const DoneTestRow = React.memo(function DoneTestRow({ change, version, re
             {onTakeOut ? (
                 <View style={[styles.left, phone ? styles.leftPhone : null]}>
                     <Icon name="code" size={14} color={theme.colors.text.secondary} />
-                    <Text variant="body" style={styles.quiet}>{t('visitorVersions.oldInCode')}</Text>
+                    <Text variant="body" style={styles.quiet}>{t('visitorVersions.oldVersionInCode')}</Text>
                     <TextLinkButton testID={`visitor-tests.${change.key}.takeOut`} label={t('visitorVersions.takeItOut')} onPress={() => onTakeOut(change.key)} />
                 </View>
             ) : null}
