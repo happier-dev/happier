@@ -129,8 +129,9 @@ it.each(['plain', 'e2ee', 'foreign receiver'] as const)('uses the committed Work
   const input = projectSessionSpawnNewActionInputV2(launchInput);
   const launch = projectDiscussionModelParticipantLaunchV1(launchInput);
   const salt = createDiscussionParticipantLaunchSaltV1();
+  const { name: _name, ...publicSelection } = projectDiscussionModelParticipantDisplayV1(launch);
   const reservation = { launch, salt, reserved: { kind: 'sealed' as const,
-    ...projectDiscussionModelParticipantDisplayV1(launch), launch: 'sealed-reservation',
+    ...publicSelection, launch: 'sealed-reservation',
     tag: discussionParticipantLaunchTagV1(launch, salt) } };
   const sessionStartLeaf = { invocationId: 'live-launch-invocation' };
   const origin = { runId: 'run', requestId, sessionStartLeaf };
