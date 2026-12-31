@@ -37,6 +37,9 @@ type CheckSettingsProps = Readonly<{
     side: CheckSide;
     limit: number | null;
     unit: CheckUnit;
+    /** It also tells when no number comes. */
+    noNumber: boolean;
+    onNoNumberChange: (noNumber: boolean) => void;
     /** Where a second limit starts; null while there is no first one to go further than. */
     secondStart: number | null;
     /** Null for a check that isn't saved yet. */
@@ -54,6 +57,7 @@ export function CheckSettings(props: CheckSettingsProps) {
             <CheckLooksLine {...props} />
             {props.counted || props.care.atLeast !== null ? <CheckAtLeastLine {...props} /> : null}
             <CheckAgainLine {...props} />
+            <CheckNoNumberLine {...props} />
         </ItemGroup>
     </View>;
 }
@@ -122,6 +126,13 @@ export function CheckAgainLine(props: LineProps & Pick<CheckSettingsProps, 'care
                 row: care.readings > 1 ? t('viewChecks.rowWords', { count: care.readings, unit: props.unit }) : null })}</Text>
         </>}
     </SettingLine>;
+}
+
+/** A number that doesn't come is news of its own, which only some people want. */
+export function CheckNoNumberLine(props: Pick<LineProps, 'testID' | 'showDivider'> & Pick<CheckSettingsProps, 'noNumber' | 'onNoNumberChange'>) {
+    const testID = props.testID ?? 'view-check.no-number';
+    return <Item testID={testID} title={t('viewChecks.noNumber')} subtitle={t('viewChecks.noNumberLine')} showChevron={false} showDivider={props.showDivider}
+        rightElement={<Switch testID={`${testID}.switch`} value={props.noNumber} onValueChange={props.onNoNumberChange} />} />;
 }
 
 /** One answer in a row that opens on its fields. It keeps for itself whether it is open unless its page says so. */

@@ -218,6 +218,8 @@ export type WorkflowBlockListEditorProps = Readonly<{
    * view's one card (round 1116c). Selection, numbering and every edit stay this list's.
    */
   onlyBlockId?: string;
+  /** `false`: that one block is an Agent step whose place already names it, so its card stands alone (a check's "Look into it"). */
+  onlyBlockHeading?: false;
   /** Names the scope for the Add control's accessible hint. */
   scopeLabel?: string;
   /**
@@ -1124,6 +1126,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
           {block.kind === 'step' && !drawsStepCard && row.summary === null ? (
             <WorkflowStepEditor
               nameEditor={nameEditorFor(block)}
+              {...(isTopLevelList(list) && props.onlyBlockId === block.id && props.onlyBlockHeading === false ? { heading: false as const } : {})}
               draft={row.definition}
               readDraft={readDraft}
               {...(row.stepPresentation ? { stepPresentation: row.stepPresentation } : {})}

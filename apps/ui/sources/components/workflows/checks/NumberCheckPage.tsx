@@ -9,7 +9,7 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { readServiceCheckRouteParams } from '@/components/projects/deployments/deploymentNavigation';
 import { formatServiceCheckMoment } from '@/components/projects/deployments/formatServiceCheckMoment';
-import { metricCheckByline, MetricCheckActionsContext, metricCheckListFacts, metricCheckListRows, metricCheckPausedUntil, metricCheckReadingLimits, metricCheckState, metricCheckTitle, type MetricCheckListRow } from '@/components/projects/deployments/metricCheckRows';
+import { metricCheckByline, MetricCheckActionsContext, metricCheckListFacts, metricCheckListRows, metricCheckPausedUntil, metricCheckReadingLimits, metricCheckState, metricCheckTitle, type MetricCheckListRow, type MetricCheckLook } from '@/components/projects/deployments/metricCheckRows';
 import { ServiceCheckBars, type ServiceCheckBarCell } from '@/components/projects/deployments/ServiceCheckBars';
 import { SERVICE_CHECK_ROW_BARS, serviceCheckStatusWord } from '@/components/projects/deployments/serviceCheckPresentation';
 import { useMetricCheckNow, useMetricCheckRowActions } from '@/components/projects/deployments/useMetricCheckRowActions';
@@ -55,6 +55,7 @@ import type { HostedCheckNowSigner } from './monitoringCheckNow';
 import { findMonitoringMetricCheck, monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks, type MetricCheckReading, type MetricCheckRow } from './monitoringMetricChecks';
 import { readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
 import { checkMessageOf } from './useCheckEdit';
+import { useMetricCheckLooks } from './useMetricCheckLooks';
 import { useOpenedHomeCheck } from './useHomeCheck';
 import { NUMBER_CHECK_LOOKS, useNumberCheckLooks } from './useNumberCheckLooks';
 import { readCheckedViewId, readViewChecks, type CheckUnit, type ViewCheckRecord } from './viewCheck';
@@ -110,7 +111,9 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     const [viewTitle] = useArtifactTitleProjections(lifetime.scope, viewId ? [viewId] : [], viewId !== null, null, lifetime);
     const name = metric.name ?? viewTitle ?? null;
     const named = React.useMemo(() => ({ ...metric, name }), [metric, name]);
-    const row = React.useMemo(() => metricCheckListRows(lifetime.scope, [named], new Map([[metric.key, looks.readings]]))[0]!, [lifetime, named, metric.key, looks.readings]);
+    const read = React.useMemo(() => new Map([[metric.key, looks.readings]]), [metric.key, looks.readings]);
+    const crossingLooks = useMetricCheckLooks(shown, read, lifetime, presented);
+    const row = React.useMemo(() => metricCheckListRows(lifetime.scope, [named], read, crossingLooks)[0]!, [lifetime, named, read, crossingLooks]);
     const byComputer = record?.kind === 'window' && record.looker === 'computer' ? record : null;
     const machine = useServerScopedMachineLabel(serverId, byComputer?.machineId ?? null);
     const channels = useNotifyMeChannelOptions(byComputer !== null && byComputer.value.sendTo.length > 0, lifetime);
@@ -128,7 +131,7 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
             change={viewId ? { artifactId: viewId, lifetime, canApprove: readInstalledBrokerClient() !== null } : null}
             onOpenView={viewId ? () => router.push(artifactViewRoute(viewId, { serverId })) : null}
-            onOpenWorkflow={() => router.push(resolveTriggerEditorHref({ automationId, triggerId, serverId }))} />
+            onOpenLook={route => router.push(route)} onOpenWorkflow={() => router.push(resolveTriggerEditorHref({ automationId, triggerId, serverId }))} />
     </MetricCheckActionsContext.Provider>;
 }
 
@@ -148,10 +151,12 @@ export function NumberCheckDetail(props: Readonly<{
     channelOptions: React.ComponentProps<typeof CheckSendTo>['options'];
     onOpenView: (() => void) | null;
     onOpenWorkflow: () => void;
+    /** The Agent's own work on the crossing. */
+    onOpenLook: (route: MetricCheckLook['route']) => void;
     nowMs?: number;
 }>) {
     const { row, looks } = props;
-    const { metric, readings } = row;
+    const { metric, readings, look } = row;
     const styles = stylesheet;
     const nowMs = props.nowMs ?? Date.now();
     /** A result of today says so: its clock time alone would name no day. */
@@ -215,7 +220,7 @@ export function NumberCheckDetail(props: Readonly<{
     const summary = formatTriggerSummary(metric.trigger);
     const looksWhen = joinHappierFacts(summary, props.looker ? t('viewChecks.computerLooks', { computer: props.looker }) : metric.looker === 'home' ? t('viewChecks.homeLooks') : null);
     const act = (id: string) => rowActions.secondaryActions?.some(action => action.id === id) ? (anchorRef?: React.RefObject<View | null>) => rowActions.onSecondaryAction?.(id, { anchorRef }) : null;
-    const look = act('check-now');
+    const lookNow = act('check-now');
     const change = act('change');
     const goOn = act('resume');
     const pause = act('pause');
@@ -230,9 +235,9 @@ export function NumberCheckDetail(props: Readonly<{
     return <CorePluginUiPresentationScope><ItemList testID="number-check.page">
         <MainScreenHeader testID="number-check.header" title={title} alwaysShowTitle leading={<PageHeaderMarkIcon name="pulse" />}
             description={sided ? t('viewChecks.tellsYou', { name: title, ...sided, row: kept?.row ?? null }) : metricCheckByline(row)}
-            actions={look && !phone ? <View style={styles.actions}>
+            actions={lookNow && !phone ? <View style={styles.actions}>
                 <RoundButton testID="number-check.check-now" display="secondary" title={t('projects.deployments.services.checkNow')} loading={now.looking}
-                    leading={<Icon name="arrow-clockwise" size={16} color={theme.colors.text.primary} />} onPress={() => look()} />
+                    leading={<Icon name="arrow-clockwise" size={16} color={theme.colors.text.primary} />} onPress={() => lookNow()} />
                 {menu}
             </View> : menu} />
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
@@ -241,7 +246,8 @@ export function NumberCheckDetail(props: Readonly<{
             action={goOn ? { testID: 'number-check.go-on', label: t(paused ? 'viewChecks.goOnNow' : `${n}.startAgain`), loading: rowActions.busy, onPress: () => goOn() } : null} /> : null}
         {past && last ? <PageNotice testID="number-check.past" iconName="warning-circle" tone={kind === 'crossed_second_limit' ? 'danger' : 'warning'}
             title={sided ? t('viewChecks.pastOn', { ...sided, day: formatWithCachedDateTimeFormatter(last.at, undefined, { weekday: 'long' }) }) : word(metric.state, last)}
-            description={sided ? t('viewChecks.messageWords', sided) : metricCheckByline(row)} />
+            description={sided ? [t('viewChecks.messageWords', sided), look?.words].filter(Boolean).join(' ') : metricCheckByline(row)}
+            action={look ? { testID: 'number-check.look', label: t(look.state === 'looked' ? 'viewChecks.seeFound' : 'common.open'), onPress: () => props.onOpenLook(look.route) } : null} />
             : unread ? <PageNotice testID="number-check.unread" iconName="warning-circle" tone="warning" title={word(metric.state)} description={metricCheckByline(row)} /> : null}
         <ItemGroup surface="none" testID="number-check.recent"><View style={styles.bars}>
             <ServiceCheckBars cells={bars.map(cell)} slots={NUMBER_CHECK_LOOKS} size="full" label={t(`${m}.columnRecent`, { count: NUMBER_CHECK_LOOKS })} decorative={false} testID="number-check.bars" />

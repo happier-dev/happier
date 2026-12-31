@@ -57,6 +57,28 @@ export type ViewCheckCopy = Readonly<{
     /** The words after the number while nobody wrote their own. */
     messageWords: (params: Limit) => string;
     noAi: string;
+    /** The two answers to "what happens then". */
+    tellMe: string;
+    lookInto: string;
+    /** Under the second one: what arrives when. */
+    lookOrder: string;
+    /** Where the notice can't name its check, what was found stands with the check instead. */
+    lookOrderApart: string;
+    /** What the Agent is told while nobody wrote it; `value` is the number the check read. */
+    lookPrompt: (params: Named & Readonly<{ value: string }>) => string;
+    lookPromptHome: (params: Named) => string;
+    startsWhenOn: (params: Readonly<{ computer: string }>) => string;
+    needsAgent: string;
+    /** The setting's row, with its line below. */
+    noNumber: string;
+    noNumberLine: string;
+    /** What became of it, on the check, its row and its notice. */
+    isLooking: (params: Readonly<{ agent: string }>) => string;
+    looked: (params: Readonly<{ agent: string }>) => string;
+    lookFailed: (params: Readonly<{ agent: string }>) => string;
+    seeFound: string;
+    /** In an Agent's place where the check names none. */
+    anAgent: string;
     settings: string;
     /** What the number is called where it is a token in a text. */
     value: string;

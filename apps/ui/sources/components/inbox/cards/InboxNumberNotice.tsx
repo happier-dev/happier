@@ -3,7 +3,9 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { readWorkflowActionInvocationV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { HAPPIER_WORK_PAGE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { showPauseMetricCheckSheet } from '@/components/projects/deployments/PauseMetricCheckSheet';
@@ -11,11 +13,15 @@ import { openMetricCheckRow } from '@/components/projects/deployments/useMetricC
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CheckToldChart, isToldPastLimit } from '@/components/workflows/checks/CheckToldChart';
 import { findMonitoringMetricCheck, monitoringMetricCheckActions, projectMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
 import { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
+import { findHomeCheckLookSet } from '@/components/workflows/checks/homeCheckLook';
+import { isLookRunFailed, useCrossingLooks, type MetricCheckCrossing } from '@/components/workflows/checks/useMetricCheckLooks';
+import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -44,10 +50,17 @@ function useNoticeCheck(identity: AutomationTriggerReferenceV1 | undefined, serv
   const metric = React.useMemo(() => {
     if (!identity) return undefined;
     const set = sets.find(candidate => candidate.automationId === identity.automationId);
-    return set && findMonitoringMetricCheck(projectMonitoringMetricChecks([set]), identity);
+    const apart = findHomeCheckLookSet(sets, identity);
+    return set && findMonitoringMetricCheck(projectMonitoringMetricChecks(apart ? [set, apart] : [set]), identity);
   }, [identity, sets]);
   const actions = React.useMemo(() => lifetime && monitoringMetricCheckActions(lifetime), [lifetime]);
-  return metric?.canChange && actions ? { metric, actions } : null;
+  return metric?.canChange && actions && lifetime ? { metric, actions, lifetime, presented } : null;
+}
+
+/** The Run that wrote a notice: a check's own message names the Run, the step and the attempt it came from. */
+function readNoticeRunId(actionRequestId: string | null): string | null {
+  const runId = WorkflowRunIdV1Schema.safeParse(actionRequestId?.split('/')[0]);
+  return runId.success && readWorkflowActionInvocationV1(runId.data, actionRequestId ?? undefined) ? runId.data : null;
 }
 
 /** A notice that is a card of its own among the rows: its row, then the picture and what can be done. */
@@ -85,6 +98,8 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   /** The Inbox row and stored notice an Agent is asked about, with what the notice says and where its chart is. */
   itemKey: string;
   noticeId: string;
+  /** What its check sent it with; null for a notice no Run wrote. */
+  actionRequestId: string | null;
   sentence: string;
   route: string;
   /** An Agent already looks into it, or has: its head stands above the row, so nothing is left to ask here. */
@@ -100,9 +115,25 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   const { onOpen, onOpenCheck, phone, testID } = props;
   const check = useNoticeCheck(props.checkIdentity, props.serverId);
   const [resuming, resume] = useHappyAction(async () => { if (check) await check.actions.resume(check.metric); });
-  const kind = check?.metric.state.kind;
+  const metric = check?.metric;
+  const kind = metric?.state.kind;
   const pause = check?.actions.pause;
-  const askable = !props.asked && isToldPastLimit(props.curve);
+  // The Home starts another Workflow for the crossing it told, and the Run keeps which one that was.
+  const apart = metric?.looksInto?.automationId;
+  const started = useWorkflowRunWindow(`automation:${apart ?? ''}`, { accountLifetime: check?.lifetime ?? null, enabled: apart !== undefined, demanded: check?.presented === true });
+  const toldAt = props.curve.points[props.curve.pointIndex]?.periodEnd;
+  const crossings = React.useMemo((): MetricCheckCrossing[] => {
+    if (!metric?.looksInto) return [];
+    if (metric.looksInto.automationId !== undefined) return started.rows.flatMap(({ id, summary }) =>
+      summary?.origin.kind === 'automation' && summary.origin.cause && 'occurredAt' in summary.origin.cause && summary.origin.cause.occurredAt === toldAt
+        ? [{ metric, runId: id, failed: isLookRunFailed(summary.state) }] : []);
+    const runId = readNoticeRunId(props.actionRequestId);
+    return runId === null ? [] : [{ metric, runId }];
+  }, [metric, started.rows, toldAt, props.actionRequestId]);
+  const looks = useCrossingLooks(crossings, check?.lifetime ?? null, check?.presented === true);
+  const look = metric && looks.get(metric.key);
+  // Its check already asked an Agent, so there is nothing left to ask here.
+  const askable = !look && !props.asked && isToldPastLimit(props.curve);
   const { binding } = useServerCredentialAccountScopeBinding(askable ? props.serverId : null);
   const [asking, setAsking] = React.useState<Pick<React.ComponentProps<typeof InvestigationStart>, 'lifetime' | 'sources'> | null>(null);
   const endAsking = React.useCallback(() => setAsking(null), []);
@@ -120,6 +151,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
       {props.curve.points.length > 1 ? (
         <CheckToldChart testID={`${testID}.chart`} name={props.title} curve={props.curve} phone={phone} onPress={onOpen} />
       ) : null}
+      {look ? <Text testID={`${testID}.look`} variant="meta" style={styles.look}>{look.words}</Text> : null}
       <View style={styles.actions}>
         <View style={styles.menu}>{props.menu}</View>
         {check ? <RoundButton testID={`${testID}.change`} size="small" display="inverted" title={t(`${n}.change`)}
@@ -128,7 +160,8 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
           loading={resuming} onPress={resume} />
           : check && pause && kind !== 'stopped' ? <RoundButton testID={`${testID}.pause`} size="small" display="inverted" title={t(`${n}.pause`)}
             onPress={(event) => showPauseMetricCheckSheet({ onPause: (until) => pause(check.metric, until), anchor: resolvePressTriggerAnchor(event) })} /> : null}
-        {askable ? <RoundButton testID={`${testID}.ask`} size="small" title={t(`${n}.askWhy`)} disabled={!binding} loading={asking !== null} onPress={ask} />
+        {look ? <RoundButton testID={`${testID}.see`} size="small" title={t(look.state === 'looked' ? 'viewChecks.seeFound' : `${n}.openIt`)} onPress={() => onOpenCheck(look.route)} />
+          : askable ? <RoundButton testID={`${testID}.ask`} size="small" title={t(`${n}.askWhy`)} disabled={!binding} loading={asking !== null} onPress={ask} />
           : <RoundButton testID={`${testID}.open`} size="small" title={t(`${n}.openIt`)} onPress={onOpen} />}
       </View>
       {asking ? <InvestigationStart {...asking} onEnd={endAsking} /> : null}
@@ -143,5 +176,6 @@ const styles = StyleSheet.create((theme) => ({
   card: { paddingTop: theme.space.s8, paddingBottom: theme.space.s16 },
   mark: { width: 28, height: 28, borderRadius: theme.borderRadius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.state.attention.background },
   menu: { marginRight: 'auto', marginLeft: -theme.space.s4 },
+  look: { color: theme.colors.text.secondary, paddingTop: theme.space.s12 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s8, paddingTop: theme.space.s12 },
 }));

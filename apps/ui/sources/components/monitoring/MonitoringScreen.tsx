@@ -44,6 +44,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { useProjectSourceNames } from '@/components/projects/sources/useProjectSources';
 import { monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMetricChecksNamedByView, useMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
+import { useMetricCheckLooks } from '@/components/workflows/checks/useMetricCheckLooks';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { MonitoringAddCheck, showAddressCheckSheet } from './MonitoringAddCheck';
 import { useMonitoringCheckFilter, type MonitoringCheckFilter } from './useMonitoringCheckFilter';
@@ -180,12 +181,13 @@ function MonitoringSectionBody(
   const filter = useMonitoringCheckFilter(checks, numberRows, projectNames);
   // Only what the filter shows has its last looks read.
   const history = useMonitoringMetricCheckHistory(lifetime, filter.shownMetrics, presented);
+  const looks = useMetricCheckLooks(filter.shownMetrics, history, lifetime, presented);
   const metrics = React.useMemo((): MonitoringMetrics => ({
-    all: scope ? metricCheckListRows(scope, numberRows, history) : NO_METRICS.all,
-    shown: scope ? metricCheckListRows(scope, filter.shownMetrics, history) : NO_METRICS.shown,
+    all: scope ? metricCheckListRows(scope, numberRows, history, looks) : NO_METRICS.all,
+    shown: scope ? metricCheckListRows(scope, filter.shownMetrics, history, looks) : NO_METRICS.shown,
     status: numbers.status,
     retry: numbers.retry,
-  }), [filter.shownMetrics, history, numbers.retry, numberRows, numbers.status, scope]);
+  }), [filter.shownMetrics, history, looks, numbers.retry, numberRows, numbers.status, scope]);
   const actions = React.useMemo(() => lifetime && monitoringMetricCheckActions(lifetime, numbers.hostedSigner), [lifetime, numbers.hostedSigner]);
   return (
     <MetricCheckActionsContext.Provider value={actions}>

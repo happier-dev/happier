@@ -124,6 +124,8 @@ type SelectionTilesBaseProps<T extends string> = {
     descriptionPlacement?: 'beside' | 'below';
     /** `center`: a compact card's short values at one fixed height, or a card's words under the picture it leads with. */
     contentAlign?: 'start' | 'center';
+    /** Cards of a glyph and a title alone: `above` stands the glyph over the title. */
+    glyphPlacement?: 'beside' | 'above';
     renderOptionFooter?: SelectionTileFooterRenderer<T>;
     /** Card variant: `trailing` stands the footer at the tile's end, outside the choice (a phone option row's Try). */
     footerPlacement?: 'below' | 'trailing';

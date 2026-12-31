@@ -10,14 +10,15 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { formatCheckNumber } from './checkFormat';
+import { readHomeLookSource, type HomeCheckLook, type HomeCheckLookEdit } from './homeCheckLook';
 import type { CheckPreviewRead } from './useCheckPreview';
 import { readHomeCheckChange, useHomeCheckSave } from './useHomeCheck';
-import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
-    type CheckPeriod, type CheckSide, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
+import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
+    type CheckLookStep, type CheckPeriod, type CheckSide, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
 
 export type WindowCheckRecord = Extract<ViewCheckRecord, { kind: 'window' }>;
 
-const MISSING = { limit: 'viewChecks.needsLimit', machine: 'viewChecks.needsMachine', schedule: 'viewChecks.needsSchedule', second_limit: 'viewChecks.secondLimitCloser' } as const satisfies Record<Exclude<ViewCheckMissing, 'too_often'>, string>;
+const MISSING = { agent: 'viewChecks.needsAgent', limit: 'viewChecks.needsLimit', machine: 'viewChecks.needsMachine', schedule: 'viewChecks.needsSchedule', second_limit: 'viewChecks.secondLimitCloser' } as const satisfies Record<Exclude<ViewCheckMissing, 'too_often'> | 'agent', string>;
 
 export function defaultCheckTexts(name: string, side: CheckSide, limit: number | null) {
     const shown = limit === null ? '…' : formatCheckNumber(limit);
@@ -26,6 +27,17 @@ export function defaultCheckTexts(name: string, side: CheckSide, limit: number |
 
 /** The number leads the message; the words after it are the person's to change. */
 export const checkMessageWith = (words: string) => buildCheckMessage(value => t('viewChecks.message', { value, words }), t('viewChecks.value'));
+
+/**
+ * What an Agent is asked while nobody wrote it: the number the check read, and to say why without changing anything.
+ * For the Home the number is read again when the Agent starts and stands below these words, so they hold none.
+ */
+export function createCheckLookStep(name: string, home = false): CheckLookStep {
+    const { document, input } = home ? { document: { text: t('viewChecks.lookPromptHome', { name }), references: [] }, input: [] }
+        : buildCheckMessage(value => t('viewChecks.lookPrompt', { name, value }), t('viewChecks.value'));
+    return { kind: 'step', id: CHECK_LOOK_STEP_ID, execution: { permissionMode: 'read-only' },
+        document: { ...document, references: [...document.references], attachments: [] }, input: [...input], result: { kind: 'text' } };
+}
 
 /** A check's message as it arrives, with the number it was about; its usual words unless somebody wrote others. */
 export function checkMessageOf(own: ViewCheckValue['message'] | null, rule: Readonly<{ side: CheckSide; limit: string }>, value: string): string {
@@ -56,13 +68,18 @@ export function useCheckEdit(props: Readonly<{
     read: Pick<CheckPreviewRead, 'source' | 'machineId' | 'homeCanLook'>;
     /** The numbers a new check's limit is suggested from. */
     periods: readonly CheckPeriod[] | null;
+    /** What looks into a check of the Home, null for none; left out where that can't be shown, and then it stays as it is. */
+    homeLook?: HomeCheckLook | null;
     /** What the Home does needs an approval that only the desktop and phone apps can give. */
     canApprove: boolean;
 }>) {
-    const { artifactId, name, record, lifetime, accountLifetime, read, periods, canApprove } = props;
+    const { artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove } = props;
     const stored = record?.value ?? null;
-    const notifyOnMissingUpdates = stored?.notifyOnMissingUpdates;
-    const investigation = record?.looker === 'computer' ? record.value.investigation : undefined;
+    const [notifyOnMissingUpdates, setNotifyOnMissingUpdates] = React.useState(stored?.notifyOnMissingUpdates === true);
+    const storedLook = record?.looker === 'computer' ? record.value.investigation : homeLook ? { name, step: homeLook.step } : undefined;
+    const [looksInto, setLooksInto] = React.useState(storedLook !== undefined);
+    // Who looks decides what the words can hold, so what was written for one isn't used for the other.
+    const [written, setWritten] = React.useState<Readonly<{ home: boolean; step: CheckLookStep }> | null>(null);
     const [chosenSide, setSide] = React.useState<CheckSide | undefined>(stored?.side);
     const side = React.useMemo(() => chosenSide ?? suggestCheckSide(periods ?? []), [chosenSide, periods]);
     // undefined: nobody chose a limit yet, so the window suggests one from the numbers.
@@ -77,12 +94,22 @@ export function useCheckEdit(props: Readonly<{
     const { source } = read;
     const granularity = source ? readCheckGranularity(source) : 'day';
     const defaultWhen = React.useMemo(() => defaultCheckSchedule(granularity), [granularity]);
-    const machineId = read.machineId ?? (record?.looker === 'computer' ? record.machineId : null);
+    const machineId = homeLook?.machineId ?? read.machineId ?? (record?.looker === 'computer' ? record.machineId : null);
     // The Home tells the phone and the Inbox itself; another place to send to is only reached from a computer.
     const homeCanLook = read.homeCanLook && sendTo.length === 0;
     const [computerInstead, setComputerInstead] = React.useState(false);
     // A saved check stays with who looks for it.
     const home = record ? record.looker === 'home' : homeCanLook && !(computerInstead && machineId !== null);
+    // An Agent needs a computer, whoever looks at the number, and reads the numbers of a saved View.
+    const homeSource = React.useMemo(() => home && source && 'viewRef' in source ? readHomeLookSource(source) : null, [home, source]);
+    const canLookInto = machineId !== null && (home ? homeLook !== undefined && homeSource !== null : source !== null && 'viewRef' in source);
+    const storedStep = storedLook?.step;
+    const lookStep = React.useMemo(() => written?.home === home ? written.step : storedStep
+        ?? { ...createCheckLookStep(name, home), ...(written ? { execution: written.step.execution } : {}) }, [written, home, storedStep, name]);
+    const onLookStepChange = React.useCallback((step: CheckLookStep) => setWritten({ home, step }), [home]);
+    const storedLookName = storedLook?.name;
+    const investigation = React.useMemo(() => looksInto && canLookInto ? { name: storedLookName ?? name, step: lookStep } : undefined,
+        [looksInto, canLookInto, storedLookName, name, lookStep]);
     const ownWhen = chosenWhen ?? defaultWhen;
     const when = React.useMemo(() => home ? homeCheckSchedule(ownWhen) : ownWhen, [home, ownWhen]);
     const [enabled, setEnabled] = React.useState(record ? isCheckOn(record.set) : true);
@@ -96,21 +123,28 @@ export function useCheckEdit(props: Readonly<{
     const byHome = React.useMemo(() => home && (source || record)
         ? buildHomeCheckWrite({ side, limit, when, care, notifyOnMissingUpdates }) : null,
     [home, source, record, side, limit, when, care, notifyOnMissingUpdates]);
-    const built = home ? byHome : byComputer;
+    const execution = investigation?.step.execution;
+    const needsAgent = investigation !== undefined && execution?.agentTarget === undefined && execution?.participant === undefined;
+    const ready = home ? byHome : byComputer;
+    const built = ready?.ready && needsAgent ? { ready: false, missing: 'agent' } as const : ready;
     const { add: addHome, change: changeHome } = useHomeCheckSave(artifactId, lifetime);
+    const look = React.useMemo((): HomeCheckLookEdit | undefined => canLookInto && homeSource && homeLook !== undefined && machineId !== null
+        ? { stored: homeLook, step: investigation?.step ?? null, name, machineId, source: homeSource } : undefined, [canLookInto, homeSource, homeLook, machineId, investigation, name]);
     const homeRecord = record?.looker === 'home' ? record : null;
-    const changes = homeRecord && byHome?.ready ? readHomeCheckChange(homeRecord, byHome, enabled) : null;
+    const changes = homeRecord && byHome?.ready ? readHomeCheckChange(homeRecord, byHome, enabled, look) : null;
     // What the Home does is what the person approved, and the old rule counts until they approve the new one.
     const asks = !changes?.needsApproval ? null : !changes.rule || !changes.on || !enabled ? t('viewChecks.approve')
         : homeRecord?.value.limit != null && homeRecord.value.limit !== limit ? t('viewChecks.approveLimit', { limit: formatCheckNumber(homeRecord.value.limit) }) : t('viewChecks.approveRule');
     const locked = homeRecord !== null && !canApprove;
     const missing = built && !built.ready && built.missing !== 'too_often' ? t(MISSING[built.missing]) : null;
     // What was last saved, so that a page showing the check in place knows whether there is something to save.
-    const [saved, setSaved] = React.useState(() => ({ side, limit, when, care }));
-    const changed = !sameStrictJsonValue(saved, { side, limit, when, care }, { omitUndefinedObjectMembers: true });
+    const [saved, setSaved] = React.useState(() => ({ side, limit, when, care, notifyOnMissingUpdates, investigation }));
+    const changed = !sameStrictJsonValue(saved, { side, limit, when, care, notifyOnMissingUpdates, investigation }, { omitUndefinedObjectMembers: true });
     const edit = React.useCallback(<Args extends readonly unknown[]>(set: (...args: Args) => void) => (...args: Args) => { setStatus(null); set(...args); }, []);
     const onSideChange = React.useMemo(() => edit(setSide), [edit]);
     const onCareChange = React.useMemo(() => edit(setCare), [edit]);
+    const onNoNumberChange = React.useMemo(() => edit(setNotifyOnMissingUpdates), [edit]);
+    const onLooksIntoChange = React.useMemo(() => edit(setLooksInto), [edit]);
     const onLimitChange = React.useMemo(() => edit((next: number | null) => { setSide(side); setLimit(next); }), [edit, side]);
     const onSecondLimitChange = React.useMemo(() => edit((secondLimit: number) => setCare(current => ({ ...current, secondLimit }))), [edit]);
 
@@ -131,7 +165,7 @@ export function useCheckEdit(props: Readonly<{
     }, [accountLifetime]);
     /** True once it is saved. */
     const save = React.useCallback(async () => {
-        const run = byHome?.ready ? () => homeRecord ? changeHome(homeRecord, byHome, enabled) : addHome(byHome, name)
+        const run = !built?.ready ? null : byHome?.ready ? () => homeRecord ? changeHome(homeRecord, byHome, enabled, look) : addHome(byHome, name, true, look)
             : home || !byComputer?.ready ? null : () => {
                 const { write } = byComputer;
                 // A saved name can't follow a later limit, so it is the View's alone.
@@ -142,11 +176,12 @@ export function useCheckEdit(props: Readonly<{
                         inputs: write.inputs } }, { accountLifetime });
             };
         if (!run || !await act('save', run, t('viewChecks.saveFailed'))) return false;
-        setSaved({ side, limit, when, care });
+        setSaved({ side, limit, when, care, notifyOnMissingUpdates, investigation });
         return true;
-    }, [home, byHome, byComputer, homeRecord, addHome, changeHome, act, record, name, enabled, accountLifetime, side, limit, when, care]);
+    }, [home, byHome, byComputer, built, homeRecord, addHome, changeHome, look, act, record, name, enabled, accountLifetime, side, limit, when, care, notifyOnMissingUpdates, investigation]);
     return { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled,
         value, byComputer, built, asks, locked, missing, changed, status, pending, act, save, addHome, onSideChange, onCareChange, onLimitChange, onSecondLimitChange,
+        notifyOnMissingUpdates, onNoNumberChange, canLookInto, onLooksIntoChange, onLookStepChange,
         // The Home keeps its clock times in UTC, but the person's own zone stays theirs.
         onWhenChange: (next: typeof when) => setWhen(home ? { ...next, timezone: ownWhen.timezone } : next) };
 }

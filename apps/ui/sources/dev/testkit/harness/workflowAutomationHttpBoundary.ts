@@ -49,14 +49,16 @@ export function createWorkflowAutomationTriggerDetailFixture(automationId: strin
     const transport = trigger.observationTransport;
     const sourceSelectorId = 'sourceSelectorId' in trigger ? trigger.sourceSelectorId
         : AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
-    const envelope = 'triggerDefinitionEnvelope' in trigger ? trigger.triggerDefinitionEnvelope
+    // The one that follows a check of the Home is stored and shown as its public address.
+    const followed = 'homeViewCheck' in trigger ? { homeViewCheck: trigger.homeViewCheck } : null;
+    const envelope = 'homeViewCheck' in trigger ? followed : 'triggerDefinitionEnvelope' in trigger ? trigger.triggerDefinitionEnvelope
         : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding: {
             v: 1, automationId, triggerId: row.triggerId, triggerRevision: revision ?? 0, triggerKind: 'pluginEvent',
             eventRef: trigger.eventRef, sourceSelectorId,
         }, definition: createAutomationPluginEventTriggerDefinitionV1(trigger) });
     return AutomationTriggerDetailSchema.parse({ kind: trigger.kind, id: row.triggerId, enabled: trigger.enabled,
         revision: revision ?? 0, createdAt: 1, updatedAt: 1, eventRef: trigger.eventRef,
-        sourceSelectorId, sourceContractVersion: 1,
+        sourceSelectorId, sourceContractVersion: 1, ...followed,
         observation: transport.kind === 'durablePush'
             ? { kind: 'durablePush', webhookEndpointId: transport.webhookEndpointId,
                 endpointMaterializationRef: transport.endpointMaterializationRef, observationStartsAt: 1 }

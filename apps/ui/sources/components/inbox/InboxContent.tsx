@@ -269,7 +269,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     </InboxNumberCard>;
     return curve && numberNotice !== null
         ? <InboxNumberNotice row={row} onOpenCheck={route => { void openCheck(route); }} testID={`inbox.item.${item.key}.number`} title={item.title} curve={curve} checkIdentity={numberNotice.check}
-            itemKey={item.key} noticeId={item.source.id} sentence={fact ?? item.title} route={item.pageRoute} asked={props.investigated}
+            itemKey={item.key} noticeId={item.source.id} actionRequestId={numberNotice.actionRequestId} sentence={fact ?? item.title} route={item.pageRoute} asked={props.investigated}
             serverId={item.source.serverId} phone={props.narrow} menu={noticeMenu} onOpen={() => { void open(); }} />
         : row(open);
 });

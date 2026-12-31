@@ -229,6 +229,8 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
     /** Whether this step is the selected block: its ordinal fills. */
     selected?: boolean;
     nameEditor?: WorkflowBlockNameEditor;
+    /** `false` where the card is all there is to show: its place already says what the step is for. */
+    heading?: false;
     total: number;
     /** Where this step's references, files and attachments are addressed from. */
     composerScope: AuthoringComposerScope;
@@ -347,7 +349,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
             style={workflowEditorStyles.blockBody}
         >
             <View style={workflowEditorStyles.blockHead}>
-            <WorkflowBlockHeading
+            {props.heading === false ? null : <WorkflowBlockHeading
                 nameEditor={props.nameEditor}
                 ordinal={ordinal}
                 selected={props.selected}
@@ -361,7 +363,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                 onSelect={onSelect}
                 testID={`${testIDPrefix}-step-${step.id}-label`}
                 actionsTestID={`${testIDPrefix}-step-${step.id}-actions`}
-            />
+            />}
             {props.slots?.occurrenceSelector ?? null}
 
             {/* A Session carried onto the step binds its conversation. The

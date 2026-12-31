@@ -20,7 +20,9 @@ import { listWorkflowTriggerSets, updateWorkflowTrigger, writeAccountTriggerEnab
 import { t } from '@/text';
 
 import { lookAtMonitoringMetricNow, readHostedCheckNowSigner, type HostedCheckNowSigner } from './monitoringCheckNow';
+import { findHomeCheckLookSet } from './homeCheckLook';
 import { buildNumberCheckHref } from './numberCheckRoute';
+import { CHECK_LOOK_STEP_ID } from './viewCheck';
 
 export type MetricCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
 export type MetricCheckValue<T> = Readonly<{ kind: 'available'; value: T }> | Readonly<{ kind: 'unavailable' }>;
@@ -48,6 +50,8 @@ export type MetricCheckRow = Readonly<MetricCheckIdentity & {
     /** The computer that looks, where one is chosen. */
     machineId?: string;
     nextLookAt?: number | null;
+    /** The step that looks into a crossing, and its Agent where one is named. A check of the Home has it in a Workflow of its own. */
+    looksInto?: Readonly<{ blockId: string; agentId: string | null; automationId?: string }>;
     lastValue: MetricCheckValue<number>;
     unit: MetricCheckValue<string>;
     limits: MetricCheckValue<readonly MetricCheckLimit[]>;
@@ -93,7 +97,11 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
             ? [{ value: condition.threshold, direction: condition.direction }] : []);
         const destination = (hosted || privateCondition !== undefined) && viewId ? { kind: 'data_view', artifactId: viewId } as const
             : { kind: 'workflow_trigger' } as const;
+        const looksInto = set.target?.kind === 'inline' ? walkWorkflowBlocks(set.target.definition.blocks).flatMap(block =>
+            block.kind === 'step' && block.metricReaction ? [{ blockId: block.id, agentId: block.execution?.agentTarget?.identity.localId ?? null }] : [])[0] : undefined;
         for (const trigger of set.triggers) {
+            const apart = viewId ? findHomeCheckLookSet(sets, { automationId: set.automationId, triggerId: trigger.id }) : undefined;
+            const look = apart ? { blockId: CHECK_LOOK_STEP_ID, agentId: null, automationId: apart.automationId } : looksInto;
             const deadline = trigger.kind === 'schedule' ? trigger.pausedUntil : undefined;
             const state = set.turnOffPending ? UNAVAILABLE
                 : !set.enabled || !trigger.enabled ? { kind: 'stopped' } as const
@@ -107,6 +115,7 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
                 ...(viewId && set.observationOnly?.brokerDelivery && trigger.kind === 'schedule' ? { hostedCheck: true as const } : {}),
                 ...(set.project?.machineId ? { machineId: set.project.machineId } : {}),
                 nextLookAt: set.enabled && trigger.enabled && trigger.kind === 'schedule' ? trigger.nextRunAt ?? null : null,
+                ...(look ? { looksInto: look } : {}),
                 lastValue: UNAVAILABLE, unit: UNAVAILABLE, lastReadingAt: null,
                 limits: numericLimits.length > 0 && numericLimits.length === conditions.length ? { kind: 'available', value: numericLimits } : UNAVAILABLE,
                 state,

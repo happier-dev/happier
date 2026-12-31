@@ -6,6 +6,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { newHostedDataViewAutomationDraft, readHostedDataViewScheduleEdit, renewHostedDataViewAutomation, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 
+import { readHomeCheckLookEdit, saveHomeCheckLook, type HomeCheckLookEdit } from './homeCheckLook';
 import { buildHomeCheckWrite, isCheckOn, openHomeCheck, type ViewCheckRecord } from './viewCheck';
 
 type HomeRecord = Extract<ViewCheckRecord, { looker: 'home' }>;
@@ -35,17 +36,18 @@ export function useOpenedHomeCheck(record: ViewCheckRecord | null, artifactId: s
     return opened?.set.automationId === automationId && opened?.set.revision === revision ? opened : null;
 }
 
-/** What saving would change about a check the Home already makes: nothing, only whether it runs, or its rule. */
-export function readHomeCheckChange(record: HomeRecord, write: HomeWrite, enabled: boolean) {
+/** What saving would change about a check the Home already makes: nothing, only whether it runs, its rule, or that it now starts an Agent. */
+export function readHomeCheckChange(record: HomeRecord, write: HomeWrite, enabled: boolean, look?: HomeCheckLookEdit) {
     const saved = buildHomeCheckWrite(record.value);
     const rule = !saved.ready || !sameStrictJsonValue([saved.delivery, saved.trigger], [write.delivery, write.trigger], { omitUndefinedObjectMembers: true });
     const on = isCheckOn(record.set);
-    return { rule, on, needsApproval: rule || (enabled && !on) };
+    return { rule, on, needsApproval: rule || (enabled && !on) || (look !== undefined && readHomeCheckLookEdit(look) === 'add') };
 }
 
 /**
  * Saves a check the Home makes. The Home only does what the person approved, so a new one, a changed rule and switching it on
- * again each go through the review its schedules already have. False when the person says no to it.
+ * again each go through the review its schedules already have. False when the person says no to it. The Workflow that looks
+ * into what it told is saved while the check is on: the Home takes no other.
  */
 export function useHomeCheckSave(artifactId: string, lifetime: ServerAccountScopeLifetime | null) {
     // One approval belongs to one save: trying the same one again continues it and can't make a second check.
@@ -58,20 +60,19 @@ export function useHomeCheckSave(artifactId: string, lifetime: ServerAccountScop
         };
         const pause = (automationId: string, triggerId: HomeRecord['triggerId']) => updateWorkflowTrigger({ automationId, triggerId, patch: { enabled: false } }, { accountLifetime: lifetime });
         return {
-            async add(write: HomeWrite, name: string, enabled = true): Promise<boolean> {
+            async add(write: HomeWrite, name: string, enabled = true, look?: HomeCheckLookEdit): Promise<boolean> {
                 if (!lifetime) return false;
                 const draft = draftFor(write);
                 if (!await saveHostedDataViewAutomation(draft, write.trigger, lifetime, name)) return false;
-                if (!enabled) {
-                    const made = deriveWorkflowObservationTriggerIdentityV1(lifetime.scope.accountId, draft.actionRequestId);
-                    await pause(made.automationId, made.triggerId as HomeRecord['triggerId']);
-                }
+                const made = deriveWorkflowObservationTriggerIdentityV1(lifetime.scope.accountId, draft.actionRequestId);
+                if (look) await saveHomeCheckLook(made, look, lifetime);
+                if (!enabled) await pause(made.automationId, made.triggerId as HomeRecord['triggerId']);
                 return true;
             },
-            async change(record: HomeRecord, write: HomeWrite, enabled: boolean): Promise<boolean> {
+            async change(record: HomeRecord, write: HomeWrite, enabled: boolean, look?: HomeCheckLookEdit): Promise<boolean> {
                 if (!lifetime) return false;
                 const { automationId, revision } = record.set;
-                const { rule, on, needsApproval } = readHomeCheckChange(record, write, enabled);
+                const { rule, on, needsApproval } = readHomeCheckChange(record, write, enabled, look);
                 if (needsApproval) {
                     const controller = new AbortController();
                     const retirement = lifetime.onRetire(() => controller.abort());
@@ -84,6 +85,7 @@ export function useHomeCheckSave(artifactId: string, lifetime: ServerAccountScop
                         retirement.dispose();
                     }
                 }
+                if (look) await saveHomeCheckLook({ automationId, triggerId: record.triggerId }, look, lifetime);
                 if (!enabled && (on || needsApproval)) await pause(automationId, record.triggerId);
                 return true;
             },

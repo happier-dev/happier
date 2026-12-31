@@ -299,6 +299,8 @@ type HappierChoiceTilesBaseProps<T extends string, I extends string> = HappierSe
    * picture, and the picture on the card itself without a ground of its own.
    */
   contentAlign?: 'start' | 'center';
+  /** Cards of a glyph and a title alone: `above` stands the glyph over the title, for a few short answers side by side. */
+  glyphPlacement?: 'beside' | 'above';
   renderOptionFooter?: HappierSelectionTileFooterRenderer<T, I>;
   /**
    * Card variant. `below` (default): the footer continues the text column under it. `trailing`: the footer stands at
@@ -1241,7 +1243,8 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         const glyphColor = props.colors.glyph;
         // A card whose body sits below draws its glyph at the title's size, beside the title alone.
         const below = props.descriptionPlacement === 'below' && !sheet;
-        const glyphSize = compact || below ? 16 : CARD_MARK_GLYPH_PX;
+        const glyphAbove = props.glyphPlacement === 'above' && !sheet;
+        const glyphSize = glyphAbove ? 18 : compact || below ? 16 : CARD_MARK_GLYPH_PX;
         const hasSubtitle = typeof option.subtitle === 'string' && option.subtitle.trim().length > 0;
         // A reserved description line lays the tile out like its described siblings.
         const subtitleLine = hasSubtitle || anySubtitle;
@@ -1366,6 +1369,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 // One tile per line has no row to keep even: each takes its own content's height.
                 fittedColumns === 1 && !sheet ? styles.tileSingleColumn : null,
                 compact && !subtitleLine ? styles.tileCompactWithoutSubtitle : null,
+                glyphAbove ? styles.tileGlyphAbove : null,
                 below ? styles.tilePressableBelow : null,
                 below && compact ? styles.tilePressableBelowCompact : null,
                 narrowPicture ? styles.tilePressableNarrowPicture : null,
@@ -1388,15 +1392,15 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
               ) : null}
               <View style={[styles.headerRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.headerRowCentered : null]}>
                 {hasPreview ? <View style={[styles.cardPreview, previewSize]} {...PREVIEW_IS_A_PICTURE} aria-hidden>{option.preview}</View> : null}
-                <View style={[styles.titleRow, sheet ? styles.titleRowCentered : null, compact ? styles.titleRowCompact : null]}>
-                  {option.mark || glyph ? <View style={[styles.iconSlot, compact ? styles.iconSlotCompact : below ? styles.iconSlotBelow : null]}>
+                <View style={[styles.titleRow, sheet ? styles.titleRowCentered : null, compact ? styles.titleRowCompact : null, glyphAbove ? styles.titleRowGlyphAbove : null]}>
+                  {option.mark || glyph ? <View style={[styles.iconSlot, glyphAbove ? styles.iconSlotAbove : compact ? styles.iconSlotCompact : below ? styles.iconSlotBelow : null]}>
                     {option.mark ? (
                       <HappierSelectionTileMarkSizeContext.Provider value={compact ? CARD_ICON_BOX_PX.compact : below ? CARD_ICON_BOX_PX.below : CARD_MARK_GLYPH_PX}>
                         {option.mark}
                       </HappierSelectionTileMarkSizeContext.Provider>
                     ) : glyph ? props.renderGlyph({ glyph, size: glyphSize, color: glyphColor }) : null}
                   </View> : null}
-                  <View style={[styles.textContainer, compact && !subtitleLine ? styles.textContainerCentered : null]}>
+                  <View style={[styles.textContainer, glyphAbove ? styles.textContainerGlyphAbove : compact && !subtitleLine ? styles.textContainerCentered : null]}>
                     {/* The name wraps in full (a long service name is never cut) and its badge follows it,
                         dropping to its own line only when the name leaves no room. */}
                     {/* The selection mark ends the title's line, so the description and the footer below run the whole
@@ -1773,6 +1777,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       paddingBottom: 6,
       justifyContent: 'center',
     },
+    tileGlyphAbove: { paddingTop: HAPPIER_SPACE_STEPS.s12, paddingBottom: HAPPIER_SPACE_STEPS.s12 },
     // Answers that share one phone row give their words the room.
     wordsTile: { paddingHorizontal: 10 },
     // A short value and, inside the same height, the word that qualifies it ("Suggested").
@@ -1900,6 +1905,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       gap: HAPPIER_SPACE_STEPS.s8,
       alignItems: 'flex-start',
     },
+    titleRowGlyphAbove: { flexDirection: 'column', gap: HAPPIER_SPACE_STEPS.s8 },
     titleRowCentered: {
       alignItems: 'center',
     },
@@ -1915,6 +1921,8 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       height: CARD_ICON_BOX_PX.compact,
       marginTop: (resolveHappierTypeScale(HAPPIER_SELECTION_TILE_TEXT.cardTitle.role, Platform.OS).lineHeight - CARD_ICON_BOX_PX.compact) / 2,
     },
+    iconSlotAbove: { width: 18, height: 18 },
+    textContainerGlyphAbove: { flex: 0 },
     iconSlotBelow: {
       width: CARD_ICON_BOX_PX.below,
       height: CARD_ICON_BOX_PX.below,

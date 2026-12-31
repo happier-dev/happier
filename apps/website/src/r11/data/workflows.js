@@ -312,7 +312,7 @@ export default {
             'Open the Automations tab on any Machine, Environment, Database, Health check, or Backup',
             'Wire failed deploys, down services, or backup failures straight into deduplicated investigations',
             'Scope triggers to one specific resource or any matching resource you can see',
-            'Hear about it when <a href="/features/data-views#hear-about-it">a shared number</a> leaves its usual range',
+            'Hear about it when <a href="/features/data-views#hear-about-it">a shared number</a> leaves its usual range, and <a href="/features/tell-me-when">let an agent look into it</a>',
             '<b>When a session goes wrong</b>: a turn’s tests fail, it costs more than you said, its context fills up, or it waits with a question or a plan',
             '<b>When another tool speaks up</b>: pick an event of an MCP server you connected',
           ],

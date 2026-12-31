@@ -70,6 +70,23 @@ it('leads with the day it went past its limit, and counts that as one telling', 
     expect(page.find('number-check.happened')).toBeNull();
 });
 
+it('says what the Agent makes of a crossing, and leads to its work', async () => {
+    const page = await openPage('page-told-looking');
+    expect(page.text('number-check.past')).toContain('Claude is looking into it');
+    await close?.();
+    const looked = await openPage('page-told-looked');
+    expect(looked.text('number-check.past')).toContain('Claude looked into it');
+    expect(looked.text('number-check.look')).toBe('See what it found');
+});
+
+it('tells when no number comes once somebody wants that', async () => {
+    const page = await openPage('page-quiet');
+    expect(page.find('number-check.submit')).toBeNull();
+    await page.shown('number-check.no-number.switch');
+    await page.press('number-check.no-number.switch');
+    expect(page.text('number-check.submit')).toBe('Approve and save');
+});
+
 it('opens one row at a time in place, and asks for the approval a new limit needs', async () => {
     const page = await openPage('page-quiet');
     expect(page.find('number-check.limit.field')).toBeNull();

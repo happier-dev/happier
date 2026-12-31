@@ -145,16 +145,18 @@ export function WorkflowStepFailureOptions(
     onChange: (next: WorkflowEditorDraft) => void;
     /** Opens a step of the error branch, where it is written. */
     onOpenBlock?: (blockId: string) => void;
+    /** Only how often it tries again, for a step whose failure leads nowhere else. */
+    retryOnly?: boolean;
     testIDPrefix: string;
   }>,
 ): React.ReactElement | null {
-  const { draft, block, onChange, testIDPrefix } = props;
+  const { draft, block, onChange, retryOnly = false, testIDPrefix } = props;
   const { theme } = useUnistyles();
   const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
   const rowStyle = stacked ? [workflowEditorStyles.actionFieldRow, workflowEditorStyles.actionFieldRowStacked] : workflowEditorStyles.actionFieldRow;
   const [manual, setManual] = React.useState(false);
-  const legacy = readLegacyRunWhen(block);
-  const failure = supportsOnFailure(block) ? block : null;
+  const legacy = retryOnly ? null : readLegacyRunWhen(block);
+  const failure = !retryOnly && supportsOnFailure(block) ? block : null;
   const retry = supportsRetry(block) ? block : null;
   if (legacy === null && failure === null && retry === null) return null;
   const recorded = retry?.retry?.maxAttempts;
@@ -298,7 +300,7 @@ export function WorkflowStepFailureOptions(
           </WorkflowFieldPair>
         </View>
       ) : null}
-      {supportsWorkflowFailureHandler(block) ? (
+      {!retryOnly && supportsWorkflowFailureHandler(block) ? (
         <View style={rowStyle}>
           <WorkflowFieldPair label={t('workflows.stepFailure.firstRun')} trackKey="first-run" labelAlign="control">
             <View style={styles.branch}>

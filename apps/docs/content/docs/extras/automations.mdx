@@ -1028,6 +1028,22 @@ the value is back to normal. Otherwise, you get a recovery entry in the Inbox
 and a phone alert. A plaintext Account's recovery entry can show the measured
 value. An end-to-end encrypted Account sees “Your alert is back to normal.”
 
+In 0.3 development builds, a check of a saved View can also start an Agent. In the
+check's window, choose **Look into it** under **What happens then**. Pick the Agent and
+change what it is told; the request is already written and tells it to change nothing.
+The message always comes first and doesn't wait for the Agent. The Agent starts once per
+crossing, on the computer the window names. If that computer is off, the message still
+comes and the Agent starts when the computer is back. **When no number comes** adds a
+message when a finished period is missing.
+
+When a computer looks at the number, the Agent is part of the same Workflow. When your
+Home looks, saving also creates a Workflow named after the check, with the Agent step in
+it. Its Agent reads the number again when it starts. Stopping the check deletes that
+Workflow too. A check your Home makes needs a View with hourly, daily or weekly periods.
+For a limit check, Inbox, the check's page and **Monitoring** say whether the
+Agent is still looking, has finished or couldn't finish, and link to its Run. For an
+end-to-end encrypted Account whose Home looks, use the check's page or **Monitoring**.
+
 For hosted Telegram delivery, choose the destination and an approved delivery
 credential. Consent lasts until you withdraw it or the connection, destination,
 or credential revision changes. Withdrawal applies when the next Run is

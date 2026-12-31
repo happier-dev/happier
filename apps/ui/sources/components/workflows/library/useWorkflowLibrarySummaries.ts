@@ -414,6 +414,6 @@ export function useWorkflowTestRunSummaries(runIds: readonly string[],
     return useWorkflowSummaries(runIds, RUN_SELECTION, options?.accountLifetime, options?.demanded !== false, options?.observed !== false);
 }
 
-export function useWorkflowAutomationSummaries(automationIds: readonly string[], options?: Readonly<{ demanded?: boolean; observed?: boolean }>): SummaryRead<WorkflowAutomationRunSummary> {
-    return useWorkflowSummaries(automationIds, AUTOMATION_SELECTION, undefined, options?.demanded !== false, options?.observed !== false);
+export function useWorkflowAutomationSummaries(automationIds: readonly string[], options?: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; demanded?: boolean; observed?: boolean }>): SummaryRead<WorkflowAutomationRunSummary> {
+    return useWorkflowSummaries(automationIds, AUTOMATION_SELECTION, options?.accountLifetime, options?.demanded !== false, options?.observed !== false);
 }

@@ -14,6 +14,9 @@ import { SERVICE_CHECK_ROW_BARS, serviceCheckStatusWord, type ServiceCheckListFa
 
 const n = 'projects.deployments.monitoring.metric' as const;
 
+/** What an Agent makes of a crossing it was asked to look into, and where its work is. */
+export type MetricCheckLook = Readonly<{ state: 'looking' | 'looked' | 'failed'; words: string; route: string }>;
+
 /** A check of a number in the Checks list, with its last looks once the page has read them. */
 export type MetricCheckListRow = Readonly<{
   kind: 'metricCheck';
@@ -23,6 +26,8 @@ export type MetricCheckListRow = Readonly<{
   triggerId: string;
   metric: MetricCheckRow;
   readings: readonly MetricCheckReading[];
+  /** Only for a present crossing somebody asked an Agent about. */
+  look?: MetricCheckLook;
 }>;
 
 /** What a row's menu and its press do; the page binds them to the Account it shows. */
@@ -56,11 +61,13 @@ function withLastLooks(metric: MetricCheckRow, readings: readonly MetricCheckRea
     state: metric.state.kind === 'unavailable' ? { kind: last.state } : metric.state };
 }
 export function metricCheckListRows(scope: ServerAccountScope, metrics: readonly MetricCheckRow[],
-  history: ReadonlyMap<string, readonly MetricCheckReading[]>): readonly MetricCheckListRow[] {
+  history: ReadonlyMap<string, readonly MetricCheckReading[]>, looks?: ReadonlyMap<string, MetricCheckLook>): readonly MetricCheckListRow[] {
   return metrics.map((metric) => {
     const readings = history.get(metric.key) ?? NO_READINGS;
+    const read = withLastLooks(metric, readings);
+    const look = isCrossed(read.state.kind) ? looks?.get(metric.key) : undefined;
     return { kind: 'metricCheck', key: `metric:${metric.key}`, scope, automationId: metric.automationId,
-      triggerId: metric.triggerId, metric: withLastLooks(metric, readings), readings };
+      triggerId: metric.triggerId, metric: read, readings, ...(look ? { look } : {}) };
   });
 }
 
@@ -125,12 +132,12 @@ export function metricCheckPausedUntil({ state }: MetricCheckRow): string | null
     time: formatWithCachedDateTimeFormatter(new Date(state.until), undefined, { weekday: 'short', day: 'numeric', month: 'long' }) });
 }
 
-/** When the present crossing began, when the last looks reach back to a normal one. */
-function crossedSince(readings: readonly MetricCheckReading[]): number | null {
-  let since: number | null = null;
+/** The look that began the present crossing, when the last looks reach back to a normal one. */
+export function metricCheckCrossing(readings: readonly MetricCheckReading[]): MetricCheckReading | null {
+  let first: MetricCheckReading | null = null;
   for (const reading of [...readings].reverse()) {
-    if (reading.state === 'fine') return since;
-    if (isCrossed(reading.state)) since = reading.at;
+    if (reading.state === 'fine') return first;
+    if (isCrossed(reading.state)) first = reading;
   }
   return null;
 }
@@ -166,7 +173,7 @@ export function metricCheckByline(row: MetricCheckListRow, now: string | null = 
   const limit = state.kind === 'source_not_reachable' || (isCrossed(state.kind) && pastLimitText(metric, limits)) ? undefined : crossedLimit(metric, limits);
   if (now) return [limit ? limitText(limit) : null, now].filter(Boolean).join(' · ');
   const reason = state.kind === 'source_not_reachable' ? latest?.reason : undefined;
-  const since = isCrossed(state.kind) ? crossedSince(row.readings) : null;
+  const since = isCrossed(state.kind) ? metricCheckCrossing(row.readings)?.at ?? null : null;
   const readAt = lastReadingAt === null ? null : formatServiceCheckMoment(lastReadingAt);
   const parts = [
     (reason ? describeKnownWorkflowRunFailure(reason)?.message : null)
@@ -176,6 +183,7 @@ export function metricCheckByline(row: MetricCheckListRow, now: string | null = 
     since !== null ? t(`${n}.since`, { time: formatServiceCheckMoment(since) })
       : (isCrossed(state.kind) || (state.kind === 'fine' && latest?.value.kind === 'unavailable')) && readAt
         ? t('projects.deployments.monitoring.checkedAt', { time: readAt }) : null,
+    row.look?.words ?? null,
     state.kind === 'fine' || metricCheckRests(metric) || (state.kind === 'unavailable' && (limit || metric.sourceKind === 'list')) || state.kind === 'not_looked_yet' || state.kind === 'not_enough_data' ? formatTriggerSummary(metric.trigger) : null,
     metric.canChange ? null
       : metric.setUpBy ? t('projects.deployments.monitoring.setUpBy', { name: metric.setUpBy }) : t(`${n}.somebodyElse`),

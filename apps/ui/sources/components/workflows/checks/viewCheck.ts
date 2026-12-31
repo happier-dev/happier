@@ -73,9 +73,12 @@ export type DiscussionListCheckSource = Readonly<{
 /** How sure the check is before it tells: readings in a row, the least count behind a reading, and a further limit that tells right away. */
 export type CheckCare = Readonly<{ readings: number; atLeast: number | null; secondLimit: number | null }>;
 export const AT_ONCE: CheckCare = { readings: 1, atLeast: null, secondLimit: null };
+/** The Agent's own step in a check, and in the Workflow that looks into one of the Home. */
+export const CHECK_LOOK_STEP_ID = 'investigate';
+export type CheckLookStep = Omit<WorkflowStep, 'metricReaction' | 'onlyWhen' | 'runWhen' | 'inputMode'>;
 export type ViewCheckInvestigation = Readonly<{
     name: string;
-    step: Omit<WorkflowStep, 'metricReaction' | 'onlyWhen' | 'runWhen' | 'inputMode'>;
+    step: CheckLookStep;
 }>;
 export type CheckDraftValue = Readonly<{
     title: string;

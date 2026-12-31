@@ -5,7 +5,9 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
@@ -37,10 +39,15 @@ const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { showExistingViewCheckSheet, showViewCheckSheet } = await import('./ViewCheckSheet');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
+const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+const { refreshAcpCatalog } = await import('@/sync/engine/settings/acpCatalogEngine');
 const { showScriptCheckSheet } = await import('./ScriptCheckSheet');
 const { openMonitoringMetricCheck, projectMonitoringMetricChecks } = await import('./monitoringMetricChecks');
 const { showCheckNumberPickSheet } = await import('./CheckNumberPickSheet');
 const { showDiscussionCheckSheet } = await import('./DiscussionCheckSheet');
+const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
 const { summary } = await import('@/sync/ops/discussions/discussionRepository.testkit');
 const { checkSpecimen } = await import('@/components/dev/deployments/MetricChecksSpecimen');
@@ -83,6 +90,7 @@ async function restoreOrders(values: readonly number[], counted?: number, featur
     rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({ protocolVersion: 1, projection: { v: 2, generation: 1,
         installedPackagesById: { [action.pluginId]: { id: action.pluginId, displayName: 'Data Views', version: '1.0.0', enabled: true,
             source: { kind: 'bundled', locator: action.pluginId }, occurrenceId, executionOrigin, sourceCustody, declaresContributionPoints: false } },
+        agentsById: { claude: { id: 'claude', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } },
         actionsById: { [buildQualifiedPluginContributionKey(action)]: PluginProjectedActionV2Schema.parse({ id: action.localId, pluginId: action.pluginId, occurrenceId, executionOrigin,
             title: 'Read series', scopes: ['global'], surfaces: ['ui', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'safe', readOnly: true, available: true,
             authorization: { generation: { targetGeneration: occurrenceId, desiredGeneration: occurrenceId, appliedGeneration: occurrenceId },
@@ -404,6 +412,80 @@ it('tells about new questions in a chosen Discussion, and opens that same check 
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
     expect(JSON.stringify(automations.reconciles[0])).toContain('Somebody asks');
+});
+
+it('asks an Agent to look into a crossing, and shows who and what again', async () => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62, 65, 61, 60]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    // Claude is ready on that computer, so it is who looks unless the person says otherwise.
+    machineAgentInventoryStore.publish(serverAccountScopedResourceKey(lifetime.scope, 'machine-agents', MACHINE), { status: 'ready', lastCheckedAt: 1,
+        items: [MachineAgentInventoryItemSchema.parse({ agentId: 'claude', title: 'Claude', installed: true, version: '1', latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] })] });
+    account.home.answer(lifetime.scope.serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'absent' } });
+    await act(async () => refreshAcpCatalog(lifetime.scope));
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.type('view-check.limit-field', '50');
+    expect(app.find('view-check.message')).not.toBeNull();
+    await app.press('view-check.then:look');
+    // The message still comes first; now the Agent and what it is told stand in its place.
+    await app.until(() => app.find('view-check-look'));
+    expect(app.find('view-check.message')).toBeNull();
+    expect(app.find('view-check.look.computer')?.textContent).toContain('Starts when');
+    // Who looks is the Agent this computer offers; nobody has to choose one first.
+    await app.until(() => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true');
+    await app.press('view-check.no-number.switch');
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
+
+    const [id] = [...automations.rows.keys()];
+    orders.answerSet(id!);
+    const [set] = await listWorkflowTriggerSets({ automationId: id! }, { accountLifetime: lifetime });
+    const blocks = set?.target?.kind === 'inline' ? set.target.definition.blocks : [];
+    expect(blocks.map(block => block.kind)).toEqual(['action', 'action', 'step']);
+    expect(blocks[1]).toMatchObject({ onlyWhen: { notifyOnMissingUpdates: true } });
+    expect(blocks[2]).toMatchObject({ metricReaction: { name: 'Orders', notifyBlockId: blocks[1]!.id }, document: { text: expect.stringContaining('Orders went past its limit') },
+        execution: { permissionMode: 'read-only', agentTarget: { identity: { localId: 'claude' } } } });
+    expect(projectMonitoringMetricChecks([set!])).toMatchObject([{ looksInto: { blockId: blocks[2]!.id, agentId: 'claude' } }]);
+
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check-look'));
+    expect(app.find('view-check.then:look')?.getAttribute('aria-checked')).toBe('true');
+    // Back to the message alone: the step goes with it.
+    await app.press('view-check.then:tell');
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+    expect(JSON.stringify(automations.reconciles[0])).not.toContain('metricReaction');
+});
+
+it('keeps what looks into a check of the Home in a Workflow of its own, and finds it again by its check', async () => {
+    const orders = await restoreOrders([60, 41]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { findHomeCheckLookSet, saveHomeCheckLook, useHomeCheckLook } = await import('./homeCheckLook');
+    const { createCheckLookStep } = await import('./useCheckEdit');
+    const check = { automationId: 'home-check', triggerId: '3f1d4b0a-52f5-4c0e-8c1e-6e1f7f0a9b11' };
+    const step = { ...createCheckLookStep('Orders', true), execution: { permissionMode: 'read-only' as const, agentTarget: { kind: 'agent' as const, identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } } };
+    // The number is read when the Agent starts, so the words name none.
+    expect(step.document).toMatchObject({ text: expect.stringContaining('Orders went past its limit. Find out why'), references: [] });
+    const source = { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' as const };
+    await saveHomeCheckLook(check, { stored: null, step, name: 'Orders', machineId: MACHINE, source }, lifetime);
+    const [id] = [...automations.rows.keys()];
+    orders.answerSet(id!);
+    const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime });
+    expect(findHomeCheckLookSet(await list(), { ...check, automationId: 'another' })).toBeUndefined();
+    expect(findHomeCheckLookSet(await list(), check)).toMatchObject({ automationId: id, triggers: [{ homeViewCheck: { ...check, viewId: ARTIFACT, viewRevision: 1 } }] });
+
+    const read = await renderHook(() => useHomeCheckLook(check, lifetime));
+    await vi.waitFor(async () => { await act(async () => {}); expect(read.getCurrent()).toMatchObject({ kind: 'ready', look: { machineId: MACHINE, step: { id: 'investigate', document: step.document } } }); });
+    const opened = read.getCurrent();
+    const stored = opened.kind === 'ready' ? opened.look! : null;
+    expect(stored?.saved.definition.homeViewCheck).toEqual({ ...check, ...source });
+    const words = { ...stored!.step, document: { text: 'Say what changed.', references: [], attachments: [] } };
+    await saveHomeCheckLook(check, { stored, step: words, name: 'Orders', machineId: MACHINE, source }, lifetime);
+    const changed = await getWorkflowDefinition({ definitionId: stored!.saved.definitionId, accountLifetime: lifetime });
+    expect(changed.definition).toMatchObject({ homeViewCheck: check, blocks: [{ document: { text: 'Say what changed.' } }] });
+    await read.unmount();
 });
 
 it('carries the statement preview reason from the Workflow Action to the caller', async () => {

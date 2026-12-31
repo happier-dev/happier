@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
-import { MetricCheckActionsContext, metricCheckListRows, type MetricCheckListRow } from '@/components/projects/deployments/metricCheckRows';
+import { MetricCheckActionsContext, metricCheckListRows, type MetricCheckListRow, type MetricCheckLook } from '@/components/projects/deployments/metricCheckRows';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { CheckSendTo } from '@/components/workflows/checks/CheckSendTo';
@@ -9,7 +9,8 @@ import type { MetricCheckReading, MetricCheckRow } from '@/components/workflows/
 import { NumberCheckDetail } from '@/components/workflows/checks/NumberCheckPage';
 import { CheckForm, VIEW_CHECK_SHEET } from '@/components/workflows/checks/ViewCheckSheet';
 import type { CheckPreviewRead } from '@/components/workflows/checks/useCheckPreview';
-import { AT_ONCE, defaultCheckSchedule, type ViewCheckRecord } from '@/components/workflows/checks/viewCheck';
+import { createCheckLookStep } from '@/components/workflows/checks/useCheckEdit';
+import { AT_ONCE, buildCheckMessage, defaultCheckSchedule, type ViewCheckRecord } from '@/components/workflows/checks/viewCheck';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -49,10 +50,14 @@ const QUIET = [61, 59, 60, 62, 58, 61, 63, 60, 59, 61, 62, 60, 57, 59, 61, 60, 6
 
 const LOOKS = { loaded: true, complete: true, reading: false, failed: false, read: async () => {} };
 
+/** An Agent looks into the number that is past its limit, has done so, or couldn't. */
+const LOOKS_INTO: Readonly<Record<string, MetricCheckLook['state']>> = { 'page-told-looking': 'looking', 'page-told-looked': 'looked', 'page-told-look-failed': 'failed' };
+const LOOK_WORDS = { looking: 'viewChecks.isLooking', looked: 'viewChecks.looked', failed: 'viewChecks.lookFailed' } as const;
+
 /** A check three weeks after it was set: quiet all the while, past its limit today, unread, paused, stopped, on an encrypted Account, or not looked yet. */
 function pageRow(scene: string, name: string, nowMs: number, asked: readonly MetricCheckReading[] = []): MetricCheckListRow {
     const today = Math.floor(nowMs / DAY) * DAY;
-    const values = scene === 'page-first' ? [] : scene === 'page-told' ? [...QUIET, 62, 41] : QUIET;
+    const values = scene === 'page-first' ? [] : scene.startsWith('page-told') ? [...QUIET, 62, 41] : QUIET;
     const sealed = scene === 'page-sealed';
     const readings = [...values.map((value, index): MetricCheckReading => {
         const at = nowMs - (values.length - 1 - index) * DAY - 5 * 60_000;
@@ -65,7 +70,9 @@ function pageRow(scene: string, name: string, nowMs: number, asked: readonly Met
         limits: sealed ? { kind: 'unavailable' } : { kind: 'available', value: [{ value: 50, direction: 'below' }] }, lastReadingAt: null, canChange: true, setUpBy: null,
         state: scene.endsWith('-paused') ? { kind: 'paused', until: nowMs + 7 * DAY } : scene === 'page-stopped' ? { kind: 'stopped' } : last ? { kind: last.state } : { kind: 'unavailable' },
         trigger: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * *', everyMs: null } }, destination: { kind: 'data_view', artifactId: 'specimen' } };
-    return metricCheckListRows({ serverId: 'specimen', accountId: 'specimen' }, [metric], new Map([['specimen', readings]]))[0]!;
+    const look = LOOKS_INTO[scene];
+    return metricCheckListRows({ serverId: 'specimen', accountId: 'specimen' }, [metric], new Map([['specimen', readings]]),
+        look && new Map([['specimen', { state: look, words: t(LOOK_WORDS[look], { agent: 'Claude' }), route: '' }]]))[0]!;
 }
 
 /** One the Home already makes for the same numbers. */
@@ -73,11 +80,21 @@ const HOME_CHECK = { kind: 'window', looker: 'home', triggerId: 'specimen' as ne
     set: { automationId: 'specimen', revision: 1, enabled: true, triggers: [{ id: 'specimen', enabled: true }] } as never,
     value: { side: 'below', limit: 50, care: AT_ONCE, when: { ...defaultCheckSchedule('day'), timezone: 'UTC' } } } satisfies ViewCheckRecord;
 
+/** One of a computer that asks an Agent about each crossing. */
+const lookRecord = (name: string): Extract<ViewCheckRecord, { kind: 'window' }> => ({ kind: 'window', looker: 'computer', triggerId: 'specimen' as never, machineId: 'specimen',
+    set: { automationId: 'specimen', revision: 1, enabled: true, triggers: [{ id: 'specimen', enabled: true }] } as never,
+    value: { side: 'below', limit: 50, care: AT_ONCE, when: defaultCheckSchedule('day'), title: name, message: buildCheckMessage(value => `It was ${value}.`, t('viewChecks.value')), sendTo: [], notifyOnMissingUpdates: true,
+        investigation: { name, step: { ...createCheckLookStep(name), execution: { permissionMode: 'read-only', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } } } });
+
+const HOME_LOOK = (name: string) => ({ saved: {} as never, machineId: 'specimen',
+    step: { ...createCheckLookStep(name, true), execution: { permissionMode: 'read-only' as const, agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } });
+
 function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: string }> & CustomModalInjectedProps) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const home = scene.startsWith('home');
-    return <CheckForm {...modal} artifactId="specimen" name={name} record={scene.startsWith('home-saved') ? HOME_CHECK : null} lifetime={lifetime} onNew={() => {}} retry={() => {}}
-        sealed={scene === 'home-sealed'} canApprove={scene !== 'home-saved-browser'} read={home ? { ...SCENES.orders!, homeCanLook: true } : SCENES[scene] ?? SCENES.orders!} />;
+    const record = React.useMemo(() => scene.startsWith('home-saved') ? HOME_CHECK : scene === 'look' ? lookRecord(name) : null, [scene, name]);
+    return <CheckForm {...modal} artifactId="specimen" name={name} record={record} lifetime={lifetime} onNew={() => {}} retry={() => {}}
+        homeLook={scene === 'home-look' || scene === 'home-look-sealed' ? HOME_LOOK(name) : null} sealed={scene.endsWith('-sealed')} canApprove={scene !== 'home-saved-browser'} read={home ? { ...SCENES.orders!, homeCanLook: true } : SCENES[scene] ?? SCENES.orders!} />;
 }
 
 /** The window "Tell me when…" with numbers of its own, for looking at each state. Nothing here is saved. */
@@ -119,7 +136,7 @@ function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: st
     return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ openDetails: nothing, open: nothing, pause: nothing, resume: nothing, stop: async () => ({ undo: nothing }), checkNow: { accountLifetime: NEVER_RETIRES,
         canAsk: (check: MetricCheckRow) => check.looker === 'computer' || scene === 'page-now-home-signer', look } }), [scene])}>
         <NumberCheckDetail row={row} record={scene === 'page-elsewhere' || scene === 'page-sealed' ? null : HOME_CHECK} looks={LOOKS} sealed={scene === 'page-sealed'} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={null} nowMs={nowMs}
-            change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenWorkflow={() => {}} />
+            change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenLook={() => {}} onOpenWorkflow={() => {}} />
     </MetricCheckActionsContext.Provider>;
 }
 

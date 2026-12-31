@@ -14,7 +14,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import { useCareAnswers } from './CheckCareFields';
-import { CheckAgainLine, CheckAtLeastLine, checkLooksText, CheckLooksLine, SettingLine } from './CheckSettings';
+import { CheckAgainLine, CheckAtLeastLine, checkLooksText, CheckLooksLine, CheckNoNumberLine, SettingLine } from './CheckSettings';
 import { formatCheckNumber, readTypedLimit } from './checkFormat';
 import { useCheckEdit, type WindowCheckRecord } from './useCheckEdit';
 import { readCheckSource, suggestSecondLimit, type CheckPeriod, type CheckPreview, type CheckUnit } from './viewCheck';
@@ -65,7 +65,7 @@ function CheckTellsRows(props: CheckTellsProps & Readonly<{
     const styles = stylesheet;
     const { record, artifactId, unit, periods, onChanged } = props;
     const read = React.useMemo(() => ({ source: readCheckSource(record.set, artifactId), machineId: null, homeCanLook: false }), [record.set, artifactId]);
-    const { side, limit, care, when, home, built, asks, locked, missing, changed, status, pending, save, onLimitChange, onCareChange, onWhenChange } = useCheckEdit({
+    const { side, limit, care, when, home, built, asks, locked, missing, changed, status, pending, save, onLimitChange, onCareChange, onWhenChange, notifyOnMissingUpdates, onNoNumberChange } = useCheckEdit({
         artifactId, name: props.name, record, lifetime: props.lifetime, accountLifetime: props.lifetime ?? undefined, read, periods: null, canApprove: props.canApprove });
     React.useEffect(() => { onChanged(changed); }, [changed, onChanged]);
     const preview = React.useMemo((): CheckPreview | null => periods.length === 0 ? null : { series: { periods: [...periods], provenance: { queryRef: { artifactId }, completeness: { complete: true } } },
@@ -87,7 +87,8 @@ function CheckTellsRows(props: CheckTellsProps & Readonly<{
             instead={null} enabled={null} onEnabledChange={() => {}} cost={null} />
         {unit !== 'reading' ? <Item testID="number-check.counted" mode="info" title={t('viewChecks.counted')} detail={t('viewChecks.countedValue', { unit })} /> : null}
         {care.atLeast !== null || record.value.care.atLeast !== null ? <CheckAtLeastLine {...line('at-least')} care={care} onCareChange={onCareChange} /> : null}
-        <CheckAgainLine {...line('again')} care={care} onCareChange={onCareChange} side={side} limit={limit} unit={unit} secondStart={limit === null ? null : suggestSecondLimit(periods, side, limit)} showDivider={false} />
+        <CheckAgainLine {...line('again')} care={care} onCareChange={onCareChange} side={side} limit={limit} unit={unit} secondStart={limit === null ? null : suggestSecondLimit(periods, side, limit)} />
+        <CheckNoNumberLine testID="number-check.no-number" noNumber={notifyOnMissingUpdates} onNoNumberChange={onNoNumberChange} showDivider={false} />
         {changed || said ? <View testID="number-check.save" style={styles.save}>
             <View style={styles.words}>{said ? <Text testID="number-check.status" variant="meta" accessibilityLiveRegion="polite" style={status ? styles.wrong : styles.quiet}>{said}</Text>
                 : asks ? <CheckAsks testID="number-check.asks" text={asks} /> : null}</View>
