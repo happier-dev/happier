@@ -11,6 +11,7 @@ export {
 import { inspectDaemonRunningStateAndCleanupStaleState } from '@/daemon/controlClient';
 import { formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome } from '@/daemon/homeRouteStatus';
 import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
+import { resolveDaemonTakeoverDecision } from '@/daemon/ownership/resolveDaemonTakeoverDecision';
 import { renderDaemonOwnerConflict } from '@/daemon/ownership/renderDaemonOwnerConflict';
 import {
   isDaemonStartupSourceServiceManaged,
@@ -41,10 +42,17 @@ async function startDaemonForSessionCommand(): Promise<void> {
   if (ownership.kind === 'compatible' && ownership.owner.status === 'running') {
     return;
   }
-  if (ownership.kind === 'conflict') {
+  const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
+  const takeoverDecision = resolveDaemonTakeoverDecision({
+    ownership,
+    startupSource,
+    takeoverRequested: false,
+    intent: 'session-autostart',
+  });
+  if (takeoverDecision.kind === 'conflict') {
     const message = renderDaemonOwnerConflict({
       intent: 'session-autostart',
-      owner: ownership.owner,
+      owner: takeoverDecision.owner,
     });
     const text = [message.title, ...message.lines].join('\n');
     if (text === shownConflict) return;
@@ -56,14 +64,18 @@ async function startDaemonForSessionCommand(): Promise<void> {
     return;
   }
 
-  const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
   if (isDaemonStartupSourceServiceManaged(startupSource) || startupSource === 'self-restart') {
     return;
   }
 
+  const predecessorPid = takeoverDecision.kind === 'manual-owner-replace' ? takeoverDecision.owner.state.pid : undefined;
   let homeRoute: ReturnType<typeof readDaemonStartBlockedByHome>;
   const readStatus = async () => {
     const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
+    // The displaced daemon can still answer until the new daemon has stopped it.
+    if (predecessorPid !== undefined && 'state' in inspection && inspection.state.pid === predecessorPid) {
+      return 'not-running';
+    }
     homeRoute = readDaemonStartBlockedByHome(inspection);
     return inspection.status;
   };

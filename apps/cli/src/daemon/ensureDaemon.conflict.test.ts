@@ -7,6 +7,7 @@ import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { writeDaemonState } from '@/persistence';
@@ -23,13 +24,20 @@ vi.mock('@/daemon/runtime/spawnDetachedDaemonStartSync', () => ({
 describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
     // A live PID alone is not daemon identity. Exercise the real ownership
     // inspection against an authenticated control endpoint as well as a PID.
+    let publishReplacement: (() => void) | undefined;
+    let replacementAnswered = false;
     const server = createServer((request, response) => {
         request.resume();
         if (request.method !== 'POST' || request.url !== '/ping') {
             response.writeHead(404).end();
             return;
         }
-        if (request.headers['x-happier-daemon-token'] !== 'test-control-token') {
+        const token = request.headers['x-happier-daemon-token'];
+        if (token === 'replacement-token') {
+            replacementAnswered = true;
+        } else if (token === 'test-control-token') {
+            publishReplacement?.();
+        } else {
             response.writeHead(401).end();
             return;
         }
@@ -67,6 +75,8 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
     ]);
 
     afterEach(() => {
+        publishReplacement = undefined;
+        replacementAnswered = false;
         envScope.restore();
         reloadConfiguration();
         spawnDetachedDaemonStartSyncMock.mockReset();
@@ -106,11 +116,11 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
             expect(spawnDetachedDaemonStartSyncMock).not.toHaveBeenCalled();
             expect(output.text()).toContain('background service');
             expect(output.text()).toContain('relay');
-            expect(output.text()).toContain('happier service restart');
+            expect(output.text()).toContain('happier doctor repair');
         });
     });
 
-    it('warns and skips autostart when a different manual relay runtime already owns the relay', async () => {
+    it('keeps the existing manual daemon from the same release line on another channel', async () => {
         await withTempDir('happier-ensure-daemon-manual-conflict-', async (homeDir) => {
             envScope.patch({
                 HAPPIER_HOME_DIR: homeDir,
@@ -125,7 +135,7 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
                 httpPort,
                 controlToken: 'test-control-token',
                 startedAt: Date.now(),
-                startedWithCliVersion: '0.0.0-other',
+                startedWithCliVersion: configuration.currentCliVersion,
                 startedWithPublicReleaseChannel: 'preview',
                 runtimeId: 'runtime-manual-conflict',
                 startupSource: 'manual',
@@ -141,8 +151,54 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
 
             expect(spawnDetachedDaemonStartSyncMock).not.toHaveBeenCalled();
             expect(output.text()).toContain('relay runtime');
-            expect(output.text()).toContain('without starting another relay runtime');
+            expect(output.text()).toContain('uses the one that is already running');
             expect(output.text()).toContain('happier daemon restart');
+        });
+    });
+
+    it('waits for the replacement when a 0.2.29 manual daemon still answers control probes', async () => {
+        await withTempDir('happier-ensure-daemon-older-manual-', async (homeDir) => {
+            envScope.patch({
+                HAPPIER_HOME_DIR: homeDir,
+                HAPPIER_ACTIVE_SERVER_ID: 'cloud',
+                HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: '',
+                HAPPIER_PUBLIC_RELEASE_CHANNEL: 'dev',
+                HAPPIER_DAEMON_STARTUP_SOURCE: undefined,
+                HAPPIER_DAEMON_START_WAIT_POLL_MS: '5',
+            });
+            reloadConfiguration();
+            const predecessor = {
+                pid: process.pid,
+                httpPort,
+                controlToken: 'test-control-token',
+                startedAt: Date.now(),
+                startedWithCliVersion: '0.2.29',
+                startedWithPublicReleaseChannel: 'stable',
+                startupSource: 'manual',
+            } as const;
+            writeDaemonState(predecessor);
+            const child = spawnInlineNodeTestProcess('process.stdin.resume()', { stdio: ['pipe', 'ignore', 'ignore'] });
+            const childExit = once(child, 'exit');
+            spawnDetachedDaemonStartSyncMock.mockImplementationOnce(async () => {
+                publishReplacement = () => {
+                    publishReplacement = undefined;
+                    writeDaemonState({
+                        ...predecessor,
+                        pid: child.pid!,
+                        controlToken: 'replacement-token',
+                        startedWithCliVersion: configuration.currentCliVersion,
+                        startedWithPublicReleaseChannel: 'dev',
+                    });
+                };
+                return Object.assign(child, { detachedDaemonPid: child.pid });
+            });
+            try {
+                await ensureDaemonRunningForSessionCommand();
+                expect(replacementAnswered).toBe(true);
+            } finally {
+                child.kill();
+                await childExit;
+            }
         });
     });
 

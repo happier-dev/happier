@@ -19,6 +19,7 @@ import type { Metadata, SessionCreationOutcome } from '@/api/types';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
@@ -873,7 +874,10 @@ function readForegroundAdmissionAnswer<Answer>(
       error: {
         kind: 'launch_error',
         code: 'daemon_unavailable',
-        message: `Could not reach foreground admission on the Happier daemon${detail}.`,
+        // An older daemon answers, but doesn't know this request.
+        message: httpStatus === 404
+          ? `The Happier daemon that is running is too old for this. Run \`${readCliToolName()} doctor repair\`, then try again.`
+          : `Could not reach foreground admission on the Happier daemon${detail}.`,
       },
     };
   }

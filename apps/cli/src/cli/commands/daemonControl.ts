@@ -691,21 +691,27 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       { evaluateCurrentDaemonOwner },
       { isDaemonStartupSourceServiceManaged, resolveDaemonStartupSourceFromEnv },
       { configuration },
+      { buildDaemonTakeoverNotice, resolveDaemonTakeoverDecision },
     ] = await Promise.all([
       import('@/daemon/ownership/evaluateCurrentDaemonOwner'),
       import('@/daemon/ownership/daemonOwnershipMetadata'),
       import('@/configuration'),
+      import('@/daemon/ownership/resolveDaemonTakeoverDecision'),
     ]);
     const ownership = await evaluateCurrentDaemonOwner();
     const takeoverRequested = args.includes('--takeover');
-    const takeoverAllowed = takeoverRequested
-      && ownership.kind === 'conflict'
-      && ownership.owner.serviceManaged === false;
-    if (ownership.kind === 'conflict' && !takeoverAllowed) {
+    const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
+    const takeoverDecision = resolveDaemonTakeoverDecision({
+      ownership,
+      takeoverRequested,
+      startupSource,
+      intent: 'daemon-restart',
+    });
+    if (takeoverDecision.kind === 'conflict') {
       const { renderDaemonOwnerConflict } = await import('@/daemon/ownership/renderDaemonOwnerConflict');
       const message = renderDaemonOwnerConflict({
         intent: 'daemon-restart',
-        owner: ownership.owner,
+        owner: takeoverDecision.owner,
       });
       if (jsonRequested) {
         await printDaemonJson({
@@ -719,7 +725,6 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       process.exit(1);
     }
 
-    const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
     const startupSourceForServiceConflict = startupSource === 'self-restart'
       ? 'manual'
       : startupSource;
@@ -754,8 +759,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       }
     }
 
-    if (takeoverAllowed && !jsonRequested) {
-      const { buildDaemonTakeoverNotice } = await import('@/daemon/ownership/resolveDaemonTakeoverDecision');
+    if (takeoverDecision.kind === 'manual-owner-takeover' && !jsonRequested) {
       const notice = buildDaemonTakeoverNotice({ action: 'restart' });
       console.log(warn(notice.title));
       for (const line of notice.lines) {

@@ -2626,7 +2626,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         process.stdout.write(owner.serviceManaged === true
           ? `Warning: Current CLI differs from the running daemon. Use \`${readCliToolName()} doctor repair\` if you want automatic startup to switch to this installation.\n`
           : owner.serviceManaged === false
-            ? `Warning: Current CLI differs from the running daemon. Use \`${readCliToolName()} daemon restart\` if you want the manually started daemon to switch to this installation.\n`
+            ? `Warning: Current CLI differs from the running daemon. Use \`${readCliToolName()} daemon restart --takeover\` if you want the manually started daemon to switch to this installation.\n`
             : 'Warning: Current CLI differs from the running daemon. Restart the current daemon before trying to switch this installation.\n');
       }
     }

@@ -1,3 +1,4 @@
+import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import type { DaemonStartupSource } from '@/daemon/ownership/daemonOwnershipMetadata';
@@ -44,6 +45,7 @@ function isDefaultFollowingServiceOwnerYieldingToPinned(params: Readonly<{
 function canImplicitlyReplaceConflictingManualOwner(
   owner: CurrentDaemonOwner,
   startupSource: DaemonStartupSource,
+  requireForegroundAdmission: boolean,
 ): boolean {
   if (startupSource !== 'manual' && startupSource !== 'self-restart') {
     return false;
@@ -55,6 +57,12 @@ function canImplicitlyReplaceConflictingManualOwner(
     return false;
   }
 
+  if (requireForegroundAdmission) {
+    // Foreground admission first shipped on the 0.3 line, including its prereleases.
+    // Older releases didn't record how they were started; such a daemon can belong to a service.
+    return owner.serviceManaged === false && owner.startupSource !== 'unknown'
+      && compareSemVer(owner.state.startedWithCliVersion, '0.3.0-0') === -1;
+  }
   return !owner.versionMatches || !owner.releaseChannelMatches;
 }
 
@@ -62,6 +70,7 @@ export function resolveDaemonTakeoverDecision(params: Readonly<{
   ownership: DaemonOwnerEvaluation;
   takeoverRequested: boolean;
   startupSource: DaemonStartupSource;
+  intent?: 'session-autostart' | 'daemon-restart';
   /** The starting daemon's own service shape; `null`/absent for any daemon a service did not start. */
   serviceTargetMode?: DaemonServiceTargetMode | null;
 }>): DaemonTakeoverDecision {
@@ -76,15 +85,19 @@ export function resolveDaemonTakeoverDecision(params: Readonly<{
     return { kind: 'ok' };
   }
 
-  if (params.takeoverRequested && params.ownership.owner.serviceManaged !== true) {
-    return { kind: 'manual-owner-takeover', owner: params.ownership.owner };
+  const { owner } = params.ownership;
+  const explicitTakeoverAllowed = params.intent === 'daemon-restart'
+    ? owner.serviceManaged === false
+    : owner.serviceManaged !== true;
+  if (params.takeoverRequested && explicitTakeoverAllowed) {
+    return { kind: 'manual-owner-takeover', owner };
   }
 
-  if (canImplicitlyReplaceConflictingManualOwner(params.ownership.owner, params.startupSource)) {
-    return { kind: 'manual-owner-replace', owner: params.ownership.owner };
+  if (canImplicitlyReplaceConflictingManualOwner(owner, params.startupSource, params.intent !== undefined)) {
+    return { kind: 'manual-owner-replace', owner };
   }
 
-  return { kind: 'conflict', owner: params.ownership.owner };
+  return { kind: 'conflict', owner };
 }
 
 function describeTakeoverAction(action: 'start' | 'start-sync' | 'restart'): string {
