@@ -104,6 +104,8 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
   const delivering = new Map<string, ExecutionRunAdmittedPendingInputV1>();
   /** What the Home hands out again: a message this host took and let go of before its Agent had it. */
   const released: ExecutionRunAdmittedPendingInputV1[] = [];
+  const reclaimedInputIds: string[] = [];
+  const releaseUndeliveredInput = vi.fn((localId: string) => { released.push(delivering.get(localId)!); });
   const settlements: SessionProviderInputOutcome[] = [];
   const enqueueSessionUserMessageWithDisposition = vi.fn<(input: { text: string; localId: string }) => Promise<SessionInputAdmissionResultV1>>(
     async (input) => ({ status: 'accepted', localId: input.localId }));
@@ -155,9 +157,10 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
               const input = released.shift();
               if (!input) return { type: 'no_pending' as const };
               binding.consume(input);
+              reclaimedInputIds.push(input.localId!);
               return { type: 'materialized' as const, localId: input.localId!, seq: null, content: null };
             },
-            releaseUndeliveredInput: (localId: string) => { released.push(delivering.get(localId)!); },
+            releaseUndeliveredInput,
             observeProviderInputSettlement: async (outcome: SessionProviderInputOutcome) => {
               settlements.push(outcome);
               if (outcome.kind === 'accepted') acceptedInputs.add(outcome.localId);
@@ -186,6 +189,8 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
     controllers,
     listExecutionRunPendingDeliveryStatuses,
     blockExecutionRunPendingDelivery,
+    releaseUndeliveredInput,
+    reclaimedInputIds,
     enqueueAgentMessageCommitted,
     enqueueSessionUserMessageWithDisposition,
     firstEnqueuedInput,
@@ -204,11 +209,24 @@ describe('retained Run provider-effect refusal', () => {
     const sent = vi.fn<AgentSessionRuntime['send']>(async () => ({ status: 'admitted' }));
     let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     let nativeSessionId = '';
-    const open = vi.fn(async (request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> => ({
-      watch(next) { nativeSessionId = request.sessionId; emit = next; next({ kind: 'provider-session-id', providerSessionId: 'refusal-provider-session',
-        sessionId: request.sessionId, sequence: 1, emittedAtMs: 1 }); return { dispose() {} }; },
-      send: sent, async dispose() {},
-    }));
+    const changesAgain = phase === 'initial' || phase === 'followup';
+    const activationFor = (generation: number) => `11111111-1111-4111-8111-11111111111${generation}`;
+    let poolGeneration = 1;
+    const nativeDeliveries: { generation: number; inputIds: readonly string[] }[] = [];
+    const open = vi.fn(async (request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> => {
+      const generation = poolGeneration;
+      // The pool moves while the first replacement is opening on generation 2.
+      if (changesAgain && generation === 2) poolGeneration = 3;
+      return {
+        watch(next) { nativeSessionId = request.sessionId; emit = next; next({ kind: 'provider-session-id', providerSessionId: 'refusal-provider-session',
+          sessionId: request.sessionId, sequence: 1, emittedAtMs: 1 }); return { dispose() {} }; },
+        send(request) {
+          if (changesAgain) nativeDeliveries.push({ generation, inputIds: request.inputIds });
+          return sent(request);
+        },
+        async dispose() {},
+      };
+    });
     const plugin = definePlugin({ id: 'test.pending-refusal', version: '0.0.0', displayName: 'Refusal fixture',
       hostAccess: { required: [{ id: 'session-runtime', capability: 'sessions', reason: 'Use the current Session.',
         scope: { access: ['read', 'write', 'control'] } }], optional: [] }, entrypoints: { daemon: './daemon.mjs' },
@@ -268,9 +286,10 @@ describe('retained Run provider-effect refusal', () => {
         if (missingRequester) {
           return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
         }
+        const activationId = activationFor(poolGeneration);
         return { ok: true, result: {
-          activationId: '11111111-1111-4111-8111-111111111111', env: {}, connectedServicesBindings: request.connectedServices,
-          registration: { v: 1, activationId: '11111111-1111-4111-8111-111111111111', runKey: request.runId, agentId,
+          activationId, env: {}, connectedServicesBindings: request.connectedServices,
+          registration: { v: 1, activationId, runKey: request.runId, agentId,
             agentContribution: { ...agent, sourceCustody }, materializationKey: request.runId,
             connectedServicesBindings: request.connectedServices, connectedServiceSelectionsEnv: {}, sessionDirectory: directory, materializedRoot: null },
         } };
@@ -279,15 +298,20 @@ describe('retained Run provider-effect refusal', () => {
       sent.mockImplementation(async () => ({ status: 'admitted' }));
       let current = true;
       const generationSignals: (AbortSignal | undefined)[] = [];
+      const generationReads: { activationId: string | undefined; current: boolean }[] = [];
       const readNativeOfferedModel = vi.fn<NonNullable<Parameters<ExecutionRunHostBridge['start']>[0]['readNativeOfferedModel']>>(
         request => withAgentPreflightCatalog({ agentId }, context => readNativeExecutionRunOfferedModel({
           ...request, ...context, ...(missingRequester ? {} : { promptCredentials: credentials }), accountSettings: {},
           preflightDependencies: { createApiClient: async () => api,
             activatePurposeBindings: requester.owner.activatePurposeBindings, connectedAccountsOwner: requester.owner },
         })));
-      const harness = createHarness(false, async ({ signal }) => {
+      const harness = createHarness(false, async ({ signal, registration }) => {
         generationSignals.push(signal);
-        return { current };
+        if (!changesAgain) return { current };
+        const { activationId } = registration;
+        const isCurrent = activationId === activationFor(poolGeneration);
+        generationReads.push({ activationId, current: isCurrent });
+        return { current: isCurrent };
       }, { engineRegistry, profileCatalog, readNativeOfferedModel });
       manager = harness.manager;
       const comparison = await inRequesterAccount(() => captureScmComparison({ cwd: directory, source: { kind: 'workingTree' }, sessionId: 'session-1' }));
@@ -353,7 +377,7 @@ describe('retained Run provider-effect refusal', () => {
       const priorPlan = planOf(change.id);
       const answer = JSON.stringify({ commitPlan: planOf(change.alias!) });
       const hasPriorOutput = phase !== 'initial' && phase !== 'native_unavailable' && phase !== 'native_input_too_large' && phase !== 'async_native_refused';
-      const keepsRun = phase === 'followup_unavailable' || phase === 'followup';
+      const keepsRun = phase === 'followup_unavailable' || changesAgain;
       if (hasPriorOutput) {
         expect(harness.consume(input(initialInputId))).toBe(true);
         await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce());
@@ -417,6 +441,9 @@ describe('retained Run provider-effect refusal', () => {
         }
         await vi.waitFor(async () => expect(await readSavedResult()).toMatchObject({ success: true,
           result: { output: { outputs: { commitPlan: { state: 'complete', value: priorPlan } } } } }));
+        if (changesAgain) {
+          await vi.waitFor(() => expect(harness.manager.getPublic(started.runId)?.turnInFlight).toBe(false));
+        }
         if (!keepsRun) {
           const saved = await readSavedResult();
           if (!saved.success) throw new Error(saved.error);
@@ -427,7 +454,12 @@ describe('retained Run provider-effect refusal', () => {
       const nativeUnavailable = phase === 'native_unavailable' || phase === 'followup_unavailable';
       const sizeRefusal = phase === 'native_input_too_large';
       const nativeRefusal = nativeUnavailable || sizeRefusal || phase === 'async_native_refused';
-      current = nativeRefusal;
+      if (changesAgain) {
+        generationReads.length = 0;
+        poolGeneration = 2;
+      } else {
+        current = nativeRefusal;
+      }
       if (nativeUnavailable) sent.mockImplementation(async () => ({ status: 'unavailable', retryable: true,
         diagnostic: { code: 'native_terminal_host_unavailable', severity: 'error', message: 'Terminal host unavailable' } }));
       if (sizeRefusal) sent.mockImplementation(async () => ({ status: 'rejected', retryable: false,
@@ -450,7 +482,33 @@ describe('retained Run provider-effect refusal', () => {
       } else {
         expect(harness.consume(input(refusedInputId))).toBe(true);
       }
-      if (phase !== 'async_native_refused') await vi.waitFor(() => expect(harness.settlements).toContainEqual(expect.objectContaining({
+      if (changesAgain) {
+        await vi.waitFor(() => expect(nativeDeliveries).toEqual([
+          ...(hasPriorOutput ? [{ generation: 1, inputIds: [initialInputId] }] : []),
+          { generation: 3, inputIds: [refusedInputId] },
+        ]));
+        expect(generationReads).toEqual([
+          { activationId: activationFor(1), current: false },
+          { activationId: activationFor(2), current: false },
+          { activationId: activationFor(3), current: true },
+        ]);
+        expect(harness.releaseUndeliveredInput.mock.calls).toEqual([[refusedInputId], [refusedInputId]]);
+        expect(harness.reclaimedInputIds).toEqual([refusedInputId, refusedInputId]);
+        expect(harness.settlements.filter(outcome => outcome.localId === refusedInputId)).toEqual([]);
+        const reopened = sent.mock.calls.at(-1)![0];
+        if (reopened.delivery.kind !== 'newTurn') throw new Error('Expected reopened native turn');
+        emit!({ kind: 'input-accepted', sessionId: nativeSessionId, sequence: 2, emittedAtMs: 2,
+          inputIds: reopened.inputIds, delivery: reopened.delivery });
+        emit!({ kind: 'turn-start', sessionId: nativeSessionId, sequence: 3, emittedAtMs: 3,
+          turnId: reopened.delivery.turnId, startedBy: 'host' });
+        emit!({ kind: 'message-delta', sessionId: nativeSessionId, sequence: 4, emittedAtMs: 4,
+          turnId: reopened.delivery.turnId, channel: 'assistant', text: answer });
+        emit!({ kind: 'turn-complete', sessionId: nativeSessionId, sequence: 5, emittedAtMs: 5,
+          turnId: reopened.delivery.turnId });
+        await vi.waitFor(() => expect(harness.settlements.filter(outcome => outcome.localId === refusedInputId)).toEqual([
+          expect.objectContaining({ kind: 'accepted', localId: refusedInputId }),
+        ]));
+      } else if (phase !== 'async_native_refused') await vi.waitFor(() => expect(harness.settlements).toContainEqual(expect.objectContaining({
         kind: 'rejected_before_effect', localId: refusedInputId, retryable: !sizeRefusal,
         // An answer that could not be saved is settled first, so the next message comes back before its credentials are asked about.
         diagnostic: phase === 'publication_failed' ? { code: 'execution_run_input_preparation_unavailable', severity: 'error' }
@@ -464,17 +522,22 @@ describe('retained Run provider-effect refusal', () => {
       }
       expect(generationSignals.length).toBeGreaterThan(0);
       expect(generationSignals[0]).toBe(runtimeSignal);
-      // Changed accounts open the conversation again once, whose own process is asked about.
-      expect(new Set(generationSignals).size).toBe(phase === 'initial' || phase === 'followup' ? 2 : 1);
+      // Each opening checks the account with its own lifetime signal.
+      expect(new Set(generationSignals).size).toBe(changesAgain ? 3 : 1);
       const rpc = createExecutionRunRpcActionDeps({ manager: harness.manager, context: { sessionId: 'session-1', cwd: directory },
         isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
       const getRun = async () => ExecutionRunGetResponseSchema.parse(
         await rpc.executionRunGet!('session-1', { runId: started.runId, includeStructured: true }));
-      const response = await getRun();
+      const response = changesAgain ? await vi.waitFor(async () => {
+        const result = await getRun();
+        expect(result).toMatchObject({ run: { turnInFlight: false,
+          inputTurns: { last: { state: 'completed', inputIds: [refusedInputId] } } } });
+        return result;
+      }) : await getRun();
       if (keepsRun) {
         expect(response).toMatchObject({ run: { status: 'running', turnInFlight: false, lifecycle: { state: 'current' },
-          inputTurns: { last: { state: 'completed', inputIds: [initialInputId] } } } });
+          inputTurns: { last: { state: 'completed', inputIds: [changesAgain ? refusedInputId : initialInputId] } } } });
         expect(response.run.error).toBeUndefined();
         expect(response.run.inputTurns?.current).toBeUndefined();
       } else {
@@ -482,12 +545,12 @@ describe('retained Run provider-effect refusal', () => {
       }
       const preservedOutput = { state: keepsRun ? 'complete' : hasPriorOutput ? 'partial' : 'failed',
         ...(sizeRefusal ? { reason: 'Provider session failed', reasonCode: 'provider_input_too_large' } : {}),
-        ...(hasPriorOutput ? { value: priorPlan } : {}) };
+        ...(hasPriorOutput || changesAgain ? { value: priorPlan } : {}) };
       expect(response).toMatchObject({ structuredMeta: { kind: 'scm_diff_summary.v1',
         payload: { outputs: { commitPlan: preservedOutput } } } });
       expect(await readSavedResult()).toMatchObject({ success: true,
         result: { output: { outputs: { commitPlan: preservedOutput } } } });
-      const sentBeforeRetry = (hasPriorOutput ? 1 : 0) + (nativeRefusal ? 1 : 0);
+      const sentBeforeRetry = Number(hasPriorOutput) + Number(nativeRefusal || changesAgain);
       expect(sent).toHaveBeenCalledTimes(sentBeforeRetry);
       current = true;
       sent.mockImplementation(async () => ({ status: 'admitted' }));
