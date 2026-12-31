@@ -46,12 +46,12 @@ it('answers in the terminal what was sent from the phone', async () => {
     expect(said()).toContain('There too.');
 });
 
-it('shuts the notch with the answer, and the match goes on', async () => {
+it('shuts the notch with the answer, and you miss nothing of the film', async () => {
     const { el, ready } = await load('notch');
     await ready;
     expect(el.querySelector('.nt__is')?.hasAttribute('data-open')).toBe(true);
     button(el, 'Not yet').click();
     expect(el.querySelector('.nt__ask')?.textContent).toContain('It will wait');
     expect(el.querySelector('.nt__is')?.hasAttribute('data-open')).toBe(false);
-    expect(el.querySelector('[data-score]')?.textContent).toBe('2 : 1');
+    expect(el.querySelector('.nt__sub')?.textContent).toBe('Hello, little one.');
 });

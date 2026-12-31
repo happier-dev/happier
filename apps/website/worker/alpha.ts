@@ -116,7 +116,7 @@ async function handleEmailLink(request: Request, url: URL, env: AlphaEnv, purpos
             return linkResult(post && purpose === 'unsubscribe' ? 'invalid' : token.state, post);
         }
         if (!post) {
-            // Mail scanners open links with GET. Only the button submits the change.
+            // Mail scanners open links with GET, which changes nothing. The page itself posts the change.
             const step = new URLSearchParams({ alpha: `email-${purpose}`, t: url.searchParams.get('t') ?? '' });
             return new Response(null, {
                 status: 302,

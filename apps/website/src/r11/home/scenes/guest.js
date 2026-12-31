@@ -1,5 +1,5 @@
-// A street artist by the harbour in the evening. Your agent paints, and whoever walks by looks over its shoulder and says it. Nobody asked them
-// for a name. You take what they say or you leave it: the picture changes only when you want it to.
+// A street artist by the harbour in the evening. Your agent paints, your client stands in front of the picture and says what should change. Nobody
+// asks them for an account. You take what they say or you leave it: the picture changes only when you want it to.
 import { head } from '../../scenes/markup.js';
 import { STILL, clamp, ease, lerp, timeline } from '../../scenes/scene.js';
 import { sign } from '../../scenes/teams/people.js';
@@ -24,7 +24,7 @@ const rail = `<path d="M-1000 336H1000M-1000 372H1000" stroke="var(--rail)" stro
 const strollers = [['jonas', -640, 420], ['priya', -540, 424], [{ hair: 'beanie', tint: 0, skin: 3, cloth: '#8d6bd1' }, 640, 420], ['ana', 760, 424], ['ben', -880, 420], ['alex', 930, 424]].map(([who, x, y]) => `<g transform="translate(${x} ${y})">${figure(who)}${[-1, 1].map((s) => { const a = arms(who); return `<path d="M${s * a.dx} ${a.dy}q${s * 10} 30 ${s * 6} 62" fill="none" stroke="${a.sleeve}" stroke-width="${a.w}" stroke-linecap="round"/><circle cx="${s * 34}" cy="-64" r="8" fill="${a.hand}"/>`; }).join('')}</g>`).join('');
 const painter = arms('claude');
 
-export const html = ({ id, more }) => `${head({ id, more, h2: 'Let a client look<br>over your shoulder.', p: 'Send a link to a design or a document. They see it and say what they think, and nobody asks them for an account.' })}
+export const html = ({ id, more }) => `${head({ id, more, h2: 'Ask your client<br>what they think.', p: 'Send a link to a design or a document. They comment right where they mean it, without an account, and you decide what changes.' })}
   ${stage('gst', H, `<path d="M-1000 262H1000v140H-1000z" fill="var(--sea)"/><path d="M-720 300h90M-300 316h60M420 298h80M700 322h110M120 308h40" stroke="var(--glint)" stroke-width="4" stroke-linecap="round"/>${boats}<path d="M-1000 392H1000V${H}H-1000z" fill="var(--quay)"/>${rail}${wires}${lights}${strollers}
     ${[1, 2].map((i) => `<g class="gst__c" transform="translate(${WHERE[i][0]} ${WHERE[i][2]}) scale(${WHERE[i][1]})"><g>${figure(CLIENTS[i])}</g></g>`).join('')}
     <g class="gst__easel"><path d="M${EASEL} 60v360M${EASEL - 40} 300L${EASEL - 86} ${FLOOR}M${EASEL + 40} 300l46 ${FLOOR - 300}" stroke="#8a5a3a" stroke-width="11" stroke-linecap="round"/><rect class="gst__f" y="${TOP - 9}" height="${TALL + 18}" rx="4" fill="#8a5a3a"/><rect class="gst__p" y="${TOP}" height="${TALL}" fill="#fff6e2"/><rect class="gst__g" y="${TOP + TALL - 62}" height="62" fill="#a9d6c8"/><rect class="gst__s" y="${TOP + TALL + 6}" height="13" rx="4" fill="#6d4328"/><g class="gst__dog"></g><g class="gst__logo">${sign('claude', -10, -10, 20, '#d9683f')}</g></g>

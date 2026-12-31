@@ -98,7 +98,7 @@
 .sc--workflow .fn__f { text-align: center; padding: 0 24px; }
 .sc .act { background: var(--btn); color: var(--on-btn); transition: transform .12s, opacity .3s; }
 .sc .act:active { transform: scale(.97); }
-.map { position: relative; }
+.map { position: relative; padding-top: clamp(88px, 10vw, 150px); }
 .map > .page { width: min(100% - 2 * var(--gutter), var(--page)); margin-inline: auto; }
 @media (max-width: 819px) {
   .sc .lead { top: 460px; }

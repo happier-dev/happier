@@ -1,5 +1,5 @@
 // Cats who have kept every tin of fish they ever found, because one day somebody would bring a tin opener. That day is here: lid after lid flies
-// off. Under the lid of the shared one is a second one, of another kind, and the opener slips. So they sit down again. "We can wait."
+// off. Under the lid of the shared one is a second one, of another kind, and the opener slips. "A second lid?!" The shelf and the opener say what they stand for.
 // That tin is the copy of a Session key for somebody you invite, and only that one: the opener is a quantum computer, the lids are X25519 and
 // ML-KEM-768 (X-Wing). Whoever you invited has the key, so both open. Your own copy has no exchange, so it isn't in this picture.
 // Never write that somebody tried and failed: this is a picture of two kinds of lids, not a test result.
@@ -22,7 +22,7 @@ const GOLD = '<g transform="rotate(-84)"><path d="M-46 0c20-30 60-30 82 0-22 30-
 const KEY = '<g transform="rotate(38)"><path d="M0-6v-86" stroke="#f2b53a" stroke-width="13" stroke-linecap="round"/><path d="M0-8h24M0-30h18" stroke="#f2b53a" stroke-width="11" stroke-linecap="round"/><circle cy="-122" r="28" fill="none" stroke="#f2b53a" stroke-width="13"/></g>';
 const HAT = '<path d="M-34-142c6-30 62-30 68 0z" fill="#3f6cae"/><path d="M-40-142h80" stroke="#2c5088" stroke-width="9" stroke-linecap="round"/>';
 /** The opener lies on the rim: its wheel cuts, its handle turns. */
-const OPENER = '<path d="M-4-4l-96-30" stroke="#d8443a" stroke-width="17" stroke-linecap="round"/><path d="M-6 4l-96-6" stroke="#b5342b" stroke-width="13" stroke-linecap="round"/><circle r="17" fill="#8b95a3"/><circle r="6" fill="#eef1f4"/><g class="nqt__cr"><rect x="-32" y="-6" width="64" height="12" rx="6" fill="#4b535f"/></g>';
+const OPENER = '<g class="nqt__q" transform="translate(-122 40)"><rect x="-92" y="-17" width="184" height="34" rx="10"/><text y="6">Quantum computer</text></g><path d="M-4-4l-96-30" stroke="#d8443a" stroke-width="17" stroke-linecap="round"/><path d="M-6 4l-96-6" stroke="#b5342b" stroke-width="13" stroke-linecap="round"/><circle r="17" fill="#8b95a3"/><circle r="6" fill="#eef1f4"/><g class="nqt__cr"><rect x="-32" y="-6" width="64" height="12" rx="6" fill="#4b535f"/></g>';
 
 /** Who sits where: [x, y, size, coat, side]. The back row first. */
 const CROWD = [[-930, 372, 0.72, 4], [-770, 366, 0.7, 2], [-590, 372, 0.74, 0], [-450, 364, 0.68, 5], [452, 364, 0.7, 3], [600, 372, 0.74, 1], [760, 366, 0.7, 4], [920, 372, 0.72, 0], [-856, 440, 0.98, 3], [-680, 446, 1, 1], [-520, 440, 0.96, 4], [-352, 446, 0.94, 2], [360, 446, 0.96, 0], [524, 440, 1, 5], [690, 446, 0.96, 2], [860, 440, 1, 3]];
@@ -30,16 +30,16 @@ const CROWD = [[-930, 372, 0.72, 4], [-770, 366, 0.7, 2], [-590, 372, 0.74, 0], 
 const SHELVES = [[158, 0.62], [262, 0.62]].map(([y, z], row) => `<path d="M-1000 ${y}h2000" stroke="#a97b50" stroke-width="9"/>${Array.from({ length: 23 }, (_, i) => { const k = hash(i, row + 3); return k < 0.12 ? '' : `<g transform="translate(${(-968 + i * 88 + (hash(i, row) - 0.5) * 12).toFixed(0)} ${y - 4}) scale(${z})">${RIM}${tin(LABELS[Math.floor(k * 40) % 4])}<g transform="translate(0 -92)">${LID}</g></g>`; }).join('')}`).join('');
 const BENCH = 392, OPENED = [[214, 440], [300, 452], [128, 458]];
 
-const SAY = { first: 'The opener they waited for takes the lid off every tin.', second: 'This is the copy for somebody you invite. Under its lid is another one, of another kind.', key: 'Their key opens both lids. Your own copy needs no exchange at all.' };
-export const html = ({ id, more }) => `${head({ id, more, h2: 'Locked for today. <span class="nqt__nb">Post-quantum</span> ready for&nbsp;later.', p: 'Somebody could keep a copy of locked data until a computer can open it. That’s why Happier protects Session keys with post-quantum-ready&nbsp;encryption.' })}
-  ${stage('nqt', 480, `<g class="nqt__st">${SHELVES}</g>
+const SAY = { first: 'Locked data that was copied long ago, and the computer that can open it.', second: 'The Session key you share in Happier has a second lid, made for exactly that day.', key: 'Their key opens both lids. Your own copy needs no exchange at all.' };
+export const html = ({ id, more }) => `${head({ id, more, h2: 'Ready for the<br><span class="nqt__nb">post-quantum</span>&nbsp;era.', p: 'Locked data can be copied now and opened once quantum computers are strong enough. Security agencies say to prepare now. So Happier protects Session keys with post-quantum-ready&nbsp;encryption.' })}
+  ${stage('nqt', 480, `<g class="nqt__st">${SHELVES}</g><g class="nqt__q nqt__q--s" transform="translate(-292 180)"><path d="M-70-34v20M70-34v20" stroke="#a97b50" stroke-width="4"/><rect x="-104" y="-17" width="208" height="34" rx="6"/><text y="6">Copied, kept for later</text></g>
     <path d="M-1000 368h2000v112h-2000z" class="nqt__fl"/>${Array.from({ length: 21 }, (_, i) => `<path d="M${-1000 + i * 100} 368L${-1500 + i * 150} 480" class="nqt__li"/>`).join('')}<path d="M-1000 402h2000" class="nqt__li"/>
     ${CROWD.map(([x, y, z, c]) => `<g class="nqt__c" transform="translate(${x} ${y}) scale(${z})">${cat(COATS[c])}</g>`).join('')}
     <g class="nqt__c" transform="translate(-6 330) scale(1.12)">${cat(COATS[0], HAT)}</g><rect x="-150" y="${BENCH - 12}" width="300" height="70" rx="8" fill="#9a6a42"/><rect x="-164" y="${BENCH - 14}" width="328" height="16" rx="8" fill="#c08a58"/>
     ${[0, 1, 2].map((i) => `<g class="nqt__n">${RIM}<g class="nqt__in"><g transform="translate(0 -104)">${jumper}</g></g>${tin(LABELS[i])}<g class="nqt__l">${LID}</g></g>`).join('')}
     <g class="nqt__n">${RIM}<g class="nqt__in"><g transform="translate(0 -108)">${GOLD}</g></g>${tin('#3f62d8', 'Shared')}<g class="nqt__l2">${SECOND}</g><g class="nqt__l">${LID}</g></g>
     <path class="nqt__pw" fill="none" stroke="${COATS[0][0]}" stroke-width="24" stroke-linecap="round"/><g class="nqt__o">${OPENER}</g><g class="nqt__key">${KEY}</g>`,
-  `<p class="nqt__w nqt__w--a" style="${at(-176, 250)}">X25519</p><p class="nqt__w nqt__w--b" style="${at(178, 292)}">ML-KEM-768</p><p class="nqt__say" style="${at(-6, 124)}">We can wait.</p>`)}
+  `<p class="nqt__w nqt__w--a" style="${at(-176, 250)}">X25519</p><p class="nqt__w nqt__w--b" style="${at(178, 292)}">ML-KEM-768</p><p class="nqt__say" style="${at(-6, 124)}">At last!</p>`)}
   <div class="nqt__do"><p aria-live="polite">${SAY.second}</p><div role="group" aria-label="How to open the tins"><button type="button" aria-pressed="true">Use the tin opener</button><button type="button" aria-pressed="false">Use their key</button></div></div>`;
 
 const EACH = 0.72, SHARED = 3 * EACH, END = 9.2;
@@ -69,7 +69,7 @@ export function mount(el) {
       const x = CROWD[i]?.[0] ?? -6, d = clamp((target - x) / 260, -1, 1), joy = mine ? clamp(1 - Math.abs(t - 1.3) * 1.6) : clamp(1 - Math.abs((t % EACH) - 0.5) * 6) * (u < 0 ? 1 : 0);
       eyes[i].setAttribute('transform', `translate(${n(d * 5)} ${n(i === CROWD.length ? 4 : 2)})`); heads[i].setAttribute('transform', `translate(0 ${n(-joy * 9 * (0.6 + hash(i) * 0.6))}) rotate(${n(puzzled * (i % 2 ? 15 : -13) + Math.sin(now * 1.3 + i * 2) * 1.6)} 0 -80)`); tails[i].setAttribute('transform', `rotate(${n(Math.sin(now * (puzzled ? 1.6 : 3.4) + i * 1.9) * 9)} 30 -12)`);
     });
-    say.classList.toggle('is-on', STILL ? !mine : !mine && u > 3 && t < END - 0.4); one.classList.toggle('is-on', STILL || (mine ? t > 0.6 : u > 0.5) && !off); one.toggleAttribute('data-off', !mine && (STILL || u > 0.5)); two.classList.toggle('is-on', STILL || (mine ? t > 0.6 : u > 0.8) && !off);
+    const early = !mine && !STILL && u < 0.6; set(say, early ? 'At last!' : 'A second lid?!'); say.classList.toggle('is-on', STILL ? !mine : !mine && (early ? t > 0.7 : u > 1.5) && t < END - 0.4); one.classList.toggle('is-on', STILL || (mine ? t > 0.6 : u > 0.5) && !off); one.toggleAttribute('data-off', !mine && (STILL || u > 0.5)); two.classList.toggle('is-on', STILL || (mine ? t > 0.6 : u > 0.8) && !off);
     set(line, mine ? SAY.key : STILL || u > 0.7 ? SAY.second : SAY.first);
   }
   scene = timeline({ el: box, frame });

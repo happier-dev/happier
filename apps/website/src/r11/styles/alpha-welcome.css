@@ -1,0 +1,26 @@
+/* On the 0.3 Alpha list (R11AlphaWelcome.tsx): the website out of focus, one large stamp, and its postmark. Loaded only when somebody gets here. */
+.aw { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; overflow: hidden auto; padding: 24px; color: #fff8ee; background: radial-gradient(70vmax 60vmax at 50% 38%, rgba(74, 38, 92, .84), rgba(16, 11, 26, .93)); -webkit-backdrop-filter: blur(26px) saturate(1.3); backdrop-filter: blur(26px) saturate(1.3); }
+.aw__in { display: grid; justify-items: center; gap: clamp(26px, 5vh, 46px); width: min(620px, 100%); text-align: center; }
+.aw__art { position: relative; width: 252px; height: 322px; }
+.aw__stamp { position: absolute; inset: 0; transform: rotate(-4deg); filter: drop-shadow(0 34px 44px rgba(0, 0, 0, .5)); }
+.aw__paper { position: relative; width: 100%; height: 100%; background: #fffaf0; -webkit-mask: radial-gradient(circle, transparent 4.200px, #000 4.800px) -7px -7px / 14px 14px, linear-gradient(#000 0 0) 50% / calc(100% - 13px) calc(100% - 13px) no-repeat; mask: radial-gradient(circle, transparent 4.200px, #000 4.800px) -7px -7px / 14px 14px, linear-gradient(#000 0 0) 50% / calc(100% - 13px) calc(100% - 13px) no-repeat; }
+.aw__paper > svg { position: absolute; left: 14px; top: 14px; width: calc(100% - 28px); height: calc(100% - 28px); }
+.aw__paper > b { position: absolute; left: 28px; top: 24px; font-size: 52px; font-weight: 600; line-height: 1; letter-spacing: -.05em; }
+.aw__paper > span { position: absolute; left: 28px; bottom: 29px; font-size: 15px; font-weight: 500; line-height: 1; }
+.aw__mark { position: absolute; right: -66px; top: -46px; width: 168px; color: #ff6a50; transform: rotate(14deg); overflow: visible; }
+.aw__mark text { fill: currentColor; font: 700 18px/1 var(--sans); } .aw__mark .aw__day { font-size: 14px; letter-spacing: .02em; }
+.aw__say h2 { margin: 0; font-size: clamp(42px, 7vw, 76px); font-weight: 400; line-height: 1.02; letter-spacing: -.045em; outline: none; } .aw__say p { max-width: 30em; margin: 16px auto 0; font-size: 19px; line-height: 1.45; color: #e9dcec; text-wrap: balance; }
+.aw__do { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; } .aw__do .btn { min-height: 48px; padding: 0 22px; font-size: 16px; } .aw__do .btn--solid { background: #fff8ee; color: #21142e; } .aw__do .btn--ghost { color: #fff8ee; box-shadow: inset 0 0 0 1px rgba(255, 248, 238, .4); transition: opacity .3s; } .aw__do .btn:focus-visible { outline: 2px solid #ffd34d; outline-offset: 3px; }
+.aw__bits { position: absolute; left: 50%; top: 50%; } .aw__bits i { position: absolute; width: 14px; height: 18px; margin: -9px -7px; border: 2px solid #fffaf0; background: var(--c); opacity: 0; }
+.aw__rays, .aw__rise { transform-box: fill-box; transform-origin: 50% 50%; }
+@media (max-width: 480px), (max-height: 720px) { .aw__art { width: 196px; height: 252px; } .aw__paper > b { font-size: 40px; } .aw__paper > span { font-size: 12px; } .aw__mark { right: -52px; top: -38px; width: 134px; } .aw__say p { font-size: 17px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .aw { animation: aw-in .4s ease-out; } @keyframes aw-in { from { opacity: 0; } }
+  .aw__stamp { animation: aw-land .62s cubic-bezier(.2, 1.3, .4, 1) backwards; } @keyframes aw-land { from { opacity: 0; transform: translateY(-46vh) rotate(-26deg) scale(1.3); } }
+  .aw[data-at="in"] .aw__art { animation: aw-hit .3s .62s ease-out; } @keyframes aw-hit { 25% { transform: translateY(9px) scale(.975); } }
+  .aw__mark { animation: aw-thump .3s .5s cubic-bezier(.4, 0, .5, 1) backwards; } @keyframes aw-thump { from { opacity: 0; transform: rotate(30deg) scale(2.6); } }
+  .aw__bits i { animation: aw-bit 2.4s calc(.62s + var(--d)) cubic-bezier(.12, .7, .3, 1); } @keyframes aw-bit { 0% { opacity: 1; transform: scale(.2); } 70% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--x), calc(var(--y) + 14vh)) rotate(var(--r)) scale(var(--s)); } }
+  .aw[data-at="in"] .aw__rise { animation: aw-rise 1.1s .7s cubic-bezier(.2, 1.2, .4, 1) backwards; } @keyframes aw-rise { from { transform: translateY(104px); } } .aw__rays { animation: aw-turn 40s linear infinite; } @keyframes aw-turn { to { transform: rotate(360deg); } }
+  .aw[data-at="waiting"] .aw__rise { transform: translateY(104px); }
+  .aw[data-at="in"] :is(.aw__say, .aw__do) { animation: aw-up .6s .75s cubic-bezier(.2, .9, .3, 1) backwards; } .aw[data-at="in"] .aw__do { animation-delay: .9s; } @keyframes aw-up { from { opacity: 0; transform: translateY(18px); } }
+}
