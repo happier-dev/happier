@@ -3279,3 +3279,32 @@ it('builds a finished Task change-request control for a person in the real edit 
   expect(rendered).toBe('finished:person');
   expect(await fixture.getByText('finished:person')).toBeTruthy();
 });
+
+it('keeps the page usable when the open Task’s reading goes away and comes back', async () => {
+  const { configuredInstance: configured } = createTriageSourceV1Fixture();
+  const { sourceInstanceId, source } = configured.instance;
+  const row = foldTriageListWindow({ observations: [testkitObservation({ sourceInstanceId, entryRef: testkitEntryRef({ source, kindId: 'task' }) })],
+    lanes: [], configuredSourcesStatus: 'complete', activeSourceInstanceIds: [sourceInstanceId], lens: TRIAGE_LIST_DEFAULT_LENS_V1,
+    assembledAtMs: 1_760_000_100_000 }).rows[0]!;
+  function Page() {
+    const [read, setRead] = React.useState(true);
+    return <>
+      <Button title={read ? 'Leave' : 'Return'} onPress={() => setRead(!read)} />
+      <TriageEditTaskScope row={read ? row : { ...row, observations: [] }} instance={configured} disabled={false}
+        onApplied={async () => undefined}>{() => <Text value="Task page" />}</TriageEditTaskScope>
+    </>;
+  }
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'task-reading-gone', mountNonce: 'one' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <Page />),
+    surfaceContext: createSurfaceContextFixture({ targetedContributions: targetedTaskSource(source, 'task', 'edit') }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true,
+      ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+  });
+  mounted.push(fixture);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Leave' })); });
+  expect(await fixture.getByText('Task page')).toBeTruthy();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Return' })); });
+  expect(await fixture.getByText('Task page')).toBeTruthy();
+});

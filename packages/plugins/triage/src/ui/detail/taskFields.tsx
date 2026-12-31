@@ -1379,6 +1379,13 @@ export function TriageEditTaskScope(props: Readonly<{
     label: text('plugins.triage.tasks.column.status', 'Status'), value: presentTriageStatusWordV1(displayedStatus, text),
     ...(stateGlyph === null ? {} : { valueLeading: <Icon name={stateGlyph} size="small" tone="secondary"
       testID={`triage-entry-state-glyph:${stateGlyph}`} /> }) }];
+  const shownVersion = props.taskVersion;
+  // Words that were refused go out again only on the version their own press left behind. Its take carries that version,
+  // so the Task's owner refuses it after any other change; a newer version read here withdraws it before.
+  const retryPassed = reopenRetry !== null && shownVersion !== undefined && shownVersion > reopenRetry.offer.version;
+  React.useEffect(() => {
+    if (retryPassed) setReopenRetry(null);
+  }, [retryPassed]);
   if (!isTask || selected === null || snapshot === undefined) {
     // An entry that is not a task (a pull request) still leads its action row with what it is: its state, then the
     // assignee and labels its source read, in the same pills, read-only (lab polish-1130 §2, delta check 30 R2a).
@@ -1738,14 +1745,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const changeRequest = props.changeRequest;
   const returned = reportDetail?.earlierResult;
   const personAssigned = (props.taskFields?.assigneeIds?.length ?? 0) > 0;
-  const shownVersion = props.taskVersion;
   const canAskForChange = changeRequest !== undefined && !props.disabled;
-  // Words that were refused go out again only on the version their own press left behind. Its take carries that version,
-  // so the Task's owner refuses it after any other change; a newer version read here withdraws it before.
-  const retryPassed = reopenRetry !== null && shownVersion !== undefined && shownVersion > reopenRetry.offer.version;
-  React.useEffect(() => {
-    if (retryPassed) setReopenRetry(null);
-  }, [retryPassed]);
   const retry = retryPassed ? null : reopenRetry;
   const retryOffer = canAskForChange ? retry?.offer ?? null : null;
   // Only a Session the Task's own answer links is one this person may be led to.
