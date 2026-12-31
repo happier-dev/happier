@@ -172,7 +172,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       });
       holdExactHomeProfileAtStorageBoundary();
       await runWithServerHttpBaseUrl(serverUrl, async () => {
-        const scopeKey = resolveAccountSettingsScopeKey({ token: guest.token });
+        const scopeKey = resolveAccountSettingsScopeKey(guest);
         const account = { ...snapshot(), scopeKey, mcpServerCatalog: undefined };
         setActiveAccountSettingsSnapshot(account);
         const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
@@ -465,7 +465,9 @@ describe('resolveRunnerMcpServers catalog admission', () => {
         serverId: 'test-home', accountId: 'member', machineId: 'machine-1', installationId: 'installation-1',
       } },
     }) : credentials;
-    const selected = runWithServerHttpBaseUrl(owner.getServerBinding().serverUrl, () => snapshot(kind === 'empty' ? [] : [server('selected')]));
+    const selected = runWithServerHttpBaseUrl(owner.getServerBinding().serverUrl, () => ({
+      ...snapshot(kind === 'empty' ? [] : [server('selected')]), scopeKey: resolveAccountSettingsScopeKey(scopedCredentials),
+    }));
     setActiveAccountSettingsSnapshot(selected);
     let profile: Awaited<ReturnType<typeof resolveRunnerMcpServers>> | undefined;
     try {
@@ -525,7 +527,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     let materialReads = 0;
     const configured = { ...server('requester-tools'), env: { FIXTURE_VALUE: { t: 'literal' as const, v: '${PROTECTED_MATERIAL}' } } };
     const selected = { ...snapshot([configured]), scopeKey:
-      runWithServerHttpBaseUrl('https://test-home.example.test', () => resolveAccountSettingsScopeKey({ token: requesterCredentials.token })) };
+      runWithServerHttpBaseUrl('https://test-home.example.test', () => resolveAccountSettingsScopeKey(requesterCredentials)) };
     setActiveAccountSettingsSnapshot(selected);
     const processEnv: NodeJS.ProcessEnv = {};
     Object.defineProperty(processEnv, 'PROTECTED_MATERIAL', { enumerable: true, get() { materialReads += 1; return 'fixture-value'; } });
