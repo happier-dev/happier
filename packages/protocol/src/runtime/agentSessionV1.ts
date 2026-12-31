@@ -7,7 +7,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 as LIMITS } from './agentSessionLimitsV1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
-import type { AgentPermissionIntentV1 as CanonicalAgentPermissionIntentV1 } from './permissionIntentV1.js';
+import { AGENT_PERMISSION_INTENTS_V1, type AgentPermissionIntentV1 as CanonicalAgentPermissionIntentV1 } from './permissionIntentV1.js';
 import { SESSION_RUNTIME_ACTIVITY_ACTIVE_COUNT_MAX, SessionRuntimeScheduledWakeSchema } from '../sessions/runtime/activity/sessionRuntimeActivity.js';
 import { StrictJsonValueSchema, type JsonValue as StrictJsonValue } from '../json/strictJsonValue.js';
 import { AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 } from './eventKindsV1.js';
@@ -253,6 +253,12 @@ const LifecycleSchemas = [
     retry: z.optional(AgentSessionRuntimeRetryV1Schema),
     /** The Agent has proof that text a person typed in its own terminal started this turn. Never set for text the host put there. */
     typedInTerminal: z.optional(z.literal(true)),
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...TurnEventBaseShape,
+    kind: z.literal('turn-permission-observed'),
+    runningPermissionMode: z.enum(AGENT_PERMISSION_INTENTS_V1),
+    selectedPermissionMode: z.enum(AGENT_PERMISSION_INTENTS_V1),
   })),
   lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-agent-id-observed'), agentTurnId: ProviderIdSchema })),
   lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-complete') })),

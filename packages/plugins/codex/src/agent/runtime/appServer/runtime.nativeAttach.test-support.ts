@@ -142,7 +142,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   initializeFailure?: Readonly<{ code: number; message: string }>;
   initializeConfigWarning?: string;
   loginStartFailure?: Readonly<{ code: number; message: string }>;
-  reviewerUpdateFailure?: 'targetUnavailable' | 'methodNotFound' | 'rejected';
+  reviewerUpdateFailure?: 'targetUnavailable' | 'methodNotFound' | 'rejected' | 'lost';
   threadSettingsUpdateFailure?: Readonly<{ code: number; message: string }>;
   threadStartFailure?: Readonly<{ code: number; message: string }>;
   threadOpenFailure?: (params: Readonly<Record<string, unknown>>) => Readonly<{ code: number; message: string }> | undefined;
@@ -349,6 +349,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         if (!error && typeof params.approvalPolicy === 'string') storedApprovalPolicy = params.approvalPolicy;
         result = {};
       } else if (message.method === 'turn/settings/update') {
+        if (options.reviewerUpdateFailure === 'lost') return;
         if (options.reviewerUpdateFailure === 'methodNotFound') {
           error = { code: -32601, message: 'Method not found: turn/settings/update' };
         } else if (options.reviewerUpdateFailure === 'rejected') {

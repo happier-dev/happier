@@ -490,6 +490,13 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         ...(event.retry ? { retry: event.retry } : {}),
         ...(event.typedInTerminal ? { typedInTerminal: true } : {}),
       };
+    case 'turn-permission-observed':
+      return {
+        kind: event.kind,
+        turnId: event.turnId,
+        runningPermissionMode: event.runningPermissionMode,
+        selectedPermissionMode: event.selectedPermissionMode,
+      };
     case 'turn-agent-id-observed':
       return { kind: 'turn-agent-id-observed', turnId: event.turnId, agentTurnId: event.agentTurnId };
     case 'skill-usage':

@@ -882,6 +882,10 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
 export type InFlightSteerUnavailableReason = 'backend_unsupported' | 'unsafe_window' | 'turn_settling' | 'user_terminal_draft';
 
 export type AgentState = {
+  activeTurnPermissionV1?: Readonly<{
+    turnId: string
+    permissionMode: import('@happier-dev/protocol/runtime/permissionIntentV1').AgentPermissionIntentV1
+  }>
   /** Home's collection deadline for waiting Pending messages, in epoch milliseconds. */
   collectUntilMs?: number
   workStatus?: import('@happier-dev/protocol/sessions/awareness/projectionV1').SessionRuntimeWorkStatusV1 | null

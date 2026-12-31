@@ -369,6 +369,11 @@ it.each(['targetUnavailable', 'methodNotFound', 'rejected'] as const)(
       expect(await session.updateConfiguration({ permissionMode: 'default' })).toMatchObject({
         status: 'failed', diagnostic: { code: 'codex_configuration_update_failed' },
       });
+      await vi.waitFor(() => {
+        expect(session.readAppTranscriptSources().agentState).toMatchObject({
+          activeTurnPermissionV1: { turnId: expect.any(String), permissionMode: 'safe-yolo' },
+        });
+      });
       expect(engine.vendor.stops).toBe(0);
       await engine.vendor.finishTurn();
       expect((await session.outcome()).status).toBe('completed');
@@ -558,14 +563,21 @@ it('keeps the admitted sender limit during Codex Auto and Full access changes', 
   } finally { await session.dispose(); }
 }, undefined, undefined, false, { nativeVersion: '0.177.3' }));
 
-it.each(['read-only', 'default'] as const)('leaves unasked Codex commands on the starting Full policy after tightening to %s', mode => withCodexEngine(async engine => {
+it.each(['read-only', 'default', 'native Plan'] as const)('leaves unasked Codex commands on the starting Full policy after tightening to %s', mode => withCodexEngine(async engine => {
   const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Revise the draft.', undefined, undefined, undefined, 'yolo');
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     expect(engine.vendor.permissionRequests('turn/start')).toEqual([
       expect.objectContaining({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } }),
     ]);
-    await session.choosePermission(mode);
+    expect(session.readAppTranscriptSources().agentState).not.toHaveProperty('activeTurnPermissionV1');
+    if (mode === 'native Plan') await session.chooseMode('plan');
+    else await session.choosePermission(mode);
+    await vi.waitFor(() => {
+      expect(session.readAppTranscriptSources().agentState).toMatchObject({
+        activeTurnPermissionV1: { turnId: expect.any(String), permissionMode: 'yolo' },
+      });
+    });
 
     // Codex can complete its command without a server request under the starting policy.
     await engine.vendor.replay!(commandRelayRecording.beforeApproval);
@@ -581,10 +593,41 @@ it.each(['read-only', 'default'] as const)('leaves unasked Codex commands on the
     expect(engine.vendor.permissionRequests('turn/settings/update')).toEqual([]);
     expect(engine.vendor.prompts).toHaveLength(1);
     expect(engine.vendor.stops).toBe(0);
+    await vi.waitFor(() => {
+      expect(session.readAppTranscriptSources().agentState).not.toHaveProperty('activeTurnPermissionV1');
+    });
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('clears retained Codex permissions from a stopped host when opening a Session', () => withCodexEngine(async engine => {
+  const session = await openSession(engine, null, undefined, undefined, undefined, 'read-only', [], {
+    activeTurnPermissionV1: { turnId: 'stale-turn', permissionMode: 'yolo' },
+  });
+  try {
+    await vi.waitFor(() => expect(session.readAppTranscriptSources().agentState).not.toHaveProperty('activeTurnPermissionV1'));
+    expect(engine.vendor.prompts).toEqual([]);
+  } finally { await session.dispose(); }
+}));
+
+it('reports that Codex may still review after losing the Auto and Default replies', () => withCodexEngine(async engine => {
+  const session = await openSession({
+    ...engine,
+    nativePendingPresentOwner: true,
+    env: { ...engine.env, HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '500' },
+  }, 'Open the workspace');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(await session.updateConfiguration({ permissionMode: 'safe-yolo' })).toMatchObject({ status: 'applied' });
+    expect(await session.updateConfiguration({ permissionMode: 'default' })).toMatchObject({ status: 'failed' });
+    expect(engine.vendor.permissionRequests('turn/settings/update').map(request => request.approvalsReviewer))
+      .toEqual(['auto_review', 'user']);
+    await vi.waitFor(() => expect(session.readAppTranscriptSources().agentState).toMatchObject({
+      activeTurnPermissionV1: { turnId: expect.any(String), permissionMode: 'safe-yolo' },
+    }));
     await engine.vendor.finishTurn();
     expect((await session.outcome()).status).toBe('completed');
   } finally { await session.dispose(); }
-}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+}, undefined, undefined, false, { nativeVersion: '0.177.3', reviewerUpdateFailure: 'lost' }));
 
 it('passes Codex configuration overrides to the app server in order beside the first message', () => {
   const launches: (readonly string[])[] = [];

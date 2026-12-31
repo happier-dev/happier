@@ -13,6 +13,7 @@ export const AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 = Object.freeze([
   'provider-tool-contexts-released',
   'turn-start',
   'turn-progress',
+  'turn-permission-observed',
   'turn-agent-id-observed',
   'turn-complete',
   'turn-failed',

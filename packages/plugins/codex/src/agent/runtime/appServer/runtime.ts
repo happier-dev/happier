@@ -1,8 +1,8 @@
-import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
+import { agentSessionMcpStreamableHttp, normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
 import { requiresExplicitCodexChatGptModel } from '../../../connectedAccounts/service.js';
 import { createCodexManagedHooks } from './managedHooks.js';
-import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type SessionCapabilityNoticeV1 } from '@happier-dev/plugin-sdk/sessions';
+import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type SessionCapabilityNoticeV1, type AgentPermissionIntentV1 } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -328,6 +328,7 @@ type PendingTurn = {
   }>;
   cancellation?: Promise<void>;
   nativePermissionPolicyKey: string | null;
+  nativeRunningPermissionMode?: AgentPermissionIntentV1;
   nativeApprovalPolicyAtStart?: string;
   approvalsReviewer?: 'user' | 'auto_review' | 'live_auto_review';
   blocksLiveAutoReview?: true;
@@ -3717,6 +3718,23 @@ export function createCodexAppServerRuntime(
     settlementTimeoutMs: readCodexAppServerRealtimeStartTimeoutMs(readRuntimeProcessEnv()),
   });
 
+  const publishRunningPermissionMode = (turn: PendingTurn): void => {
+    let runningPermissionMode = turn.nativeRunningPermissionMode;
+    if (params.executionRunId !== undefined || pendingTurn !== turn || !turn.providerStartAcknowledged || !runningPermissionMode) return;
+    if (runningPermissionMode === 'default' || runningPermissionMode === 'safe-yolo') {
+      runningPermissionMode = turn.approvalsReviewer === 'auto_review' || turn.approvalsReviewer === 'live_auto_review'
+        ? 'safe-yolo' : 'default';
+    }
+    publishRuntimeEvent({
+      kind: 'turn-permission-observed',
+      turnId: turn.sessionTurnId,
+      runningPermissionMode,
+      selectedPermissionMode: currentCollaborationModeId === 'plan'
+        ? 'plan'
+        : normalizeAcpPermissionIntent(currentPermissionMode),
+    });
+  };
+
   const startTurnPromptAttempt = async (
     input: CodexAppServerInput,
     options?: CodexAppServerSendOptions,
@@ -3894,6 +3912,12 @@ export function createCodexAppServerRuntime(
         assertConnectedAccountModelSelection(explicitModel, 'turn_start');
         activeTurn.nativePermissionPolicyKey = serializeCodexAppServerPolicy(requestedPolicy);
         activeTurn.nativeApprovalPolicyAtStart = trimStringValue(policy?.approvalPolicy) ?? undefined;
+        if (policy) {
+          const selectedMode = normalizeAcpPermissionIntent(requestedPermissionMode);
+          activeTurn.nativeRunningPermissionMode = (requestedModeId === 'plan' && selectedMode !== 'yolo') || policy.sandbox === 'read-only'
+            ? 'read-only'
+            : selectedMode;
+        }
         activeTurn.approvalsReviewer = policy?.approvalsReviewer;
         if (ownerDefaultApproval) activeTurn.ownerDefaultApproval = true;
         if (requestedModeId === 'plan' || requestedPermissionMode === 'plan' || requestedPermissionMode === 'read-only'
@@ -3958,6 +3982,9 @@ export function createCodexAppServerRuntime(
           turnId: activeTurn.sessionTurnId,
           agentTurnId,
         });
+      }
+      if (requestedPermissionMode !== currentPermissionMode || requestedModeId !== currentCollaborationModeId) {
+        publishRunningPermissionMode(activeTurn);
       }
       publishSkillMentions(activeTurn, turnInput);
       replayDeferredTerminalNotification(activeTurn);
@@ -4899,8 +4926,12 @@ export function createCodexAppServerRuntime(
       }
       const reviewerTurnId = update.activeSessionPolicyTurnId
         ?? (requestedPermissionMode && nextPermissionPolicy?.approvalsReviewer === 'user' ? pendingTurn?.sessionTurnId : undefined);
-      if (reviewerTurnId && nextPermissionPolicy) {
-        await updateActiveApprovalsReviewer(reviewerTurnId, nextPermissionPolicy);
+      try {
+        if (reviewerTurnId && nextPermissionPolicy) {
+          await updateActiveApprovalsReviewer(reviewerTurnId, nextPermissionPolicy);
+        }
+      } finally {
+        if ((requestedPermissionMode || collaborationModeId) && pendingTurn) publishRunningPermissionMode(pendingTurn);
       }
     },
     supportsInFlightSteer() {

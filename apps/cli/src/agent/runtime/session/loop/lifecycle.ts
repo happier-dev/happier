@@ -1,3 +1,4 @@
+import { resolvePermissionPrivilegeOrdinal } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { randomUUID } from 'node:crypto';
 import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import { createHelperQuietDeadline, DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS, formatHelperQuietForLead, projectHelperQuietFacts } from '../activity/helperQuietDeadline';
@@ -83,6 +84,7 @@ import {
   startRemoteModeStaticControl,
   type RemoteModeStaticControl,
 } from '@/ui/remoteControl/remoteModeControl';
+import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
 import { logger } from '@/ui/logger';
 import type { StructuredInputCatalogReaders } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
@@ -1191,12 +1193,49 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   let requestedStop: Readonly<{ turnId: string; byPerson: boolean }> | undefined;
   const wasTurnStoppedByPerson = (turnId: string): boolean =>
     requestedStop?.byPerson === true && requestedStop.turnId === turnId;
+  let retainedPermissionTurnId: string | undefined;
+  const clearRunningTurnPermission = (turnId: string): void => {
+    updateAgentStateBestEffort(params.session, state => {
+      if (state.activeTurnPermissionV1?.turnId !== turnId) return state;
+      const { activeTurnPermissionV1: _cleared, ...rest } = state;
+      return rest;
+    }, params.config.uiLogPrefix, 'clear running turn permission');
+  };
+  const stalePermissionTurnId = params.session.getAgentStateSnapshot?.()?.activeTurnPermissionV1?.turnId;
+  if (stalePermissionTurnId) clearRunningTurnPermission(stalePermissionTurnId);
   const observeRuntimeLifecycleMessage = (reported: AgentSessionRuntimeEvent): void => {
     const message = reported.kind === 'turn-cancelled' && reported.cause === 'user'
       && reported.turnId !== undefined && requestedStop?.byPerson === false && reported.turnId === requestedStop.turnId
       ? { ...reported, cause: 'providerCancelled' as const }
       : nameTurnStoppedByPerson(reported, 'turnId' in reported && reported.turnId !== undefined
         && wasTurnStoppedByPerson(reported.turnId));
+    if (message.kind === 'turn-permission-observed') {
+      if (message.turnId !== activeRuntimeTranscriptTurnId) return;
+      const running = resolvePermissionPrivilegeOrdinal(message.runningPermissionMode);
+      const selected = resolvePermissionPrivilegeOrdinal(message.selectedPermissionMode);
+      const retained = running !== null && selected !== null && running > selected
+        ? { turnId: message.turnId, permissionMode: message.runningPermissionMode }
+        : undefined;
+      if (retained || retainedPermissionTurnId === message.turnId) {
+        retainedPermissionTurnId = retained?.turnId;
+        if (retained) {
+          updateAgentStateBestEffort(params.session, state => ({ ...state, activeTurnPermissionV1: retained }),
+            params.config.uiLogPrefix, 'publish running turn permission');
+        } else {
+          clearRunningTurnPermission(message.turnId);
+        }
+      }
+      return;
+    }
+    if (retainedPermissionTurnId && (
+      message.kind === 'runtime-ended'
+      || (message.kind === 'turn-start' && message.turnId !== retainedPermissionTurnId)
+      || ((message.kind === 'turn-complete' || message.kind === 'turn-failed' || message.kind === 'turn-cancelled')
+        && message.turnId === retainedPermissionTurnId)
+    )) {
+      clearRunningTurnPermission(retainedPermissionTurnId);
+      retainedPermissionTurnId = undefined;
+    }
     if (message.kind === 'connected-account-identity-observed') {
       const signal = abortController.signal;
       connectedAccountObservationSerial = connectedAccountObservationSerial.then(async () => {

@@ -91,6 +91,8 @@ export type CodexAppServerEvent =
       kind: 'turn-start';
       startedBy?: string;
     }>)
+  | (CodexAppServerTurnEventBase & Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-permission-observed' }>,
+      'kind' | 'runningPermissionMode' | 'selectedPermissionMode'>)
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-progress';
       retry?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-progress' }>['retry'];

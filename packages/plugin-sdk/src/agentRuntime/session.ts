@@ -14,6 +14,7 @@ import type { AgentSessionCatalogChangedEventV1, AgentSessionIdleCompactionPrefe
 export type { AgentSessionIdleCompactionPreferenceV1 } from './sessionProtocolTypes.js';
 
 import type { AgentSessionRuntimeEventV1 as ProtocolAgentSessionRuntimeEventV1, AgentSessionRuntimeRetryV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
+import type { AgentPermissionIntentV1 } from '../services/sessions.js';
 import type { JsonValue, PluginJsonSchema } from '../identity.js';
 import type { Disposable } from '../lifecycle.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
@@ -290,6 +291,16 @@ export type AgentSessionRuntimeEvent =
       /** Host-stamped Queue localId; native Agent declarations cannot supply this proof. */
       startingInputId?: string;
       continuationId?: string;
+    }>
+  | Readonly<{
+      sequence: number;
+      sessionId: string;
+      emittedAtMs: number;
+      turnId: string;
+      agentTurnId?: string;
+      kind: 'turn-permission-observed';
+      runningPermissionMode: AgentPermissionIntentV1;
+      selectedPermissionMode: AgentPermissionIntentV1;
     }>
   | Readonly<{
       sequence: number;

@@ -6,6 +6,7 @@ import { SessionAnswerConsentOutcomeV1Schema, SessionQuestionContextV1Schema, Se
 import { ResolvedMcpToolIdentityV1Schema } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY, CurrentSessionPresentationStateV1Schema } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
 import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, SessionFollowRuleSourceEvidenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
+import { AGENT_PERMISSION_INTENTS_V1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { SessionNativeCatalogChangesV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
 import { SessionRuntimeWorkStatusV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { SessionAgentStatusV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
@@ -14,6 +15,10 @@ import { SessionAgentStatusV1Schema } from '@happier-dev/protocol/sessions/metad
 const storedToolInput = z.catch(z.any(), undefined);
 
 const AgentStateObjectSchema = z.looseObject({
+    activeTurnPermissionV1: z.catch(z.optional(z.object({
+      turnId: z.string().check(z.trim(), z.minLength(1)),
+      permissionMode: z.enum(AGENT_PERMISSION_INTENTS_V1),
+    })), undefined),
     collectUntilMs: z.catch(z.optional(z.number().check(z.int(), z.nonnegative())), undefined),
     nativeCatalogChangesV1: z.optional(SessionNativeCatalogChangesV1Schema),
     workStatus: z.catch(z.nullish(SessionRuntimeWorkStatusV1Schema), null),

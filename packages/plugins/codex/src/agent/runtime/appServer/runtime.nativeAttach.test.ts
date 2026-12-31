@@ -1235,6 +1235,38 @@ describe('native Codex attachment preparation', () => {
       models: { bind(source: AgentSessionModelsSource) { readModels = source.read; return { dispose() {} }; } } });
   });
 
+  it('reports retained Full permissions for a native Plan turn after choosing Read only', async () => {
+    await withFixture(async ({ openConfiguredSession, requests }) => {
+      const session = await openConfiguredSession();
+      const events: AgentSessionRuntimeEvent[] = [];
+      const watch = session.watch(event => events.push(event));
+      try {
+        expect(await session.send({
+          inputIds: ['full-plan-input'], input: { text: 'Reply OK.' },
+          delivery: { kind: 'newTurn', turnId: 'full-plan' },
+        })).toMatchObject({ status: 'admitted' });
+        expect(requests.findLast(({ method }) => method === 'turn/start')?.params).toMatchObject({
+          approvalPolicy: 'never', collaborationMode: { mode: 'plan' }, sandboxPolicy: { type: 'dangerFullAccess' },
+        });
+        expect(await session.updateConfiguration?.({
+          mode: { value: 'default', updatedAtMs: 2 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: 'read-only', updatedAtMs: 2 }, options: {},
+        })).toMatchObject({ status: 'applied' });
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'turn-permission-observed', turnId: 'full-plan',
+          runningPermissionMode: 'yolo', selectedPermissionMode: 'read-only',
+        }));
+      } finally {
+        watch.dispose();
+        await session.dispose();
+      }
+    }, {
+      permissionMode: 'yolo',
+      configuration: { mode: { value: 'plan', updatedAtMs: 1 }, options: {} },
+      collaborationModeListResponse: { data: [{ name: 'Plan', mode: 'plan', reasoning_effort: 'low' }] },
+    });
+  });
+
   it('publishes the observed native Thinking value before the first Default turn', async () => {
     let readModels: AgentSessionModelsSource['read'] | undefined;
     await withFixture(async ({ openConfiguredSession, requests }) => {
