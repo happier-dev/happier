@@ -59,7 +59,6 @@ export async function installWebFontFaces(
     if (document.getElementById(WEB_FONT_STYLE_ID)) return;
 
     const rules: string[] = [];
-    const fontFamilies: string[] = [];
     const facesByUri = new Map<string, string[]>();
     for (const [fontFamily, fontModule] of Object.entries(fontMap)) {
         try {
@@ -83,7 +82,6 @@ export async function installWebFontFaces(
         } else {
             for (const family of families) {
                 rules.push(createFontFaceRule(family, uri, faceWeights[family]));
-                fontFamilies.push(family);
             }
         }
     }
@@ -100,9 +98,11 @@ export async function installWebFontFaces(
         return;
     }
 
+    if (sharedFaces.size === 0) return;
+
     try {
         const fontFaceSet = document.fonts;
-        if (!fontFaceSet || typeof fontFaceSet.load !== 'function') return;
+        if (!fontFaceSet || typeof fontFaceSet.add !== 'function') return;
 
         await Promise.allSettled(
             [...sharedFaces].map(async ([uri, families]) => {
@@ -118,9 +118,7 @@ export async function installWebFontFaces(
                     });
                     fontFaceSet.add(face);
                 }
-            }).concat(fontFamilies.map(async (fontFamily) => {
-                await fontFaceSet.load(`1em "${escapeCssString(fontFamily)}"`);
-            })),
+            }),
         );
     } catch {
         // A missing or malformed FontFaceSet must not brick startup.

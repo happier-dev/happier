@@ -31,20 +31,17 @@ describe('app/_layout font startup', () => {
         expect(fontMap).not.toHaveProperty('FontAwesome');
     });
 
-    it('keeps web startup usable while every injected font family load settles in the background', async () => {
+    it('registers web @font-face rules for on-demand loading without eager document.fonts.load calls', async () => {
         options.mockedPlatformOS = 'web';
         fromModuleMock.mockImplementation(() => ({ uri: 'https://example.com/font.ttf' }));
 
         const appended: Node[] = [];
         const append = document.head.appendChild.bind(document.head);
-        const appendChild = vi.spyOn(document.head, 'appendChild').mockImplementation(node => {
+        vi.spyOn(document.head, 'appendChild').mockImplementation(node => {
             appended.push(node);
             return append(node);
         });
-        const fontLoadResolvers: Array<() => void> = [];
-        const fontLoadMock = vi.fn(() => new Promise<FontFace[]>((resolve) => {
-            fontLoadResolvers.push(() => resolve([]));
-        }));
+        const fontLoadMock = vi.fn(async () => []);
 
         Object.defineProperty(document, 'fonts', {
             value: { load: fontLoadMock },
@@ -56,21 +53,8 @@ describe('app/_layout font startup', () => {
         await flushHookEffects({ cycles: 1 });
 
         expect(loadAsyncMock).toHaveBeenCalledTimes(0);
-        expect(fontLoadMock).toHaveBeenCalledTimes(10);
-        expect(fontLoadMock).toHaveBeenCalledWith('1em "Inter-Regular"');
-        expect(fontLoadMock).toHaveBeenCalledWith('1em "IBMPlexMono-Regular"');
-        expect(fontLoadMock).toHaveBeenCalledWith('1em "Ionicons"');
-        expect(fontLoadMock).not.toHaveBeenCalledWith('1em "FontAwesome"');
+        expect(fontLoadMock).not.toHaveBeenCalled();
         expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(1);
-
-        for (const resolveFontLoad of fontLoadResolvers.slice(0, -1)) {
-            resolveFontLoad();
-        }
-        await flushHookEffects({ cycles: 1 });
-        expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(1);
-
-        fontLoadResolvers.at(-1)?.();
-        await flushHookEffects();
 
         // We inject a <style> for @font-face rules and also add a <style> for UI font scaling overrides
         // (other head additions are not this contract).
@@ -78,29 +62,39 @@ describe('app/_layout font startup', () => {
         const texts = appended.map((n) => String(n?.textContent ?? ''));
         expect(texts.some((t) => t.includes('@font-face'))).toBe(true);
         expect(texts.some((t) => t.includes('Inter-Regular'))).toBe(true);
+        expect(texts.some((t) => t.includes('IBMPlexMono-Regular'))).toBe(true);
         expect(texts.some((t) => t.includes('Ionicons'))).toBe(true);
         expect(texts.some((t) => t.includes('FontAwesome'))).toBe(false);
         expect(texts.some((t) => t.includes('example.com/font.ttf'))).toBe(true);
         expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(1);
     });
 
-    it('continues web startup after injected font family loads fail', async () => {
+    it('continues web startup after shared font acquisition fails', async () => {
         options.mockedPlatformOS = 'web';
         fromModuleMock.mockImplementation(() => ({ uri: 'https://example.com/font.ttf' }));
-        const fontLoadMock = vi.fn(async () => {
+        const fontLoadMock = vi.fn(async () => []);
+        const fontAddMock = vi.fn();
+        const fetchMock = vi.fn(async () => {
             throw new Error('font unavailable');
         });
+        vi.stubGlobal('fetch', fetchMock);
+        vi.stubGlobal('FontFace', vi.fn());
 
         Object.defineProperty(document, 'fonts', {
-            value: { load: fontLoadMock },
+            value: { add: fontAddMock, load: fontLoadMock },
             configurable: true,
         });
 
-        const screen = await fixture.renderSettledRootLayout();
+        try {
+            const screen = await fixture.renderSettledRootLayout();
 
-        expect(fontLoadMock).toHaveBeenCalledTimes(10);
-        expect(fontLoadMock).not.toHaveBeenCalledWith('1em "FontAwesome"');
-        expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(1);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(fontAddMock).not.toHaveBeenCalled();
+            expect(fontLoadMock).not.toHaveBeenCalled();
+            expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('continues web startup when FontFaceSet is unavailable', async () => {
@@ -122,6 +116,10 @@ describe('app/_layout font startup', () => {
         options.mockedPlatformOS = 'web';
         fromModuleMock.mockImplementation(() => ({ uri: 'https://example.com/font.ttf' }));
         const fontLoadMock = vi.fn(async () => []);
+        const fontAddMock = vi.fn();
+        const fetchMock = vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }));
+        vi.stubGlobal('fetch', fetchMock);
+        vi.stubGlobal('FontFace', vi.fn());
         const append = document.head.appendChild.bind(document.head);
         const appendChild = vi.spyOn(document.head, 'appendChild').mockImplementation(node => {
             if (node instanceof HTMLElement && node.id === 'happier-web-font-faces') {
@@ -131,17 +129,23 @@ describe('app/_layout font startup', () => {
         });
 
         Object.defineProperty(document, 'fonts', {
-            value: { load: fontLoadMock },
+            value: { add: fontAddMock, load: fontLoadMock },
             configurable: true,
         });
 
-        const screen = await fixture.renderSettledRootLayout();
+        try {
+            const screen = await fixture.renderSettledRootLayout();
 
-        expect(appendChild).toHaveBeenCalledWith(expect.objectContaining({
-            id: 'happier-web-font-faces',
-        }));
-        expect(fontLoadMock).not.toHaveBeenCalled();
-        expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(1);
+            expect(appendChild).toHaveBeenCalledWith(expect.objectContaining({
+                id: 'happier-web-font-faces',
+            }));
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(fontAddMock).not.toHaveBeenCalled();
+            expect(fontLoadMock).not.toHaveBeenCalled();
+            expect(screen.findAllByType(fixture.components.SidebarNavigator)).toHaveLength(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('does not surface font loading timeouts as errors in web automation contexts', async () => {
