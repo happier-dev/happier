@@ -8,6 +8,7 @@ import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAu
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PromptDocArtifactRefV1Schema, type PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
+import { t } from '@/text';
 
 export type SessionInstructionsTarget = Readonly<{
     sessionId: string;
@@ -51,7 +52,8 @@ async function createWithExecutor(
     draft: SessionInstructionsAuthoringDraft,
     executeAction?: MountedAuthoringActionExecute,
 ): Promise<SessionInstructionsAuthoringResult> {
-    const created = await execute('prompt_doc.create', draft, context, executeAction);
+    const title = draft.title.trim() || t('sessionInstructions.title');
+    const created = await execute('prompt_doc.create', { ...draft, title }, context, executeAction);
     if (!created.ok || ActionApprovalRequestCreatedResultSchema.safeParse(created.result).success)
         return { result: created, createdRef: null, draft };
     const output: unknown = readPromptDocCreateOutputSchema()?.parse(created.result);

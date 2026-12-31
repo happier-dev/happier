@@ -4418,10 +4418,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             phase: 'rpc.admission.machine', errorCode: 'machine_unavailable', errorClass: 'Error', httpStatus: null,
         } },
         { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' },
-    ] satisfies SessionSpawnNewResultV1[])('creates authored Instructions before ordinary Send and retains the qualified reference after $type', async result => {
+    ] satisfies SessionSpawnNewResultV1[])('creates untitled Bot Instructions before ordinary Send and retains the qualified reference after $type', async result => {
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
         const draftId = 'authored-instructions-ordinary-send';
-        const instructionsDraft = { title: 'Build helper remit', markdown: 'Preserve the project conventions.' };
+        const instructionsDraft = { title: '', markdown: 'Preserve the project conventions.' };
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
