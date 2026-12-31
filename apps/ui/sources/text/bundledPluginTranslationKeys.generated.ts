@@ -5308,6 +5308,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.thisProjectCouldNotBe'
     | 'plugins.design.ui.thisProjectIsUnavailable'
     | 'plugins.design.ui.thisProjectsFiles'
+    | 'plugins.design.ui.thisProjectsTeamNeedsYou'
     | 'plugins.design.ui.thisReferenceCannotBeRead'
     | 'plugins.design.ui.thisReferenceCouldNotBe'
     | 'plugins.design.ui.thisRegistryCouldNotBe'
@@ -12134,6 +12135,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.addNext'
     | 'plugins.triage.tasks.job.addPhase'
     | 'plugins.triage.tasks.job.addTask'
+    | 'plugins.triage.tasks.job.addedNotLinked'
     | 'plugins.triage.tasks.job.answer'
     | 'plugins.triage.tasks.job.begins'
     | 'plugins.triage.tasks.job.canStart'
@@ -12177,6 +12179,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.filterMine'
     | 'plugins.triage.tasks.job.filterPerson'
     | 'plugins.triage.tasks.job.find'
+    | 'plugins.triage.tasks.job.findOrWrite'
     | 'plugins.triage.tasks.job.flowDraw'
     | 'plugins.triage.tasks.job.flowHint'
     | 'plugins.triage.tasks.job.heldBy.one'
@@ -12203,6 +12206,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.needsNothing'
     | 'plugins.triage.tasks.job.needsYou'
     | 'plugins.triage.tasks.job.newName'
+    | 'plugins.triage.tasks.job.newNamed'
     | 'plugins.triage.tasks.job.noneFound'
     | 'plugins.triage.tasks.job.noneLike'
     | 'plugins.triage.tasks.job.notMoved'
@@ -12328,6 +12332,19 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.released.runEnded'
     | 'plugins.triage.tasks.released.title'
     | 'plugins.triage.tasks.reopen'
+    | 'plugins.triage.tasks.reopen.below'
+    | 'plugins.triage.tasks.reopen.builtOnIt.one'
+    | 'plugins.triage.tasks.reopen.builtOnIt.other'
+    | 'plugins.triage.tasks.reopen.for'
+    | 'plugins.triage.tasks.reopen.line'
+    | 'plugins.triage.tasks.reopen.missing'
+    | 'plugins.triage.tasks.reopen.notOpened'
+    | 'plugins.triage.tasks.reopen.notOpenedReason'
+    | 'plugins.triage.tasks.reopen.noteMissing'
+    | 'plugins.triage.tasks.reopen.phase'
+    | 'plugins.triage.tasks.reopen.plain'
+    | 'plugins.triage.tasks.reopen.tooLate'
+    | 'plugins.triage.tasks.reopen.unsure'
     | 'plugins.triage.tasks.reorder'
     | 'plugins.triage.tasks.reportBack'
     | 'plugins.triage.tasks.reportBackToADiscussion'
@@ -18026,6 +18043,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.thisProjectCouldNotBe",
   "plugins.design.ui.thisProjectIsUnavailable",
   "plugins.design.ui.thisProjectsFiles",
+  "plugins.design.ui.thisProjectsTeamNeedsYou",
   "plugins.design.ui.thisReferenceCannotBeRead",
   "plugins.design.ui.thisReferenceCouldNotBe",
   "plugins.design.ui.thisRegistryCouldNotBe",
@@ -24852,6 +24870,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.addNext",
   "plugins.triage.tasks.job.addPhase",
   "plugins.triage.tasks.job.addTask",
+  "plugins.triage.tasks.job.addedNotLinked",
   "plugins.triage.tasks.job.answer",
   "plugins.triage.tasks.job.begins",
   "plugins.triage.tasks.job.canStart",
@@ -24895,6 +24914,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.filterMine",
   "plugins.triage.tasks.job.filterPerson",
   "plugins.triage.tasks.job.find",
+  "plugins.triage.tasks.job.findOrWrite",
   "plugins.triage.tasks.job.flowDraw",
   "plugins.triage.tasks.job.flowHint",
   "plugins.triage.tasks.job.heldBy.one",
@@ -24921,6 +24941,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.needsNothing",
   "plugins.triage.tasks.job.needsYou",
   "plugins.triage.tasks.job.newName",
+  "plugins.triage.tasks.job.newNamed",
   "plugins.triage.tasks.job.noneFound",
   "plugins.triage.tasks.job.noneLike",
   "plugins.triage.tasks.job.notMoved",
@@ -25046,6 +25067,19 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.released.runEnded",
   "plugins.triage.tasks.released.title",
   "plugins.triage.tasks.reopen",
+  "plugins.triage.tasks.reopen.below",
+  "plugins.triage.tasks.reopen.builtOnIt.one",
+  "plugins.triage.tasks.reopen.builtOnIt.other",
+  "plugins.triage.tasks.reopen.for",
+  "plugins.triage.tasks.reopen.line",
+  "plugins.triage.tasks.reopen.missing",
+  "plugins.triage.tasks.reopen.notOpened",
+  "plugins.triage.tasks.reopen.notOpenedReason",
+  "plugins.triage.tasks.reopen.noteMissing",
+  "plugins.triage.tasks.reopen.phase",
+  "plugins.triage.tasks.reopen.plain",
+  "plugins.triage.tasks.reopen.tooLate",
+  "plugins.triage.tasks.reopen.unsure",
   "plugins.triage.tasks.reorder",
   "plugins.triage.tasks.reportBack",
   "plugins.triage.tasks.reportBackToADiscussion",
