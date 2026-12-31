@@ -30,6 +30,7 @@ vi.mock('../deploymentReadTransport', async importOriginal => ({
 
 const { t } = await import('@/text');
 const { DeploymentTestsView, deploymentTestEntries } = await import('./DeploymentTestsView');
+const { projectDeploymentVersionReadRow } = await import('./deploymentVersionReadRow');
 const { versionName, versionValueWords } = await import('./versionWords');
 
 afterEach(() => { standardCleanup(); router.resetParams(); });
@@ -45,9 +46,21 @@ it('says in the list what was chosen, instead of asking to start a finished test
         { change: { ...change!, key: first!.key }, version: ended(original.id) },
     ]} />);
     const words = screen.getTextContent();
-    expect(words).toContain(t('visitorVersions.keptName', { name: versionName(kept) || versionValueWords(kept.value) }));
+    expect(words).toContain(t('visitorVersions.keptName', { name: versionName(kept) || versionValueWords(kept) }));
     expect(words).toContain(t('visitorVersions.stayedTitle'));
     expect(words).not.toContain(t('visitorVersions.waitsForStart'));
+});
+
+it('says by its letter which version of an experiment was kept, never by its ID', async () => {
+    const [change] = createVisitorChanges();
+    const ids = ['original', '4b8652f7-5f6a-4d33-bd9e-660a82dbcfcc-1-1', '4b8652f7-5f6a-4d33-bd9e-660a82dbcfcc-1-2'];
+    const { serving } = createVisitorVersion({ choices: ids.map((id, index) => ({ id, original: index === 0, name: null, sentence: null, value: { kind: 'branch' as const, name: id }, picture: null })) });
+    const { environment } = projectDeploymentVersionReadRow({ environmentId: 'env-production', environmentName: 'Production', production: true, key: change!.key, revision: 1, changedAtMs: 1, mayChange: true,
+        serving, content: null, lastAskedOnDay: null }, serving, null);
+    const version: DeploymentVersionView = { ...environment, test: { ...createVisitorTest('kept', environment.choices), endedAtMs: VISITOR_VERSIONS_NOW, keptVersionId: ids[2]! } };
+    const screen = await renderScreen(<DeploymentTestsView nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} entries={[{ change: change!, version }]} />);
+    expect(screen.getTextContent()).toContain(t('visitorVersions.keptName', { name: `B. ${t('visitorVersions.newOne')}` }));
+    expect(screen.getTextContent()).not.toContain(ids[2]);
 });
 
 it('lets someone take the old code out from a finished test', async () => {

@@ -150,7 +150,7 @@ function Row({ title, sentence, onPress, children, icon, testID, wide }: React.P
 
 function ValueCard({ title, value, tone, onPress, width, testID }: Readonly<{ title: string; value: ReadyChange['version']['choices'][number]['value']; tone: Readonly<{ paper: string; ink: string }>; onPress: () => void; width: number | undefined; testID: string }>) {
     const { theme } = useUnistyles();
-    const now = t('pageChanges.valueNow', { value: value.kind === 'text' ? t('pageChanges.quoted', { text: value.text }) : versionValueWords(value) });
+    const now = t('pageChanges.valueNow', { value: value.kind === 'text' ? t('pageChanges.quoted', { text: value.text }) : versionValueWords({ value }) });
     return (
         <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={`${title}. ${now}`} onPress={onPress}
             style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.valueCard, { width: width ?? '100%' }, hovered ? styles.hovered : null]}>

@@ -19,6 +19,8 @@ export type DeploymentVersionChoiceView = Readonly<{
     name: string | null;
     sentence: string | null;
     value: DeploymentVersionValueView;
+    /** Its name in the code is only its ID, so it says nothing to anybody. */
+    codeIsId?: boolean;
     /** A real picture of this version, when there is one. */
     picture: Readonly<{ uri: string; width: number; height: number }> | null;
 }>;

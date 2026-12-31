@@ -103,7 +103,7 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     const [state, setState] = React.useState<string | null>(null);
     const [person, setPerson] = React.useState<string | null>(null);
     const wanted = query.trim().toLocaleLowerCase();
-    const found = React.useMemo(() => entries.filter(({ change, version }) => [changeTitle(change), change.key, change.sentence, ...version.choices.flatMap((choice) => [choice.name, versionValueWords(choice.value)])].filter(Boolean).join(' ').toLocaleLowerCase().includes(wanted)
+    const found = React.useMemo(() => entries.filter(({ change, version }) => [changeTitle(change), change.key, change.sentence, ...version.choices.flatMap((choice) => [choice.name, versionValueWords(choice)])].filter(Boolean).join(' ').toLocaleLowerCase().includes(wanted)
         && (state === null || deploymentTestGroup(version) === state) && (person === null || version.changedByName === person)), [entries, wanted, state, person]);
     const versions = React.useMemo(() => found.map(({ version }) => version), [found]);
     const liveReadings = useDeploymentTestReadings(readingSource, versions);

@@ -49,8 +49,8 @@ export function guardTitle({ id, direction, step }: Measured, titles: ReadonlyMa
 /** A name inside a sentence: "The old checkout" goes in as "the old checkout", another name in quotes, a number as it is. */
 export function nameInSentence({ name, value }: DeploymentVersionChoiceView): string {
     if (name && getPreferredLanguage().startsWith('en') && /^The /.test(name)) return `t${name.slice(1)}`;
-    if (name || value.kind === 'text') return t('visitorVersions.guardNamed', { name: name || versionValueWords(value) });
-    return value.kind === 'number' ? versionValueWords(value) : t('visitorVersions.guardOld');
+    if (name || value.kind === 'text') return t('visitorVersions.guardNamed', { name: name || versionValueWords({ value }) });
+    return value.kind === 'number' ? versionValueWords({ value }) : t('visitorVersions.guardOld');
 }
 
 /** "Orders" inside a sentence is "orders", but not in German, nor for "PayPal", "SMS" or a raw event name. */

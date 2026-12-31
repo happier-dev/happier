@@ -150,7 +150,7 @@ export const DeploymentFlagsView = React.memo(function DeploymentFlagsView({ cha
         const wanted = query.trim().toLocaleLowerCase();
         return changes.filter((change) => {
             const version = shownVersion(change);
-            const words = [changeTitle(change), change.key, change.sentence, ...(version?.choices.flatMap((choice) => [choice.name, versionValueWords(choice.value)]) ?? [])].filter(Boolean).join(' ').toLocaleLowerCase();
+            const words = [changeTitle(change), change.key, change.sentence, ...(version?.choices.flatMap((choice) => [choice.name, versionValueWords(choice)]) ?? [])].filter(Boolean).join(' ').toLocaleLowerCase();
             return words.includes(wanted) && (state === null || sectionOf(change) === state) && (person === null || version?.changedByName === person) && (app === null || (version?.askedBy ?? []).some((kind) => kind === app));
         });
     }, [app, changes, person, query, sectionOf, state]);

@@ -46,7 +46,7 @@ function Rows({ title, rows, columns }: Readonly<{ title: string; rows: readonly
     );
 }
 
-const nameOf = (choice: DeploymentVersionChoiceView) => versionName(choice) || versionValueWords(choice.value) || t('visitorVersions.original');
+const nameOf = (choice: DeploymentVersionChoiceView) => versionName(choice) || versionValueWords(choice) || t('visitorVersions.original');
 
 /** "B: Two columns"; today's version has no letter. */
 export function versionPaneTitle(choice: DeploymentVersionChoiceView, place: number): string {

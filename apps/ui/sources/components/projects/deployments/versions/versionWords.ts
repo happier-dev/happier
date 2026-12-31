@@ -22,12 +22,17 @@ export function versionLetter(index: number): string {
     return String.fromCharCode(64 + index);
 }
 
-/** A page's address is a file of its own at the Home and says nothing to anybody, so an unnamed page is only new. */
-export function versionValueWords(value: DeploymentVersionChoiceView['value']): string {
+/** An experiment calls what it makes in the code by its ID. */
+export function versionCodeIsId({ id, value }: Pick<DeploymentVersionChoiceView, 'id' | 'value'>): boolean {
+    return value.kind === 'branch' && value.name === id;
+}
+
+/** A page's address and an ID in the code say nothing to anybody, so without a name such a version is only new, or the original. */
+export function versionValueWords({ value, codeIsId, original }: Pick<DeploymentVersionChoiceView, 'value'> & Partial<Pick<DeploymentVersionChoiceView, 'codeIsId' | 'original'>>): string {
     switch (value.kind) {
         case 'text': return value.text;
         case 'number': return formatWithCachedNumberFormatter(value.number);
-        case 'branch': return value.name;
+        case 'branch': return !codeIsId ? value.name : t(original ? 'visitorVersions.original' : 'visitorVersions.newOne');
         case 'page': return t('visitorVersions.newOne');
     }
 }
@@ -37,12 +42,18 @@ export function versionName(version: DeploymentVersionChoiceView): string {
     if (version.name) return version.name;
     if (!hasPicturePlace(version)) return '';
     if (version.original) return t('visitorVersions.original');
-    return versionValueWords(version.value);
+    return versionValueWords(version);
 }
 
 export function versionSpokenName(version: DeploymentVersionChoiceView, index: number): string {
-    const words = versionName(version) || versionValueWords(version.value);
+    const words = versionName(version) || versionValueWords(version);
     return `${version.original ? t('visitorVersions.today') : versionLetter(index)}. ${words}`;
+}
+
+/** A version in a sentence, away from its picture. Of several new ones without a name, its letter says which. */
+export function versionNameAlone(version: DeploymentVersionChoiceView, choices: readonly DeploymentVersionChoiceView[]): string {
+    const onlyNew = !version.name && !version.original && (version.codeIsId === true || version.value.kind === 'page');
+    return onlyNew && choices.filter((choice) => !choice.original).length > 1 ? versionSpokenName(version, choices.indexOf(version)) : versionName(version) || versionValueWords(version);
 }
 
 export function changeTitle(change: Pick<DeploymentChangeView, 'title' | 'key'>): string {

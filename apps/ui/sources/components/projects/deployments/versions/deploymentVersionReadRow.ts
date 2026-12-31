@@ -5,6 +5,10 @@ import type { DeploymentVersionReadRowV1, DeploymentVersionSettledTestReadingV1,
 
 import { countedMeasures } from './testReading';
 import { versionForEverybody } from './versionForEverybody';
+import { versionCodeIsId } from './versionWords';
+
+/** A version an experiment made starts with its Run's ID. A person may well name the code like the version, and that name is worth reading. */
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-/;
 
 const comparisonMeasures = ({ goal, furtherGoals, limits }: Pick<NonNullable<DeploymentVersionSettledTestReadingV1['operands']>, 'goal' | 'furtherGoals' | 'limits'>) =>
     [goal, ...furtherGoals, ...limits.map(({ measure }) => measure)];
@@ -79,7 +83,7 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
             ...summaries,
             choices: versions.map(({ id, value }) => {
                 const choice = copy.get(id);
-                return { id, original: id === originalVersionId, value, name: choice?.name || null,
+                return { id, original: id === originalVersionId, value, ...(versionCodeIsId({ id, value }) && (id === originalVersionId || RUN_ID.test(id)) ? { codeIsId: true } : {}), name: choice?.name || null,
                     sentence: choice?.sentence ?? null, picture: null };
             }),
             ...(draft?.pageEvents ? { pageEvents: draft.pageEvents } : {}),

@@ -16,6 +16,7 @@ vi.mock('expo-router', () => router.module);
 
 const { t } = await import('@/text');
 const { DeploymentFlagView } = await import('./DeploymentFlagView');
+const { projectDeploymentVersionReadRow } = await import('./deploymentVersionReadRow');
 const { FlagPanel } = await import('./FlagPanel');
 const { FlagWhy } = await import('./FlagWhy');
 const { VersionPicture } = await import('./VersionPicture');
@@ -35,6 +36,31 @@ it('says who sees the flag now, and after a lost answer never that nothing has c
     expect(screen.getTextContent(screen.findByTestId('visitor-flag.sentence')!)).toBe(t('visitorVersions.goesOn'));
     await screen.pressByTestIdAsync('visitor-flag.apply');
     expect(screen.getTextContent(screen.findByTestId('visitor-versions.effect')!)).toBe(t('visitorVersions.answerLost'));
+});
+
+it('never shows the ID an experiment gave a version: its name, or only that it is new', async () => {
+    const made = '4b8652f7-5f6a-4d33-bd9e-660a82dbcfcc-1-1', before = '08711638-5979-4c53-8558-07a314d9b353-1-2';
+    const servingOf = (second: string) => createVisitorVersion({ choices: [before, second].map((id, index) => ({ id, original: index === 0, name: null, sentence: null, value: { kind: 'branch' as const, name: id }, picture: null })),
+        audience: { us: false, people: [], groups: [], share: 100 } }).serving;
+    const said = async (names: readonly Readonly<{ id: string; name: string }>[], second = made) => {
+        const serving = servingOf(second);
+        const version = projectDeploymentVersionReadRow({ environmentId: 'env-production', environmentName: 'Production', production: true, key: 'signup', revision: 1, changedAtMs: 1, mayChange: true,
+            serving, content: null, lastAskedOnDay: null }, serving, { title: null, sentence: null, choices: names.map((choice) => ({ ...choice, sentence: null })) }).environment;
+        const screen = await renderScreen(<DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW}
+            actions={createVisitorVersionActions()} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />);
+        const pictures = screen.tree.findAllByType(VersionPicture);
+        for (const node of pictures.flatMap((picture) => picture.findAll((candidate) => typeof candidate.props.onLayout === 'function'))) await act(async () => { node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 96 } } }); });
+        const words = [pictures.map((picture) => screen.getTextContent(picture)), screen.getTextContent()] as const;
+        standardCleanup();
+        return words;
+    };
+    const [unnamed, page] = await said([]);
+    expect(unnamed).toEqual([t('visitorVersions.original'), t('visitorVersions.newOne')]);
+    expect(page).not.toContain(made);
+    expect(page).not.toContain(before);
+    expect((await said([{ id: made, name: 'One field' }]))[0]).toEqual([t('visitorVersions.original'), 'One field']);
+    // Somebody called the code like the version: that says something.
+    expect((await said([], 'calm-signup'))[0]).toEqual([t('visitorVersions.original'), 'calm-signup']);
 });
 
 it('lets only us see it first, keeps us and the named at every share, and says who gets it before it counts', async () => {

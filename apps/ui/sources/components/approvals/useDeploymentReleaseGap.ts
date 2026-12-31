@@ -6,7 +6,7 @@ import {
 import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 
 import { createDeploymentReadTransport } from '@/components/projects/deployments/deploymentReadTransport';
-import { changeTitle, versionName, versionTestRuns } from '@/components/projects/deployments/versions/versionWords';
+import { changeTitle, versionNameAlone, versionTestRuns } from '@/components/projects/deployments/versions/versionWords';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
@@ -68,7 +68,7 @@ async function readReleaseGap(
             if (choice.original || choice.value.kind !== 'branch') return [];
             const runningTest = runningShares.has(choice.id);
             if (!runningTest && !shown.has(choice.id)) return [];
-            return [{ flagName, versionName: versionName(choice) || choice.value.name, runningTest }];
+            return [{ flagName, versionName: versionNameAlone(choice, environment.choices), runningTest }];
         });
         if (choices.length === 0) return [];
         const sessionId = environment.links?.session?.id;

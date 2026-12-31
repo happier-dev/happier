@@ -1,3 +1,4 @@
+import { versionCodeIsId } from '@/components/projects/deployments/versions/versionWords';
 import type { ExperimentVisitorOutcome, ExperimentVisitorRecord, ExperimentVisitorRecordResult, ExperimentVisitorRecordRound, ExperimentVisitorRecordVersion } from '@/sync/domains/workflows/experimentVisitorRecord';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { findLast } from '@/utils/findLast';
@@ -33,7 +34,7 @@ const tryId = (round: number, versionId: string) => `round:${round}:${versionId}
 /** An experiment with visitors, as its page draws it: only what the Run records, on top of what every experiment has. */
 export function readExperimentVisitorView(view: ExperimentView, record: ExperimentVisitorRecord, words: ExperimentVisitorWords): ExperimentView {
     // The rounds name what they made. What was there before them goes by its ID, so it is called what it is.
-    const unnamed = (version: ExperimentVisitorRecordVersion) => version.id === record.rounds[0]?.bestVersionId && isId(version) && version.name === version.id;
+    const unnamed = (version: ExperimentVisitorRecordVersion) => version.id === record.rounds[0]?.bestVersionId && versionCodeIsId(version) && version.name === version.id;
     const versions = new Map(record.versions.map((version) => [version.id, unnamed(version) ? { ...version, name: words.before() } : version]));
     const pictures: Record<string, ExperimentVisitorVersion> = {};
     const show = (id: string, versionId: string | undefined) => {
@@ -115,11 +116,8 @@ function readLimits({ limits }: ExperimentVisitorRecordResult): Pick<ExperimentT
     return mustStay.length === 0 ? {} : { mustStay };
 }
 
-/** An experiment calls what it makes in the code by its ID. */
-const isId = ({ id, value }: Pick<ExperimentVisitorRecordVersion, 'id' | 'value'>) => value.kind === 'branch' && value.name === id;
-
 function draw(version: ExperimentVisitorRecordVersion): ExperimentVisitorVersion {
-    return { id: version.id, name: version.name, value: version.value, ...(isId(version) ? { codeIsId: true } : {}), picture: version.picture ?? null };
+    return { id: version.id, name: version.name, value: version.value, ...(versionCodeIsId(version) ? { codeIsId: true } : {}), picture: version.picture ?? null };
 }
 
 function readRound(view: ExperimentView, round: ExperimentVisitorRecordRound, versions: ReadonlyMap<string, ExperimentVisitorRecordVersion>): ExperimentVisitorRound | null {
@@ -141,7 +139,7 @@ function readRound(view: ExperimentView, round: ExperimentVisitorRecordRound, ve
         ...(round.ideas === undefined ? {} : { ideas: round.ideas.flatMap(({ versionId, picture = versions.get(versionId)?.picture, fate }) => {
             const version = versions.get(versionId);
             const value = version?.value ?? (picture === undefined ? undefined : { kind: 'text' as const, text: '' });
-            return value === undefined ? [] : [{ id: versionId, value, ...(version !== undefined && isId(version) ? { name: version.name, codeIsId: true } : {}), picture: picture ?? null, ...(fate === undefined ? {} : { fate }) }];
+            return value === undefined ? [] : [{ id: versionId, value, ...(version !== undefined && versionCodeIsId(version) ? { name: version.name, codeIsId: true } : {}), picture: picture ?? null, ...(fate === undefined ? {} : { fate }) }];
         }) }),
     };
 }

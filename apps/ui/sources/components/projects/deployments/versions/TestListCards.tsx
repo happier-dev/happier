@@ -18,7 +18,7 @@ import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
 import { VersionPicture } from './VersionPicture';
 import { VersionStack } from './VersionStack';
 import { VersionStrip } from './VersionStrip';
-import { changeTitle, versionName, versionValueWords } from './versionWords';
+import { changeTitle, versionNameAlone } from './versionWords';
 
 type Entry = Readonly<{ change: DeploymentChangeView; version: DeploymentVersionView; reading: DeploymentTestReading | null; answer: TestAnswer | null; words: string; onOpen: (key: string) => void }>;
 type Hover = Readonly<{ pressed: boolean; hovered?: boolean }>;
@@ -50,7 +50,7 @@ export const TestPicture = React.memo(function TestPicture({ version, answer }: 
 /** What a finished test left behind, in one sentence. */
 export function doneTestLine({ version, reading, answer, words }: Pick<Entry, 'version' | 'reading' | 'answer' | 'words'>): string {
     const kept = keptOf(version);
-    return kept && !kept.original ? t('visitorVersions.keptName', { name: versionName(kept) || versionValueWords(kept.value) })
+    return kept && !kept.original ? t('visitorVersions.keptName', { name: versionNameAlone(kept, version.choices) })
         : version.test?.state === 'stopped' ? fallsBehindToday(version.serving) ? `${t('visitorVersions.histStopped')}.` : t('visitorVersions.stoppedRow')
         : reading?.comparison.case === 'too-close' ? t('visitorVersions.noDifference') : answer && version.test?.state === 'decide' ? `${answer.title}.` : kept ? `${t('visitorVersions.stayedTitle')}.` : words;
 }
