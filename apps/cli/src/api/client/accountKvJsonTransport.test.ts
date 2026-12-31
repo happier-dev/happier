@@ -348,7 +348,8 @@ it.each([
     const transport = createCliAccountKvJsonTransport({ credentials, key: 'todo.retained', serverBaseUrl: 'https://task-home.test',
         resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }) });
     if (trustedHistory) await expect(transport.read()).resolves.toEqual({ value: payload, version: 6 });
-    else await expect(transport.read()).rejects.toMatchObject({ code: 'account_kv_content_unreadable' });
+    // Only the history read failed: the row itself isn't proven unreadable, and a later read can still open it.
+    else await expect(transport.read()).rejects.toMatchObject({ code: 'account_kv_unavailable' });
     expect(rows.get('todo.retained')).toEqual({ value: encoded, version: 6 });
 });
 
