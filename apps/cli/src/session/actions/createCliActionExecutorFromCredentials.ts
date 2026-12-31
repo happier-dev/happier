@@ -2704,6 +2704,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 }) : null;
                 const requesterPresenter = params.onApprovalRequested;
                 const observesRequesterApproval = Boolean(requesterPresenter && accountId && context.serverIdentityId);
+                const launch = requesterContext.reservedDiscussionParticipantLaunch;
                 const run = (invocation: NonNullable<ReturnType<typeof projectRequesterInvocation>>, input: unknown,
                   requestSignal?: AbortSignal) => dispatchOriginalAccountAction({ actionId: parsedActionId.data, input,
                   requestId, target: requesterTarget, credentials,
@@ -2713,6 +2714,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     copyGuestReplay: (machineId: string) => sessionDispatch!.copyGuestReplay!(machineId, requestId),
                   } : {}),
                   ...(parsedActionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 ? {
+                    ...(launch && 'reserved' in launch ? { reservedDiscussionParticipantLaunch: launch } : {}),
                     ...(context.resumeActionRequest ? { resumeActionRequest: true as const } : {}),
                     runRestrictedSpawnWithBeforeActions: async () => {
                       const executor = await resolveExecutor(credentials, undefined, context);

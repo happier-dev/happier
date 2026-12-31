@@ -1,3 +1,9 @@
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openExternalActionRequestV2 } from '@happier-dev/protocol/actions';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -60,6 +66,77 @@ beforeEach(() => {
 
 describe('paired terminal Action admission', () => {
     afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+    it('carries the encrypted waiting Crew Agent reservation to the Session-start computer', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-discussion-start-' }, async () => {
+            const accountId = 'owner';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 4,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+            const machineKey = new Uint8Array(32).fill(17);
+            const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+            const material = { type: 'dataKey' as const, machineKey };
+            const credentials = { token, credentialProvenance: 'stored_session' as const,
+                encryption: { ...material, publicKey } };
+            const serverId = configuration.activeServerId;
+            const serverIdentityId = 'srv_home';
+            const machineId = 'own-machine';
+            writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
+                controlToken: 'fixture-control-token', machineId, accountId });
+            const agentIdentity = { pluginId: 'happier.agent.opencode', localId: 'opencode' };
+            const participant = { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' };
+            const launch = { kind: 'crew_member' as const, crewId: 'crew', crewRowId: 'row',
+                display: { name: 'Crew Reviewer', agentIdentity } };
+            const salt = createDiscussionParticipantLaunchSaltV1();
+            const reservation = { launch, salt, reserved: { kind: 'sealed' as const, agentIdentity, crewInvitation: true as const,
+                launch: sealAccountScopedBlobCiphertext({ kind: 'discussion_participant_launch',
+                    material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    randomBytes: nacl.randomBytes, payload: { ...participant, salt, launch } }),
+                tag: discussionParticipantLaunchTagV1(launch, salt) } };
+            const input = SessionSpawnNewInputV2Schema.parse({ creationKey: participant.participantSlotId,
+                executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' },
+                agentTarget: { kind: 'agent', identity: agentIdentity }, crewId: launch.crewId, crewRowId: launch.crewRowId,
+                discussionParticipant: participant });
+            const keys = nacl.sign.keyPair();
+            const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+                installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                dataEncryptionKey: null, runnerContentKeyBinding: null,
+                access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId, displayName: 'Owner' },
+                    role: 'manage', resourceMode: 'e2ee', accessState: 'ready' }) };
+            const requests: string[] = [];
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                requests.push(`GET ${url}`);
+                if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+                if (url.endsWith('/v1/account/encryption/currentness')) return createAccountEncryptionCurrentnessRequestFixture(credentials)();
+                if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200, data: { machine } };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            vi.stubGlobal('fetch', async (url: unknown) => {
+                if (String(url).endsWith('/ping')) return Response.json({ status: 'ok' });
+                throw new Error(`Unexpected HTTP request: ${url}`);
+            });
+            const openedReservations: unknown[] = [];
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                requests.push(`POST ${url}`);
+                expect(url).toBe('https://home.test/v1/actions/session.spawn_new/execution-authorization');
+                const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                if (envelope.v !== 2) throw new Error('Expected the encrypted start envelope');
+                const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    envelope, material, binding: { serverIdentityId, accountId,
+                        authentication: { kind: 'account', tokenEpoch: 4 }, actionId: 'session.spawn_new',
+                        requestId: envelope.requestId, target: { kind: 'machine', machineId } } });
+                openedReservations.push(opened?.reservedDiscussionParticipantLaunch);
+                return { status: 409, data: { error: 'target_unavailable' } };
+            });
+            const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+                serverId, serverIdentityId, serverApiUrl: 'https://home.test',
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
+            const result = await executor.execute('session.spawn_new', input, { surface: 'cli',
+                reservedDiscussionParticipantLaunch: reservation,
+                sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} } });
+            expect(openedReservations, JSON.stringify({ result, requests })).toHaveLength(1);
+            expect(openedReservations[0], 'admitted Crew reservation in encrypted Session-start envelope').toEqual(reservation);
+        });
+    });
 
     it('streams approval for ordinary results at signed-root ingress', async () => {
         await withConfiguredDaemonTestHome({ prefix: 'cli-ordinary-approval-' }, async () => {
