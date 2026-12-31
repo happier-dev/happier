@@ -216,6 +216,7 @@ import { useSessionMachineControlTarget, useSessionMachineDisplayIdentity } from
 import { resolveSessionAuthSurfaceState, type SessionAuthSurfaceState } from "./sessionAuthSurfaceState";
 import { isSessionWithheldFromViewer, resolveSessionBlockedSurfaceState, type SessionBlockedSurfaceActionIntent } from "./sessionBlockedSurfaceState";
 import { SessionBlockedSurfaceCard } from "./SessionBlockedSurfaceCard";
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { SETTINGS_ROUTES } from "@/components/settings/catalog/routes";
 import { openRouteWithEstablishedHome } from "@/sync/domains/server/selection/openRouteWithEstablishedHome";
 import { useSessionViewLatestTurnStatus, useSessionViewShellSession, useSessionViewShellSessionSeq } from "./sessionViewStableSession";
@@ -1686,12 +1687,17 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const taskSessionScope = stableSessionForHeader && !blockedSurfaceState ? sessionAccountBinding?.scope : undefined;
     const headerTaskSession = React.useMemo(() => taskSessionScope ? { sessionId, scope: taskSessionScope } : undefined,
         [sessionId, taskSessionScope]);
+    const accountEncrypted = useAccountEncryptionMode({
+        binding: sessionAccountBinding,
+        enabled: session?.encryptionMode === 'plain',
+    }) === 'e2ee';
     // Compute header props based on session state
     const headerProps = React.useMemo(() => resolveSessionViewHeaderProps({
         isDataReady,
         routeHydrationState,
         blockedSurface: headerBlockedSurface,
         session: stableSessionForHeader,
+        accountEncrypted,
         managedWakeProjection: managedWakePresentation.projection,
         currentMachineId: currentSessionMachineId,
         sessionId,
@@ -1748,6 +1754,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             isPhone: deviceType === 'phone',
         } : undefined,
     }), [
+        accountEncrypted,
         managedWakePresentation.projection,
         voiceConversationSubtitle,
         headerMachinePower,

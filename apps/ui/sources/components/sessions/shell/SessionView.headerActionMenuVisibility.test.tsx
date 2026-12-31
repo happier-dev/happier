@@ -31,7 +31,7 @@ import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixture
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { configureConnectedServerSocketBoundary, deliverServerSocketUpdate, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -43,6 +43,8 @@ import { markSessionSurfaceHidden, markSessionSurfaceVisible } from '@/sync/doma
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { createSessionBoardDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
+import { encodeBase64 } from '@/encryption/base64';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import type { useSessionConnectedServicesAuthSwitch, SessionConnectedServicesAuthSwitchResult } from '@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch';
 
@@ -646,6 +648,7 @@ async function renderScreen(...args: Parameters<typeof renderCanonicalScreen>) {
 const CLOUD_RESUME_CASE = 'observes the Cloud transcript once when the stopped Session becomes active';
 const CLOUD_REFRESH_CASE = 'refreshes an already observed Cloud transcript without reopening the Session';
 const GUEST_PROFILE_PICK_CASE = 'lends and saves the guest profile when the pick omits its selection kind';
+const ENCRYPTED_ACCOUNT_CASE = 'tells an encrypted Account in the header that its Home can read a plain Session';
 const GUEST_PROFILE_PICK_HOME = 'srv_guest-profile-pick-home';
 type HeaderHomeRequest = NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']>;
 let answerGuestProfilePick: HeaderHomeRequest | undefined;
@@ -673,14 +676,18 @@ function configureCloudRefreshSocket(socket: Parameters<typeof configureConnecte
   };
 }
 
-function restoreHeaderTestAccount(configureSocket?: Parameters<typeof restoreServerAccountForTest>[0]['configureSocket'], serverIdentityId?: string) {
-  return restoreServerAccountForTest({ configureSocket, serverIdentityId, accountId: 'header-account',
+function restoreHeaderTestAccount(configureSocket?: Parameters<typeof restoreServerAccountForTest>[0]['configureSocket'], serverIdentityId?: string, encryptedSecret?: Uint8Array) {
+  return restoreServerAccountForTest({ configureSocket,
+    ...(encryptedSecret ? { credentials: { token: createAccountTokenForTests('header-account'), secret: encodeBase64(encryptedSecret, 'base64url') } } : {}), serverIdentityId, accountId: 'header-account',
     serverUrl: serverIdentityId ? 'https://guest-profile-pick.test' : 'https://server-1', request: async (url, init) => {
     const path = new URL(String(url)).pathname;
     const guestResponse = await answerGuestProfilePick?.(url, init);
     if (guestResponse) return guestResponse;
     if (serverIdentityId && path === '/v2/sessions/read-batch') return null;
     if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'header-account' }));
+    if (encryptedSecret && path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+    if (encryptedSecret && path === '/v1/account/encryption/currentness') return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret: encryptedSecret }));
+    if (encryptedSecret && path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
     if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
     if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
     if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
@@ -715,6 +722,7 @@ beforeEach(async ({ task }) => {
   account = await restoreHeaderTestAccount(
     task.name === CLOUD_REFRESH_CASE || task.name.startsWith(CLOUD_RESUME_CASE) ? configureCloudRefreshSocket : undefined,
     task.name === GUEST_PROFILE_PICK_CASE ? GUEST_PROFILE_PICK_HOME : undefined,
+    task.name === ENCRYPTED_ACCOUNT_CASE ? new Uint8Array(32).fill(9) : undefined,
   );
   await waitForHomeGovernance(() => {
     expect(canonicalStorage.getState().profile.id).toBe('header-account');
@@ -832,6 +840,13 @@ function projectionWith(...placements: readonly PluginUiSurfacePlacementProjecti
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 
 describe('SessionView header action menu visibility', () => {
+  it(ENCRYPTED_ACCOUNT_CASE, async () => {
+    const { t } = await import('@/text');
+    sessionState.session = createSessionFixture({ ...sessionState.session, serverId: account.home.id, encryptionMode: 'plain' });
+    await renderSessionView(account.home.id);
+    await vi.waitFor(() => expect(chatHeaderSpy.mock.calls.at(-1)?.[0]?.subtitleState).toBe(t('settingsAccount.notEndToEndEncrypted')));
+  });
+
   it(CLOUD_REFRESH_CASE, async () => {
     cloudSocketReady = true;
     for (const socket of cloudSockets.splice(0)) {
