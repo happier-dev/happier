@@ -787,9 +787,8 @@ export function createDiscussionActionDeps(options: Readonly<{
         } else {
           const mode = resolveDiscussionCreationModeV1(currentness!.mode,
             followsItemMode ? args.expectedItemEncryptionMode ?? commentedItem?.mode : undefined);
-          let accountRecipient;
-          let dataKey: Uint8Array | undefined;
           if (mode === 'e2ee') {
+            let accountRecipient;
             const homeId = options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
             if (!homeId || !accountId) throw new DiscussionRequestError('recipient_key_unavailable');
             try {
@@ -800,16 +799,16 @@ export function createDiscussionActionDeps(options: Readonly<{
               throw error;
             }
             signal?.throwIfAborted();
+            let dataKey: Uint8Array | undefined;
             if (ownCreation) {
               if (!options.credentials.encryption) return failure('encryption_material_unavailable');
               dataKey = withResourceContentRoot(options.credentials.encryption, root =>
                 deriveDiscussionCreationDataKeyV1(root, { homeId, accountId, creationLocalId }));
             }
+            key = await createResourceDataKey({ credentials: options.credentials, mode, purpose: 'discussion', accountRecipient, dataKey });
+          } else {
+            key = { mode: 'plain', dataKey: null, dataEncryptionKey: null };
           }
-          key = await createResourceDataKey({ credentials: options.credentials, mode, purpose: 'discussion',
-            ...(accountRecipient ? { accountRecipient, dataKey } : { suite: 'legacy' }),
-            ...(ownerContentPublicKeyFingerprint ? { expectedContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
-          });
           if (key.mode === 'e2ee' && key.recipientFingerprint) ownerContentPublicKeyFingerprint = key.recipientFingerprint;
         }
         const createdId = key.mode === 'e2ee' && accountId ? deriveDiscussionIdV1({ createdByAccountId: accountId, creationLocalId, anchor: args.anchor }) : null;
