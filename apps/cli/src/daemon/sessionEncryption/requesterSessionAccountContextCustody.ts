@@ -59,6 +59,11 @@ export type RequesterSessionAccountContextCustody = Readonly<{
     retainedAttribution?: RetainedAttribution, signal?: AbortSignal) => Promise<void>;
   assertSessionAccountCurrent: (sessionId: string | null, expected: RequesterSessionRuntimeContext | null,
     retainedAttribution?: RetainedAttribution, signal?: AbortSignal) => Promise<void>;
+  /**
+   * Whose signed start answers for this Session, because their sign-in isn't here now: they never had Full access,
+   * or it was lowered before this start. Undefined when their sign-in is here, and for every other Session.
+   */
+  readSignedStartRequester: (tracked: TrackedSession | null | undefined, signal?: AbortSignal) => Promise<TrackedSession['scopedSessionRequester']>;
   withSessionAccountHome: <T>(context: RequesterSessionRuntimeContext | null, operation: () => Promise<T>) => Promise<T>;
   releaseSessionAccountContext: (context: RequesterSessionRuntimeContext | null) => Promise<void>;
 }>;
@@ -259,6 +264,18 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
         ?.requesterSessionRuntimeContext ?? null,
     });
   };
+  const readSignedStartRequester: RequesterSessionAccountContextCustody['readSignedStartRequester'] = async (tracked, signal) => {
+    const scoped = tracked?.scopedSessionRequester;
+    if (!scoped?.start) return undefined;
+    if (scoped.start.binding.sealsRequesterSignIn !== true) return scoped;
+    if (tracked?.requesterSessionRuntimeContext) return undefined;
+    const sessionId = tracked?.happySessionId;
+    // A start by this daemon already opened the sign-in that was here. A runner from before its restart hasn't asked yet.
+    if (!tracked?.reattachedFromDiskMarker || !sessionId) return scoped;
+    const context = await readRequesterHomeWithinActionLifetime(async () => await resolve?.(sessionId, undefined, signal) ?? null, signal);
+    await releaseSessionAccountContext(context);
+    return context ? undefined : scoped;
+  };
   const usesOnlyWhatWasLent = (sessionId: string | null) => sessionId !== null
     && keepsAccountContentClosed(findTrackedSessionByHappySessionId(params.trackedSessions.values(), sessionId), params.externalActionAccountId);
   return {
@@ -272,6 +289,7 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
       await assertSessionAccountCurrent(sessionId, expected, retainedAttribution, signal);
     },
     assertSessionAccountCurrent,
+    readSignedStartRequester,
     withSessionAccountHome: (context, operation) => context
       ? runWithServerHttpBaseUrl(context.bootstrap.serverHttpBaseUrl, operation)
       : operation(),

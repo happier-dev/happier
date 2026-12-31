@@ -7191,6 +7191,10 @@ describe("external Action execution authorization", () => {
                         requestedAction: { v: 1, kind: 'send_now' } } });
                 expect(queued.statusCode, queued.body).toBe(200);
                 expect((await signedByMachine('GET', detailPath)).statusCode).toBe(200);
+                // Also a start that brought the sign-in reads its shared model and its grants on with Restricted access.
+                const readsOn = await signedByMachine('POST', discoveries, exactDiscovery);
+                expect(readsOn.statusCode, readsOn.body).toBe(200);
+                expect(await readTeam()).toMatchObject({ ok: true });
                 expect(await connect()).not.toBeNull();
                 expect((await createOnMachine()).statusCode).toBe(403);
 

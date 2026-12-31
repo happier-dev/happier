@@ -1862,7 +1862,7 @@ export async function startDaemonSessionControlRuntime(
   // Machine core owns requester custody (devices and the broker consume the same owner).
   const {
     resolveSessionAccountContext, withSessionAccountContext, withSessionProcessContext, assertSessionAccountCurrent, assertSessionProcessCurrent,
-    withSessionAccountHome, releaseSessionAccountContext,
+    readSignedStartRequester, withSessionAccountHome, releaseSessionAccountContext,
   } = createRequesterSessionAccountContextCustody({
     trackedSessions: params.trackedSessionsByKey,
     ...(params.resolveRequesterSessionRuntimeContext
@@ -15339,7 +15339,8 @@ export async function startDaemonSessionControlRuntime(
     const lent = 'brokerAuthority' in authority ? {}
       : await readLentTeamModelForRun({ token: params.credentials.token, serverId: params.serverId,
           serverHttpBaseUrl: params.serverBaseUrl }, { sessionId: context.sessionId, tracked, selection: team,
-          requesterToken: authority.providerSettingsOperationContext?.credentials.token, signal });
+          requesterToken: authority.providerSettingsOperationContext?.credentials.token,
+          signedStartRequester: await readSignedStartRequester(tracked, signal), signal });
     return await params.openTeamCredentialProviderBinding({ sessionId: context.sessionId,
       consumer: { kind: 'execution_run', executionRunId: request.runId },
       teamId: team.teamId, resourceId: team.resourceId, expectedResourceRevision: team.expectedResourceRevision,
@@ -15375,7 +15376,7 @@ export async function startDaemonSessionControlRuntime(
         attribution, isCurrent: context.isCurrent });
       if (!custody) throw refuse('request_account_missing');
       const restricted = await readRestrictedTeamModelAccess({ token: params.credentials.token, serverId: params.serverId,
-        serverHttpBaseUrl: params.serverBaseUrl }, context.sessionId, tracked.scopedSessionRequester);
+        serverHttpBaseUrl: params.serverBaseUrl }, context.sessionId, await readSignedStartRequester(tracked, context.signal));
       if (!restricted) throw refuse('run_authority_unavailable');
       const readCurrentnessRefusal = async (): Promise<RunProviderAuthorizationRefusal | null> => readDaemonProviderUnavailable()
         ?? (await custody.isCurrent() ? null : readDaemonProviderUnavailable() ?? 'requester_custody_replaced');
@@ -16983,10 +16984,9 @@ export async function startDaemonSessionControlRuntime(
             };
           }
           /** Whose sign-in answers for what this Session uses directly; none when it's another Account's that isn't here. */
-          const readDirectAccessHome = (trackedSession: TrackedSession) => {
+          const readDirectAccessHome = async (trackedSession: TrackedSession) => {
+            const restricted = await readSignedStartRequester(trackedSession, context.signal);
             const requester = trackedSession.requesterSessionRuntimeContext;
-            const scoped = trackedSession.scopedSessionRequester;
-            const restricted = scoped?.start && scoped.start.binding.sealsRequesterSignIn !== true ? scoped : undefined;
             const bootstrap = requester?.bootstrap;
             const belongsToAnotherAccount = isAnotherAccountsSession(trackedSession, params.externalActionAccountId ?? null);
             if (!restricted && !bootstrap && belongsToAnotherAccount) return null;
@@ -17001,7 +17001,7 @@ export async function startDaemonSessionControlRuntime(
           };
           /** For the Session's next message with everything it uses directly; for a Run's next message with that Run's own model. */
           const readWithdrawnDirectAccess = async (trackedSession: TrackedSession, runModel?: Readonly<{ resourceId: string; teamId: string | null }>) => {
-            const access = readDirectAccessHome(trackedSession);
+            const access = await readDirectAccessHome(trackedSession);
             if (!access) return null;
             const model = runModel ?? readTrackedDirectModel(trackedSession);
             const owners = runModel ? [] : [trackedSession.lentConnectedAccountsOwner, access.accountRuntime];
@@ -17053,7 +17053,7 @@ export async function startDaemonSessionControlRuntime(
             return await authorizeRunnerAgentTurnAdmission({ retainedAgent, witness: operation.witness,
               ...(!executionRunSnapshotId && trackedSession && !isActivatedExecutionRunFactoryBinding(retainedAgent) ? {
                 resolveDirectCredentialAdmission: async (): Promise<AgentRuntimeDaemonServiceResponseV1 | null> => {
-                  const access = readDirectAccessHome(trackedSession);
+                  const access = await readDirectAccessHome(trackedSession);
                   if (!access) return null;
                   const { home } = access;
                   const credentialScope = await readWithdrawnDirectAccess(trackedSession);
@@ -17453,7 +17453,8 @@ export async function startDaemonSessionControlRuntime(
               const signal = context.signal ?? new AbortController().signal;
               const scoped = carriesRunSelection ? undefined : tracked.scopedSessionRequester;
               const lentHome = { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
-              const restrictedAccess = await readRestrictedTeamModelAccess(lentHome, sessionId, scoped);
+              const restrictedAccess = await readRestrictedTeamModelAccess(lentHome, sessionId,
+                scoped && await readSignedStartRequester(tracked, signal));
               const signedReads = restrictedAccess?.reads;
               const openBinding = async (requester: RequesterSessionRuntimeContext | null) => {
                 finishRequesterCustody?.('completed');

@@ -48,10 +48,9 @@ export function createDetachedRunModelWithdrawalReader(
   };
 }
 
-/** With Restricted access the person's sign-in isn't here; the start their Home signed reads this Session's own Team model. */
-export async function readRestrictedTeamModelAccess(home: Home, sessionId: string, scoped: ScopedRequester | undefined) {
-  const signedStart = scoped?.start && scoped.start.binding.sealsRequesterSignIn !== true
-    ? await readScopedSessionHomeAuthority(home, scoped) : null;
+/** With Restricted access the person's sign-in isn't here (`readSignedStartRequester`); the start their Home signed reads this Session's own Team model. */
+export async function readRestrictedTeamModelAccess(home: Home, sessionId: string, signedStartRequester: ScopedRequester | undefined) {
+  const signedStart = signedStartRequester ? await readScopedSessionHomeAuthority(home, signedStartRequester) : null;
   return signedStart && { signedStart, reads: createScopedSessionTeamModelReads({ authority: signedStart.authority, token: home.token, sessionId }) };
 }
 
@@ -100,12 +99,13 @@ export async function readLentTeamModelForRun(home: Home, input: Readonly<{
   selection: Pick<TeamCredentialProviderModelSelectionV1,
     'teamId' | 'resourceId' | 'expectedResourceRevision' | 'deliveryMode' | 'agentTargetKey' | 'modelId'>;
   requesterToken?: string;
+  signedStartRequester: ScopedRequester | undefined;
   signal?: AbortSignal;
 }>) {
   const { sessionId, tracked, selection, signal } = input;
   const scoped = tracked.scopedSessionRequester;
   if (!scoped || selection.deliveryMode !== 'direct') return {};
-  const restricted = await readRestrictedTeamModelAccess(home, sessionId, scoped);
+  const restricted = await readRestrictedTeamModelAccess(home, sessionId, input.signedStartRequester);
   const recorded = restricted ? await restricted.reads.readRecorded(signal)
     : (await fetchSessionByIdCompat({ reason: 'session-control', sessionId, token: input.requesterToken ?? home.token, signal }))
       ?.acceptedTeamCredentialBinding;

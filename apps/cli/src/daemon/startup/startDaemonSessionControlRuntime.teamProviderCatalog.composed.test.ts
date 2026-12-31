@@ -13,7 +13,7 @@ import { teamCredentialDirectMaterialPathV1, TeamCredentialDirectMaterialPayload
 import type { SessionTeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { Agent, createServer, request as requestHttp } from 'node:http';
 import { join, resolve } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import tweetnacl from 'tweetnacl';
 import { MACHINE_CONTROL_TIMEOUT_MS } from '@happier-dev/iroh-native';
 import { IrohNativeOperationError } from '@happier-dev/iroh-native/node';
@@ -79,7 +79,7 @@ import { SignedProviderBrokerModelRouteGrantV1Schema } from '@happier-dev/protoc
 import { providerBrokerRouteGrantExpectedBindingV1 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { spawnPublicInstalledProjectAgentSession } from '@/daemon/testkit/publicInstalledProjectAgentSpawn.testkit';
-import { resolveRequesterSessionExecutionIdentityForHost } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { requesterSessionCredentialPath, resolveRequesterSessionExecutionIdentityForHost } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
   createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
@@ -718,7 +718,9 @@ it('goes on with the person’s own model after the shared model it used was wit
 });
 
 
-it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as const)("reopens the %s's %s Team model with Restricted access from the retained start", async (person, deliveryMode) => {
+it.each([['guest', 'direct', 'restricted'], ['guest', 'brokered', 'restricted'], ['owner', 'direct', 'restricted'],
+  ['guest', 'direct', 'lowered'], ['guest', 'brokered', 'lowered'], ['guest', 'direct', 'lowered, then a daemon restart'],
+] as const)("reopens the %s's %s Team model with Restricted access from the retained start (%s)", async (person, deliveryMode, access) => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
   const tokenFor = (claims: object) => 'e30.' + Buffer.from(JSON.stringify({ sub: 'custodian', ...claims })).toString('base64url') + '.signature';
   const credentials = { token: tokenFor({}), encryption: null };
@@ -800,7 +802,9 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
   const start = { v: 1 as const, token: 'signed-start', binding: { actionId: 'session.spawn_new' as const, authentication: { kind: 'account' as const, tokenEpoch: 1 },
     accountEncryptionMode: 'e2ee' as const, accountId: attribution.accountId, custodianAccountId: 'custodian', serverIdentityId: homeServerIdentityId, machineId: 'machine',
     installationId, requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine' as const, machineId: 'machine' },
-    restrictedTarget: true as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [] } };
+    restrictedTarget: true as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [],
+    // Their access was Full when the Session began, so its start brought their sign-in.
+    ...(access === 'restricted' ? {} : { sealsRequesterSignIn: true as const }) } };
   const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({ ...h.tracked.spawnOptions!,
     teamCredentialBindings: [binding],
     modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 3,
@@ -815,6 +819,11 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
   const reattached = buildTrackedSessionFromMarker({ marker, startedByFallback: 'reattached', spawnOptions: restored.spawnOptions });
   Object.assign(h.tracked, { requesterWorkAttributionV1: undefined, requesterSessionRuntimeContext: undefined,
     lentTeamModelMaterial: lent ? { grantRevision: 3, payload: lent } : undefined, scopedSessionRequester: reattached.scopedSessionRequester, spawnOptions: reattached.spawnOptions });
+  if (access !== 'restricted') {
+    // Lowering the access deletes the sign-in kept here.
+    await rm(requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir, sessionId: h.sessionId, attribution: h.requester.bootstrap.attribution }), { force: true });
+    if (access === 'lowered') delete h.tracked.reattachedFromDiskMarker;
+  }
   const signedAs = (headers: unknown) => {
     const sent = AxiosHeaders.from(headers as never);
     return { bearer: sent.get('Authorization'), start: sent.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER), signed: Boolean(sent.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) };

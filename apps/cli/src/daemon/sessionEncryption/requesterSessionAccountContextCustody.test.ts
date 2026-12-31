@@ -103,4 +103,25 @@ describe('scoped Session requester custody', () => {
     expect(await forMachineOwner('owner', signedIn).resolveSessionAccountContext('session-a')).toBe(signedIn);
     await expect(shared.assertSessionProcessCurrent('session-a', signedIn)).rejects.toThrow('requester_session_not_current');
   });
+
+  it('lets the signed start answer only while the sign-in is not here', async () => {
+    const requesterOf = async (sealsRequesterSignIn: boolean, session: Partial<TrackedSession>, kept: RequesterSessionRuntimeContext | null) => {
+      const { tracked, trackedSessions } = track();
+      const scoped = { ...tracked.scopedSessionRequester!, start: { v: 1, token: 'signed-start',
+        binding: { ...(sealsRequesterSignIn ? { sealsRequesterSignIn } : {}) } } } as unknown as NonNullable<TrackedSession['scopedSessionRequester']>;
+      Object.assign(tracked, { scopedSessionRequester: scoped }, session);
+      const custody = createRequesterSessionAccountContextCustody({ trackedSessions, externalActionAccountId: 'owner', serverId: 'home-a',
+        machineId: 'machine-a', isRetired: () => false, resolveRequesterSessionRuntimeContext: async () => kept });
+      return await custody.readSignedStartRequester(tracked) === scoped ? 'signed start' : 'sign-in';
+    };
+    const signIn = { bootstrap: { attribution: expected }, isCurrent: async () => true } as RequesterSessionRuntimeContext;
+    expect(await requesterOf(false, {}, null)).toBe('signed start');
+    // Started with Full access.
+    expect(await requesterOf(true, { requesterSessionRuntimeContext: signIn }, signIn)).toBe('sign-in');
+    // Started again after the access was lowered.
+    expect(await requesterOf(true, {}, null)).toBe('signed start');
+    // A restarted daemon opens the kept sign-in at its first use, and finds none once the access was lowered.
+    expect(await requesterOf(true, { reattachedFromDiskMarker: true }, signIn)).toBe('sign-in');
+    expect(await requesterOf(true, { reattachedFromDiskMarker: true }, null)).toBe('signed start');
+  });
 });
