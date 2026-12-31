@@ -281,7 +281,7 @@ export function workflowLifecycleAwaitsDecision(lifecycle: WorkflowInvocationLif
 export function describeWorkflowInvocationLifecycle(
     lifecycle: WorkflowInvocationLifecycleV1,
     context?: WorkflowInvocationLifecycleContext,
-): WorkflowLifecyclePresentation {
+): WorkflowLifecyclePresentation & Pick<WorkflowRunStatePresentation, 'variant'> {
     const shape = WORKFLOW_LIFECYCLE_SHAPES[lifecycle];
     const status = resolveWorkflowInvocationWorkStatus(lifecycle, context);
     return {

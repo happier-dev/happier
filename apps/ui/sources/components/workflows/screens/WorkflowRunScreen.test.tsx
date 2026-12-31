@@ -4401,8 +4401,8 @@ describe('WorkflowRunScreen', () => {
         const at = Date.parse('2026-01-02T02:00:00.000Z');
         const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled', errorCode, sourceArtifactId: null,
             origin: { kind: 'automation', automationId: '66666666-6666-4666-8666-666666666666',
-                cause: start === 'a hand' ? { kind: 'manual', invokedAt: at } : { kind: 'trigger', triggerId: '55555555-5555-4555-8555-555555555555',
-                    triggerRevision: 0, triggerKind: 'schedule', occurredAt: at, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: at } } } });
+                cause: AutomationRunCauseSchema.parse(start === 'a hand' ? { kind: 'manual', invokedAt: at } : { kind: 'trigger', triggerId: '55555555-5555-4555-8555-555555555555',
+                    triggerRevision: 0, triggerKind: 'schedule', occurredAt: at, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: at } }) } });
         const screen = await renderRunScreen({ run, getRunFailure: new WorkflowActionError({ message: 'ended', rawCode: 'content_unavailable' }),
             wrap: element => {
                 // The Home has nothing sealed for it; the Account's own reader says what kind of refusal it was.
