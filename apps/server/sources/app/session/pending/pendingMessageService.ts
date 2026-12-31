@@ -871,7 +871,7 @@ export async function listPendingMessages(
                     targetExecutionRunId: null, sidechainId: null, messageRole: 'user' },
                 select: { inputAdmissionReceipt: true, authorAccountId: true },
             });
-            const prepared = receiptRow && readOwnPreparedFirstInputReceipt(receiptRow, actorUserId)
+            const prepared: Readonly<{ preparedFirstInput?: true; preparedFirstWithdrawn?: true }> = receiptRow && readOwnPreparedFirstInputReceipt(receiptRow, actorUserId)
                 ? { preparedFirstInput: true as const,
                     ...(isCancelledPreparedFirstInput(row) ? { preparedFirstWithdrawn: true as const } : {}) }
                 : {};
