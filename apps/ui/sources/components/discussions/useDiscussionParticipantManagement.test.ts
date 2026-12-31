@@ -164,6 +164,33 @@ it('re-admits equal rosters without loading or publishing unchanged participants
     }
 });
 
+it('reads a failed roster again when the Home is back, and leaves a current one alone', async () => {
+    const f = await fixture();
+    const { publishMountedDiscussionChanges } = await import('@/sync/domains/discussions/discussionChangeWatch');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const discussionId = f.roster().discussionId;
+    const reads = () => homes.requestsFor(`${f.path}/participants`).length;
+    const reconnect = () => act(async () => publishHomeAccountChange(f.serverId, undefined, { source: 'connected', changesCatchUp: true }));
+    try {
+        const current = reads();
+        await reconnect();
+        expect(reads()).toBe(current);
+
+        homes.answer(f.serverId, `${f.path}/participants`, { status: 503, body: { error: 'unavailable' } });
+        await act(async () => publishMountedDiscussionChanges({ serverId: f.serverId, accountId: 'alice',
+            changes: [{ kind: 'discussion', entityId: discussionId, cursor: 1, changedAt: 1, hint: null }] }));
+        await vi.waitFor(() => expect(f.hook.getCurrent().status).toBe('error'));
+
+        f.setOwner('bob');
+        homes.answer(f.serverId, `${f.path}/participants`, { select: () => ({ body: f.roster() }) });
+        await reconnect();
+        await vi.waitFor(() => expect(f.hook.getCurrent().status).toBe('ready'));
+        expect(f.hook.getCurrent().roster?.ownerAccountId).toBe('bob');
+    } finally {
+        await f.hook.unmount();
+    }
+});
+
 it('does not publish Machine inventory updates to a roster that names no model participant', async () => {
     const f = await fixture();
     let publications = 0;

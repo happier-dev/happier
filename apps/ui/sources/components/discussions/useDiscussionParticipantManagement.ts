@@ -168,6 +168,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     const readDemandedRoster = React.useCallback(() => {
         if (demand.current > 0 && !latestRead.current) void refresh();
     }, [refresh]);
+    const demandedRosterMissing = React.useCallback(() => demand.current > 0 && !latestRead.current && !admitted.current, []);
     const watchRoster = React.useCallback(() => {
         demand.current += 1;
         if (demand.current === 1) readDemandedRoster();
@@ -188,7 +189,10 @@ export function useDiscussionParticipantManagement(input: Readonly<{
                     latestRead.current = null;
                     setProjection(null);
                 }
-            } });
+            },
+            // A roster whose read failed while the Home was away is read again once it is back.
+            onSnapshotInvalidated: () => { if (demandedRosterMissing()) void refresh(abort.signal); },
+            readNotCurrent: demandedRosterMissing });
         // A retained panel can keep demand while this effect retires its read.
         readDemandedRoster();
         return () => {
@@ -198,7 +202,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             admitted.current = null;
             latestRead.current = null;
         };
-    }, [accountLifetime, discussionId, input.enabled, readDemandedRoster, refresh]);
+    }, [accountLifetime, demandedRosterMissing, discussionId, input.enabled, readDemandedRoster, refresh]);
     const [result, setResult] = React.useState<Readonly<{ accountLifetime: ServerAccountScopeLifetime | null;
         discussionId: string; operation: DiscussionParticipantManagementOperation; modelAttempt?: ModelAttempt }> | null>(null);
     const currentResult = result?.accountLifetime === accountLifetime && result.discussionId === discussionId && live && input.enabled ? result : null;

@@ -1952,8 +1952,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [closeSurface, participantManagement.requestLeave]);
     const retryAction = React.useMemo(() => ({ label: t('session.collaboration.discussion.retry'), onPress: () => {
         void retryDiscussion();
+        if (rosterStatus === 'error') void refreshRoster();
         managedRuns.retry();
-    } }), [managedRuns.retry, retryDiscussion]);
+    } }), [managedRuns.retry, refreshRoster, retryDiscussion, rosterStatus]);
     const phoneChrome = useDiscussionPhoneChrome(props.standaloneSurface);
     const externalComment = props.composerPresentation?.externalComment;
     const stateChrome = (node: React.ReactElement) => externalComment

@@ -718,6 +718,7 @@ describe('DiscussionDetailsView selection', () => {
     repositoryOptions.current = null;
     draftState.title = '';
     draftState.participants = [];
+    draftState.recipients = [];
     draftState.text = '';
     draftState.mentions = [];
     draftState.passage = null;
@@ -3055,6 +3056,18 @@ describe('DiscussionDetailsView selection', () => {
     repositoryRefreshDiscussion.mockClear();
     await press(screen, 'session-discussion-freshness-action');
     expect(repositoryRefreshDiscussion).toHaveBeenCalledWith('discussion-a');
+  });
+
+  it('reads the people again with Try again when they could not be read either', async () => {
+    snapshot.threads['discussion-a'].status = 'offline';
+    draftState.recipients = [{ kind: 'account', accountId: 'mention-private-456' }] as never;
+    readParticipants.mockReset().mockResolvedValue({ kind: 'failed', errorCode: 'offline' });
+    const screen = await renderScreen(<DiscussionDetailsView active
+      target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+    const asked = readParticipants.mock.calls.length;
+    expect(asked).toBeGreaterThan(0);
+    await press(screen, 'session-discussion-freshness-action');
+    expect(readParticipants.mock.calls.length).toBe(asked + 1);
   });
 
   it('offers Close tab when access to the conversation is removed', async () => {
