@@ -395,11 +395,17 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     resumeCtrl.runtimeId = loaded.runtimeId;
     const current = args.runs.get(args.runId)!;
     const preparedRegistration = materialization.readRegistration();
+    const report = current.latestToolResult;
+    // Only the report this Run's own failure stored; an earlier answer stays the latest result.
+    const reportsOldFailure = typeof report === 'object' && report !== null
+      && 'status' in report && report.status === 'failed' && 'runId' in report && report.runId === args.runId;
     args.runs.set(args.runId, {
       ...current,
       status: 'running',
       finishedAtMs: undefined,
       error: undefined,
+      ...(current.error ? { summary: undefined } : {}),
+      ...(reportsOldFailure ? { latestToolResult: undefined } : {}),
       // A resumed controller doesn't report usage, so what came before would be shown as the whole.
       workflowUsage: undefined,
       resumeHandle: providerSessionId
