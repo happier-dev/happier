@@ -1072,6 +1072,7 @@ async function mountShell(
         secondInstanceFails?: boolean;
         /** Read configured sources from the harness's Account Collections, as a live Account-backed mount does. */
         accountData?: boolean;
+        beforeSourceRosterQuery?: () => Promise<void>;
         watchAccountData?: PluginUiDataClient['watchAccountData'];
         detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession' | 'presentActionFailure'> & {
             executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
@@ -1191,7 +1192,8 @@ async function mountShell(
     const resource = { kind: 'pullRequest' as const, url: 'https://example.test/pull/17' };
     const resourceSurface = defineUiSurface(() => <TriageResourceSurface resource={resource} />);
     const { targetedContributions: _targetedContributions, ...accountSurface } = admittedSurface;
-    const dataClient = options.accountData === true ? harnessDataClient(harness, options.watchAccountData) : undefined;
+    const dataClient = options.accountData === true
+        ? harnessDataClient(harness, options.watchAccountData, options.beforeSourceRosterQuery) : undefined;
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-186', mountNonce: 'fixture-mount-186' },
@@ -1446,10 +1448,18 @@ async function openTheRow(shell: PluginUiTestkit): Promise<void> {
  */
 /** The Account Collections a host-cloned surface entry reads its configured sources and links through. */
 function harnessDataClient(harness: NonNullable<typeof currentHarness>,
-    watchAccountData: PluginUiDataClient['watchAccountData'] = async () => ({ dispose() {} })): PluginUiDataClient {
+    watchAccountData: PluginUiDataClient['watchAccountData'] = async () => ({ dispose() {} }),
+    beforeSourceRosterQuery?: () => Promise<void>): PluginUiDataClient {
+    const sourceInstances = beforeSourceRosterQuery === undefined ? harness.collections.sourceInstances : {
+        ...harness.collections.sourceInstances,
+        async query(...args: Parameters<typeof harness.collections.sourceInstances.query>) {
+            await beforeSourceRosterQuery();
+            return harness.collections.sourceInstances.query(...args);
+        },
+    };
     return {
         collection<TDefinition extends PluginAccountCollectionDefinition>(definition: TDefinition) {
-            const collection = definition.id === 'source-instances' ? harness.collections.sourceInstances
+            const collection = definition.id === 'source-instances' ? sourceInstances
                 : definition.id === 'session-links' ? harness.collections.sessionLinks
                 : definition.id === 'user-marks' ? harness.collections.userMarks : null;
             if (collection === null) throw new Error(`Undeclared test Collection: ${definition.id}`);
@@ -4518,6 +4528,27 @@ ${pullRequestUrl}`);
         expect(seed.prompt).toContain('Still open from the review:\n- Check missing input\n- Handle empty result');
         expect(seed.prompt).not.toContain('Already answered');
         expect(findingsRead).toHaveBeenCalledExactlyOnceWith({ ...admittedReview, states: ['open'], allPages: true });
+    });
+
+    it('opens a cold built-in Task before the configured-source roster settles', async () => {
+        const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const selection = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, 'task-owner') };
+        const roster = Promise.withResolvers<void>();
+        const rosterStarted = vi.fn();
+        const shell = await mountShell({
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection }),
+            activeSurface: true, automaticDemandOnly: true, accountData: true,
+            noScannedEntries: true, sharedTask: true,
+            beforeSourceRosterQuery() { rosterStarted(); return roster.promise; },
+        });
+        try {
+            await vi.waitFor(() => expect(rosterStarted).toHaveBeenCalled());
+            await vi.waitFor(() => expect(currentHarness?.exactReads[0]?.entryRef).toEqual(selection));
+            await expect(shell.getByRole('heading', { name: 'Review onboarding checklist' })).resolves.toBeDefined();
+        } finally {
+            await act(async () => { roster.resolve(); });
+        }
+        expect(currentHarness?.exactReads.map(read => read.entryRef)).toEqual([selection]);
     });
 
     it.each(['readable', 'locked'] as const)('names an owner-qualified shared Task opened by link (%s)', async (access) => {

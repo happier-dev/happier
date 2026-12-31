@@ -56,7 +56,8 @@ import { TriageFailureLineAction, readTriageSourceAttention } from './sourceFail
 import { TriageSourceMark } from '../list/sourceMark.js';
 import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
-import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
+import { INTERNAL_TASK_SOURCE_LABEL_V1, isInternalTaskReferenceV1, readInternalTaskSourceNameV1 } from '../../internalTasks/identity.js';
 import { findInternalTaskStartActionV1 } from '../../internalTasks/taskStart.js';
 import type { TriageTakeTaskV1 } from '../../actions/entrySessionProtocol.js';
 import { selectObservationInstance, type CorpusExplicitOpenSelectionV1 } from '../../corpus/selection/selectObservationInstance.js';
@@ -173,7 +174,7 @@ import {
 } from './settledLocation.js';
 import { TriageFirstRun, TriageTasksFirstRun } from './firstRun.js';
 import { useTriageActions } from '../actions/useTriageActions.js';
-import { useTriageConfiguredSources } from '../configuration/useTriageConfiguredSources.js';
+import { useTriageConfiguredSources, type TriageMountedConfiguredSourceV1 } from '../configuration/useTriageConfiguredSources.js';
 import { useConnectTriageSource } from '../configuration/useConnectTriageSource.js';
 import { useTriageViewsControl } from '../views/control.js';
 import { readTriageSavedViewLensStatusV1, sameTriageSavedViewLensV1 } from '../views/divergence.js';
@@ -431,12 +432,15 @@ export function resolveEffectiveConfiguredSourcesV1(input: Readonly<{
     configured: Readonly<{ instance: Readonly<{ source: PluginContributionIdentity }> }>;
     displayLabel: string;
   }>[];
+  builtInTaskBeforeRoster?: TriageMountedConfiguredSourceV1;
   targetedContributions: ReturnType<typeof useSurfaceContext>['targetedContributions'];
   readSourceDescriptor: (source: PluginContributionIdentity) => Readonly<{ kinds: readonly unknown[] }> | null | undefined;
 }>): TriageListWindowSnapshotV1['configuredSources'] {
   if (input.configuredSourcesReady) return input.snapshotConfiguredSources;
-  if (!input.loaded) return input.snapshotConfiguredSources;
-  return input.sources.map((source) => ({
+  const { builtInTaskBeforeRoster } = input;
+  const sources = input.loaded ? input.sources : builtInTaskBeforeRoster === undefined ? null : [builtInTaskBeforeRoster];
+  if (sources === null) return input.snapshotConfiguredSources;
+  return sources.map((source) => ({
     sourceInstanceId: source.sourceInstanceId,
     configurationRowId: source.configurationRowId,
     source: source.configured.instance.source,
@@ -1173,27 +1177,45 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     if (action !== null) applyLensEdit(action, 'selection');
   }, [applyLensEdit, readRowActivation]);
 
+  // The exact Task route has a setup-free Account binding. The stored roster
+  // owns other connections and list demand, and may settle after this detail.
+  const needsBuiltInTaskBinding = dataClient !== null && !window.snapshot.configuredSourcesReady
+    && routedEntry !== null && isInternalTaskReferenceV1(routedEntry);
+  const builtInTaskBeforeRoster = React.useMemo<TriageMountedConfiguredSourceV1 | undefined>(() => {
+    if (!needsBuiltInTaskBinding || configuredSources.loaded) return undefined;
+    const record = INTERNAL_TASK_SOURCE_RECORD_V1;
+    const configured = record.value.configured;
+    return {
+      sourceInstanceId: configured.instance.sourceInstanceId,
+      configurationRowId: record.rowId,
+      configured,
+      displayLabel: readInternalTaskSourceNameV1(configured.instance.source, text) ?? INTERNAL_TASK_SOURCE_LABEL_V1,
+    };
+  }, [configuredSources.loaded, needsBuiltInTaskBinding, text]);
   const effectiveConfiguredSources = React.useMemo<TriageListWindowSnapshotV1['configuredSources']>(() => (
     resolveEffectiveConfiguredSourcesV1({
       configuredSourcesReady: window.snapshot.configuredSourcesReady,
       snapshotConfiguredSources: window.snapshot.configuredSources,
       loaded: configuredSources.loaded,
       sources: configuredSources.sources,
+      ...(builtInTaskBeforeRoster === undefined ? {} : { builtInTaskBeforeRoster }),
       targetedContributions: surfaceContext.targetedContributions,
       readSourceDescriptor,
     })
-  ), [configuredSources.loaded, configuredSources.sources, readSourceDescriptor, surfaceContext.targetedContributions, window.snapshot.configuredSources, window.snapshot.configuredSourcesReady]);
+  ), [builtInTaskBeforeRoster, configuredSources.loaded, configuredSources.sources, readSourceDescriptor, surfaceContext.targetedContributions, window.snapshot.configuredSources, window.snapshot.configuredSourcesReady]);
   const configuredSourcesReady = window.snapshot.configuredSourcesReady || configuredSources.loaded;
   const readRoutedEntryActivation = React.useCallback((entryRef: TriageEntryRefV1, windowSettled: boolean) => {
-    if (!configuredSourcesReady) return null;
     // The lens effect can invalidate the rendered roster earlier in this commit.
     const current = window.readOwner?.getSnapshot();
     if (current?.configuredSourcesReady === true) {
       return readEntryActivation(entryRef, { configuredSources: current.configuredSources, settled: windowSettled });
     }
-    if (!configuredSources.loaded) return null;
-    return readEntryActivation(entryRef, { configuredSources: effectiveConfiguredSources, settled: windowSettled });
-  }, [configuredSources.loaded, configuredSourcesReady, effectiveConfiguredSources, window.readOwner, readEntryActivation]);
+    if (!configuredSources.loaded && (builtInTaskBeforeRoster === undefined || !isInternalTaskReferenceV1(entryRef))) return null;
+    return readEntryActivation(entryRef, {
+      configuredSources: effectiveConfiguredSources,
+      settled: configuredSources.loaded && windowSettled,
+    });
+  }, [builtInTaskBeforeRoster, configuredSources.loaded, effectiveConfiguredSources, window.readOwner, readEntryActivation]);
 
   /**
    * The one focus producer (`core/SURFACE.md` §3.1).
@@ -1496,8 +1518,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const selection = surface.selection;
     if (selection === null || selectedSourceSummary?.available !== true) return undefined;
     return configuredSources.sources.find(candidate => candidate.sourceInstanceId === selection.sourceInstanceId
-      && sameTriageSourceIdentity(candidate.configured.instance.source, selection.entryRef.source))?.configured;
-  }, [configuredSources.sources, selectedSourceSummary?.available, surface.selection]);
+      && sameTriageSourceIdentity(candidate.configured.instance.source, selection.entryRef.source))?.configured
+      ?? (builtInTaskBeforeRoster?.sourceInstanceId === selection.sourceInstanceId ? builtInTaskBeforeRoster.configured : undefined);
+  }, [builtInTaskBeforeRoster, configuredSources.sources, selectedSourceSummary?.available, surface.selection]);
 
   /**
    * The last row this window published for the selection the reader is holding
