@@ -20,6 +20,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { ReviewTryItPlayer } from '@/components/reviews/tryIt/ReviewTryItPlayer';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -80,7 +81,7 @@ const call = (blockId: string) => ({ kind: 'workflow', id: blockId, name: blockI
 const suite = WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'suite', blocks: [call('first'),
     { kind: 'group', id: 'around', body: [call('second')], always: [click('sign-out', 'Sign out')] }] });
 
-type Row = Readonly<{ id: string; parent: string | null; block: string; inside?: string; kind: string; lifecycle: WorkflowInvocationLifecycleV1; at?: number; film?: WorkflowInvocationFilmV1 }>;
+type Row = Readonly<{ id: string; parent: string | null; block: string; inside?: string; kind: string; lifecycle: WorkflowInvocationLifecycleV1; at?: number; finishedAt?: number; indexedTimingOnly?: true; actionId?: string; failureCode?: string; film?: WorkflowInvocationFilmV1 }>;
 const ROOT = id(1);
 const SIGN_IN = id(11);
 const OPEN = id(12);
@@ -140,9 +141,9 @@ async function openHome(rows: readonly Row[], options: Readonly<{ mode?: 'plain'
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: row.id, attempt: index.attempt, blockKind: row.kind,
             invocationPath: { blockId: row.block, scope: row.inside ? [{ kind: 'workflow', blockId: row.inside }] : [] },
             ...(row.at === undefined ? {} : {
-                ...(options.indexedTimingOnly ? {} : { timing: { startedAt: time(row.at), finishedAt: time(row.at + 1) } }),
-                execution: { kind: 'action', actionId: 'browser.automation.click', actionRequestId: `request-${row.id}`, localInputId: `input-${row.id}`, input: {} } }),
-            ...(row.lifecycle === 'failed' && row.at !== undefined ? { reason: { code: 'action_failed', message: 'It did not answer.' } } : {}) });
+                ...(options.indexedTimingOnly || row.indexedTimingOnly ? {} : { timing: { startedAt: time(row.at), finishedAt: time(row.finishedAt ?? row.at + 1) } }),
+                execution: { kind: 'action', actionId: row.actionId ?? 'browser.automation.click', actionRequestId: `request-${row.id}`, localInputId: `input-${row.id}`, input: {} } }),
+            ...(row.lifecycle === 'failed' && row.at !== undefined ? { reason: { code: row.failureCode ?? 'action_failed', message: 'It did not answer.' } } : {}) });
         return { index, parentRevision: run.revision,
             contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ ...seal, progress,
                 binding: { v: 1, purpose: 'invocation_progress', accountId: OWNER, runId: RUN, recordId: row.id, sequence: index.sequence, parentRecordId: row.parent,
@@ -273,6 +274,75 @@ it('fetches no film while only the list of tests is shown', async () => {
     await act(async () => {});
     expect(screen.findHostByTestId(STAGE)).toBeNull();
     expect(home.files).toEqual([]);
+});
+
+it('seeks to and marks a missing control on a retained film with an earlier matching chapter', async () => {
+    const navigate = 'browser.automation.navigate';
+    const open = click('open', 'Open Ledger');
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'test', blocks: [
+        { ...open, actionId: navigate, input: { ...open.input, actionKind: { kind: 'literal', value: 'navigate' },
+            payload: { kind: 'literal', value: { url: 'https://ledger.test' } } } },
+        click('save', 'Click Save filter'),
+    ] });
+    const film: WorkflowInvocationFilmV1 = { status: 'kept', download,
+        chapters: [{ ...chapter(0, 3), actionId: navigate, actionKind: 'navigate' }] };
+    const opened = await openHome([
+        { id: ROOT, parent: null, block: '$root', kind: 'root', lifecycle: 'failed', film },
+        { ...step(OPEN, ROOT, 'open', 12), actionId: navigate },
+        { ...step(SAVE, ROOT, 'save', 16, 'failed'), failureCode: 'selector_not_found' },
+    ], { definition });
+
+    await opened.select(SAVE);
+    await showStage(opened);
+    await vi.waitFor(() => expect(video.time).toBe(5));
+    expect(video.playing).toBe(false);
+    expect(opened.screen.findAllByType(ReviewTryItPlayer)[0]?.props.parts).toEqual([
+        { key: 'chapter-0', verdict: 'passed', startMs: 3000, endMs: 3800, breakMs: null },
+        { key: SAVE, verdict: 'failed', startMs: 7000, endMs: 8000, breakMs: 8000 },
+    ]);
+});
+
+it.each([
+    { name: 'uses the later click after a navigation clipped to zero', includeClippedNavigation: true, expectedFailureStartMs: 8000 },
+    { name: 'ignores a clipped navigation when it is the only match', includeClippedNavigation: true, omitClick: true },
+    { name: 'ignores a matched click with index timestamps only', indexOnlyClick: true },
+    { name: 'leaves a failed step with index timestamps only unmarked', indexOnlyFailure: true },
+])('film clock $name', async ({ includeClippedNavigation, omitClick, indexOnlyClick, indexOnlyFailure, expectedFailureStartMs }) => {
+    const navigate = 'browser.automation.navigate';
+    const press = 'browser.automation.press';
+    const open = click('open', 'Open Ledger');
+    const save = click('save', 'Press Enter to save');
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'test', blocks: [
+        { ...open, actionId: navigate, input: { ...open.input, actionKind: { kind: 'literal', value: 'navigate' },
+            payload: { kind: 'literal', value: { url: 'https://ledger.test' } } } },
+        click('select', 'Select a filter'),
+        { ...save, actionId: press, input: { ...save.input, actionKind: { kind: 'literal', value: 'press' },
+            payload: { kind: 'literal', value: { key: 'Enter' } } } },
+    ] });
+    const chapters = [
+        ...(includeClippedNavigation ? [{ ...chapter(0, 0), actionId: navigate, actionKind: 'navigate', endOffsetMs: 1000 }] : []),
+        ...(omitClick ? [] : [chapter(1, 5)]),
+    ];
+    const opened = await openHome([
+        { id: ROOT, parent: null, block: '$root', kind: 'root', lifecycle: 'failed', film: { status: 'kept', download, chapters } },
+        ...(includeClippedNavigation ? [{ ...step(OPEN, ROOT, 'open', 7), actionId: navigate, finishedAt: 11 }] : []),
+        ...(omitClick ? [] : [{ ...step(id(14), ROOT, 'select', 15), indexedTimingOnly: indexOnlyClick ? true as const : undefined }]),
+        { ...step(SAVE, ROOT, 'save', 18, 'failed'), actionId: press, indexedTimingOnly: indexOnlyFailure ? true : undefined },
+    ], { definition });
+
+    await opened.select(SAVE);
+    await showStage(opened);
+    await vi.waitFor(() => expect(video.uris).toHaveLength(1));
+
+    const failed = opened.screen.findAllByType(ReviewTryItPlayer)[0]?.props.parts.filter((part: { verdict: string }) => part.verdict === 'failed');
+    if (expectedFailureStartMs === undefined) {
+        expect(failed).toEqual([]);
+        expect(video.time).toBe(0);
+    } else {
+        expect(failed).toEqual([{ key: SAVE, verdict: 'failed', startMs: expectedFailureStartMs, endMs: 9000, breakMs: 9000 }]);
+        await vi.waitFor(() => expect(video.time).toBe(6));
+        expect(video.playing).toBe(false);
+    }
 });
 
 it('stands at the beginning when the film can’t be matched to the steps', async () => {

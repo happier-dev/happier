@@ -114,9 +114,10 @@ type BrowserAutomationReviewAction = Readonly<{
   check?: BrowserAutomationReviewCheck;
   onCurrentNavigation?: true;
   pageUrl?: string;
+  refusedBeforeExecution?: true;
 }> & ReturnType<typeof readBrowserAutomationReviewEvidence>;
 
-type BrowserAutomationReviewEvidence = BrowserAutomationReviewAction & Readonly<{
+export type BrowserAutomationReviewEvidence = BrowserAutomationReviewAction & Readonly<{
   timelineEntryId?: string;
   ambiguousRequestId?: true;
 }>;
@@ -208,19 +209,22 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
 
   function appendTimeline(
     runtime: ViewRuntime, entry: BrowserAutomationTimelineEntryV1, actionId?: RuntimeActionIdV1,
-    review?: BrowserAutomationReviewAction,
+    review?: BrowserAutomationReviewAction, refusedAtMs?: number,
   ): void {
     runtime.timeline.push({ entry, ...(review ? { review } : {}) });
     if (runtime.timeline.length > TIMELINE_MAX_ENTRIES) {
       runtime.timelineTruncated = true;
       runtime.timeline.splice(0, runtime.timeline.length - TIMELINE_MAX_ENTRIES);
     }
-    if (chapterListenersByView.size === 0 || entry.startedAtMs === undefined || entry.finishedAtMs === undefined) return;
+    if (chapterListenersByView.size === 0) return;
+    const startedAtMs = entry.startedAtMs ?? refusedAtMs;
+    const finishedAtMs = entry.finishedAtMs ?? refusedAtMs;
+    if (startedAtMs === undefined || finishedAtMs === undefined) return;
     const listeners = chapterListenersByView.get(browserViewKey(runtime.view));
     if (!listeners || runtime.inputControl.hasConfidentialityHold()) return;
     const timed: TimedRecordingActionChapter = {
-      startedAtMs: entry.startedAtMs,
-      finishedAtMs: entry.finishedAtMs,
+      startedAtMs,
+      finishedAtMs,
       chapter: {
         v: 1,
         chapterId: entry.timelineEntryId,
@@ -282,7 +286,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     controlEpoch: number,
     errorCode: BrowserAutomationErrorCodeV1,
     status: 'failed' | 'canceled' = 'failed',
-  ): BrowserAutomationActionResultV1 {
+  ) {
     const navigationGeneration = runtime.navigationGeneration;
     const controlEpochAfter = status === 'canceled' ? runtime.inputControl.getStatus().controlEpoch : controlEpoch;
     const entry = BrowserAutomationTimelineEntryV1Schema.parse({
@@ -304,8 +308,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       controlEpochAfter,
       reasonCode: errorCode,
     });
-    appendTimeline(runtime, entry);
-    return BrowserAutomationActionResultV1Schema.parse({
+    const result = BrowserAutomationActionResultV1Schema.parse({
       v: 1,
       automationRequestId: request.automationRequestId,
       status,
@@ -319,6 +322,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       controlEpochAfter,
       errorCode,
     });
+    return { entry, result };
   }
 
   async function execute(request: BrowserAutomationExecutionRequest, context?: BrowserCommandScope, actionId?: RuntimeActionIdV1) {
@@ -331,12 +335,15 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         || context?.sessionBrowserPolicy?.sessionId === request.browserSessionId);
     const record = (entry: BrowserAutomationTimelineEntryV1, result: BrowserAutomationActionResultV1, protectedOperand?: true) => {
       const { status, errorCode, check } = result;
+      const refusedBeforeExecution = entry.startedAtMs === undefined;
       let evidence: ReturnType<typeof readBrowserAutomationReviewEvidence> | undefined;
       let reviewCheck: BrowserAutomationReviewCheck | undefined;
       if (recordsReviewAction && !runtime.inputControl.hasConfidentialityHold()) {
         const registeredSecret = check && (redactTranscriptSecrets(check.expected) !== check.expected
           || redactTranscriptSecrets(check.observed) !== check.observed);
-        evidence = readBrowserAutomationReviewEvidence(request, protectedOperand || (registeredSecret ? true : undefined));
+        // An admission refusal links the request to its chapter without claiming page evidence.
+        evidence = refusedBeforeExecution ? {}
+          : readBrowserAutomationReviewEvidence(request, protectedOperand || (registeredSecret ? true : undefined));
       }
       if (evidence?.withheldOperand && request.actionKind !== 'check') {
         const { url, text, value } = request.payload;
@@ -358,35 +365,42 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
               : !check.met ? { reason: check.reason ?? 'the value was different' } : {}) };
         }
       }
-      const pageUrl = evidence && entry.actionKind === 'check' && (status === 'succeeded' || status === 'failed')
+      const pageUrl = evidence && !refusedBeforeExecution && entry.actionKind === 'check' && (status === 'succeeded' || status === 'failed')
         && entry.navigationGenerationBefore === entry.navigationGenerationAfter
         ? reviewPageAddress(input.adapter.readReviewPageUrl?.(request, entry.navigationGenerationBefore), runtime.enteredText) : undefined;
+      const refusedAtMs = refusedBeforeExecution && (context?.workflowAction || recordsReviewAction) ? entry.queuedAtMs : undefined;
       appendTimeline(runtime, entry, actionId, actionId && evidence ? {
         requestId: entry.automationRequestId, actionId,
         status: status === 'succeeded' ? 'succeeded'
           : status === 'canceled' || status === 'interrupted' ? 'canceled' : 'failed',
         ...(errorCode ? { errorCode } : {}),
         ...evidence,
+        ...(refusedBeforeExecution ? { refusedBeforeExecution: true } : {}),
         ...(reviewCheck ? { check: reviewCheck } : {}),
         ...(pageUrl ? { pageUrl } : {}),
-      } : undefined);
+      } : undefined, refusedAtMs);
     };
     const engineGeneration = input.adapter.getNavigationGeneration?.(request) ?? 0;
     // The request binds the page generation below. A new page alone is not a
     // human handback or an uncertain effect requiring recovery observation.
     runtime.navigationGeneration = engineGeneration;
     const controlEpoch = owners.getControlEpoch(request);
+    const refuse = (errorCode: BrowserAutomationErrorCodeV1, status?: 'failed' | 'canceled') => {
+      const { entry, result } = failureResult(runtime, request, controlEpoch, errorCode, status);
+      record(entry, result);
+      return result;
+    };
     if (owners.isObservationHeld(request)) await owners.tryReleaseConfidentiality(request);
 
     if (NOT_IMPLEMENTED_ACTIONS.has(request.actionKind)) {
-      return failureResult(runtime, request, controlEpoch, 'not_implemented');
+      return refuse('not_implemented');
     }
 
     // BA-6 supportedOperations negotiation: fail closed UP-FRONT (before lease acquisition or any
     // dispatch) when the bound adapter/host version does not support this operation. This is the
     // precise-reason fail-closed for engine-skew / mixed host versions — never a silent mis-route.
     if (input.adapter.supportedOperations && !input.adapter.supportedOperations.has(request.actionKind)) {
-      return failureResult(runtime, request, controlEpoch, 'unsupported_action');
+      return refuse('unsupported_action');
     }
 
     const mutating = isBrowserAutomationMutatingActionKind(request.actionKind);
@@ -397,18 +411,18 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     const ownsInput = mutating && !humanDialogAnswer;
 
     const requestedBy = request.requestedBy === 'user' ? 'human' : 'agent';
-    if (!ownsInput && runtime.inputControl.isClosed()) return failureResult(runtime, request, controlEpoch, 'view_closed');
+    if (!ownsInput && runtime.inputControl.isClosed()) return refuse('view_closed');
     const interruptibleRead = requestedBy === 'agent' && (request.actionKind === 'waitFor' || request.actionKind === 'check');
     // A form is read to be sent next. Refuse before reading it out while the person has the page.
     if (requestedBy === 'agent' && request.actionKind === 'queryElements'
       && (request.payload?.form === true || request.payload?.reviewForm !== undefined)
       && runtime.inputControl.getStatus().controller === 'human') {
-      return failureResult(runtime, request, controlEpoch, 'human_interrupted');
+      return refuse('human_interrupted');
     }
     const requestedGeneration = request.navigationGeneration;
     if (!followsCurrentDocument && (mutating || requestedGeneration !== undefined || context?.workflowAction)
       && requestedGeneration !== runtime.navigationGeneration) {
-      return failureResult(runtime, request, controlEpoch, 'stale_navigation');
+      return refuse('stale_navigation');
     }
 
     const admittedGeneration = runtime.navigationGeneration;
@@ -468,12 +482,12 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       );
       if (read?.ok === false) {
         const status = read.reason === 'human_interrupted' || read.reason === 'user_canceled' ? 'canceled' : 'failed';
-        return failureResult(runtime, request, controlEpoch, read.reason, status);
+        return refuse(read.reason, status);
       }
       const readOutcome = read?.value;
       if (!ownsInput && !readOutcome) {
         const refusal = runtime.inputControl.getObservationFailure('agent');
-        return failureResult(runtime, request, controlEpoch, refusal ? browserAdmissionError(refusal) : 'policy_denied');
+        return refuse(refusal ? browserAdmissionError(refusal) : 'policy_denied');
       }
       const execution = ownsInput ? await runtime.inputControl.execute({
         requestedBy,
@@ -485,7 +499,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           : signal.aborted || outcome.interruptionCompletion === 'uncertain' || outcome.result.status === 'canceled' ? 'unknown' : 'known',
       }) : { ok: true as const, value: readOutcome!, interrupted: context?.signal?.aborted ?? false, reason: undefined };
       if (!execution.ok) {
-        return failureResult(runtime, request, controlEpoch, browserAdmissionError(execution.errorCode));
+        return refuse(browserAdmissionError(execution.errorCode));
       }
       const outcome = execution.value;
       const completion = outcome.interruptionCompletion ?? 'uncertain';
@@ -772,7 +786,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           if (!evidence.has(requestId)) evidence.set(requestId, { requestId, actionId, status, ambiguousRequestId: true });
           continue;
         }
-        const onCurrentNavigation = entry.actionKind === 'check' && entry.navigationGenerationBefore === generation
+        const onCurrentNavigation = !review.refusedBeforeExecution && entry.actionKind === 'check' && entry.navigationGenerationBefore === generation
           && entry.navigationGenerationAfter === generation;
         evidence.set(requestId, { ...review, timelineEntryId: entry.timelineEntryId,
           ...(onCurrentNavigation ? { onCurrentNavigation: true } : {}) });

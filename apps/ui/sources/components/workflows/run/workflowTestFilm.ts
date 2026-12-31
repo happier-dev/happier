@@ -11,6 +11,7 @@ import type { WorkflowInvocationStructureEntry } from './workflowInvocationStruc
 export type WorkflowTestFilm = WorkflowInvocationFilmV1;
 type KeptFilm = Extract<WorkflowTestFilm, { status: 'kept' }>;
 type Chapter = KeptFilm['chapters'][number];
+type FilmSpan = Pick<Chapter, 'startOffsetMs' | 'endOffsetMs'> & Partial<Pick<Chapter, 'chapterId'>>;
 
 /** Where a test's film is kept, and the record everything the film shows happened under. */
 export type WorkflowTestFilmPlace = Readonly<{ invocationId: string; scopeId: string }>;
@@ -57,55 +58,82 @@ export function readWorkflowTestFilmPlace(input: Readonly<{
     return null;
 }
 
-type FilmedStep = Readonly<{ row: WorkflowRunInvocationIndexV1; actionId: string; startMs: number; endMs: number }>;
+type FilmedStep = Readonly<{
+    row: WorkflowRunInvocationIndexV1;
+    actionId: string;
+    startMs: number;
+    endMs: number;
+    hasProgressTiming: boolean;
+}>;
 
 /**
  * The part of the film each step of the test stands in. The film doesn't name the steps, so a kind of Action is told
- * apart only when the film shows exactly as many of it as the test carried out, one after the other. Anything else
- * (an Agent that used the same browser, a refused step, two at once) stays unmatched.
+ * apart only when the film shows exactly as many of it as the test carried out, one after the other. A failed
+ * step without a chapter can still be placed by its own action timing once a timed step with a positive chapter
+ * offset establishes the film clock. The start of a chapter at offset zero may have been clipped.
  */
 export function readWorkflowTestFilmSteps(input: Readonly<{
     film: KeptFilm;
     place: WorkflowTestFilmPlace;
     invocations: readonly WorkflowRunInvocationIndexV1[];
     progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
-}>): ReadonlyMap<string, Chapter> {
+}>): ReadonlyMap<string, FilmSpan> {
     const chapters = groupBy(input.film.chapters, (chapter) => chapter.actionId);
     const steps = groupBy(rowsUnder(input.place.scopeId, input.invocations).flatMap((row): FilmedStep[] => {
         const progress = input.progressById.get(row.id);
         if (progress?.execution?.kind !== 'action') return [];
-        // Action progress can omit timing. Its index still bounds when it was carried out.
+        // Index dates can order the pairing. They can include waiting outside the action.
         const { timing } = progress;
         const startMs = Date.parse(timing?.startedAt ?? row.createdAt);
         const endMs = Date.parse(timing ? timing.finishedAt ?? timing.startedAt : row.updatedAt);
-        return [{ row, actionId: progress.execution.actionId, startMs, endMs }];
+        return [{ row, actionId: progress.execution.actionId, startMs, endMs, hasProgressTiming: timing !== undefined }];
     }), (step) => step.actionId);
-    const matched = new Map<string, Chapter>();
+    const spans = new Map<string, FilmSpan>();
+    let filmZeroMs: number | undefined;
     for (const [actionId, shown] of chapters) {
         const done = actionId === undefined ? undefined : steps.get(actionId)?.sort((a, b) => a.startMs - b.startMs);
         if (done?.length !== shown.length || done.some((step, index) => index > 0 && step.startMs < done[index - 1]!.endMs)) continue;
         const inOrder = [...shown].sort((a, b) => a.startOffsetMs - b.startOffsetMs);
-        done.forEach((step, index) => matched.set(step.row.id, inOrder[index]!));
+        done.forEach((step, index) => {
+            const chapter = inOrder[index]!;
+            spans.set(step.row.id, chapter);
+            if (step.hasProgressTiming && chapter.startOffsetMs > 0) filmZeroMs ??= step.startMs - chapter.startOffsetMs;
+        });
     }
-    return matched;
+    if (filmZeroMs === undefined) return spans;
+    for (const actions of steps.values()) {
+        for (const { row, startMs, endMs, hasProgressTiming } of actions) {
+            if (row.lifecycle !== 'failed' || !hasProgressTiming || spans.has(row.id)) continue;
+            const startOffsetMs = Math.max(0, startMs - filmZeroMs);
+            spans.set(row.id, { startOffsetMs, endOffsetMs: Math.max(startOffsetMs, endMs - filmZeroMs) });
+        }
+    }
+    return spans;
 }
 
 /** Where the film stands for an open step: shortly before it began, or before the first failure inside it. */
-export function readWorkflowTestFilmMoment(steps: ReadonlyMap<string, Chapter>, invocations: readonly WorkflowRunInvocationIndexV1[], invocationId: string): number | null {
+export function readWorkflowTestFilmMoment(steps: ReadonlyMap<string, FilmSpan>, invocations: readonly WorkflowRunInvocationIndexV1[], invocationId: string): number | null {
     const failed = () => rowsUnder(invocationId, invocations).flatMap((row) => row.lifecycle === 'failed' ? steps.get(row.id) ?? [] : [])
         .sort((a, b) => a.startOffsetMs - b.startOffsetMs)[0];
-    const chapter = steps.get(invocationId) ?? failed();
-    return chapter === undefined ? null : Math.max(0, chapter.startOffsetMs - SNIPPET_LEAD_MS);
+    const span = steps.get(invocationId) ?? failed();
+    return span === undefined ? null : Math.max(0, span.startOffsetMs - SNIPPET_LEAD_MS);
 }
 
 /** The film's track: one part for each thing carried out, with the steps that broke marked. */
-export function readWorkflowTestFilmParts(film: KeptFilm, steps: ReadonlyMap<string, Chapter>, invocations: readonly WorkflowRunInvocationIndexV1[]): readonly TryItTrackPart[] {
-    const failed = new Set(invocations.flatMap((row) => row.lifecycle === 'failed' ? steps.get(row.id)?.chapterId ?? [] : []));
-    return film.chapters.map((chapter) => {
+export function readWorkflowTestFilmParts(film: KeptFilm, steps: ReadonlyMap<string, FilmSpan>, invocations: readonly WorkflowRunInvocationIndexV1[]): readonly TryItTrackPart[] {
+    const failed = new Set<string>();
+    const inferred: TryItTrackPart[] = [];
+    for (const row of invocations) {
+        const span = row.lifecycle === 'failed' ? steps.get(row.id) : undefined;
+        if (!span) continue;
+        if (span.chapterId !== undefined) failed.add(span.chapterId);
+        else inferred.push({ key: row.id, startMs: span.startOffsetMs, endMs: span.endOffsetMs, verdict: 'failed', breakMs: span.endOffsetMs });
+    }
+    return [...film.chapters.map((chapter): TryItTrackPart => {
         const broke = failed.has(chapter.chapterId);
-        return { key: chapter.chapterId, startMs: chapter.startOffsetMs, endMs: chapter.endOffsetMs, verdict: broke ? 'failed' as const : 'passed' as const,
+        return { key: chapter.chapterId, startMs: chapter.startOffsetMs, endMs: chapter.endOffsetMs, verdict: broke ? 'failed' : 'passed',
             breakMs: broke ? chapter.endOffsetMs : null };
-    });
+    }), ...inferred];
 }
 
 /** Why there is nothing to watch, in the words a person can use; null when nothing has to be said. */

@@ -7,6 +7,7 @@ import {
 import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
 import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { BrowserAutomationReviewCheck } from '../browser/automation/actions';
+import type { BrowserAutomationReviewEvidence } from '../browser/automation/service';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -14,13 +15,7 @@ import { redactTranscriptSecrets } from '@/api/session/client/transport/transcri
 export type ReviewTryItViewFacts = Readonly<{
   machineName?: string;
   viewport?: ReviewTryItTargetV1['viewport'];
-  actions: readonly (ReviewTryItActionV1 & Readonly<{
-    check?: BrowserAutomationReviewCheck;
-    timelineEntryId?: string;
-    ambiguousRequestId?: true;
-    onCurrentNavigation?: true;
-    pageUrl?: string;
-  }>)[];
+  actions: readonly BrowserAutomationReviewEvidence[];
   recordings: readonly Omit<ReviewTryItRecordingV1, 'targetId'>[];
 }>;
 
@@ -102,9 +97,11 @@ export function joinReviewTryItReport(input: Readonly<{
         missing.push(id);
         continue;
       }
-      const { check: observedCheck, timelineEntryId, ambiguousRequestId: _ambiguousRequestId, onCurrentNavigation: _onCurrentNavigation, pageUrl: checkedPageUrl, ...action } = fact;
-      actions.push(action);
+      const { check: observedCheck, timelineEntryId, ambiguousRequestId: _ambiguousRequestId, onCurrentNavigation: _onCurrentNavigation,
+        pageUrl: checkedPageUrl, refusedBeforeExecution, ...action } = fact;
       if (timelineEntryId) timelineEntryIds.push(timelineEntryId);
+      if (refusedBeforeExecution) continue;
+      actions.push(action);
       if (checkedPageUrl) {
         if (pageUrl && pageUrl !== checkedPageUrl) ambiguous = true;
         pageUrl = checkedPageUrl;

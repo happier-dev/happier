@@ -10,11 +10,13 @@ import { createActionExecutor, FeaturesResponseSchema, type ActionExecuteResult,
 import { DaemonBrowserRecordingStartResultV1Schema, DaemonBrowserRecordingStopResultV1Schema } from '@happier-dev/protocol/browser/recording/v1';
 import { MACHINE_LIVE_STREAM_AVCC_ENVELOPE_TAGS_V1 as avccTags } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { resolveBrowserRecordingCaptureProfile } from '@happier-dev/protocol/browser/recording/captureProfiles';
+import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as persistence from '@/persistence';
 import { createDeferred } from '@/testkit/async/deferred';
 
 import { createDaemonControlApp } from '../../controlServer';
+import { joinReviewTryItReport } from '../../workflows/reviewTryItReport';
 import { createSurfaceInputControl } from '../../surfaces/inputControl';
 import { createDaemonRuntimeActionExecutor } from '../../runtimeActionExecutor';
 import { createCliBrowserRuntimeActionExecutor } from '../actions/controlTransport';
@@ -72,10 +74,15 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
             ownsView: () => true,
             dispatchControlCommand: async command => ({ v: 1, commandId: command.commandId, status: 'dispatched',
                 adapterKind: 'chromiumSidecar', events: [] }),
-            dispatchInputCommand: async () => ({ ok: true }),
+            dispatchInputCommand: async ({ payload }) => {
+                if (payload.locator !== '#missing') return { ok: true };
+                now += 24;
+                return { ok: false, errorCode: 'selector_not_found' };
+            },
             dispatchPageQuery: async ({ actionKind }) => {
                 if (actionKind !== 'getInteractionState') now += 20;
                 if (actionKind === 'waitFor') return { ok: false, errorCode: 'timed_out' };
+                if (actionKind === 'check') return { ok: true, data: { check: { met: true, expected: 'Visible', observed: 'Visible' } } };
                 return actionKind === 'queryElements' ? { ok: false, errorCode: 'selector_not_found' } : { ok: true, data: {} };
             },
         } }),
@@ -312,6 +319,129 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             expect.soft(saved?.[0]).not.toHaveProperty('targetSummary');
             expect.soft(saved?.[1]).not.toHaveProperty('targetSummary');
             expect.soft(saved?.[1]).not.toHaveProperty('actionId');
+        } finally { await runtime.dispose(); }
+    });
+
+    it.each([
+        { reason: 'selector_not_found', payload: { locator: '#missing' }, durationMs: 24, actionRequestIds: ['click-present', 'click-attempt'] },
+        { reason: 'stale_navigation', payload: { x: 1, y: 1 }, durationMs: 0, actionRequestIds: ['click-present'] },
+    ])('keeps the click that ends in $reason in the Run film', async ({ reason, payload, durationMs, actionRequestIds }) => {
+        const runtime = await setup({ automationChapters: true });
+        try {
+            const handle = await runtime.recording.routes.beginRunFilm!(start, 'test-account');
+            const view = { browserSessionId: start.browserSessionId, viewId: start.viewId };
+            const request = { ...view, v: 1, requestedBy: 'system',
+                requesterRef: { kind: 'workflow', id: 'test-run' }, timeoutMs: 5_000 } as const;
+            const context = { authority: 'account_automation', defaultSessionId: view.browserSessionId,
+                actionCaller: { kind: 'workflowRun', runId: 'test-run',
+                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } } } as const;
+            runtime.frame();
+            runtime.setNow(1_100);
+            await expect(runtime.automationRoutes.dispatch('browser.automation.click', {
+                ...request, automationRequestId: 'click-present', actionKind: 'click', payload: { locator: '#present' },
+            }, context)).resolves.toMatchObject({ status: 'succeeded' });
+            runtime.setNow(1_400);
+            await expect(runtime.automationRoutes.dispatch('browser.automation.click', {
+                ...request, automationRequestId: 'click-attempt', actionKind: 'click', payload,
+            }, context)).resolves.toMatchObject({ status: 'failed', errorCode: reason, durationMs });
+            const [present, attempted] = runtime.automation.getTimeline(view).entries;
+            expect(attempted).toMatchObject({ automationRequestId: 'click-attempt' });
+            if (reason === 'stale_navigation') {
+                expect(attempted).not.toHaveProperty('startedAtMs');
+                expect(attempted).not.toHaveProperty('finishedAtMs');
+            }
+            runtime.setNow(1_500);
+            runtime.frame();
+            const film = await handle.finish();
+            expect(film).toMatchObject({ kind: 'captured', chapters: [
+                { chapterId: present?.timelineEntryId, actionId: 'browser.automation.click', status: 'succeeded',
+                    startOffsetMs: 100, endOffsetMs: 100 },
+                { chapterId: attempted?.timelineEntryId, actionId: 'browser.automation.click', status: 'failed',
+                    reason, startOffsetMs: 400, endOffsetMs: 400 + durationMs },
+            ] });
+            if (film.kind !== 'captured') throw new Error('Expected the Run film to be captured.');
+            const actions = runtime.automation.readReviewActions(view);
+            expect.soft(actions).toMatchObject([
+                { requestId: 'click-present', timelineEntryId: present?.timelineEntryId, status: 'succeeded' },
+                { requestId: 'click-attempt', timelineEntryId: attempted?.timelineEntryId, status: 'failed', errorCode: reason },
+            ]);
+            const { tryIt } = joinReviewTryItReport({
+                round: { reviewId: 'review', roundOrdinal: 1 }, reviewerId: 'tester',
+                tryIt: { app: { url: 'https://example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }] },
+                answer: { tryIt: { notCovered: [], scenarios: [{ scenarioId: 'save-filter', title: 'Save a filter',
+                    steps: [{ stepId: 'save', targetId: 'desktop', title: 'Click Save filter', verdict: 'failed',
+                        requestIds: ['click-present', 'click-attempt'] }],
+                }] } },
+                views: new Map([['desktop', { actions, recordings: [
+                    { recordingId: film.recordingId, coverage: 'complete', chapters: film.chapters },
+                ] }]]),
+            });
+            expect(tryIt.steps[0]?.moments).toEqual(film.chapters.map(({ chapterId }) => ({ recordingId: film.recordingId, chapterId })));
+            expect(tryIt.steps[0]?.actions.map(({ requestId }) => requestId)).toEqual(actionRequestIds);
+        } finally { await runtime.dispose(); }
+    });
+
+    it('saves the successful retry as a test and keeps both click moments in Review', async () => {
+        const runtime = await setup({ automationChapters: true });
+        try {
+            const handle = await runtime.recording.routes.beginRunFilm!(start, 'test-account');
+            const view = { browserSessionId: start.browserSessionId, viewId: start.viewId };
+            const request = { ...view, v: 1, requestedBy: 'agent', requesterRef: { kind: 'session', id: view.browserSessionId },
+                navigationGeneration: 0, timeoutMs: 5_000 } as const;
+            const context = { authority: 'account_automation', defaultSessionId: view.browserSessionId } as const;
+            const click = { ...request, actionKind: 'click', payload: { locator: '#save-filter' } } as const;
+            runtime.frame();
+            runtime.setNow(1_100);
+            await expect(runtime.automationRoutes.dispatch('browser.automation.click', {
+                ...click, navigationGeneration: 1, automationRequestId: 'refused-click',
+            }, context)).resolves.toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+            runtime.setNow(1_200);
+            await expect(runtime.automationRoutes.dispatch('browser.automation.click', {
+                ...click, automationRequestId: 'retried-click',
+            }, context)).resolves.toMatchObject({ status: 'succeeded' });
+            runtime.setNow(1_300);
+            await expect(runtime.automationRoutes.dispatch('browser.automation.check', {
+                ...request, automationRequestId: 'check-save', actionKind: 'check',
+                payload: { locator: '#saved', expect: { kind: 'visible' } },
+            }, context)).resolves.toMatchObject({ status: 'succeeded', check: { met: true } });
+            runtime.setNow(1_500);
+            runtime.frame();
+            const film = await handle.finish();
+            if (film.kind !== 'captured') throw new Error('Expected the Run film to be captured.');
+            const [refused, retried] = film.chapters;
+            expect(film.chapters).toMatchObject([
+                { status: 'failed', reason: 'stale_navigation', actionKind: 'click', startOffsetMs: 100 },
+                { status: 'succeeded', actionKind: 'click', startOffsetMs: 200 },
+                { status: 'succeeded', actionKind: 'check' },
+            ]);
+            const round = { reviewId: 'review', roundOrdinal: 1 };
+            const reviewerId = 'tester';
+            const scenario = { scenarioId: 'save-filter', targetId: 'desktop', attempt: 1 };
+            const { tryIt } = joinReviewTryItReport({
+                round, reviewerId,
+                tryIt: { app: { url: 'https://example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }] },
+                answer: { tryIt: { notCovered: [], scenarios: [{ scenarioId: scenario.scenarioId, title: 'Save a filter',
+                    steps: [
+                        { stepId: 'save', targetId: scenario.targetId, title: 'Save the filter', verdict: 'passed',
+                            requestIds: ['refused-click', 'retried-click'] },
+                        { stepId: 'check', targetId: scenario.targetId, title: 'Verify the filter', verdict: 'passed', requestIds: ['check-save'] },
+                    ],
+                }] } },
+                views: new Map([[scenario.targetId, { actions: runtime.automation.readReviewActions(view), recordings: [
+                    { recordingId: film.recordingId, coverage: 'complete', chapters: film.chapters },
+                ] }]]),
+            });
+            expect.soft(tryIt.steps[0]).toMatchObject({ actions: [{ requestId: 'retried-click' }], moments: [
+                { recordingId: film.recordingId, chapterId: refused?.chapterId },
+                { recordingId: film.recordingId, chapterId: retried?.chapterId },
+            ] });
+            expect.soft(tryIt.steps[0]).not.toHaveProperty('reason');
+            const { drafts } = captureWorkflowReviewV1({ kind: 'review', ...round, reviewerId, scenarios: [scenario] }, tryIt);
+            expect(drafts).toMatchObject([{ unresolved: [], definition: { blocks: [
+                { kind: 'group', purpose: 'setup' },
+                { actionId: 'browser.automation.click', input: { payload: { kind: 'literal', value: { locator: '#save-filter' } } } },
+                { actionId: 'browser.automation.check' },
+            ] } }]);
         } finally { await runtime.dispose(); }
     });
 

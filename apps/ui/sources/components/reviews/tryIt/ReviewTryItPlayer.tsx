@@ -258,6 +258,7 @@ function Track(props: Readonly<{ playback: TryItPlayback; durationMs: number; pa
   const [width, setWidth] = React.useState(0);
   const seconds = useRecordingClockSeconds(playback.clock);
   const span = Math.max(1, durationMs);
+  const position = (timeMs: number) => (Math.min(timeMs, span) / span) * 100;
   const scrub = (event: GestureResponderEvent) => {
     // The browser places a finger in the window's directions, not in the turned track's own.
     const along = props.turned && Platform.OS === 'web' ? event.nativeEvent.locationY : event.nativeEvent.locationX;
@@ -270,12 +271,12 @@ function Track(props: Readonly<{ playback: TryItPlayback; durationMs: number; pa
     onStartShouldSetResponder={() => true} onResponderTerminationRequest={() => false} onResponderGrant={scrub} onResponderMove={scrub}>
     <View pointerEvents="none" style={styles.rail}>
       {props.parts.map(part => <View key={part.key} style={[styles.part, part.verdict === 'failed' ? styles.partFailed : part.verdict === 'could_not_do' ? styles.partBlocked : null,
-        { left: `${(part.startMs / span) * 100}%`, width: `${(Math.max(0, part.endMs - part.startMs) / span) * 100}%` }]} />)}
+        { left: `${position(part.startMs)}%`, width: `${Math.max(0, position(part.endMs) - position(part.startMs))}%` }]} />)}
       {width > 0 ? props.idle.map(part => <View key={part.fromMs} style={[styles.idle, { left: `${(part.fromMs / span) * 100}%` }]}>
         <Hatch width={((part.toMs - part.fromMs) / span) * width} /></View>) : null}
     </View>
     {props.parts.map(part => part.breakMs === null ? null : <View key={part.key} pointerEvents="none"
-      style={[styles.tick, { left: `${(part.breakMs / span) * 100}%` }]} />)}
+      style={[styles.tick, { left: `${position(part.breakMs)}%` }]} />)}
     <Playhead clock={playback.clock} span={span} width={width} />
   </View>;
 }
