@@ -1017,6 +1017,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     entityDragBinding?: PluginEntityDragDropBinding | null;
     readLiveStreamViewing: BoundPluginSurfaceController['readLiveStreamViewing'];
     machineId: string | null;
+    pageMachineId: string | null;
     liveStreamServerId: string | null;
     surfaceId: string;
     mountInstanceKey?: PluginUiInstanceKeyV1;
@@ -1448,6 +1449,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                 supporterRingsEnabled,
                 openableSqliteTarget: props.openableSqliteTarget,
                 readWorkbenchBackLocation,
+                pageMachineId: props.pageMachineId,
                 automations: {
                     accountLifetime: canonicalAccountLifetime,
                     target: canonicalRenderIdentity.target,
@@ -1538,6 +1540,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             props.openableContentViewer,
             props.entityDragBinding,
             props.machineId,
+            props.pageMachineId,
             props.liveStreamServerId,
             hostStateSize,
             hostQuietStateActions,
@@ -2406,6 +2409,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         ? [...new Set(executionSelectionState.candidates.map(candidate => (
             getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(candidate)).machineId)))]
         : [], [executionSelectionState]);
+    const pageMachineId = machineId ?? (refusingMachineIds.length === 1 ? refusingMachineIds[0] : null);
     const machineDisplayIds = React.useMemo(() => [
         ...(typeof machineId === 'string' && machineId.trim() ? [machineId] : []),
         ...refusingMachineIds,
@@ -2417,7 +2421,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     const serverId = hasEmbeddedRendererMount ? props.serverId : origin ? origin.serverId
         : accountUnionMount ? accountExecutionOrigin?.serverId ?? pluginExecution.selection.storedTarget?.serverIdentityId ?? null : props.serverId;
     const { availability: homeMachineAvailability, outage: homeMachineOutage } = useHomeMachineReachability({
-        serverId, machineId: machineId ?? (refusingMachineIds.length === 1 ? refusingMachineIds[0] : null),
+        serverId, machineId: pageMachineId,
         enabled: needsMachineExecution,
     });
     const serverIdentityId = origin?.serverIdentityId ?? (serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null);
@@ -4883,6 +4887,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 entityDragBinding={entityDragBinding}
                 readLiveStreamViewing={controller.readLiveStreamViewing}
                 machineId={machineId ?? null}
+                pageMachineId={pageMachineId ?? null}
                 liveStreamServerId={serverId ?? null}
                 surfaceId={mountedSurfaceId}
                 mountInstanceKey={mountInstanceKey}

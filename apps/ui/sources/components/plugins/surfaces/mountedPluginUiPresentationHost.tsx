@@ -54,10 +54,12 @@ function PluginUiPrivateSavedSecretChoice(input: SavedSecretChoiceListProps & Re
  */
 export function createMountedPluginUiPresentationHost(
     brand: PluginUiPresentationBrand | undefined,
-    options?: PluginUiPrivatePresentationHostOptions,
+    options?: PluginUiPrivatePresentationHostOptions & Readonly<{ pageMachineId?: string | null }>,
 ) {
     const host = createPluginUiPrivatePresentationHost(brand, options);
     const automations = options?.automations;
+    const pageActionTarget = automations?.context?.externalActionTarget;
+    const pageMachineId = options?.pageMachineId ?? (pageActionTarget?.kind === 'machine' ? pageActionTarget.machineId : null);
     const actionControls = options?.actionControls;
     const lifetime = automations?.accountLifetime;
     return Object.freeze({
@@ -75,15 +77,13 @@ export function createMountedPluginUiPresentationHost(
             return <PluginUiPrivateSavedSecretChoice {...input} scope={automations?.accountLifetime?.scope ?? null} />;
         },
         useWaitingMachine(machine: PluginUiMachineTarget) {
-            const page = automations?.context?.externalActionTarget;
             return useWaitingMachine(automations?.accountLifetime?.scope.serverId ?? null,
-                machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : null);
+                machine === 'page' ? pageMachineId : machine);
         },
         useSessionStartReadiness(machine: HostSessionStartMachine) {
-            const page = automations?.context?.externalActionTarget;
             return useMountedSessionStartReadiness(
                 machine !== null && machine !== 'page' ? machine.serverId : automations?.accountLifetime?.scope.serverId ?? null,
-                machine !== 'page' ? machine?.machineId ?? null : page?.kind === 'machine' ? page.machineId : null);
+                machine === 'page' ? pageMachineId : machine?.machineId ?? null);
         },
         ...(automations ? {
             databaseWorkbench: {

@@ -4830,6 +4830,99 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('shows Session start readiness for the only offline computer on an unpinned App page', async () => {
+        const { Text } = await import('react-native');
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const pluginId = 'acme.browser';
+        const machineId = 'app-readiness-machine';
+        const accountId = 'account-a';
+        const serverId = 'server-a';
+        const serverIdentityId = 'srv_server_a';
+        const machineName = 'Studio machine';
+        const sourceCustody = developmentSourceCustody('app-readiness-test-root');
+        const occurrenceId = 'acme.browser-test-occurrence';
+        const materializationId = 'app-readiness-installation';
+        const executionOrigin = mountedExecutionOrigin(pluginId, machineId, materializationId, serverIdentityId);
+        let machine = createHydratedPlainMachineFixture({ id: machineId, accountId, machine: {
+            active: false, activeAt: 0, presenceProtocolVersion: 1,
+        } });
+        machine = { ...machine, metadata: { ...machine.metadata!, displayName: machineName } };
+        await pluginSurfaceAccountLifetime.setScope({ serverId, accountId }, (path, init) => {
+            if (path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: machineId, accountId, machine })]);
+            if (path === '/v1/machines/managed/actions/list') return Response.json({ machines: [] });
+            return createPlainMachineReadHttpResponseFixture(path, init, accountId, machine) ?? undefined;
+        }, { serverIdentityId, currentAccount: true });
+        const lifetime = pluginSurfaceAccountLifetime.value!;
+        await act(async () => publishMachineInventoryForTest(lifetime.scope, [machine]));
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+            availabilityCursor: 1, snapshots: [], intentReads: [], inventoryComplete: true, materializations: [{
+                serverIdentityId, machineId, materializationId, pluginId, version: '3.2.1', sourceClass: 'localPath',
+                portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+            }],
+        } });
+        const { occurrenceId: _occurrence, ...declaration } = surfacePlacementFixture({
+            binding: { pluginId, destinationId: 'page', rendererId: 'native-panel', container: 'appPage', target: { kind: 'app' } },
+            renderer: { kind: 'reactNative', contributionId: 'native-panel', requiredHostMethods: ['executeAction'] },
+        });
+        const placement = {
+            ...declaration,
+            generatedV2: true,
+            hostCompatibility: 'compatible' as const,
+            hostSupplies: [{
+                machineId, serverId, serverIdentityId, occurrenceId, executionOrigin,
+                phase: 'current' as const, interactionEnabled: true, pluginVersion: '3.2.1',
+                sourceCustody, executionTargetDefault: false,
+            }],
+        };
+        const projection = {
+            ...generatedReactNativeProjection,
+            installedPackagesById: { [pluginId]: {
+                id: pluginId, displayName: 'Readiness plugin', version: '3.2.1', enabled: true,
+                source: { kind: 'bundled' as const, locator: pluginId },
+                declaredExecution: { daemonActions: true, contributionPoints: false },
+            } },
+            surfacePlacementsById: { [placement.id]: placement },
+            actionsById: { [`${pluginId}/refresh-index`]: projectedDaemonUiAction({ pluginId, localId: 'refresh-index', machineId, materializationId }) },
+        } satisfies PluginUiProjectionModel;
+
+        function ReadinessPage({ presentationHost }: Readonly<{
+            presentationHost?: ReturnType<typeof import('./mountedPluginUiPresentationHost').createMountedPluginUiPresentationHost>;
+        }>) {
+            if (!presentationHost) throw new Error('Expected the mounted presentation host');
+            const readiness = presentationHost.useSessionStartReadiness('page');
+            const waiting = presentationHost.useWaitingMachine('page');
+            return <>
+                <Text testID="page-session-readiness">{readiness ? `${readiness.status} ${readiness.machineName}` : 'no computer'}</Text>
+                <Text testID="page-waiting-computer">{waiting?.machineName}</Text>
+                {/* The workbench gets its page computer from the Automation Action context. */}
+                <Text testID="page-action-computer">{presentationHost.databaseWorkbench?.pageMachineId ?? 'no computer'}</Text>
+            </>;
+        }
+        Object.assign(ReadinessPage, { [PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY]: true });
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = { renderSurface: () => <ReadinessPage /> };
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current',
+            interactionEnabled: true, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+        }}>
+            <PluginSurfacePlacementHost placement={placement} pluginUiProjection={projection} platform="web"
+                reactNativeLoaderBackend={{ backendId: 'commonJs', available: true }} />
+        </AppShellPluginUiProjectionValueProvider>);
+        const read = (testID: string) => screen.findByTestId(testID)?.props.children;
+        try {
+            await vi.waitFor(() => expect(read('page-action-computer')).toBe('no computer'));
+            await vi.waitFor(() => expect(read('page-session-readiness')).toBe(`offline ${machineName}`));
+            expect(read('page-waiting-computer')).toBe(machineName);
+
+            machine = { ...machine, active: true, activeAt: Date.now() };
+            await act(async () => publishMachineInventoryForTest(lifetime.scope, [machine]));
+            await vi.waitFor(() => expect(read('page-session-readiness')).toBe(`ready ${machineName}`));
+            expect(read('page-waiting-computer')).toBeUndefined();
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['activation_refused', 'no_materialization'] as const)(
         'lends the Administration %s notice through the real Host after a daemon Action is refused',
         async reason => {
