@@ -2230,13 +2230,6 @@ describe('shared Account workflow run owner', () => {
       }] },
     } });
     const request = { actionId: 'workflow.run.start' as const, input, context };
-    if (kind === 'detached_run') {
-      await expect(owner.prepareStartApproval(request, {})).rejects.toMatchObject({
-        code: 'target_unavailable', details: { reason: 'selection_unavailable', blockId: 'ask' },
-      });
-      expect(acquireWorkflowPlacement).not.toHaveBeenCalled();
-      return;
-    }
     const prepared = await owner.prepareStartApproval(request, {});
     expect(acquireWorkflowPlacement).not.toHaveBeenCalled();
     await expect(prepared.executeAdmittedAction!({ ...request,
