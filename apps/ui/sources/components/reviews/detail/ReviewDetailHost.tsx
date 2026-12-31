@@ -750,7 +750,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     && (canEdit || human.needsYou.canSubmitVerdict);
   const [changesReviewer, setChangesReviewer] = React.useState<Readonly<{ key: string; engineId: string | null }>>({ key: selectionKey, engineId: null });
   const selectedChangesReviewer = changesReviewer.key === selectionKey ? changesReviewer.engineId : null;
-  const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canEdit && !embedded });
+  // Request changes carries the chosen findings, so whoever may ask for them may choose; deciding them stays with Can edit.
+  const canSelect = !embedded && (canEdit || correctionKey !== null);
+  const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canSelect });
   useListSelectionBarPresence(canEdit && !embedded ? selectionStore : null);
   // Selection is a mode behind Select (lab `detail-bulk`): rows show only their status glyph until it starts.
   const selecting = React.useSyncExternalStore(selectionStore.subscribe, () => {
@@ -1475,8 +1477,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   );
 
   const listSelection = React.useMemo(
-    () => canEdit && !embedded ? { store: selectionStore, pending: comments.pending } : undefined,
-    [canEdit, comments.pending, embedded, selectionStore],
+    () => canSelect ? { store: selectionStore, pending: comments.pending } : undefined,
+    [canSelect, comments.pending, selectionStore],
   );
   const reviewId = record?.reviewId ?? artifact.id;
   const serverIdForRow = scope?.serverId ?? null;

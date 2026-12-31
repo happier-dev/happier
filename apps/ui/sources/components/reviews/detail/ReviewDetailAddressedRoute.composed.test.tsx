@@ -97,7 +97,8 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
     comparisonCapture?: ReviewRoundComparisonCaptureV1, sourceSessionId?: string,
     roundEvidence?: Pick<ReviewArtifactBodyV1['rounds'][number], 'summary' | 'reviewerIds' | 'reviewerOutcomes'> & Partial<Pick<ReviewArtifactBodyV1['rounds'][number], 'runs'>>,
     runsWorkflows = false,
-    recorded: Readonly<{ requestedBy?: ReviewArtifactV1['requestedBy']; findings?: number; roundCount?: number; subjectKind?: ReviewArtifactV1SubjectKind }> = {},
+    recorded: Readonly<{ requestedBy?: ReviewArtifactV1['requestedBy']; findings?: number; roundCount?: number; subjectKind?: ReviewArtifactV1SubjectKind;
+        sharedBy?: string }> = {},
 ) {
     const serverUrl = `https://${accountId}.review-detail.test`;
     const token = createAccountTokenForTests(accountId, { currentAccount: true });
@@ -109,7 +110,8 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
         reviewerIds: [], runs: [], summary, comparisonCapture, ...roundEvidence,
     }));
     const artifact = createPlainArtifactHttpFixture({
-        id: reviewId, title: summary, isDecrypted: true, ownerAccountId: accountId, access: 'owner', storageMode: 'plain',
+        id: reviewId, title: summary, isDecrypted: true, storageMode: 'plain',
+        ownerAccountId: recorded.sharedBy ?? accountId, access: recorded.sharedBy ? 'view' : 'owner',
         header: { kind: 'review.v1', v: 1, reviewId, title: summary, ...(recorded.requestedBy ? { requestedBy: recorded.requestedBy } : {}) },
         body: JSON.stringify({ v: 1, rounds }),
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -1793,7 +1795,7 @@ it('holds the composer menu while history loads and retries that same history on
     }
 });
 
-it('carries exactly the chosen pull-request findings into the existing publication form and excludes a finding published meanwhile', async () => {
+it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chosen with %s into the existing publication form and excludes a finding published meanwhile', async access => {
     const { createTodoItemV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
     const { ReviewDetailView } = await import('./ReviewDetailView');
     const { ReviewPublicationSheet, Tabs } = await import('@happier-dev/plugin-ui/components');
@@ -1805,12 +1807,13 @@ it('carries exactly the chosen pull-request findings into the existing publicati
     const { TriageDetailPanelNavigationProvider, TriageReviewPublicationStep, useTriageReviewPublicationFormV1,
         useTriageReviewPublicationActionV1, useTriageReviewPublicationOpenV1 } = await import('@happier-dev/triage-sources/ui');
     const { readTriageReviewPublicationLaunch } = await import('@happier-dev/plugins-triage/happier-plugin-ui/triage-list-page-native');
-    const id = 'pull-request-correction-review';
+    const id = access === 'Can edit' ? 'pull-request-correction-review' : 'pull-request-correction-shared-review';
     const pullRequestUrl = 'https://forge.example/acme/repo/pull/42';
-    const sender = 'correction-pr-sender';
+    const sender = access === 'Can edit' ? 'correction-pr-sender' : 'correction-pr-commenter';
     const task = { ownerAccountId: 'task-owner', taskId: 'linked-pr-task' };
     const home = await addReviewHome(id, sender, 'Pull request correction review', true, Promise.resolve(), undefined, undefined, undefined, false,
-        { requestedBy: { actorKind: 'person', accountId: 'forge-author' }, findings: 3, subjectKind: 'pull_request' });
+        { requestedBy: { actorKind: 'person', accountId: 'forge-author' }, findings: 3, subjectKind: 'pull_request',
+            ...(access === 'Can comment' ? { sharedBy: 'review-owner' } : {}) });
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
     homes.answer(home.serverId, 'GET /v1/features', { body: features });
     homes.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
@@ -1867,6 +1870,8 @@ it('carries exactly the chosen pull-request findings into the existing publicati
         await screen.pressByTestIdAsync('review-findings:select-mode');
         await screen.pressByTestIdAsync(`review-findings:select:${findings[0]!.id}`);
         await screen.pressByTestIdAsync(`review-findings:select:${findings[1]!.id}`);
+        // The one bar decides the chosen findings, which only Can edit may.
+        expect(screen.findHostByTestId('review-detail:bulk:accept') !== null).toBe(access === 'Can edit');
         const menu = screen.findByType(ReviewDetailView).props.menu;
         const requestChanges = menu.find((action: { testID?: string }) => action.testID === 'review-detail:request-changes');
         expect(requestChanges).toBeDefined();

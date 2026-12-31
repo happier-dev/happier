@@ -16,6 +16,10 @@ import type { TriageTaskOriginFactV1 } from './detail/taskDiscussionLink.js';
 import { projectTriageDetailHeaderV1 } from './detail/header.js';
 import { readTriageSourceDescriptorV1 } from './detail/sourceSurface.js';
 import { useTriagePaneMinimumWidthsV1 } from './shell/usePaneMinimumWidths.js';
+import { useTriageConfiguredSources } from './configuration/useTriageConfiguredSources.js';
+import { useConnectTriageSource } from './configuration/useConnectTriageSource.js';
+import { planTriageConfigureSourceOffersV1, type TriageConfigureSourceOfferV1 } from './shell/configureSources.js';
+import { TriageAddSourceControl } from './shell/addSourceControl.js';
 import { TRIAGE_DISPLAY_NAME } from '../displayName.js';
 import { useTriageActions } from './actions/useTriageActions.js';
 import { useTriagePinnedEntries } from './marks/useTriagePinnedEntries.js';
@@ -70,6 +74,27 @@ function TriageResourceDetail({ resource, publication }: Readonly<{ resource: Pl
   useTriageMachineReadRecovery(current?.failure, retryResolution);
   return <TriageEntryDetail launch={current?.launch ?? null} resource={resource} {...(publication === undefined ? {} : { publication })}
     resolutionFailure={current?.launch === null ? current : null} retryResolution={retryResolution} />;
+}
+
+/** No connected source reads this entry: PRs & Issues' own connect step, here, and then the entry is read again. */
+function ConnectResourceSource({ subject, onConnected }: Readonly<{ subject: string; onConnected: () => void }>): React.ReactElement | null {
+  const host = usePluginHostApi();
+  const context = useSurfaceContext();
+  const text = usePluginTranslation();
+  const [open, setOpen] = React.useState(false);
+  const { add } = useTriageConfiguredSources();
+  const offers = React.useMemo(() => host.version().methods.includes('openSurface')
+    ? [...planTriageConfigureSourceOffersV1(context.targetedContributions, { subject, text })].sort(
+      (left, right) => left.displayName.localeCompare(right.displayName, context.locale))
+    : [], [context.locale, context.targetedContributions, host, subject, text]);
+  const openSettings = React.useCallback(async (offer: TriageConfigureSourceOfferV1) => {
+    try { await host.openSurface(offer.destination); }
+    catch (error: unknown) { await presentTriageMountedUiActionFailure(host, error, text); }
+  }, [host, text]);
+  const { connect, connecting } = useConnectTriageSource({ add, openSettings, onAdded: onConnected });
+  return <TriageAddSourceControl leads offers={offers} label={text('plugins.triage.surface.firstRun.connect.title', 'Connect a source')}
+    nameOne={(name) => text('plugins.triage.surface.firstRun.connectNamed', 'Connect {name}', { name })}
+    open={open} onOpenChange={setOpen} connecting={connecting} onConnect={(offer) => { void connect(offer); }} />;
 }
 
 /** A qualified launch already names the connection and needs no app page location. */
@@ -210,7 +235,9 @@ export function TriageEntryDetail({ launch, resource, publication, resolutionFai
       {openSource && <Row>{openSource}</Row>}
     </Stack>) : <ErrorState title="These details are unavailable" titleKey="plugins.triage.resource.unavailable"
       {...(resolutionFailure?.remedy ? { descriptionKey: 'plugins.triage.resource.connect', description: resolutionFailure.remedy } : {})} action={
-      <Row gap="small"><Button title="Retry" titleKey="plugins.triage.surface.actions.retry" variant="secondary" onPress={retry} />
+      <Row gap="small" align="center" justify="center" wrap>
+        {resource && resolutionFailure?.remedy ? <ConnectResourceSource subject={resource.kind} onConnected={retry} /> : null}
+        <Button title="Retry" titleKey="plugins.triage.surface.actions.retry" variant="secondary" onPress={retry} />
         {openSource}</Row>
     } />;
     if (accessRefusal !== undefined && selection !== null && isOutsideTaskSubjectV1(readTriageSourceDescriptorV1(context, selection.entryRef.source, text)

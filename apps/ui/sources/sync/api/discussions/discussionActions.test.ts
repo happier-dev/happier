@@ -1870,13 +1870,24 @@ it('retains the selected Task correction and its delivery ID after a lost respon
             const reopened = await mount();
             try {
                 await vi.waitFor(() => expect(reopened.getCurrent()).toMatchObject({ text: draftText, hasPendingDelivery: true, pendingText: chosen }));
-                await act(async () => reopened.getCurrent().retry());
+            } finally { await reopened.unmount(); }
+            // The Review's own form sends it again, and lets go of the findings chosen for it.
+            const { ReviewRequestChangesPanel } = await import('@/components/reviews/detail/ReviewRequestChangesPanel');
+            const { createListMultiSelectionStore } = await import('@happier-dev/plugin-ui/components');
+            const selection = createListMultiSelectionStore({ scopeKey: 'linked-review', visibleOrderedKeys: ['empty-state'] });
+            selection.setSelectedKeys(['empty-state']);
+            const panel = await renderScreen(createElement(ReviewRequestChangesPanel, { lifetime: account.accountLifetime, reviewId: 'linked-review',
+                roundOrdinal: 1, task, selection, findings: new Map(), onClose: posted }));
+            try {
+                await vi.waitFor(() => expect(panel.getTextContent()).toContain(t('common.retry')));
+                await panel.pressByTestIdAsync('review-detail:task-correction:send');
                 await vi.waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
-                expect(reopened.getCurrent().text).toBe('');
+                expect(selection.getSnapshot()).toMatchObject({ isSelectionMode: false, count: 0 });
+                expect(panel.findByTestId('review-detail:task-correction:text')?.props.value).toBe('');
                 expect(delivery.creates).toHaveLength(1);
                 expect(delivery.posts).toHaveLength(0);
                 expect(delivery.messages).toHaveLength(1);
-            } finally { await reopened.unmount(); }
+            } finally { await panel.unmount(); }
         } finally { account.dispose(); }
     } finally {
         await discardSessionDraftPersistenceWrites();

@@ -187,6 +187,7 @@ import { TriageFirstRun, TriageTasksFirstRun } from './firstRun.js';
 import { useTriageActions } from '../actions/useTriageActions.js';
 import { useTriageConfiguredSources, type TriageMountedConfiguredSourceV1 } from '../configuration/useTriageConfiguredSources.js';
 import { useConnectTriageSource } from '../configuration/useConnectTriageSource.js';
+import { TriageAddSourceControl } from './addSourceControl.js';
 import { useTriageViewsControl } from '../views/control.js';
 import { readTriageSavedViewLensStatusV1, sameTriageSavedViewLensV1 } from '../views/divergence.js';
 import {
@@ -2479,49 +2480,16 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   // Manage sources keeps this compact control beside the sources already configured.
   const renderConfigureSourceOffers = (): React.ReactElement | null => {
     if (addSourceOffers.length === 0) return null;
-    // One source is one action, named after it. More than one is a choice, so
-    // the one action opens it: a menu of the sources, never a wall of equal
-    // buttons that leaves the reader to find the one they came for.
-    if (addSourceOffers.length === 1) {
-      const offer = addSourceOffers[0]!;
-      return (
-        <Row>
-          <Button
-            title={text(
-              'plugins.triage.surface.noSources.configure',
-              'Configure {name}',
-              { name: offer.displayName },
-            )}
-            variant="secondary"
-            busy={connectingSource !== null}
-            onPress={() => configureSource(offer)}
-          />
-        </Row>
-      );
-    }
     return (
-      <Row>
-        <Menu
-          open={addSourceOpen}
-          onOpenChange={(open) => executeMountedOperation({ kind: 'setAddSourceOpen', open })}
-          trigger={addSourceLabel}
-          triggerAccessibilityLabel={addSourceLabel}
-          triggerAppearance="control"
-          items={addSourceOffers.map((offer) => ({
-            id: `${offer.destination.pluginId}/${offer.destination.localId}`,
-            label: offer.displayName,
-          }))}
-          onSelect={(id) => {
-            const offer = addSourceOffers.find((candidate) => (
-              `${candidate.destination.pluginId}/${candidate.destination.localId}` === id
-            ));
-            if (offer !== undefined) configureSource(offer);
-          }}
-        />
-        {connectingSource === null ? null : (
-          <Status tone="muted" pulsing label={text('plugins.triage.surface.sources.connecting', 'Connecting {name}', { name: connectingSource.displayName })} />
-        )}
-      </Row>
+      <TriageAddSourceControl
+        offers={addSourceOffers}
+        label={addSourceLabel}
+        nameOne={(name) => text('plugins.triage.surface.noSources.configure', 'Configure {name}', { name })}
+        open={addSourceOpen}
+        onOpenChange={(open) => executeMountedOperation({ kind: 'setAddSourceOpen', open })}
+        connecting={connectingSource}
+        onConnect={configureSource}
+      />
     );
   };
 

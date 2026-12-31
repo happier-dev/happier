@@ -229,6 +229,8 @@ it('offers a reader no question and reads no reviewer for them', async () => {
     await vi.waitFor(() => expect(screen.findByTestId(`review-finding-body:${review.root.id}`)).not.toBeNull());
     expect(screen.findByTestId(`review-finding-ask-field:${review.root.id}`)).toBeNull();
     expect(screen.findByTestId(`review-finding-ask-unavailable:${review.root.id}`)).toBeNull();
+    // Without a Task there is nothing to send, so nothing to choose either.
+    expect(screen.findByTestId('review-findings:select-mode')).toBeNull();
     expect(review.calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toEqual([]);
   } finally { await screen.unmount(); }
 });

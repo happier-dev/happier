@@ -34,6 +34,9 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 } from '../../actions/tasksProtocol.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
 import { TriageListShell } from './root.js';
+import { TriageResourceSurface } from '../resourceSurface.js';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../../actions/resolveResourceProtocol.js';
+import { disconnectedSource } from '../../sourceResourceFailure.js';
 import { administerConfiguredSourceInstance } from '../../corpus/configuration/administerConfiguredSourceInstance.js';
 import { readStoredActiveConfiguredSourceRows } from '../../corpus/configuration/readConfiguredSourceRows.js';
 import { refreshTriageListWindow } from '../window/mountedWindow.js';
@@ -104,6 +107,7 @@ function contribution(
     };
 }
 
+const PULL_REQUEST = { kind: 'pullRequest', url: 'https://forge.example/acme/repo/pull/42' } as const;
 const LIST_INSTANCES = { pluginId: SOURCE_PLUGIN_ID, localId: 'triage-list-instances-v1' };
 const CONNECTED_ACCOUNT = { service: { pluginId: SOURCE_PLUGIN_ID, localId: 'forge-account' }, accountId: 'account-1' };
 
@@ -306,6 +310,8 @@ async function mountShell(options: Readonly<{
     tasks?: 'personalOnly' | 'trackerConnected';
     /** The Account's Collections are readable, so configured sources settle (here: none are stored). */
     accountData?: boolean;
+    /** Mount one pull request opened by its address instead of the list: how the page reads it. */
+    readPullRequest?: () => JsonValue;
     /** The connect flow around the page: the Account's saved accounts, the sheet, and the source's discovery. */
     connect?: Readonly<{
         accounts?: readonly Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>[];
@@ -335,7 +341,8 @@ async function mountShell(options: Readonly<{
                 // The host binds Account data on the public entry's existing provider. A second
                 // defineUiSurface would create a nested mount without this host's shared scope.
                 ? (context) => React.cloneElement(
-                    renderShellSurface(context) as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+                    (options.readPullRequest === undefined ? renderShellSurface
+                        : defineUiSurface(() => <TriageResourceSurface resource={PULL_REQUEST} />))(context) as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
                     { dataClient: accountDataClient })
                 : options.tasks === undefined ? renderShellSurface
                 : defineUiSurface(() => <TriageListShell tasksPage subPath="tasks,mine" />),
@@ -355,7 +362,8 @@ async function mountShell(options: Readonly<{
                     // The person's own press in this page: the host asks nothing.
                     admitAction: async () => true,
                 }),
-                executeAction: async ({ action, input }) => await connect?.source?.execute(action, input as JsonValue) ?? (connect && action === 'connectedServices.accounts.list'
+                executeAction: async ({ action, input }) => action === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 && options.readPullRequest
+                    ? options.readPullRequest() : await connect?.source?.execute(action, input as JsonValue) ?? (connect && action === 'connectedServices.accounts.list'
                     ? { accounts: (connect.accounts ?? []).map(ref => ({ account: { ref } })) } as unknown as JsonValue
                     : connect && pluginJsonValuesEqual(action as unknown as JsonValue, LIST_INSTANCES)
                     ? connect.discover?.() ?? { kind: 'complete', candidates: [forgeDraft()], failures: [] } as unknown as JsonValue
@@ -379,6 +387,7 @@ async function mountShell(options: Readonly<{
         });
     });
     mounted.push(fixture);
+    if (options.readPullRequest !== undefined) return fixture;
     await act(async () => {
         await refreshTriageListWindow('view', fixture.context.hostApi, ephemeralSharedScope);
     });
@@ -450,6 +459,22 @@ describe('the unconfigured PRs & Issues screen', () => {
         await act(async () => { await vi.waitFor(async () => { expect(await storedSources(corpus)).toHaveLength(1); }); });
         expect(await storedSources(corpus)).toMatchObject([{ source: { pluginId: SOURCE_PLUGIN_ID, localId: 'example-forge' },
             binding: { account: CONNECTED_ACCOUNT }, token: 'everything' }]);
+        expect(opened).toEqual([]);
+    });
+
+    it('connects the source a pull request needs from its own page and reads it again', async () => {
+        const corpus = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
+        const readPullRequest = vi.fn(() => disconnectedSource() as unknown as JsonValue);
+        // The tracker reads issues only, so it is no answer to a pull request.
+        const page = await mountShell({ settingsPageId: 'triage-sources', secondSource: true, readPullRequest,
+            connect: { corpus, sheet: async () => ({ kind: 'connected', account: CONNECTED_ACCOUNT }) as unknown as JsonValue } });
+        const connect = await page.getByRole('button', { name: 'Connect Example Forge' });
+        await expect(page.queryByRole('button', { name: 'Connect a source' })).resolves.toBeUndefined();
+        expect(readPullRequest).toHaveBeenCalledTimes(1);
+
+        await act(async () => { await page.press(connect); });
+        await act(async () => { await vi.waitFor(() => expect(readPullRequest).toHaveBeenCalledTimes(2)); });
+        expect(await storedSources(corpus)).toHaveLength(1);
         expect(opened).toEqual([]);
     });
 

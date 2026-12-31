@@ -40,8 +40,11 @@ const NONE: readonly TriageConfigureSourceOfferV1[] = Object.freeze([]);
  */
 export function planTriageConfigureSourceOffersV1(
   targetedContributions: SurfaceContext['targetedContributions'],
-  /** Only the sources that bring tasks, each named by its task kinds (the Tasks first run). */
-  options: Readonly<{ tasks?: boolean; text?: Parameters<typeof localizeTriageSourceDescriptorV1>[1] }> = {},
+  /**
+   * `tasks`: only the sources that bring tasks, each named by its task kinds (the Tasks first run).
+   * `subject`: only the sources that can read one kind of work, such as the pull request a page was opened for.
+   */
+  options: Readonly<{ tasks?: boolean; subject?: string; text?: Parameters<typeof localizeTriageSourceDescriptorV1>[1] }> = {},
 ): readonly TriageConfigureSourceOfferV1[] {
   const contributions = readTargetedSourceContributionsV1(targetedContributions);
   if (contributions.length === 0) return NONE;
@@ -51,9 +54,9 @@ export function planTriageConfigureSourceOffersV1(
     if (!admitted.ok || admitted.descriptor.accountDataInstance !== undefined) continue;
     const declared = options.text === undefined ? admitted.descriptor
       : localizeTriageSourceDescriptorV1(admitted.descriptor, options.text);
-    const descriptor = options.tasks === true
-      ? { ...declared, kinds: declared.kinds.filter((kind) => kind.task === true) }
-      : declared;
+    const descriptor = { ...declared, kinds: declared.kinds.filter((kind) => (
+      (options.tasks !== true || kind.task === true)
+      && (options.subject === undefined || kind.workflowSubject === options.subject))) };
     if (descriptor.kinds.length === 0) continue;
     const offer = createTriageConfigureSourceOfferV1(contribution.contributor.pluginId, descriptor);
     if (offer !== undefined) offers.push(offer);

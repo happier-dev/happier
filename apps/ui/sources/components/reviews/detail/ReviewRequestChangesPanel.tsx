@@ -35,7 +35,8 @@ export function ReviewRequestChangesPanel({ lifetime, reviewId, roundOrdinal, ta
     onClose: () => void;
 }>): React.ReactElement {
     const { serverId, accountId } = lifetime.scope;
-    const correction = useTaskDiscussionCorrection({ lifetime, task, onPosted: onClose, reviewId, roundOrdinal });
+    const correction = useTaskDiscussionCorrection({ lifetime, task, reviewId, roundOrdinal,
+        onPosted: () => { selection.exit(); onClose(); } });
     const copy = useClipboardWriteResult(lifetime.scope);
     const { openResource } = useOpenResource({ serverId, expectedAccountId: accountId });
     const { selectedKeys } = React.useSyncExternalStore(selection.subscribe, selection.getSnapshot);
