@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "Niech agent sprawdzi, jak jest wysyłane",
     unversionedPrompt: "Sprawdź, jak wysyłane jest zdarzenie „{event}”. W czasie testu „{test}” dotarło do Insights bez wersji, którą widział odwiedzający, więc test nie może go policzyć. Jeśli kod pomija wersję, dodaj ją tam, gdzie zdarzenie jest wysyłane, i zachowaj nazwę zdarzenia. Pokaż mi zmianę, zanim trafi na stronę.",
     eventVersionPrompt: "Aby testy A/B mogły policzyć to zdarzenie, wyślij też, którą wersję widział odwiedzający:\n- Ze strony: wyślij zdarzenie przez `{capture}`. Wersja doda się sama.\n- Z serwera, gdy tam jest to już pewne: niech strona wyśle wynik `{read}` razem ze swoim żądaniem, a Ty przekaż go przez `{confirm}` w kliencie analityki na serwerze.\n- Jeśli serwer sam pyta o wersję przez `{answer}`: utwórz `versionContext` z przydziału w odpowiedzi, jako `{context}`.\nWysyłaj wersję tylko dla odwiedzających, którzy zgodzili się na liczenie. Jeśli w odpowiedzi jej nie ma, pomiń ją i nigdy jej nie wymyślaj.",
+    releaseGapOne: "To wydanie nie zawiera {versions} dla „{flag}”.",
+    releaseGapTest: "Ta zmiana zostawi lukę w wynikach „{flag}”.",
+    releaseGapMany: fillCount('pl', { other: "To wydanie nie zawiera wersji {count} flag." }),
+    releaseGapLine: "{versions} dla „{flag}”",
+    releaseGapLineTest: "{versions} dla „{flag}”. To zostawi lukę w wynikach.",
+    releaseGapUnknown: fillCount('pl', { one: "Nie udało się sprawdzić, czy to wydanie zawiera jedną wersję flagi.", few: "Nie udało się sprawdzić, czy to wydanie zawiera {count} wersje flag.", other: "Nie udało się sprawdzić, czy to wydanie zawiera {count} wersji flag." }),
+    releaseGapUnavailable: "Nie udało się sprawdzić, które wersje flag zawiera to wydanie.",
+    releaseGapChecking: "Sprawdzanie, które wersje flag zawiera to wydanie…",
+    releaseGapNone: "To wydanie zawiera wszystkie wersje flag, które ludzie teraz widzą.",
 });

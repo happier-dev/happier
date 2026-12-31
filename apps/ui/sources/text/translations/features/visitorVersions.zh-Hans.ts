@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "让代理看看它是如何发送的",
     unversionedPrompt: "请看看事件“{event}”是如何发送的。在测试“{test}”期间，它到达 Insights 时没有带上访客看到的版本，所以测试无法统计它。如果代码漏掉了版本，请在发送事件的位置加上，并保留事件名称。上线前请先给我看更改。",
     eventVersionPrompt: "为了让 A/B 测试能统计这个事件，请同时发送访客看到的是哪个版本：\n- 从页面：用 `{capture}` 发送事件，版本会自动加上。\n- 从服务器（在那里已经确定之后）：让页面把 `{read}` 的结果随请求一起发送，再在服务器的分析客户端上用 `{confirm}` 传递。\n- 如果服务器自己用 `{answer}` 查询版本：请用回答中的分配生成 `versionContext`，格式为 `{context}`。\n只为同意被统计的访客发送版本。如果回答中没有版本，就省略它，绝不要自己编造。",
+    releaseGapOne: "此发布版不包含“{flag}”的 {versions}。",
+    releaseGapTest: "这次更改会让“{flag}”的结果出现一段空白。",
+    releaseGapMany: fillCount('zh-Hans', { other: "此发布版不包含 {count} 个开关的版本。" }),
+    releaseGapLine: "“{flag}”的 {versions}",
+    releaseGapLineTest: "“{flag}”的 {versions}。结果会出现一段空白。",
+    releaseGapUnknown: fillCount('zh-Hans', { other: "无法检查此发布版是否包含 {count} 个开关版本。" }),
+    releaseGapUnavailable: "无法检查此发布版包含哪些开关版本。",
+    releaseGapChecking: "正在检查此发布版包含哪些开关版本…",
+    releaseGapNone: "此发布版包含人们现在看到的所有开关版本。",
 });

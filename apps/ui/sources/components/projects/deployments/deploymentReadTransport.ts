@@ -305,7 +305,10 @@ export type PublicCollectorDomainPage = Readonly<{
 
 export type DeploymentEnvironmentHeaderPage = Readonly<Pick<EnvironmentPage, 'items' | 'nextCursor' | 'coverage' | 'currentDeployments'>>;
 
-type UiDeploymentReadTransport = Omit<DeploymentReadTransportV1, 'readEnvironment'> & Readonly<{
+type UiDeploymentReadTransport = Omit<DeploymentReadTransportV1, 'readEnvironment'>
+    & Required<Pick<DeploymentReadTransportV1, 'listVersionRows'>> & Readonly<{
+    readEnvironmentHeader: (scope: DeploymentReadScopeV1, environmentId: string, options: DeploymentReadOptionsV1)
+        => Promise<DeploymentReadResultV1<DeploymentEnvironmentDetailV1['environment']>>;
     listEnvironmentHeaders: (scope: DeploymentReadScopeV1,
         query: Omit<Parameters<DeploymentReadTransportV1['listEnvironments']>[1], 'includeDatabaseMoveCandidates'>,
         options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<DeploymentEnvironmentHeaderPage>>;
@@ -1607,6 +1610,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         readReceipt,
     } satisfies DeploymentReadTransportV1 & Pick<UiDeploymentReadTransport, 'listPublicCollectorDomains'>;
     return { ...transport,
+        readEnvironmentHeader: (scope, environmentId, options) => scopedMetadata(scope, options, async () => {
+            const metadata = await readEnvironmentMetadata(scope, environmentId, options);
+            return metadata.ok ? { ok: true, value: metadata.value.environment } : metadata;
+        }),
         listEnvironmentHeaders: (scope, query, options) => query.environmentIds?.length === 0 || query.previewPullRequestIds?.length === 0
             ? Promise.resolve({ ok: true, value: { items: [], nextCursor: null } })
             : scopedMetadata(scope, options, async () => {

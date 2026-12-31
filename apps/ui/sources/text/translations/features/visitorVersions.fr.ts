@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "Laisser un agent regarder comment il est envoyé",
     unversionedPrompt: "Regardez comment l’événement « {event} » est envoyé. Pendant le test « {test} », il est arrivé dans Insights sans la variante vue par le visiteur, et le test ne peut donc pas le compter. Si le code omet la variante, ajoutez-la là où l’événement est envoyé et gardez le nom de l’événement. Montrez-moi la modification avant sa mise en ligne.",
     eventVersionPrompt: "Pour que les tests A/B puissent compter cet événement, envoyez aussi la variante vue par le visiteur :\n- Depuis la page : envoyez l’événement avec `{capture}`. La variante s’y ajoute d’elle-même.\n- Depuis le serveur, une fois que c’est certain : faites envoyer par la page le résultat de `{read}` avec sa requête, puis transmettez-le avec `{confirm}` au client d’analyse du serveur.\n- Si le serveur demande lui-même la variante avec `{answer}` : formez `versionContext` à partir de l’attribution reçue, sous la forme `{context}`.\nN’envoyez une variante que pour les visiteurs qui ont accepté d’être comptés. Si la réponse n’en contient pas, omettez-la et n’en inventez jamais.",
+    releaseGapOne: "Cette version de l’app ne contient pas {versions} pour « {flag} ».",
+    releaseGapTest: "Ce changement laisse un trou dans les résultats de « {flag} ».",
+    releaseGapMany: fillCount('fr', { other: "Cette version de l’app ne contient pas les variantes de {count} flags." }),
+    releaseGapLine: "{versions} pour « {flag} »",
+    releaseGapLineTest: "{versions} pour « {flag} ». Cela laisse un trou dans ses résultats.",
+    releaseGapUnknown: fillCount('fr', { one: "Impossible de vérifier si cette version de l’app contient une variante de flag.", other: "Impossible de vérifier si cette version de l’app contient {count} variantes de flags." }),
+    releaseGapUnavailable: "Impossible de vérifier quelles variantes de flags cette version de l’app contient.",
+    releaseGapChecking: "Vérification des variantes de flags que contient cette version de l’app…",
+    releaseGapNone: "Cette version de l’app contient toutes les variantes de flags visibles en ce moment.",
 });

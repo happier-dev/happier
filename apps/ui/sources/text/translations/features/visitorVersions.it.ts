@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "Fai guardare a un agente come viene inviato",
     unversionedPrompt: "Guarda come viene inviato l’evento «{event}». Durante il test «{test}» è arrivato a Insights senza la variante vista dal visitatore, quindi il test non può contarlo. Se il codice tralascia la variante, aggiungila dove viene inviato l’evento e mantieni il nome dell’evento. Mostrami la modifica prima che vada online.",
     eventVersionPrompt: "Perché i test A/B possano contare questo evento, invia anche quale variante ha visto il visitatore:\n- Dalla pagina: invia l’evento con `{capture}`. La variante si aggiunge da sola.\n- Dal server, quando lì è certo: fai inviare alla pagina il risultato di `{read}` con la sua richiesta e passalo con `{confirm}` al client di analisi del server.\n- Se è il server a chiedere la variante con `{answer}`: crea `versionContext` dall’assegnazione nella risposta, come `{context}`.\nInvia la variante solo per i visitatori che hanno accettato di essere contati. Se la risposta non ne contiene una, tralasciala e non inventarla mai.",
+    releaseGapOne: "Questa versione dell’app non include {versions} per «{flag}».",
+    releaseGapTest: "Questa modifica lascia un vuoto nei risultati di «{flag}».",
+    releaseGapMany: fillCount('it', { other: "Questa versione dell’app non include le varianti di {count} flag." }),
+    releaseGapLine: "{versions} per «{flag}»",
+    releaseGapLineTest: "{versions} per «{flag}». Questo lascia un vuoto nei suoi risultati.",
+    releaseGapUnknown: fillCount('it', { one: "Non è stato possibile verificare se questa versione dell’app include una variante di un flag.", other: "Non è stato possibile verificare se questa versione dell’app include {count} varianti di flag." }),
+    releaseGapUnavailable: "Non è stato possibile verificare quali varianti dei flag include questa versione dell’app.",
+    releaseGapChecking: "Verifica di quali varianti dei flag include questa versione dell’app…",
+    releaseGapNone: "Questa versione dell’app include tutte le varianti dei flag che le persone vedono ora.",
 });

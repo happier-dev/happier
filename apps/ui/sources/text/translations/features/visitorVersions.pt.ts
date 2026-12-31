@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "Deixar um agente ver como ele é enviado",
     unversionedPrompt: "Veja como o evento “{event}” é enviado. Durante o teste “{test}”, ele chegou ao Insights sem a variante que o visitante viu, então o teste não consegue contá-lo. Se o código deixa a variante de fora, adicione-a onde o evento é enviado e mantenha o nome do evento. Mostre-me a mudança antes de ir ao ar.",
     eventVersionPrompt: "Para que os testes A/B possam contar este evento, envie também qual variante o visitante viu:\n- Da página: envie o evento com `{capture}`. A variante é adicionada sozinha.\n- Do servidor, quando lá já for certo: faça a página enviar o resultado de `{read}` com a requisição dela e passe-o com `{confirm}` no cliente de análise do servidor.\n- Se o próprio servidor pergunta pela variante com `{answer}`: monte `versionContext` com a atribuição da resposta, como `{context}`.\nEnvie a variante só para visitantes que aceitaram ser contados. Se a resposta não tiver nenhuma, deixe-a de fora e nunca invente uma.",
+    releaseGapOne: "Esta versão do app não inclui {versions} para “{flag}”.",
+    releaseGapTest: "Esta mudança deixa uma lacuna nos resultados de “{flag}”.",
+    releaseGapMany: fillCount('pt', { other: "Esta versão do app não inclui as variantes de {count} flags." }),
+    releaseGapLine: "{versions} para “{flag}”",
+    releaseGapLineTest: "{versions} para “{flag}”. Isso deixa uma lacuna nos resultados.",
+    releaseGapUnknown: fillCount('pt', { one: "Não foi possível verificar se esta versão do app inclui uma variante de um flag.", other: "Não foi possível verificar se esta versão do app inclui {count} variantes de flags." }),
+    releaseGapUnavailable: "Não foi possível verificar quais variantes de flags esta versão do app inclui.",
+    releaseGapChecking: "Verificando quais variantes de flags esta versão do app inclui…",
+    releaseGapNone: "Esta versão do app inclui todas as variantes de flags que as pessoas veem agora.",
 });

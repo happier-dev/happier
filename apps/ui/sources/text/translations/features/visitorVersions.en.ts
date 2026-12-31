@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "Let an agent look at how it is sent",
     unversionedPrompt: "Look at how the event “{event}” is sent. During the test “{test}” it reached Insights without the version its visitor saw, so the test can’t count it. If the code leaves the version out, add it where the event is sent, and keep the event’s name. Show me the change before it goes live.",
     eventVersionPrompt: "So that A/B tests can count this event, send along which version its visitor saw:\n- From the page: send the event with `{capture}`. That adds the version by itself.\n- From the server, once it is certain there: let the page send the result of `{read}` along with its request, and pass it on with `{confirm}` on the server’s analytics client.\n- If the server asks for the version itself with `{answer}`: make `versionContext` out of the assignment in the answer, as `{context}`.\nSend a version along only for visitors who agreed to be counted. If the answer has none, leave it out and never make one up.",
+    releaseGapOne: "This release doesn’t include {versions} for “{flag}”.",
+    releaseGapTest: "This change leaves a gap in the results for “{flag}”.",
+    releaseGapMany: fillCount('en', { other: "This release doesn’t include the versions of {count} flags." }),
+    releaseGapLine: "{versions} for “{flag}”",
+    releaseGapLineTest: "{versions} for “{flag}”. This leaves a gap in its results.",
+    releaseGapUnknown: fillCount('en', { one: "Couldn’t check whether this release includes one flag version.", other: "Couldn’t check whether this release includes {count} flag versions." }),
+    releaseGapUnavailable: "Couldn’t check which flag versions this release includes.",
+    releaseGapChecking: "Checking which flag versions this release includes…",
+    releaseGapNone: "This release includes every flag version people see now.",
 });

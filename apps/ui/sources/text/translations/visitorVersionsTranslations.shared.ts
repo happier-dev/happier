@@ -327,6 +327,15 @@ export type VisitorVersionsCopy = Readonly<{
     backToChosen: string;
     backToNobody: string;
     histStepsEnded: string;
+    releaseGapChecking: string;
+    releaseGapNone: string;
+    releaseGapOne: string;
+    releaseGapTest: string;
+    releaseGapMany: CountedTranslation;
+    releaseGapLine: string;
+    releaseGapLineTest: string;
+    releaseGapUnknown: CountedTranslation;
+    releaseGapUnavailable: string;
     unversionedGoal: CountedTranslation;
     unversionedLimit: CountedTranslation;
     unversionedAnswer: CountedTranslation<{ event: string }>;
@@ -863,6 +872,10 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             backToShare: fillTranslation<{ count: number }>(copy.backToShare),
             unversionedPrompt: fillTranslation<{ event: string; test: string }>(copy.unversionedPrompt),
             eventVersionPrompt: fillTranslation<{ capture: string; read: string; confirm: string; answer: string; context: string }>(copy.eventVersionPrompt),
+            releaseGapOne: fillTranslation<{ versions: string; flag: string }>(copy.releaseGapOne),
+            releaseGapLine: fillTranslation<{ versions: string; flag: string }>(copy.releaseGapLine),
+            releaseGapLineTest: fillTranslation<{ versions: string; flag: string }>(copy.releaseGapLineTest),
+            releaseGapTest: fillTranslation<{ flag: string }>(copy.releaseGapTest),
             countOnServerPrompt: fillTranslation<{ sentence: string }>(copy.countOnServerPrompt),
             countInCodePrompt: fillTranslation<{ meaning: string; name: string; address: string }>(copy.countInCodePrompt),
         },

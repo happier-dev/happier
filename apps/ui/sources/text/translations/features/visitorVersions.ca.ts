@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "Que un agent miri com s’envia",
     unversionedPrompt: "Mira com s’envia l’esdeveniment «{event}». Durant la prova «{test}» ha arribat a Insights sense la variant que va veure el visitant, així que la prova no el pot comptar. Si el codi no envia la variant, afegeix-la al lloc on s’envia l’esdeveniment i mantén el nom de l’esdeveniment. Ensenya’m el canvi abans de publicar-lo.",
     eventVersionPrompt: "Perquè les proves A/B puguin comptar aquest esdeveniment, envia també quina variant va veure el visitant:\n- Des de la pàgina: envia l’esdeveniment amb `{capture}`. Això hi afegeix la variant tot sol.\n- Des del servidor, quan allà ja és segur: fes que la pàgina enviï el resultat de `{read}` amb la seva petició i passa’l amb `{confirm}` al client d’analítica del servidor.\n- Si el servidor mateix demana la variant amb `{answer}`: fes `versionContext` a partir de l’assignació de la resposta, com a `{context}`.\nEnvia la variant només per als visitants que han acceptat que se’ls compti. Si la resposta no en té cap, no l’enviïs i no te n’inventis mai cap.",
+    releaseGapOne: "Aquesta versió de l’app no inclou {versions} per a «{flag}».",
+    releaseGapTest: "Aquest canvi deixa un buit en els resultats de «{flag}».",
+    releaseGapMany: fillCount('ca', { other: "Aquesta versió de l’app no inclou les variants de {count} flags." }),
+    releaseGapLine: "{versions} per a «{flag}»",
+    releaseGapLineTest: "{versions} per a «{flag}». Això deixa un buit en els seus resultats.",
+    releaseGapUnknown: fillCount('ca', { one: "No s’ha pogut comprovar si aquesta versió de l’app inclou una variant d’un flag.", other: "No s’ha pogut comprovar si aquesta versió de l’app inclou {count} variants de flags." }),
+    releaseGapUnavailable: "No s’ha pogut comprovar quines variants dels flags inclou aquesta versió de l’app.",
+    releaseGapChecking: "S’està comprovant quines variants dels flags inclou aquesta versió de l’app…",
+    releaseGapNone: "Aquesta versió de l’app inclou totes les variants dels flags que la gent veu ara.",
 });

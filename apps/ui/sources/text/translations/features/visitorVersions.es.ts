@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "Que un agente mire cómo se envía",
     unversionedPrompt: "Mira cómo se envía el evento «{event}». Durante la prueba «{test}» llegó a Insights sin la variante que vio el visitante, así que la prueba no puede contarlo. Si el código no envía la variante, añádela donde se envía el evento y mantén el nombre del evento. Enséñame el cambio antes de publicarlo.",
     eventVersionPrompt: "Para que las pruebas A/B puedan contar este evento, envía también qué variante vio el visitante:\n- Desde la página: envía el evento con `{capture}`. Eso añade la variante por sí solo.\n- Desde el servidor, cuando allí ya es seguro: haz que la página envíe el resultado de `{read}` con su petición y pásalo con `{confirm}` en el cliente de analítica del servidor.\n- Si el propio servidor pide la variante con `{answer}`: forma `versionContext` con la asignación de la respuesta, como `{context}`.\nEnvía la variante solo para los visitantes que aceptaron que se les cuente. Si la respuesta no trae ninguna, no la envíes y nunca te la inventes.",
+    releaseGapOne: "Esta versión de la app no incluye {versions} para «{flag}».",
+    releaseGapTest: "Este cambio deja un hueco en los resultados de «{flag}».",
+    releaseGapMany: fillCount('es', { other: "Esta versión de la app no incluye las variantes de {count} flags." }),
+    releaseGapLine: "{versions} para «{flag}»",
+    releaseGapLineTest: "{versions} para «{flag}». Esto deja un hueco en sus resultados.",
+    releaseGapUnknown: fillCount('es', { one: "No se pudo comprobar si esta versión de la app incluye una variante de un flag.", other: "No se pudo comprobar si esta versión de la app incluye {count} variantes de flags." }),
+    releaseGapUnavailable: "No se pudo comprobar qué variantes de flags incluye esta versión de la app.",
+    releaseGapChecking: "Comprobando qué variantes de flags incluye esta versión de la app…",
+    releaseGapNone: "Esta versión de la app incluye todas las variantes de flags que la gente ve ahora.",
 });

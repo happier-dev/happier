@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "讓代理看看它是如何傳送的",
     unversionedPrompt: "請看看事件「{event}」是如何傳送的。在測試「{test}」期間，它送達 Insights 時沒有帶上訪客看到的版本，所以測試無法統計它。如果程式碼漏掉了版本，請在傳送事件的位置加上，並保留事件名稱。上線前請先給我看變更。",
     eventVersionPrompt: "為了讓 A/B 測試能統計這個事件，請同時傳送訪客看到的是哪個版本：\n- 從頁面：用 `{capture}` 傳送事件，版本會自動加上。\n- 從伺服器（在那裡已經確定之後）：讓頁面把 `{read}` 的結果隨請求一起傳送，再在伺服器的分析用戶端上用 `{confirm}` 傳遞。\n- 如果伺服器自己用 `{answer}` 查詢版本：請用回答中的分配產生 `versionContext`，格式為 `{context}`。\n只為同意被統計的訪客傳送版本。如果回答中沒有版本，就省略它，絕不要自己編造。",
+    releaseGapOne: "此發行版不包含「{flag}」的 {versions}。",
+    releaseGapTest: "這次變更會讓「{flag}」的結果出現一段空白。",
+    releaseGapMany: fillCount('zh-Hant', { other: "此發行版不包含 {count} 個開關的版本。" }),
+    releaseGapLine: "「{flag}」的 {versions}",
+    releaseGapLineTest: "「{flag}」的 {versions}。結果會出現一段空白。",
+    releaseGapUnknown: fillCount('zh-Hant', { other: "無法檢查此發行版是否包含 {count} 個開關版本。" }),
+    releaseGapUnavailable: "無法檢查此發行版包含哪些開關版本。",
+    releaseGapChecking: "正在檢查此發行版包含哪些開關版本…",
+    releaseGapNone: "此發行版包含人們現在看到的所有開關版本。",
 });

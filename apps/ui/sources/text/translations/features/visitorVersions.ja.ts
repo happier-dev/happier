@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "送り方をエージェントに調べてもらう",
     unversionedPrompt: "イベント「{event}」がどう送られているか調べてください。テスト「{test}」の間、訪問者が見た版の情報なしで Insights に届いたため、テストでは数えられません。コードが版を送っていなければ、イベントを送る場所で加えてください。イベント名は変えないでください。公開する前に変更を見せてください。",
     eventVersionPrompt: "A/Bテストがこのイベントを数えられるように、訪問者が見た版も一緒に送ってください。\n- ページから：`{capture}` でイベントを送ってください。版は自動で付きます。\n- サーバーから（そこで確定したとき）：ページのリクエストに `{read}` の結果を添えて送り、サーバーの分析クライアントで `{confirm}` に渡してください。\n- サーバー自身が `{answer}` で版を問い合わせる場合：回答の割り当てから `versionContext` を `{context}` の形で作ってください。\n版を送るのは、集計に同意した訪問者の分だけにしてください。回答に版がなければ省き、決して作り出さないでください。",
+    releaseGapOne: "このリリースには、「{flag}」の{versions}が含まれていません。",
+    releaseGapTest: "この変更により、「{flag}」の結果に数字のない期間ができます。",
+    releaseGapMany: fillCount('ja', { other: "このリリースには、{count}件のフラグの版が含まれていません。" }),
+    releaseGapLine: "「{flag}」の{versions}",
+    releaseGapLineTest: "「{flag}」の{versions}。結果に数字のない期間ができます。",
+    releaseGapUnknown: fillCount('ja', { other: "このリリースにフラグの版{count}件が含まれているか、確認できませんでした。" }),
+    releaseGapUnavailable: "このリリースにどのフラグの版が含まれているか、確認できませんでした。",
+    releaseGapChecking: "このリリースに含まれるフラグの版を確認しています…",
+    releaseGapNone: "このリリースには、いま表示されているフラグの版がすべて含まれています。",
 });

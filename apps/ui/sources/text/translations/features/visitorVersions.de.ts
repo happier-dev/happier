@@ -676,4 +676,13 @@ export const visitorVersions = createVisitorVersionsTranslations({
     unversionedAsk: "Einen Agenten ansehen lassen, wie es gesendet wird",
     unversionedPrompt: "Sieh dir an, wie das Ereignis „{event}“ gesendet wird. Während des Tests „{test}“ kam es ohne die Version bei Insights an, die der Besucher gesehen hat, und der Test kann es so nicht zählen. Falls der Code die Version weglässt, ergänze sie dort, wo das Ereignis gesendet wird, und behalte den Namen des Ereignisses. Zeig mir die Änderung, bevor sie live geht.",
     eventVersionPrompt: "Damit A/B-Tests dieses Ereignis zählen können, sende mit, welche Version der Besucher gesehen hat:\n- Von der Seite: Sende das Ereignis mit `{capture}`. Die Version kommt dabei von selbst dazu.\n- Vom Server, sobald es dort feststeht: Lass die Seite das Ergebnis von `{read}` mit ihrer Anfrage mitschicken und gib es mit `{confirm}` am Analytics-Client des Servers weiter.\n- Falls der Server die Version selbst mit `{answer}` abfragt: Bilde `versionContext` aus der Zuteilung in der Antwort, als `{context}`.\nSende eine Version nur für Besucher mit, die dem Zählen zugestimmt haben. Enthält die Antwort keine, lass sie weg und erfinde nie eine.",
+    releaseGapOne: "Dieses Release enthält {versions} für „{flag}“ nicht.",
+    releaseGapTest: "Diese Änderung hinterlässt eine Lücke in den Ergebnissen für „{flag}“.",
+    releaseGapMany: fillCount('de', { other: "Dieses Release enthält die Versionen von {count} Flags nicht." }),
+    releaseGapLine: "{versions} für „{flag}“",
+    releaseGapLineTest: "{versions} für „{flag}“. Das hinterlässt eine Lücke in den Ergebnissen.",
+    releaseGapUnknown: fillCount('de', { one: "Ob dieses Release eine Flag-Version enthält, ließ sich nicht prüfen.", other: "Ob dieses Release {count} Flag-Versionen enthält, ließ sich nicht prüfen." }),
+    releaseGapUnavailable: "Welche Flag-Versionen dieses Release enthält, ließ sich nicht prüfen.",
+    releaseGapChecking: "Es wird geprüft, welche Flag-Versionen dieses Release enthält…",
+    releaseGapNone: "Dieses Release enthält alle Flag-Versionen, die jetzt zu sehen sind.",
 });
