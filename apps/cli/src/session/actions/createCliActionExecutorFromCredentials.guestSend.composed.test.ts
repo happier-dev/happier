@@ -516,16 +516,20 @@ it.each([
         queued = []; heldForSignIn = undefined; waiting.length = 0; routed.length = 0;
       };
       for (const [name, actionId, input, context] of work) {
-        stopSession('starts');
-        const answer = await executor.execute(actionId, input, context.authority === 'present_user'
-          ? { ...context, actionRequestId: randomUUID() } : context);
-        const facts = `${name}: ${JSON.stringify({ answer, routed, unexpected, signedActions })}`;
-        expect.soft(waiting.map(readEntry), facts).toEqual([
-          expect.objectContaining({ resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 })]);
-        expect.soft(waiting.map(entry => Reflect.get(Object(entry), 'automatedInput')), facts)
-          .toEqual([context.authority === 'account_automation' ? true : undefined]);
-        const asked = `${sessionId}:${actionId.startsWith('subagents.') ? 'execution.run.start' : actionId}`;
-        expect.soft(routed.filter(call => call.method === asked), facts).toEqual([{ method: asked, hostUp: true }]);
+        const activeStates = actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 ? [false] : [false, true];
+        for (const active of activeStates) {
+          stopSession('starts');
+          session.active = active;
+          const answer = await executor.execute(actionId, input, context.authority === 'present_user'
+            ? { ...context, actionRequestId: randomUUID() } : context);
+          const facts = `${name} (initially ${active ? 'awake' : 'asleep'}): ${JSON.stringify({ answer, routed, unexpected, signedActions })}`;
+          expect.soft(waiting.map(readEntry), facts).toEqual(active ? [] : [
+            expect.objectContaining({ resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 })]);
+          expect.soft(waiting.map(entry => Reflect.get(Object(entry), 'automatedInput')), facts)
+            .toEqual(active ? [] : [context.authority === 'account_automation' ? true : undefined]);
+          const asked = `${sessionId}:${actionId.startsWith('subagents.') ? 'execution.run.start' : actionId}`;
+          expect.soft(routed.filter(call => call.method === asked), facts).toEqual([{ method: asked, hostUp: true }]);
+        }
       }
       expect.soft(refusedMachineNoticeWrites).toHaveBeenCalled();
       // Handing off a task keeps who asks: an Agent stays an Agent on this road, and one whose own Session can't be read starts nothing.

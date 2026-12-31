@@ -2478,8 +2478,10 @@ async function prepareOriginalAccountAction(
   const readsPlainRequester = foreign && directMachineRunOrReview && !scopedController
     && detachedMachine?.accessClass === 'full' && !input.startsWithoutSignIn
     && mode.mode === 'plain' && input.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
+  // An attached start can bring its work key once admitted. The key does not select the Machine route.
+  const provesDirectMachineRunWork = machineRunOrReviewKind !== undefined && provesScopedRunWork;
   if (input.foreignTargetOnly === 'run_content' && !scopedDetachedMachineAction && !reviewRun && !namedFollowUp && !bringsAccount
-    && !resumesRun && !requesterRunTeamCredential && !provesScopedRunWork && !readsPlainRequester) return null;
+    && !resumesRun && !requesterRunTeamCredential && !provesDirectMachineRunWork && !readsPlainRequester) return null;
   // Writing into a Review takes this Account's own key; a paired or limited sign-in doesn't hold it.
   if ((encryptedReview || reviewRun || fullAttachedRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
   if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
