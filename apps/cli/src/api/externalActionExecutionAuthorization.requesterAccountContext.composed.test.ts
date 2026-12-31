@@ -531,8 +531,8 @@ it.each([
 
   const seen = JSON.stringify({ result, events, paths });
   if (sharedPool) {
-    expect(result, seen).toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable',
-      error: expect.stringContaining(poolName), details: { poolName }, effectAttempted: false });
+    expect(result, seen).toMatchObject({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
+      error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false });
     expect(paths.some(path => path.startsWith('/v4/connect/qualified/group?'))).toBe(true);
     expect(paths).not.toContain(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1);
     expect(target.readReceived()).toBeUndefined();
