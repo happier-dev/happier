@@ -3,16 +3,22 @@ import { dirname, join } from 'node:path';
 
 import { createNativeAgentSessionOperations } from '@happier-dev/agent-session-host/nativeSessionOperations';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionRollbackRpcParams } from '@happier-dev/protocol/sessions/rollback';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { expect, it, vi } from 'vitest';
 
+import { createPublicAcpSession } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { assembleExternalMcpServer } from '@/mcp/createExternalPatMcpServer';
 import { createMcpActionSettingsProvider } from '@/mcp/server/createMcpActionEnablementCore';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { withCodexNativeAttachFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import {
   createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture,
@@ -23,6 +29,8 @@ import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packag
 import { createContextFixture } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 import { createPiAgentRuntime } from '../../../../../../../packages/plugins/pi/src/agent/runtime/engine';
 import { hostBoundaries } from '../../../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
+import { createQwenAgentRuntime } from '../../../../../../../packages/plugins/qwen/src/agent/factory';
+import { PLUGIN_MANIFEST as qwen } from '../../../../../../../packages/plugins/qwen/src/manifest';
 
 import { registerSessionRollbackRpcHandler, resolveSessionRollbackRuntimeFacet } from './sessionRollbackRpc';
 
@@ -118,16 +126,116 @@ async function rewindFromMcp(input: Readonly<{
     ]);
     expect(response.content).toEqual([{ type: 'text', text: expect.any(String) }]);
     const [receipt] = response.content as Array<{ text: string }>;
-    expect(JSON.parse(receipt!.text)).toMatchObject({
+    const result: unknown = JSON.parse(receipt!.text);
+    expect(result).toMatchObject({
       ok: true, target, threadId: providerSessionId,
       ...(mode === 'workspace_only' ? { effects: { restoredScopes: ['workspace'] } } : {}),
     });
+    return result;
   } finally {
     await client.close();
     await mcp.close();
     await operations.resetOrDisposeRuntime();
   }
 }
+
+it('reports a partial Qwen workspace restore when outside MCP rewinds an older checkpoint after resume', async () => {
+  await withTempDir('mcp-qwen-rewind-', async directory => {
+    const sessionId = 'mcp-qwen-session';
+    const turnId = 'happier-turn';
+    // The Qwen Code 0.29.7 wire uses different IDs for branching, grouping and rewind.
+    const script = writeAcpTestAgentScript({ dir: directory, fileName: 'qwen.mjs', source: String.raw`
+      import { createInterface } from 'node:readline';
+      const sessionId = 'qwen-native';
+      let loaded = false;
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) continue;
+        let result;
+        if (method === 'initialize') {
+          result = { protocolVersion: 1, agentInfo: { name: 'qwen-code', version: '0.29.7' },
+            agentCapabilities: { loadSession: true } };
+        } else if (method === 'session/new') {
+          result = { sessionId };
+        } else if (method === 'session/prompt' && params.sessionId === sessionId) {
+          result = { stopReason: 'end_turn', _meta: { 'qwen.branchPoint': {
+            assistantRecordUuid: 'answer', checkpointUuid: 'branch-point',
+          } } };
+        } else if (method === 'session/load' && params.sessionId === sessionId) {
+          loaded = true;
+          result = {};
+        } else if (loaded && params.sessionId === sessionId) {
+          if (method === 'qwen/status/session/message_groups') {
+            result = { snapshot: 'groups', groups: [{ id: 'group', recordIds: ['question', 'answer'] }] };
+          } else if (method === 'qwen/status/session/turn_index') {
+            const page = { v: 1, sessionId, snapshot: 'turns', totalTurns: 2 };
+            if (params.start === undefined) result = { ...page, start: 1, turns: [
+              { ordinal: 1, turnId: 'later', kind: 'prompt', historyPromptId: 'qwen-native########91' },
+            ] };
+            if (params.start === 0 && params.snapshot === page.snapshot) result = { ...page, start: 0, turns: [
+              { ordinal: 0, turnId: 'group', kind: 'prompt', historyPromptId: 'qwen-native########17' },
+            ] };
+          } else if (method === 'qwen/control/session/rewind'
+              && params.promptId === 'qwen-native########17' && params.rewindFiles === true) {
+            result = { success: true, filesFailed: ['unrestored.txt'] };
+          }
+        }
+        const error = { code: -32602, message: method };
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...(result ? { result } : { error }) }) + '\n');
+      }
+    ` });
+    const signal = new AbortController().signal;
+    const agent = PluginAgentContributionV2Schema.parse(qwen.contributes.agents?.find(value => value.id === 'qwen'));
+    const services = createUnavailablePluginServices();
+    const host = createAcpSessionRuntimeContextFixture({
+      agent, pluginId: qwen.id, sessionId, signal, directory,
+      services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
+      protocols: { acp: {
+        open: (request, options) => createPublicAcpSession(request, options, {
+          pluginId: qwen.id, agentId: agent.id, signal, isCurrent: () => true,
+          systemTools: { resolve: async () => ({ toolId: 'qwen-cli',
+            launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
+          interactions: host.context.session.services.interactions,
+          media: host.context.session.services.media,
+          models: host.context.session.services.models,
+          modes: host.context.session.services.modes,
+        }),
+        async openExecutionRunConversationV1() { throw new Error('Unexpected Run'); },
+      } },
+    });
+    try {
+      const factory = createQwenAgentRuntime({ plugin: qwen, agent, signal });
+      const original = await factory.sessions.open({ kind: 'create', sessionId, cwd: directory }, host.context);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const terminal = Promise.withResolvers<AgentSessionRuntimeEvent>();
+      const subscription = original.watch(event => {
+        events.push(event);
+        if (event.kind === 'runtime-ended' || event.kind === 'turn-complete'
+          || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') terminal.resolve(event);
+      });
+      try {
+        const admission = await original.send({ inputIds: ['input'], input: { text: 'Change a file' }, delivery: { kind: 'newTurn', turnId } });
+        expect(admission.status).toBe('admitted');
+        expect(await terminal.promise).toMatchObject({ kind: 'turn-complete', turnId });
+      } finally {
+        subscription.dispose();
+        await original.dispose();
+      }
+      const boundary = events.find(event => event.kind === 'turn-rollback-boundary' && event.turnId === turnId);
+      if (boundary?.kind !== 'turn-rollback-boundary') throw new Error('Qwen did not publish its checkpoint');
+      const providerSessionId = events.find(event => event.kind === 'provider-session-id')?.providerSessionId;
+      if (!providerSessionId) throw new Error('Qwen did not publish its native Session ID');
+      const runtime = await factory.sessions.open({ kind: 'resume', sessionId, providerSessionId, cwd: directory }, host.context);
+      const receipt = await rewindFromMcp({
+        runtime, sessionId, providerSessionId, turnId, checkpoint: boundary.providerCheckpoint, mode: 'conversation_and_workspace',
+      });
+      expect(receipt).toMatchObject({ effects: {
+        restoredScopes: ['conversation'],
+        failedScopes: [{ scope: 'workspace', code: 'provider_workspace_restore_failed' }],
+      } });
+    } finally { await host.dispose(); }
+  });
+});
 
 it('sends the Codex checkpoint turn to the app-server through outside MCP rewind', async () => {
   await withCodexNativeAttachFixture(async (fixture) => {
