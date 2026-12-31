@@ -12,8 +12,11 @@ export function resolveWebDeploymentBaseUrl(exportBasePath = process.env.EXPO_BA
 }
 
 /** The App's own page that holds foreign HTML; its frame leaves out allow-same-origin, so it can't act as the App. */
-export function resolveWebSandboxPageUrl(hostOrigin: string): string {
+export function resolveWebSandboxPageUrl(hostOrigin: string, frame?: string): string {
     const url = new URL(`${resolveWebDeploymentBaseUrl()}/mcp-app-sandbox.html`, hostOrigin);
-    url.hash = new URLSearchParams({ hostOrigin }).toString();
+    const fragment = new URLSearchParams({ hostOrigin });
+    // The browser records the fragment in resource timing without sending it to the server.
+    if (frame !== undefined) fragment.set('frame', frame);
+    url.hash = fragment.toString();
     return url.href;
 }

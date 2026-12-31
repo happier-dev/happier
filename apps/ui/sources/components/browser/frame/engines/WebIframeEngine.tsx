@@ -34,7 +34,7 @@ import {
     buildCooperativeKeyboardConfiguration, parseCooperativeKeyboardEvent,
     type CooperativeNavigationCommand,
 } from '@happier-dev/peer-mediation/browser/collector/cooperative';
-import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { observeWebSandboxPageFailure } from '@/utils/web/observeWebSandboxPageFailure';
 import { resolveWebSandboxPageUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 import { resolveBrowserPreviewRefusal, type BrowserPreviewRefusal, type BrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
@@ -192,12 +192,11 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         ? hostedSandbox
         : ['allow-scripts', ...hostedSandboxTokens].join(' ');
     const hostOrigin = typeof window !== 'undefined' ? window.location?.origin : undefined;
-    const sandboxUrl = React.useMemo(() => hostOrigin ? resolveWebSandboxPageUrl(hostOrigin) : undefined, [hostOrigin]);
     const frameKey = hostedDocument ? `${navigationKey ?? ''}:${navigationSource.documentRevision}` : navigationKey;
     // The mark names this frame in the browser's record of its request. It never leaves the browser and stays the same
     // for as long as the frame lives, so rendering again doesn't load the page again.
     const frameMark = React.useId();
-    const hostedPageUrl = sandboxUrl && `${sandboxUrl}&${new URLSearchParams({ frame: `${frameMark}${frameKey ?? ''}` })}`;
+    const hostedPageUrl = hostOrigin ? resolveWebSandboxPageUrl(hostOrigin, `${frameMark}${frameKey ?? ''}`) : undefined;
     const onErrorRef = React.useRef(props.onError);
     onErrorRef.current = props.onError;
     const hostedLoadRef = React.useRef<() => void>(() => undefined);
@@ -234,20 +233,9 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         return () => window.removeEventListener('message', receive);
     }, [hostedDocument, hostedSandbox, props.allow, props.html, props.onUnexpectedNavigation, props.title, navigationKey]);
 
-    // A frame gives no error when its page never arrives. The browser's record of the request tells: status 0 for a cut
-    // connection, 400 and up for a refusal. Safari records no status, so a cut stays unnoticed there. The page always
-    // has the App's own address (another origin would record 0 for a healthy answer too); the desktop app brings it along.
     React.useEffect(() => {
-        if (!hostedDocument || !hostedPageUrl || isDesktopHost() || typeof PerformanceObserver === 'undefined') return;
-        const observer = new PerformanceObserver((list) => {
-            const record = (list.getEntriesByName(hostedPageUrl) as PerformanceResourceTiming[])[0];
-            if (!record) return;
-            observer.disconnect();
-            if (record.responseStatus === 0 || record.responseStatus >= 400) onErrorRef.current?.();
-        });
-        // Buffered: the request may have ended before this starts to listen.
-        observer.observe({ type: 'resource', buffered: true });
-        return () => observer.disconnect();
+        if (!hostedDocument || !hostedPageUrl) return;
+        return observeWebSandboxPageFailure(hostedPageUrl, () => onErrorRef.current?.());
     }, [hostedDocument, hostedPageUrl]);
     const collectorScript = React.useMemo(() => {
         const diagnostics = props.diagnostics;
