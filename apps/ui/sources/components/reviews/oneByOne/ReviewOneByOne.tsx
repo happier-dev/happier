@@ -230,7 +230,7 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
             <StoryDeckKeyboardShortcuts onAdvance={noAdvance} onDismiss={leave} keys={keys} />
             {shown ? props.renderFinding(shown.rowId, talking, parts => (
                 <ReviewWalkFindingCard testID={`review-one:card:${shown.rowId}`} title={shown.finding.title} facts={props.findingFacts(shown.rowId)}
-                    code={parts.code} why={parts.why} beside={parts.verified || parts.fix || parts.notice || parts.more ? <FindingBeside parts={parts} /> : null} />
+                    picture={parts.picture} code={parts.code} why={parts.why} beside={parts.verified || parts.picture || parts.fix || parts.notice || parts.more ? <FindingBeside parts={parts} /> : null} />
             )) : step.kind === 'stop' ? <ReviewWalkStopCard blockers={groups.blockers.length} stillOpen={groups.blockers.filter(row => open(row)).length}
                 should={groups.should.filter(row => open(row))} small={groups.small.filter(row => open(row)).length} onGo={setStepKey} />
                 : step.kind === 'small' ? <ReviewWalkSmallCard rows={groups.small} onOpen={props.onOpenFinding}
@@ -246,10 +246,8 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
 function FindingBeside({ parts }: Readonly<{ parts: ReviewFindingParts }>) {
     const { theme } = useUnistyles();
     return <>
-        {parts.verified ? <View style={styles.how}>
-            <Icon name="eye" size={ICON_SIZE.md} color={theme.colors.text.primary} />
-            <View style={styles.howWords}>{parts.verified}</View>
-        </View> : null}
+        {parts.verified}
+        {parts.picture && parts.code ? <View style={styles.code}>{parts.code}</View> : null}
         {parts.fix ? <View style={styles.how}>
             <Icon name="wrench" size={ICON_SIZE.md} color={theme.colors.text.primary} />
             <View style={styles.howWords}>
@@ -272,6 +270,8 @@ const LETTERS = { reject: 'i', defer: 'd', ask: 'a', accept: 'f' } as const;
 const DECISIONS_BEFORE_ASK = REVIEW_FINDING_DECISIONS.filter(decision => decision !== 'accept');
 
 const styles = StyleSheet.create((theme) => ({
+    // The picture has the lines' place on the card, so they stand on their own ground here.
+    code: { borderRadius: 12, overflow: 'hidden', backgroundColor: theme.colors.surface.inset },
     how: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
     howWords: { flex: 1, minWidth: 0 },
     // The answers' place becomes one field, its way back inside it.

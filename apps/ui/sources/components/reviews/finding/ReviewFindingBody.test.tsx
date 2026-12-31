@@ -37,6 +37,28 @@ it('leads a card with how the finding is known and keeps the reason apart', asyn
     expect(screen.findHostByTestId('review-finding-how-more')).toBeNull();
 });
 
+it('says that a finding was only read, on its page and on a card, also without any words of the reviewer', async () => {
+    const check = { kind: 'read' as const, word: 'Only read', lead: 'Read the code, didn’t run it' };
+    const screen = await renderScreen(<ReviewFindingBody rowId="finding" finding={finding} check={check} reviewers={[]} conversation={null} />);
+    expect(screen.findHostByTestId('review-finding-verified:finding')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Read the code, didn’t run it');
+    await screen.update(<ReviewFindingBody rowId="finding" finding={{ ...finding, evidence: 'The sum adds the discount.' }} check={check} reviewers={[]} conversation={null} arrange={parts => parts.verified} />);
+    expect(screen.getTextContent()).toMatch(/^Read the code, didn’t run it\s*The sum adds the discount\.$/);
+});
+
+it('shows the kept picture once: under what was tried on the page, and at the top of a card', async () => {
+    const check = { kind: 'tried' as const, word: 'Codex says it tried this', lead: 'Codex says it ran a test',
+        evidence: { kind: 'test' as const, testResultRef: 'check', status: 'failed' as const, summary: 'Paid with a voucher', expected: 'Paid', observed: 'Refused' },
+        picture: { title: 'Paid with a voucher', width: 800, height: 600, source: { enabled: true, source: { kind: 'uri' as const, uri: 'data:image/png;base64,AA==' } } } };
+    const pictures = () => screen.findAllHostsByTestId('review-finding-check:picture').length;
+    const screen = await renderScreen(<ReviewFindingBody rowId="finding" finding={finding} check={check} reviewers={[]} conversation={null} />);
+    expect(pictures()).toBe(1);
+    await screen.update(<ReviewFindingBody rowId="finding" finding={finding} check={check} reviewers={[]} conversation={null} arrange={parts => parts.verified} />);
+    expect(pictures()).toBe(0);
+    await screen.update(<ReviewFindingBody rowId="finding" finding={finding} check={check} reviewers={[]} conversation={null} arrange={parts => parts.picture} />);
+    expect(pictures()).toBe(1);
+});
+
 it('uses the captured filename and only three selected lines for a file finding with a long excerpt', async () => {
     const comment = buildReviewCommentFixture({
         anchor: { kind: 'file', filePath: 'before/old-totals.py' },

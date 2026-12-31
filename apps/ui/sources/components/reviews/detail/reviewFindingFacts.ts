@@ -2,7 +2,7 @@ import type { ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/c
 import type { ReviewFindingScopeAttribution } from '@happier-dev/protocol/reviews/reviewFindingClassification';
 import type { ReviewWorkflowHistoryResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
-import { isReviewCommentSuggestionDispositionV1, readReviewCommentSuggestionReasonV1, type ReviewCommentV1, type ReviewFindingFixCheckV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { isReviewCommentSuggestionDispositionV1, readReviewCommentSuggestionReasonV1, type ReviewCommentActorRefV1, type ReviewCommentV1, type ReviewFindingFixCheckV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { readReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -153,6 +153,12 @@ export function reviewFindingDecidedNote(comment: Pick<ReviewCommentV1, 'transit
         : t('reviewWalkthrough.detail.decidedAt', { time });
 }
 
+/** The name of an Agent or reviewer that acted on a finding; null when its Run or Agent isn't known. */
+export function reviewFindingActorName(by: ReviewCommentActorRefV1, reviewers: ReadonlyMap<string, Readonly<{ name: string | null }>>): string | null {
+    return by.kind === 'agent' ? resolveFindingAgentName(by.agentId)
+        : by.kind === 'workflow' && by.executionRunId ? reviewers.get(by.executionRunId)?.name ?? null : null;
+}
+
 /** A saved suggestion is advice beside triage. The admitted actor supplies credit, even when its label is missing. */
 export function reviewFindingSuggestions(
     comment: Pick<ReviewCommentV1, 'dispositions' | 'dispositionNotes' | 'extensions'> | undefined,
@@ -164,8 +170,7 @@ export function reviewFindingSuggestions(
         if (!isReviewCommentSuggestionDispositionV1(disposition)) return [];
         const reviewer = note.by.kind === 'workflow' && note.by.executionRunId
             ? reviewers.get(note.by.executionRunId) : undefined;
-        const agentName = note.by.kind === 'agent' ? resolveFindingAgentName(note.by.agentId) : null;
-        const name = agentName ?? reviewer?.name ?? t('reviewWalkthrough.detail.unnamedVerifier');
+        const name = reviewFindingActorName(note.by, reviewers) ?? t('reviewWalkthrough.detail.unnamedVerifier');
         const time = formatShortRelativeTime(note.at);
         return [{
             key, reason: note.reason, category: readReviewCommentSuggestionReasonV1(comment, key), at: note.at, order: reviewer?.order ?? Number.MAX_SAFE_INTEGER,

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { standardCleanup } from '@/dev/testkit';
 import { chooseReviewRound } from '@/dev/testkit/harness/chooseReviewRound';
@@ -141,6 +141,28 @@ it('reads whom an earlier round asked when it is opened, and only says that they
     expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.didNotAnswer'));
     expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.peopleNone'));
     expect(screen.getTextContent()).not.toContain('Waiting for');
+  } finally { await screen.unmount(); }
+});
+
+it('says how each finding is known, and never a reviewer’s own report as really tried', async () => {
+  const reviewId = 'head-tried';
+  const step = { kind: 'tryIt' as const, reviewId, roundOrdinal: 1, reviewerId: REVIEWER, scenarioId: 'rename', stepId: 'rename-4', targetId: 'desktop', occurrence: 1, attempt: 1 };
+  const found = (id: string, identity: string) => ({ ...finding(reviewId, id, identity, { foundBy: [REVIEWER] }), runId: `run-${REVIEWER}`, author: { kind: 'workflow' as const, runId: WORKFLOW } });
+  const test = { kind: 'test' as const, testResultRef: 'check-1', status: 'failed' as const, summary: 'Renamed the filter', expected: 'Six matches', observed: 'All transactions' };
+  const { screen, view } = await open({ reviewId, needsDecision: 3, comments: [
+    { ...found('one', '1'), evidence: [step] },
+    { ...found('two', '2'), extensions: { [REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1]: { bodyVersion: 1, roundOrdinal: 1, evidence: test } } },
+    found('three', '3'),
+  ], round: { reviewerDisplayNames: { [REVIEWER]: 'Codex', [CHECKER]: 'Claude' }, reviewerOutcomes: [
+    { reviewerId: REVIEWER, outcome: 'completed', runId: `run-${REVIEWER}`, startedAt: 1, finishedAt: 2, tryIt: buildReviewTryItReportFixture({ checked: ['rename-4'] }) },
+    { reviewerId: CHECKER, outcome: 'completed', runId: 'checker', startedAt: 1, finishedAt: 2 }] } });
+  try {
+    await vi.waitFor(() => expect(view().glance?.facts).toContain('1 really tried, Codex says it tried 1 more, 1 only read'));
+    const text = screen.getTextContent();
+    for (const words of ['Really tried', 'Codex says it tried this', 'Only read']) expect(text.split(words), words).toHaveLength(2);
+    await screen.pressByTestIdAsync('review-finding-toggle:two');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex says it ran a test'));
+    for (const words of ['Renamed the filter', 'Six matches', 'All transactions']) expect(screen.getTextContent()).toContain(words);
   } finally { await screen.unmount(); }
 });
 

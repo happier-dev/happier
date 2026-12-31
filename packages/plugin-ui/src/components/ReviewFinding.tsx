@@ -163,6 +163,8 @@ export type HappierReviewFindingBodyProps = Readonly<{
   /** `emphasis` is the line's weight in the why stack (impact leads, its cause is secondary); the host draws it. */
   renderMarkdown?: (markdown: string, role: 'impact' | 'cause' | 'verification' | 'suggestion',
     emphasis?: HappierMarkdownRenderInput['emphasis']) => ReactNode;
+  /** A host that knows how the finding was checked draws that around the reviewer's own words, or alone without them. */
+  renderVerified?: (evidence: ReactNode) => ReactNode;
   /** Native hosts preserve their incumbent code frame, copy control and diff renderer, and draw nothing when they have none. */
   renderWhere?: (finding: ReviewFinding) => ReactNode;
   /** A host that places the parts itself (a card with the code beside the evidence); absent, they stand in one column. */
@@ -203,7 +205,8 @@ export function HappierReviewFindingBody(props: HappierReviewFindingBodyProps) {
     {finding.whyItMatters ? markdown(finding.whyItMatters, 'impact') : null}
     {causeRepeatsTitle ? null : markdown(cause, 'cause')}
   </> : null;
-  const verified = finding.evidence ? markdown(finding.evidence, 'verification') : null;
+  const evidence = finding.evidence ? markdown(finding.evidence, 'verification') : null;
+  const verified = props.renderVerified ? props.renderVerified(evidence) : evidence;
   // A finding nobody can talk about yet (no reviewers named, no thread, nowhere to ask) draws no empty heading.
   const conversation = props.reviewers || props.conversation ? <View testID={`review-finding-conversation:${rowId}`} style={styles.section}>
     {props.arrange ? null : heading(props.labels.conversation)}

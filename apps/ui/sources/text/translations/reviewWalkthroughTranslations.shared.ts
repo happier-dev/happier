@@ -402,6 +402,22 @@ export type ReviewWalkthroughTranslations = {
         waitingForAnswers: (params: Readonly<{ count: number }>) => string;
         asked: string;
         didNotAnswer: string;
+        /** How each finding is known. `reported` ones are the reviewers' own word, never a recorded try. */
+        checks: {
+          fact: (params: Readonly<{ parts: readonly string[] }>) => string;
+          triedCount: (params: Count) => string;
+          readCount: (params: Count) => string;
+          /** All of them from one reviewer; `more` stands after those really tried. */
+          reportedBy: (params: Readonly<{ name: string; count: number; more: boolean }>) => string;
+          reportedCount: (params: Readonly<{ count: number; more: boolean }>) => string;
+          reallyTried: string;
+          onlyRead: string;
+          saysTried: (params: Readonly<{ name: string }>) => string;
+          usedApp: string;
+          saysRanTest: (params: Readonly<{ name: string }>) => string;
+          readCode: string;
+          cameOut: string;
+        };
         needsAccess: string;
         requiredGroupArchived: string;
         editRequirements: string;
@@ -932,6 +948,20 @@ export const en: ReviewWalkthroughTranslations = {
         waitingForAnswers: ({ count }) => `Waiting for ${count} answers`,
         asked: 'Asked',
         didNotAnswer: 'Didn’t answer',
+        checks: {
+          fact: ({ parts }) => parts.join(', '),
+          triedCount: ({ count }) => `${count} really tried`,
+          readCount: ({ count }) => `${count} only read`,
+          reportedBy: ({ name, count, more }) => more ? `${name} says it tried ${count} more` : `${name} says it tried ${count}`,
+          reportedCount: ({ count, more }) => more ? `${count} more tried, by the reviewers’ own word` : `${count} tried, by the reviewers’ own word`,
+          reallyTried: 'Really tried',
+          onlyRead: 'Only read',
+          saysTried: ({ name }) => `${name} says it tried this`,
+          usedApp: 'Used the app',
+          saysRanTest: ({ name }) => `${name} says it ran a test`,
+          readCode: 'Read the code, didn’t run it',
+          cameOut: 'Came out',
+        },
         needsAccess: 'Needs access',
         requiredGroupArchived: 'Required Group archived. No eligible reviewers.',
         editRequirements: 'Edit requirements',

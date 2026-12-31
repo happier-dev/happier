@@ -120,7 +120,7 @@ describe('Review page people', () => {
     const comments = [finding('tried', [direct, direct]), finding('earlier-round', [{ ...direct, roundOrdinal: 1 }]), finding('unknown')];
     const projected = projectRound(round, undefined, undefined, undefined, { comments, complete: true });
 
-    expect(projected.findingChecks?.counts).toEqual({ tried: 1, read: 0 });
+    expect(projected.findingChecks?.counts).toEqual({ tried: 1, reported: 0, read: 0 });
     expect([...projected.findingChecks?.byFindingId ?? []]).toMatchObject([
       ['tried', { kind: 'tried', by: { kind: 'reviewer', reviewerId, displayName: 'Codex' },
         evidence: { kind: 'tryIt', step: { observed: 'All 1,284 transactions. Both filter chips are gone.' } } }],
@@ -185,7 +185,7 @@ describe('Review page people', () => {
     ], complete: true }).findingChecks;
     expect(checks?.byFindingId.get('rename-4')).toMatchObject({ kind: 'tried', evidence: { kind: 'tryIt' } });
     expect(checks?.byFindingId.get('save-1')).toEqual({ kind: 'read', by, at: 5 });
-    expect(checks?.counts).toEqual({ tried: 1, read: 1 });
+    expect(checks?.counts).toEqual({ tried: 1, reported: 0, read: 1 });
   });
 
   it('counts only the opened round’s declared checks and withholds totals for incomplete findings', () => {
@@ -227,7 +227,7 @@ describe('Review page people', () => {
     ];
     const project = (complete: boolean) => projectRound(round, undefined, undefined, undefined, { comments, complete }).findingChecks;
 
-    expect(project(true)?.counts).toEqual({ tried: 2, read: 1 });
+    expect(project(true)?.counts).toEqual({ tried: 0, reported: 2, read: 1 });
     expect([...project(true)?.byFindingId ?? []]).toMatchObject([
       ['tried', { kind: 'tried', by, evidence: { picture, expected: 'Six matches', observed: 'All transactions' } }],
       ['read', { kind: 'read', by }],
@@ -268,7 +268,7 @@ describe('Review page people', () => {
       complete: true,
     }).findingChecks;
 
-    expect(checks?.counts).toEqual({ tried: 0, read: 1 });
+    expect(checks?.counts).toEqual({ tried: 0, reported: 0, read: 1 });
     expect(checks?.byFindingId.get('earlier-round')?.kind).toBe('unknown');
     expect(checks?.byFindingId.get('this-round')?.kind).toBe('read');
     expect(checks?.byFindingId.get('other-comparison')?.kind).toBe('unknown');

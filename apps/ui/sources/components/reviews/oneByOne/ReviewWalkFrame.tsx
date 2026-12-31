@@ -131,9 +131,11 @@ function WalkAnswers(props: Readonly<{ answers: readonly ReviewWalkAnswer[]; nar
 /** Leave it · Later · Ask · Fix it: as wide as their words ask for, the one that does something the widest. */
 const FOUR_ANSWERS = [1, 0.82, 0.74, 1.15] as const;
 
-/** One finding: the lines it is about over its name and meaning, and beside them how it is known. */
+/** One finding: what came out, else the lines it is about, over its name and meaning, and beside them how it is known. */
 export function ReviewWalkFindingCard(props: Readonly<{
     testID: string; title: string; facts: readonly string[];
+    /** A picture leads the card in the place of the lines. */
+    picture?: React.ReactNode;
     code: React.ReactNode; why: React.ReactNode;
     /** Everything beside the finding itself; `null` leaves the card to the finding. */
     beside: React.ReactNode;
@@ -145,12 +147,12 @@ export function ReviewWalkFindingCard(props: Readonly<{
         {props.facts.length > 0 ? <Text variant="meta" selectable style={styles.quiet}>{props.facts.join(' · ')}</Text> : null}
     </View>;
     if (narrow) return <ScrollView testID={props.testID} style={styles.scroll} contentContainerStyle={styles.stacked}>
-        {props.code ? <View style={styles.codeNarrow}>{props.code}</View> : null}
+        {props.picture ?? (props.code ? <View style={styles.codeNarrow}>{props.code}</View> : null)}
         {words}
         {props.beside ? <View style={styles.besideNarrow}>{props.beside}</View> : null}
     </ScrollView>;
-    const finding = <ScrollView style={styles.scroll} contentContainerStyle={[styles.half, props.code ? null : styles.halfCentered]}>
-        {props.code ? <View style={styles.code}>{props.code}</View> : null}
+    const finding = <ScrollView style={styles.scroll} contentContainerStyle={[styles.half, props.picture || props.code ? null : styles.halfCentered]}>
+        {props.picture ?? (props.code ? <View style={styles.code}>{props.code}</View> : null)}
         {words}
     </ScrollView>;
     return <View testID={props.testID} style={styles.halves}>

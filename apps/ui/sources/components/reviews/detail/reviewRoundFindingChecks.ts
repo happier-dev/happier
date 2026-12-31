@@ -33,13 +33,19 @@ export type ReviewDetailFindingCheck = Readonly<
 
 export type ReviewDetailRoundFindingChecks = Readonly<{
     byFindingId: ReadonlyMap<string, ReviewDetailFindingCheck>;
-    counts?: Readonly<{ tried: number; read: number }>;
+    /** `tried` was recorded while it ran; `reported` is what a reviewer says it tried. */
+    counts?: Readonly<{ tried: number; reported: number; read: number }>;
 }>;
 
 export type RoundFindingCheckWindow = Readonly<{
     comments: readonly ReviewCommentV1[];
     complete: boolean;
 }>;
+
+/** Whether Happier recorded what was tried. A reviewer's own test is its word. */
+export function isRecordedFindingCheck(check: ReviewDetailFindingCheck): boolean {
+    return check.kind === 'tried' && check.evidence.kind === 'tryIt';
+}
 
 const UNKNOWN: ReviewDetailFindingCheck = { kind: 'unknown' };
 
@@ -49,7 +55,7 @@ export function projectReviewRoundFindingChecks(round: Round, window: RoundFindi
     const outcomes = round.reviewerOutcomes ?? [];
     const executionRuns = new Set(outcomes.map(outcome => outcome.runId));
     const reviewers = new Map(outcomes.map(outcome => [outcome.reviewerId, outcome]));
-    const counts = { tried: 0, read: 0 };
+    const counts = { tried: 0, reported: 0, read: 0 };
     const byFindingId = new Map<string, ReviewDetailFindingCheck>();
     const reviewerActor = (reviewerId: string): FindingReviewer => ({
         kind: 'reviewer',
@@ -103,8 +109,8 @@ export function projectReviewRoundFindingChecks(round: Round, window: RoundFindi
             }
         }
         const check = tried ?? read ?? UNKNOWN;
-        if (check.kind !== 'unknown') counts[check.kind] += 1;
+        if (check.kind !== 'unknown') counts[check.kind === 'read' ? 'read' : isRecordedFindingCheck(check) ? 'tried' : 'reported'] += 1;
         byFindingId.set(comment.id, check);
     }
-    return { byFindingId, ...(window.complete && counts.tried + counts.read > 0 ? { counts } : {}) };
+    return { byFindingId, ...(window.complete && counts.tried + counts.reported + counts.read > 0 ? { counts } : {}) };
 }

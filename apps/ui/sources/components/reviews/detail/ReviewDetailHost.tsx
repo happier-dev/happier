@@ -3,7 +3,7 @@ import * as React from 'react';
 import { HappierDisclosureToggle, useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import { View } from 'react-native';
-import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
+import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   openReviewArtifactV1,
@@ -114,6 +114,7 @@ import type { ReviewRoundChoice } from './ReviewRoundPicker';
 import { projectTryItExpectations, testersOf } from '../tryIt/tryItReport';
 import { tryItFact } from '../tryIt/tryItWords';
 import { presentRequiredPeopleWaiting } from './reviewRequiredPeople';
+import { presentReviewFindingCheck, reviewFindingChecksFact, type ReviewFindingCheckView } from './reviewFindingCheckWords';
 import { projectReviewGlance, reviewHeadFacts, type ReviewRoundCounts } from './reviewGlance';
 import { reviewSubjectFact, reviewSubjectIcon } from '../list/reviewSubjectLabel';
 import { reviewStateLabel } from '../list/reviewStateLabel';
@@ -423,6 +424,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   titleForComment: (commentId: string) => string | undefined;
   onOpenFinding: (commentId: string) => void;
   suggestionReviewers: Parameters<typeof reviewFindingSuggestions>[1];
+  check: ReviewFindingCheckView | null;
   pendingQuestion: FindingRowProps['pendingQuestion'];
   selection: ReviewFindingsRowSelection | undefined;
   onDecide: FindingRowProps['onDecide'];
@@ -460,7 +462,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
     onReopen={isFixedButFoundAgain(row) ? props.onReopen : undefined}
     followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
     expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext ?? conversation?.askContext ?? null}
-    onAsk={props.onAsk} onCreateTask={props.onCreateTask} facts={facts} selection={props.selection} />;
+    onAsk={props.onAsk} onCreateTask={props.onCreateTask} facts={facts} check={props.check} selection={props.selection} />;
 });
 
 const VERDICT_KEYS = {
@@ -983,6 +985,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   if (props.oneByOne && openedWalk !== selectionKey && comments.status === 'loaded' && !comments.cursor) setOpenedWalk(selectionKey);
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
   const tryIt = useReviewTryIt({ outcomes: round?.reviewerOutcomes, reviewers: selectedRoundProjection?.reviewers, rows: findings.rows, commentById });
+  const findingChecks = countedRounds.find(item => item.ordinal === round?.ordinal)?.findingChecks;
+  // A read that changes one finding leaves the other rows' checks, and so those rows, as they were.
+  const previousChecks = React.useRef<ReadonlyMap<string, ReviewFindingCheckView | null>>(new Map());
+  const checkViews = React.useMemo(() => previousChecks.current = new Map([...findingChecks?.byFindingId ?? []].map(([id, check]) =>
+    [id, retainDeep(previousChecks.current.get(id), presentReviewFindingCheck(check, suggestionReviewers, scope?.serverId ?? null))] as const)), [findingChecks, scope?.serverId, suggestionReviewers]);
   // Part of the findings can't say how many were verified, so the count waits until all of them are here.
   const doubleCheck = React.useMemo(() => round && comments.status === 'loaded' && !comments.cursor ? countReviewDoubleCheck(findings.rows.flatMap(row => {
     const comment = row.appearance === 'looks_addressed' || row.appearance === 'not_rechecked' ? undefined : commentById.get(row.rowId);
@@ -990,9 +997,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }), round) : null, [commentById, comments.cursor, comments.status, findings.rows, round]);
   const verified = doubleCheck?.verified, checkedTotal = doubleCheck?.total;
   // Built from the numbers, so rows that come back unchanged leave the glance as it was.
-  const headFacts = React.useMemo(() => reviewHeadFacts({ appCheck: tryIt.fact,
+  const checksFact = reviewFindingChecksFact(findingChecks, suggestionReviewers);
+  const headFacts = React.useMemo(() => reviewHeadFacts({ checks: checksFact, appCheck: tryIt.fact,
     doubleCheck: verified === undefined || checkedTotal === undefined ? null : { verified, total: checkedTotal } }),
-  [checkedTotal, tryIt.fact, verified]);
+  [checkedTotal, checksFact, tryIt.fact, verified]);
   // The reviewers' overview paragraphs close the Findings tab, below the findings and what the reviewers assumed.
   // A sole reviewer whose overview is the round's summary already said it under the verdict, unless the checks speak there.
   const saidUnderVerdict = questionRuns.members.length === 1 && headFacts.length === 0 ? round?.summary?.trim() : undefined;
@@ -1353,10 +1361,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution} besidePreExisting={besidePreExisting}
       comment={comment} viewerAccountId={viewerAccountId} names={names}
       checkerVerdict={checkerVerdicts.get(rowId)} titleForComment={titleForComment} onOpenFinding={openDuplicateFinding}
-      suggestionReviewers={suggestionReviewers}
+      suggestionReviewers={suggestionReviewers} check={checkViews.get(rowId) ?? null}
       historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
       selection={selection} /> : null;
-  }, [besidePreExisting, canEdit, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide, onReopen,
+  }, [besidePreExisting, canEdit, checkViews, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide, onReopen,
     openDuplicateFinding, pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, titleForComment, toggleFinding, viewerAccountId]);
 
   const offersNewRound = newRound.available && !improveRunRead.running && !improveRunRead.unknown && improve !== 'limit';
@@ -1510,7 +1518,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           const suggestions = reviewFindingSuggestions(comment, suggestionReviewers);
           return <ReviewFindingPageBody rowId={rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
             reviewContext={scope ? { reviewId: record.reviewId, commentId: rowId, serverId: scope.serverId } : undefined}
-            excerptOf={comment} arrange={arrange} seenBefore={findingHistory} attribution={null} reviewers={[]} original={row.original} density="page" divided={false}
+            excerptOf={comment} check={checkViews.get(rowId)} arrange={arrange} seenBefore={findingHistory} attribution={null} reviewers={[]} original={row.original} density="page" divided={false}
             decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={null}
             decisionHistory={(comment && (suggestions.length > 0 || readFindingTryItSteps(comment).length > 0)) || (capture && row.finding.filePath) ? <>
               <FindingSuggestionReasons findingId={rowId} suggestions={suggestions} showGuidance={row.decision === 'undecided' && row.decidable}
@@ -1530,6 +1538,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const conversation = findings.openedConversation?.rowId === row.rowId ? findings.openedConversation : null;
     const location = formatReviewFindingLocation(row.finding);
     const facts = findingFacts(row);
+    const check = checkViews.get(row.rowId);
     const comment = commentById.get(row.rowId);
     const suggestions = reviewFindingSuggestions(comment, suggestionReviewers);
     const reopenBar = canEdit && isFixedButFoundAgain(row);
@@ -1551,13 +1560,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
             meta={[...(resolution ? [{ key: 'fixed', icon: 'check-circle' as const, text: resolution }] : []),
               ...(location ? [{ key: 'location', text: location, mono: true }] : []),
               ...(row.attribution ? [{ key: 'attribution', text: row.attribution.label }] : []),
+              ...(check ? [{ key: 'check', text: check.word, ...(check.kind === 'tried' && check.evidence.kind === 'tryIt' ? { icon: 'check' as const } : {}) }] : []),
               ...facts.map(fact => ({ key: `fact:${fact}`, text: fact }))]} />
           {/* A section of its own, so the body starts a section gap under the facts line (U8 R5 C2). */}
           <ItemGroup surface="none"><BareSectionContent><View style={styles.findingPage}>
             {homeNotice}
             <ReviewFindingPageBody rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
               reviewContext={scope ? { reviewId: record.reviewId, commentId: row.rowId, serverId: scope.serverId } : undefined}
-              seenBefore={findingHistory}
+              seenBefore={findingHistory} check={check}
               attribution={row.attribution} reviewers={row.reviewers} original={row.original} density="page" divided={false}
               decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable}
               decisionNote={null}

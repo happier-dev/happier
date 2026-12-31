@@ -23,6 +23,8 @@ import { projectReviewImproveGlance, reviewImproveLeftWork, type ReviewImproveSt
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FindingSuggestionReasons } from '@/components/reviews/detail/FindingSuggestionReasons';
 import { reviewHeadFacts } from '@/components/reviews/detail/reviewGlance';
+import { presentReviewFindingCheck, reviewFindingChecksFact } from '@/components/reviews/detail/reviewFindingCheckWords';
+import type { ReviewDetailFindingCheck } from '@/components/reviews/detail/reviewRoundFindingChecks';
 import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
 import { ReviewFindingsList } from '@/components/reviews/detail/ReviewFindingsList';
 import { reviewFindingFacts, type ReviewFindingCheckerVerdict } from '@/components/reviews/detail/reviewFindingFacts';
@@ -48,6 +50,7 @@ import type { ReviewRoundThread } from '@/components/reviews/detail/reviewRoundT
 import { ReviewOneByOne } from '@/components/reviews/oneByOne/ReviewOneByOne';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { ReviewFindingPageBody } from '@/components/sessions/reviews/findings/ReviewFindingRow';
+import { CHECKOUT_FULL } from '@/components/screenCapture/dev/screenCaptureFixtures';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -372,7 +375,24 @@ const limitWaysOn = (unread: boolean): readonly ReviewWayOn[] => [
 ];
 
 /** The head's states: what waits, everything decided and sent, nothing found, a round at work, a Document. */
-const HEAD_SCENES = ['head-undecided', 'head-decided', 'head-empty', 'head-running', 'head-document', 'head-waiting', 'head-waiting-several', 'head-unanswered'] as const;
+const HEAD_SCENES = ['head-undecided', 'head-decided', 'head-empty', 'head-running', 'head-document', 'head-waiting', 'head-waiting-several', 'head-unanswered', 'head-tried', 'head-reported'] as const;
+/** How the three findings of `head-tried` are known: recorded, the reviewer's own word, and only read. */
+const TRIED_CHECKS: ReadonlyMap<string, ReviewDetailFindingCheck> = new Map<string, ReviewDetailFindingCheck>([
+  ['f1', { kind: 'tried', by: { kind: 'reviewer', reviewerId: 'codex', displayName: 'Codex' }, evidence: { kind: 'tryIt', moment: null,
+    ref: { reviewId: 'specimen-review', roundOrdinal: 1, reviewerId: 'codex', scenarioId: 'settings', stepId: 'switch', targetId: 'desktop', occurrence: 1, attempt: 1 },
+    step: { scenarioId: 'settings', stepId: 'switch', targetId: 'desktop', occurrence: 1, attempt: 1, title: 'Opened the settings, scrolled down and switched tabs', verdict: 'failed',
+      verification: 'checked', expected: 'The scroll position stays', observed: 'The sheet jumps back to the top', actions: [], moments: [] } } }],
+  ['f2', { kind: 'tried', at: 1, by: { kind: 'reviewer', reviewerId: 'codex', displayName: 'Codex' }, evidence: { kind: 'test', testResultRef: 'settings-draft', status: 'failed',
+    summary: 'Closed the modal while a save was running', expected: 'The draft is still there', observed: 'The draft is empty' } }],
+  ['f3', { kind: 'read', at: 1, by: { kind: 'workflow', runId: 'specimen' } }],
+]);
+/** `head-reported` and `one-picture`: the reviewer kept a picture of what came out. */
+const checkOf = (rowId: string, pictured: boolean) => {
+  const check = presentReviewFindingCheck(TRIED_CHECKS.get(rowId), NO_REVIEWERS, null);
+  return check?.kind === 'tried' && pictured ? { ...check, picture: { title: 'The checkout page', width: CHECKOUT_FULL.width, height: CHECKOUT_FULL.height,
+    source: { enabled: true, source: { kind: 'uri' as const, uri: CHECKOUT_FULL.uri } } } } : check;
+};
+const NO_REVIEWERS: ReadonlyMap<string, Readonly<{ name: string | null }>> = new Map();
 const WAITING_SCENES: readonly (string | undefined)[] = ['head-waiting', 'head-waiting-several', 'head-unanswered'];
 /** Whom the round asked, through the page's own People owner: Sam alone, Sam and Mika, or Sam in an earlier round. */
 const askedPeople = (scene: string) => {
@@ -416,7 +436,7 @@ export function ReviewDetailSpecimen(
     scene === 'nomachine' || commentReadFailed || commentPageFailed ? 'changes' : scene === 'runs' ? 'runs' : 'findings',
   );
   const [openRowId, setOpenRowId] = React.useState<string | null>(
-    scene === 'findings' || checked ? 'f1' : null,
+    scene === 'findings' || checked || head === 'head-tried' ? 'f1' : scene === 'head-reported' ? 'f2' : null,
   );
   const [decisions, setDecisions] = React.useState<
     Readonly<Record<string, ReviewFindingDecision | 'undecided'>>
@@ -563,7 +583,8 @@ export function ReviewDetailSpecimen(
   const improve = IMPROVE_SCENES[scene];
   const waiting = scene !== 'newround' && !improve && !submitOpen && head !== 'head-decided' && head !== 'head-running' && !WAITING_SCENES.includes(head);
   const blockers = rows.filter(row => row.severity === 'blocker' && row.decision === 'undecided').length;
-  const verifiedFacts = reviewHeadFacts({ doubleCheck: rows.length > 0 ? { verified: head ? rows.length : 4, total: rows.length } : null, appCheck: null });
+  const verifiedFacts = reviewHeadFacts({ doubleCheck: rows.length > 0 ? { verified: head ? rows.length : 4, total: rows.length } : null, appCheck: null,
+    checks: head === 'head-tried' || head === 'head-reported' ? reviewFindingChecksFact({ byFindingId: TRIED_CHECKS, counts: { tried: 1, reported: 1, read: 1 } }, NO_REVIEWERS) : null });
   return (
     <NavigationTitleChromeProvider showsTitle={phone}><Stack.Screen options={{ headerShown: phone }} />
     <ReviewDetailView
@@ -701,6 +722,7 @@ export function ReviewDetailSpecimen(
                   ),
                 }}
                 reviewers={fixture.reviewers}
+                check={head === 'head-tried' || head === 'head-reported' ? checkOf(rowId, head === 'head-reported' && rowId === 'f2') : null}
                 original={null}
                 density="page"
                 divided={divided}
@@ -824,6 +846,7 @@ function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
     renderFinding={(rowId, asking, arrange) => {
       const fixture = fixtures.find(({ finding }) => finding.id === rowId)!;
       return <ReviewFindingPageBody arrange={arrange} excerptOf={NO_MACHINE_COMMENTS.find(({ id }) => id === rowId)} rowId={rowId}
+        check={scene === 'one-tried' ? checkOf(rowId, false) : scene === 'one-picture' ? checkOf('f2', true) : null}
         finding={rowId === 'f2' ? { ...fixture.finding, evidence: 'Read the code, didn’t run it. The save has no way to know that the modal closed.' } : fixture.finding} attribution={null} reviewers={[]} original={null}
         decisionHistory={fixture.finding.filePath ? <ReviewWalkCardLink testID="review-one:whole-file" icon="file-text" label={t('reviewOneByOne.wholeFile')} onPress={() => undefined} /> : null}
         density="page" divided={false} decision={decisions[rowId] ?? 'undecided'} decisionDisabled={false} decisionNote={null} onDecide={() => undefined}

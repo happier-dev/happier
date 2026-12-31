@@ -21,7 +21,9 @@ import { t, usePreferredLanguage } from '@/text';
 
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import type { ReviewFindingCheckView } from '@/components/reviews/detail/reviewFindingCheckWords';
 import type { ReviewFindingReviewer } from '@/components/reviews/finding/ReviewFindingBody';
+import { ReviewFindingCheckWord } from '@/components/reviews/finding/ReviewFindingCheck';
 import {
     ReviewFindingThread,
     ReviewFindingThreadEntries,
@@ -141,6 +143,8 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     taskScope?: ServerAccountScope | null;
     /** The finding's standing words from their owners (round status, already there), after who found it. */
     facts?: readonly string[];
+    /** How the opened round knows it: a word on its row, and what was tried in its body. */
+    check?: ReviewFindingCheckView | null;
     /** Page rows in bulk selection: the row is the checkbox, its check in the decision glyph's place. */
     selection?: Readonly<{ selected: boolean; onToggle: (rowId: string) => void; disabled?: boolean }>;
 }>) {
@@ -325,13 +329,14 @@ function ReviewFindingPageRow(props: Readonly<React.ComponentProps<typeof Review
             finding={finding}
             severityLabel={reviewSeverityLabel(finding.severity)}
             location={location ? <Text selectable numberOfLines={1} style={styles.location}>{location}</Text> : null}
-            attribution={props.attribution ? (
-                <View testID={`review-finding-attribution:${rowId}`} style={styles.attribution}>
+            attribution={props.attribution || props.check ? <>
+                {props.attribution ? <View testID={`review-finding-attribution:${rowId}`} style={styles.attribution}>
                     {props.attribution.backendIds.map((backendId) => (hasAgentIconMark(backendId, theme)
                         ? <AgentIcon key={backendId} agentId={backendId} size={ICON_SIZE.xs} /> : null))}
                     <Text numberOfLines={1} style={styles.attributionText}>{props.attribution.label}</Text>
-                </View>
-            ) : null}
+                </View> : null}
+                {props.check ? <ReviewFindingCheckWord check={props.check} rowId={rowId} /> : null}
+            </> : null}
             facts={props.facts}
             decision={props.decision === null ? null : { value: props.decision, label: props.resolution ?? reviewFindingDecisionLabel(props.decision) }}
             decisionEditable={props.decisionEditable !== false || props.onReopen !== undefined}
@@ -392,6 +397,7 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
             reviewContext={props.reviewContext}
             seenBefore={props.seenBefore}
             reviewers={props.reviewers}
+            check={props.check}
             excerptOf={props.excerptOf}
             arrange={props.arrange}
             notice={props.original === null && !props.decisionHistory && !(props.decision !== null && props.decisionNote) ? null : (

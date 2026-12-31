@@ -16,11 +16,14 @@ import type { RequiredPeopleWaiting } from './reviewRequiredPeople';
  * only when its owner recorded it. Nothing known leaves the line to the round's own summary.
  */
 export function reviewHeadFacts(known: Readonly<{ doubleCheck: Readonly<{ verified: number; total: number }> | null;
+  /** `reviewFindingChecksFact` of the opened round. */
+  checks?: string | null;
   /** `tryItFact` of the opened round. */
   appCheck: string | null }>): readonly string[] {
-  const { doubleCheck, appCheck } = known;
+  const { doubleCheck, appCheck, checks } = known;
   return [
     ...(doubleCheck ? [t('reviewWalkthrough.detail.doubleCheckVerified', doubleCheck)] : []),
+    ...(checks ? [checks] : []),
     ...(appCheck ? [appCheck] : []),
   ];
 }

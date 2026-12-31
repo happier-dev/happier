@@ -17,6 +17,7 @@ import { Link } from '@/components/appShell/workspace/destinationRoute';
 import { resolveReviewCommentSnapshot } from '@/components/reviews/content';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { resolveMarkdownEmphasisTextStyle } from '@/components/markdown/markdownEmphasis';
+import type { ReviewFindingCheckView } from '@/components/reviews/detail/reviewFindingCheckWords';
 import { ReviewFindingPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
 import { CodeBlockViewFrame } from '@/components/ui/code/blocks/CodeBlockViewFrame';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
@@ -39,6 +40,8 @@ import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 
+import { ReviewFindingCheck, ReviewFindingCheckPicture } from './ReviewFindingCheck';
+
 /** One reviewer that reported a finding, in the order they reported it. */
 export type ReviewFindingReviewer = Readonly<{
   label: string;
@@ -55,6 +58,8 @@ export type ReviewFindingSeenBefore = Readonly<{
 export type ReviewFindingParts = Parameters<NonNullable<HappierReviewFindingBodyProps['arrange']>>[0] & Readonly<{
   /** The lines it is about, with the proposed change applied, bare on whatever they stand on. */
   code: React.ReactNode;
+  /** What came out when the finding was tried, for the place that leads the page; `verified` then leaves it out. */
+  picture: React.ReactNode;
   /** The proposed change in words. */
   fix: React.ReactNode;
   notice: React.ReactNode;
@@ -75,6 +80,8 @@ export function ReviewFindingBody(
     reviewContext?: Readonly<{ reviewId: string; commentId: string; serverId: string }>;
     seenBefore?: ReviewFindingSeenBefore;
     reviewers: readonly ReviewFindingReviewer[];
+    /** How the opened round knows it (`presentReviewFindingCheck`); absent when nobody said. */
+    check?: ReviewFindingCheckView | null;
     /** The finding's stored comment: the code captured with it stands in for a patch it doesn't propose. */
     excerptOf?: ReviewCommentV1;
     /** A line between the cause and the code ("Updated after your question", why a decision can't be saved). */
@@ -85,9 +92,10 @@ export function ReviewFindingBody(
     arrange?: (parts: ReviewFindingParts) => React.ReactNode;
   }>,
 ) {
-  const { finding, arrange } = props;
+  const { finding, arrange, check } = props;
   const theme = useWorkTheme();
   const code = useFindingCode(finding, props.excerptOf);
+  const picture = check?.kind === 'tried' ? check.picture : null;
   return (
     <HappierReviewFindingBody
       rowId={props.rowId}
@@ -100,7 +108,9 @@ export function ReviewFindingBody(
       renderMarkdown={(markdown, role, emphasis) => <MarkdownView markdown={markdown}
         textStyle={arrange ? role === 'verification' ? styles.quietProse : styles.about : resolveMarkdownEmphasisTextStyle(emphasis) ?? styles.prose} />}
       renderWhere={() => <ReviewFindingWhere finding={finding} rowId={props.rowId} code={code} />}
-      arrange={arrange ? parts => arrange({ ...parts, verified: finding.evidence ? <ReviewFindingHow evidence={finding.evidence} /> : null, code: code ? <ReviewFindingCodeLines {...code} /> : null, notice: props.notice ?? null,
+      renderVerified={check ? evidence => <ReviewFindingCheck check={check}
+        picture={picture && !arrange ? <ReviewFindingCheckPicture picture={picture} role="page" /> : null}>{evidence}</ReviewFindingCheck> : undefined}
+      arrange={arrange ? parts => arrange({ ...parts, picture: picture ? <ReviewFindingCheckPicture picture={picture} role="lead" /> : null, verified: check ? parts.verified : finding.evidence ? <ReviewFindingHow evidence={finding.evidence} /> : null, code: code ? <ReviewFindingCodeLines {...code} /> : null, notice: props.notice ?? null,
         fix: finding.suggestion && !finding.patch ? <MarkdownView markdown={finding.suggestion} textStyle={styles.quietProse} /> : null }) : undefined}
       notice={props.notice}
       reviewers={props.reviewers.length > 0 ? <ReviewFindingReviewers reviewers={props.reviewers} /> : null}
@@ -115,9 +125,13 @@ export function ReviewFindingBody(
 /** A card says how the finding is known in its first line, and under it only what more there is to say. */
 function ReviewFindingHow({ evidence }: Readonly<{ evidence: string }>) {
   const [first, rest] = splitFirstSentence(evidence);
-  return <View>
+  const { theme } = useUnistyles();
+  return <View style={styles.evidence}>
+    <Icon name="eye" size={ICON_SIZE.md} color={theme.colors.text.primary} />
+    <View style={styles.evidenceWords}>
     <View testID="review-finding-how"><MarkdownView markdown={first} textStyle={styles.how} /></View>
     {rest ? <View testID="review-finding-how-more"><MarkdownView markdown={rest} textStyle={styles.quietProse} /></View> : null}
+    </View>
   </View>;
 }
 
@@ -434,6 +448,8 @@ const styles = StyleSheet.create((theme) => ({
   about: { ...Typography.variant('heading', 'regular'), color: theme.colors.text.secondary },
   how: { ...Typography.variant('body', 'medium'), color: theme.colors.text.primary },
   quietProse: { ...Typography.variant('body'), color: theme.colors.text.secondary },
+  evidence: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
+  evidenceWords: { flex: 1, minWidth: 0 },
   bareCode: { alignSelf: 'stretch', gap: theme.space.s6, paddingVertical: theme.space.s8 },
   corner: { gap: theme.space.s2, minHeight: 72, justifyContent: 'center', paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s10, backgroundColor: theme.colors.surface.inset },
   cornerLine: { ...Typography.mono(), color: theme.colors.text.primary },
