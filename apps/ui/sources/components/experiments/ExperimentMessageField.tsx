@@ -19,6 +19,9 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { describeExperimentMessagePlaceholder } from './experimentCopy';
+import type { ExperimentView } from './experimentView';
+
 export type ExperimentMessageFieldHandle = Readonly<{
     /** Puts the beginning of a message into the field, for the person to finish. */
     begin: (text: string) => void;
@@ -31,7 +34,7 @@ export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHan
     runId: string;
     sessionId: string;
     accountLifetime: ServerAccountScopeLifetime;
-    placeholder: string;
+    view: Pick<ExperimentView, 'end' | 'visitors'>;
 }>>(function ExperimentMessageField(props, ref) {
     const { runId, sessionId, accountLifetime } = props;
     const { serverId, accountId } = accountLifetime.scope;
@@ -66,7 +69,7 @@ export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHan
     return (
         <View style={styles.root}>
             {problem ? <FieldErrorText testID="experiment-message-problem">{problem}</FieldErrorText> : null}
-            <ExperimentMessageBox ref={input} value={owner.read().document.text} onChangeText={write} placeholder={props.placeholder} agentId={agentId} onSend={send} sending={sending} />
+            <ExperimentMessageBox ref={input} value={owner.read().document.text} onChangeText={write} placeholder={describeExperimentMessagePlaceholder(props.view, agentId)} agentId={agentId} onSend={send} sending={sending} />
         </View>
     );
 });

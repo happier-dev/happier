@@ -195,6 +195,8 @@ function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>)
     const sure = kept && item.reason === undefined;
     const broke = item.outcome === 'broke';
     const broken = isExperimentTryBroken(item);
+    // It was judged, and only didn't count: the sign of one that is over, not of one that has no answer.
+    const judged = item.verdict !== undefined || item.outcome === 'tie' || item.outcome === 'worse' || item.outcome === 'left_out' || item.outcome === 'not_confirmed';
     // One the person kept all the same still counts: it only says its two numbers.
     const fell = item.id === view.bestId ? null : readExperimentNotHeld(item);
     const outcome = broke || kept ? describeExperimentReason(item, view) : describeExperimentOutcome(item, view);
@@ -203,8 +205,8 @@ function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>)
         : fell ? t('experiments.notHeldBody', { first: view.measure.format(fell.first), again: view.measure.format(fell.again) }) : describeExperimentReason(item, view) === outcome ? null : describeExperimentReason(item, view);
     return (
         <View style={styles.line}>
-            <Icon name={sure ? 'check-circle' : broken ? 'warning-circle' : 'minus-circle'} size={ICON_SIZE.sm}
-                color={sure ? theme.colors.state.success.foreground : broken ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />
+            <Icon name={sure ? 'check-circle' : broken ? 'warning-circle' : item.verdict?.few ? 'cloud-slash' : judged && !kept ? 'check-circle' : 'minus-circle'} size={ICON_SIZE.sm}
+                color={sure ? theme.colors.state.success.foreground : broken ? theme.colors.state.danger.textForeground : item.verdict?.few ? theme.colors.text.tertiary : judged && !kept ? theme.colors.text.primary : theme.colors.text.secondary} />
             <View style={styles.fill}>
                 <Text variant="heading">{outcome}</Text>
                 {body ? <Text variant="body" style={styles.quiet}>{body}</Text> : null}

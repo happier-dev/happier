@@ -314,6 +314,7 @@ vi.mock('@/text', async () => {
         key === 'workflows.start.agentForStep' || key === 'workflows.run.failedStepOnlySentence' ? `${key}: ${params?.step}`
             // Which file or computer a line names is what these pages are judged by.
             : key.startsWith('workflows.destination.repository.waiting') ? `${key}: ${params?.file ?? params?.files}`
+            : key === 'session.collaboration.discussion.controls.writeTo' ? `${key}: ${params?.name}`
             : key === 'workflows.triggers.row.sourceFileMissing' && params?.file === 'child.yaml' ? `${key}: child.yaml` : key });
 });
 // DOM layer/focus SDK adapters stay outside the real Modal custody owner.
@@ -2424,6 +2425,19 @@ describe('WorkflowRunScreen', () => {
             await vi.waitFor(() => expect(line()).not.toBeNull());
             const machine = getStorage().getState().machines['machine-1']!;
             expect(screen.getTextContent()).toContain(words(machine.metadata!.displayName ?? machine.metadata!.host));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('writes to the Agent of the Session an ended experiment came from', async () => {
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        getStorage().getState().applySessions([createSessionFixture({ id: 'experiment-lead', serverId: servedHomeId, metadata: { path: '/project', host: 'shop', flavor: 'codex' } })]);
+        const run = createWorkflowRunSummaryFixture({ state: 'cancelled', origin: { kind: 'direct', originSessionId: 'experiment-lead' } });
+        const screen = await renderRunScreen({ run, acceptedContext: { ...ACCEPTED_CONTEXT, origin: run.origin }, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } });
+        try {
+            await vi.waitFor(() => expect(screen.root.findAll(({ props }) => props.testID === 'experiment-message.input')[0]?.props.placeholder).toBe('session.collaboration.discussion.controls.writeTo: Codex'));
         } finally {
             await screen.unmount();
         }

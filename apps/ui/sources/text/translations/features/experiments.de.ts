@@ -79,7 +79,7 @@ export const experiments: ExperimentsCopy = {
   outcomeWorse: "Nicht besser",
   outcomeSlower: "Langsamer",
   outcomeBroke: "Etwas ging kaputt",
-  outcomeNotConfirmed: "Es hat nicht gehalten",
+  outcomeNotConfirmed: "Nicht gehalten",
   outcomeLeftOut: "Weggelassen",
   outcomeUnmeasured: "Nicht messbar",
   keptBody: ({ change }) => `${change} gegenüber dem bisher besten.`,

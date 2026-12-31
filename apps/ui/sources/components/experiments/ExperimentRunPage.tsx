@@ -139,8 +139,7 @@ export function ExperimentRunPage(props: Readonly<{
             {...(onMeasure === undefined || view.visitors ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             {...(sessionId === undefined ? { messageField: startStatus } : {
-                messageField: <>{startStatus}<ExperimentMessageField ref={field} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime}
-                    placeholder={view.end === null ? t(view.visitors ? 'experimentVisitors.round.say' : 'experiments.sayNext') : t('experiments.sayAfter')} /></>,
+                messageField: <>{startStatus}<ExperimentMessageField ref={field} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime} view={view} /></>,
                 // With visitors, keeping is their site’s: the question of the round offers it.
                 ...(view.visitors ? {} : { onKeepAnyway: keepAnyway }),
                 onSeeChange: (id: string) => {

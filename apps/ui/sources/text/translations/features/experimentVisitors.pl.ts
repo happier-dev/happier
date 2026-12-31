@@ -1,4 +1,5 @@
 import type { ExperimentVisitorsCopy } from './experimentVisitors.en';
+import { pluralPl } from '../workflowTranslations.shared';
 
 const few = (count: number) => count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14);
 const nastepne = (count: number) => count === 1 ? "następną" : count === 2 ? "dwie następne" : few(count) ? `${count} następne` : `${count} następnych`;
@@ -133,7 +134,11 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     also_better: "Też lepsza niż dzisiejsza wersja. Inna wypadła najlepiej.",
     few: ({ value, before, count, visitors }) => `${value} zamiast ${before}, ale tylko ${osoby(count, visitors)}. To może być przypadek.`,
   },
-  tally: ({ count, helped }) => count === 0 ? "Pierwsza runda." : `Rundy: ${count}, ${helped === 0 ? count === 1 ? "nie pomogła" : "żadna nie pomogła" : `pomogło: ${helped}`}.`,
+  tally: ({ count, helped }) => count === 0 ? "Pierwsza runda."
+    : count === 1 ? (helped === 1 ? "Jedna runda, i pomogła." : "Jedna runda, i nie pomogła.")
+    : helped === 0 ? `${count} ${pluralPl(count, "runda", "rundy", "rund")}, żadna nie pomogła.`
+    : helped === count ? `${count} ${pluralPl(count, "runda", "rundy", "rund")}, i wszystkie pomogły.`
+    : `${count} ${pluralPl(count, "runda", "rundy", "rund")}, z tego ${helped} ${pluralPl(helped, "pomogła", "pomogły", "pomogło")}.`,
   tallyLeftOut: "Jedna runda, pominięta przez Ciebie.",
   round: {
     say: "Powiedz coś przed następną rundą…",

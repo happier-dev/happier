@@ -102,7 +102,7 @@ function readVerdict(view: ExperimentView, result: ExperimentVisitorRecordResult
         : word === 'too_few' || change === 0 ? [] : [words.said(change > 0 ? 'little_better' : 'little_worse')];
     return {
         ...(word === 'did_better' ? {} : { reason: word !== 'too_close' ? words.short(word) : change === 0 ? words.outcome(word) : words.short(change > 0 ? 'better' : 'worse') }),
-        verdict: { word: words.outcome(word), ...(numbers === undefined ? {} : { said: [word === 'too_few' ? words.few(numbers) : words.numbers(numbers), ...after].join(' ') }) },
+        verdict: { word: words.outcome(word), ...(word === 'too_few' ? { few: true as const } : {}), ...(numbers === undefined ? {} : { said: [word === 'too_few' ? words.few(numbers) : words.numbers(numbers), ...after].join(' ') }) },
     };
 }
 

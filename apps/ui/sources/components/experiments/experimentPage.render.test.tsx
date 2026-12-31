@@ -73,6 +73,63 @@ describe('the page of one experiment', () => {
         expect((await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="fell" open={FELL} /></AppPaneProvider>)).findByTestId('experiment-keep-anyway')).not.toBeNull();
     });
 
+    it('says of an opened try whether it was judged, was seen by too few or has no answer', async () => {
+        const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { ExperimentTryDetails } = await import('./ExperimentTryDetails');
+        // The first sign of an opened try is the one beside its verdict.
+        const sign = async (view: ExperimentView, open: string) => (await renderScreen(<ExperimentTryDetails view={{ ...view, tries: view.tries.map((item) => ({ ...item, mustStay: [] })) }} openId={open} />)).root
+            .findAll(({ props }) => ['check-circle', 'cloud-slash', 'minus-circle', 'warning-circle'].includes(props.name))[0]?.props;
+        const fell = EXPERIMENT_SCENES.fell!;
+        const [kept, tie, worse, didNotHold, broke, unmeasured] = [await sign(fell, 'try-1'), await sign(fell, 'try-4'), await sign(fell, 'try-5'), await sign(fell, 'try-8'), await sign(fell, 'try-3'), await sign(fell, 'try-7')];
+        for (const over of [tie, worse, didNotHold, await sign(EXPERIMENT_SCENES.left_out!, 'try-2')]) {
+            expect(over?.name).toBe('check-circle');
+            expect(over?.color).not.toBe(unmeasured?.color);
+            expect(over?.color).not.toBe(kept?.color);
+        }
+        expect([kept?.name, broke?.name, unmeasured?.name]).toEqual(['check-circle', 'warning-circle', 'minus-circle']);
+        const visitors: ExperimentView = { ...fell, tries: [{ ...fell.tries[3]!, outcome: 'unresolved', verdict: { word: 'Too close to call' } }, { ...fell.tries[4]!, outcome: 'unresolved', verdict: { word: 'Too few', few: true } }, { ...fell.tries[5]!, outcome: 'unresolved' }] };
+        expect([(await sign(visitors, 'try-4'))?.name, (await sign(visitors, 'try-5'))?.name, (await sign(visitors, 'try-6'))?.name]).toEqual(['check-circle', 'cloud-slash', 'minus-circle']);
+    });
+
+    it('heads an opened try that did not hold in two words', async () => {
+        const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { ExperimentTryDetails } = await import('./ExperimentTryDetails');
+        const text = (await renderScreen(<ExperimentTryDetails view={EXPERIMENT_SCENES.fell!} openId="try-8" />)).getTextContent();
+        expect(text).toContain('Didn’t hold');
+        expect(text).not.toContain('It didn’t hold');
+    });
+
+    it('marks how it ended: stopped, over at a limit, good enough, or not settled', async () => {
+        const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { EXPERIMENT_VISITOR_STATES } = await import('@/components/dev/experiments/ExperimentVisitorsSpecimen');
+        const { ExperimentNow } = await import('./ExperimentNow');
+        const sign = async (view: ExperimentView) => (await renderScreen(<ExperimentNow view={view} />)).root
+            .findAll(({ props }) => ['check-circle', 'minus-circle', 'stop'].includes(props.name))[0]?.props;
+        const limit = EXPERIMENT_SCENES.limit!;
+        const reached = await sign({ ...limit, end: 'reached' });
+        for (const end of ['tries', 'money', 'time', 'stuck', 'nothing_better'] as const) {
+            const over = await sign({ ...limit, end });
+            expect(over?.name, end).toBe('check-circle');
+            expect(over?.color, end).not.toBe(reached?.color);
+        }
+        expect(reached?.name).toBe('check-circle');
+        expect((await sign({ ...limit, end: 'stopped' }))?.name).toBe('stop');
+        expect((await sign({ ...limit, end: 'failed' }))?.name).toBe('minus-circle');
+        const visitors = (state: string): ExperimentView => ({ ...limit, end: 'stopped', visitors: { now: EXPERIMENT_VISITOR_STATES[state]!, rounds: [], pictures: {} } });
+        expect((await sign(visitors('back')))?.name).toBe('stop');
+        expect((await sign(visitors('released')))?.name).toBe('minus-circle');
+    });
+
+    it('asks for the next try while it runs, and for a message to the Agent once it is over', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { ExperimentVisitorsSpecimen } = await import('@/components/dev/experiments/ExperimentVisitorsSpecimen');
+        const asks = async (page: React.ReactElement) => (await renderScreen(<AppPaneProvider>{page}</AppPaneProvider>)).root.findAll(({ props }) => props.testID === 'experiment-message.input')[0]?.props.placeholder;
+        expect(await asks(<ExperimentPageSpecimen scene="running" />)).toBe('Say something for the next try…');
+        expect(await asks(<ExperimentPageSpecimen scene="fell" />)).toBe('Write to Claude…');
+        expect(await asks(<ExperimentVisitorsSpecimen part="page" option="question" />)).toBe('Say something for the next round…');
+        expect(await asks(<ExperimentVisitorsSpecimen part="page" option="ended" />)).toBe('Write to Claude…');
+    });
+
     it('says only that a try was left out on a phone, without its number', async () => {
         const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const { ExperimentLadder } = await import('./ExperimentLadder');

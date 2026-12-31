@@ -75,12 +75,12 @@ export function ExperimentVisitorsNow(props: Readonly<{
 function BackLine(props: Readonly<{ now: Extract<ExperimentVisitorNow, { kind: 'back' }>; onTryAgain?: () => void; onLook?: () => void }>) {
     const { now } = props;
     const { theme } = useUnistyles();
-    const stopped = <Icon name="minus-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+    const stopped = <Icon name="stop" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />;
     switch (now.state) {
         case 'asked': return <ExperimentNowLine icon={<ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.secondary} />} title={t(now.again ? 'experimentVisitors.back.again' : 'experimentVisitors.back.stopping')} line={now.place === undefined ? undefined : t('experimentVisitors.back.waits', { place: now.place })}><ExperimentVisitorDots state={now.again ? 'unknown' : 'going'} /></ExperimentNowLine>;
         case 'confirmed': return <ExperimentNowLine icon={stopped} title={t('experiments.endStopped')} line={t('experimentVisitors.back.done')}><ExperimentVisitorDots state="back" /></ExperimentNowLine>;
         case 'not_needed': return <ExperimentNowLine icon={stopped} title={t('experiments.endStopped')} line={t('experimentVisitors.back.nobody')} />;
-        case 'superseded': return <ExperimentNowLine icon={stopped} title={t('experimentVisitors.back.released')} line={t('experimentVisitors.back.releasedLine')} />;
+        case 'superseded': return <ExperimentNowLine icon={<Icon name="minus-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} title={t('experimentVisitors.back.released')} line={t('experimentVisitors.back.releasedLine')} />;
         case 'unconfirmed': return (
             <ExperimentNowLine testID="experiment-visitor-unconfirmed" icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />} title={t('experimentVisitors.back.unknown')} line={now.place === undefined ? undefined : [t('experimentVisitors.back.unknownLine', { place: now.place }), ...(now.code === undefined ? [] : [describeVersionFailure(now.code, now.place)])].join(' ')}>
                 <ExperimentVisitorDots state="unknown" />

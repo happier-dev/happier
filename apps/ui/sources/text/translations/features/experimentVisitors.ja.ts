@@ -131,7 +131,10 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     also_better: "これも今のバージョンより良い結果でしたが、別のものが最良でした。",
     few: ({ value, before, visitors }) => `${before}から${value}へ、ただし訪問者は${visitors}人だけです。偶然かもしれません。`,
   },
-  tally: ({ count, helped }) => count === 0 ? "最初のラウンドです。" : `${count}ラウンド、${helped === 0 ? "改善はありませんでした" : `${helped}回改善しました`}。`,
+  tally: ({ count, helped }) => count === 0 ? "最初のラウンドです。"
+    : helped === 0 ? `${count}ラウンド、改善はありませんでした。`
+    : helped === count ? (count === 1 ? "1ラウンド、改善しました。" : `${count}ラウンド、すべてで改善しました。`)
+    : `${count}ラウンドのうち、${helped}ラウンドで改善しました。`,
   tallyLeftOut: "1ラウンド、あなたが除外しました。",
   round: {
     say: "次のラウンドへの一言…",

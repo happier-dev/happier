@@ -3,7 +3,8 @@ type Named = Readonly<{ name: string }>;
 type Version = Readonly<{ title: string; version: string }>;
 
 const NUMBER_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];
-const word = (count: number) => NUMBER_WORDS[count] ?? String(count);
+/** "Two", and from thirteen on the digits. */
+export const word = (count: number) => NUMBER_WORDS[count] ?? String(count);
 
 /** The page of an experiment, the page Experiments and the window that starts one. */
 export const experiments = {
@@ -85,7 +86,7 @@ export const experiments = {
   outcomeWorse: "Not better",
   outcomeSlower: "Slower",
   outcomeBroke: "It broke something",
-  outcomeNotConfirmed: "It didn’t hold",
+  outcomeNotConfirmed: "Didn’t hold",
   outcomeLeftOut: "You left it out",
   outcomeUnmeasured: "Not measured",
   keptBody: ({ change }: Readonly<{ change: string }>) => `${change} against the best one before it.`,

@@ -1,3 +1,5 @@
+import { word } from './experiments.en';
+
 type Name = Readonly<{ name: string }>;
 type Day = Readonly<{ date: string }>;
 type Place = Readonly<{ place: string }>;
@@ -137,7 +139,11 @@ export const experimentVisitors = {
     also_better: "Better than today’s version too. Another one did best.",
     few: ({ value, before, count, visitors }: Readonly<{ value: string; before: string; count: number; visitors: string }>) => `${value} instead of ${before}, but only ${people(count, visitors)} came. That can be chance.`,
   },
-  tally: ({ count, helped }: Readonly<{ count: number; helped: number }>) => count === 0 ? "The first round." : `${count === 1 ? "One round" : `${count} rounds`}, ${helped === 0 ? count === 1 ? "and it didn’t help" : "none of them helped" : count === 1 ? "and it helped" : `${helped} helped`}.`,
+  tally: ({ count, helped }: Readonly<{ count: number; helped: number }>) => count === 0 ? "The first round."
+    : count === 1 ? (helped === 1 ? "One round, and it helped." : "One round, and it didn’t help.")
+    : helped === 0 ? `${word(count)} rounds, none of them helped.`
+    : helped === count ? `${word(count)} rounds, and all of them helped.`
+    : `${word(count)} rounds, ${word(helped).toLowerCase()} of them helped.`,
   tallyLeftOut: "One round, and you left it out.",
   round: {
     say: "Say something for the next round…",

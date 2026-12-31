@@ -9,7 +9,7 @@ import type { ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 
 import { readExperimentStartProblem } from './experimentStartDraft';
 import { readExperimentStart, writeExperimentStartInputs } from './experimentStartInputs';
-import { EXPERIMENT_VISITOR_WORDS } from './experimentCopy';
+import { describeExperimentHeadline, EXPERIMENT_VISITOR_WORDS } from './experimentCopy';
 import { layoutExperimentPath } from './experimentPathLayout';
 import { readExperimentVisitorView } from './experimentVisitorRun';
 import { useExperimentVisitorAnswer } from './useExperimentVisitorAnswer';
@@ -83,6 +83,20 @@ describe('an experiment whose visitors decide, from its window to its page', () 
             question: { asks: ['next_round'], nextVersionIds: ['c'], answerUntilMs: NOW + DAY } }, EXPERIMENT_VISITOR_WORDS);
         const screen = await renderScreen(<ExperimentLadder view={view} onOpen={() => {}} />);
         expect([...new Set(screen.findAll((node) => typeof node.props.version?.picture?.uri === 'string').map((node) => node.props.version.picture.uri))]).toEqual(['c.png', 'a.png', 'now.png']);
+    });
+
+    it('says how many rounds helped in words, and on a phone the number only of a version that was worse', async () => {
+        const { ExperimentLadder } = await import('./ExperimentLadder');
+        const view = readExperimentVisitorView(BARE, { versions: ['now', 'a', 'b', 'c', 'd'].map((id) => ({ id, name: `Version ${id}`, value: { kind: 'text', text: id } })), rounds: [
+            { round: 1, bestVersionId: 'now', shown: ['a', 'b'], results: [{ versionId: 'a', outcome: 'kept', value: 5, baseValue: 3, assigned: 1851 }, { versionId: 'b', outcome: 'worse', value: 2, baseValue: 3, assigned: 1844 }] },
+            { round: 2, bestVersionId: 'a', shown: ['c', 'd'], results: [{ versionId: 'c', outcome: 'too_close', value: 6, baseValue: 5, assigned: 1838 }, { versionId: 'd', outcome: 'too_few', value: 8, baseValue: 5, assigned: 84 }] },
+        ] }, EXPERIMENT_VISITOR_WORDS);
+        expect(describeExperimentHeadline(view).tally).toBe('Two rounds, one of them helped.');
+        const phone = await renderScreen(<ExperimentLadder view={view} onOpen={() => {}} />);
+        const line = (id: string) => phone.findByTestId(`experiment-rung-round:${id}`)?.props.accessibilityLabel;
+        expect(line('1:b')).toMatch(/^Version b, 2\. /);
+        expect(line('2:c')).toBe('Version c, A bit better, can be chance');
+        expect(line('2:d')).toBe('Version d, Too few visitors');
     });
 
     it('shows the same versions on a wide page as on a phone when nobody was counted, each with its reason', async () => {

@@ -33,7 +33,7 @@ export type ExperimentTry = ExperimentTryRevision & Readonly<{
     /** Why it wasn't kept, in a few words. */
     reason?: string;
     /** What visitors decided, in the site's own terms: its word, and what it stands on. */
-    verdict?: Readonly<{ word: string; said?: string }>;
+    verdict?: Readonly<{ word: string; said?: string; /** Too few came to say anything. */ few?: true }>;
     /** One answer for each thing that must stay, in the person's own words. */
     mustStay?: readonly ExperimentMustStay[];
     begunDifferently?: boolean;

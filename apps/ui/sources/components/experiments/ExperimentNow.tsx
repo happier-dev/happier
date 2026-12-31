@@ -40,14 +40,17 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
                         best === fell ? t('experiments.chosenTally', { name: fell.name }) : best && best.value !== null ? t('experiments.fellBest', { name: best.name, value: view.measure.format(best.value) }) : t('experiments.endStays')].filter(Boolean).join(' ')} />
             );
         }
+        const endMark = (sign: 'good' | 'over' | 'stopped' | 'open') => sign === 'stopped' ? <Icon name="stop" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+            : <Icon name={sign === 'open' ? 'minus-circle' : 'check-circle'} size={ICON_SIZE.sm} color={sign === 'good' ? theme.colors.state.success.foreground : sign === 'over' ? theme.colors.text.primary : theme.colors.text.secondary} />;
         const again = view.confirmed === null ? null : describeExperimentConfirmation(view.confirmed, view.confirmedByOwnCheck === true);
         if (view.compared && end !== 'stopped' && end !== 'failed') {
-            return <ExperimentNowLine icon={<Icon name={best && view.confirmed !== 'not_known' ? 'check-circle' : 'minus-circle'} size={ICON_SIZE.sm} color={best && view.confirmed !== 'not_known' ? theme.colors.state.success.foreground : theme.colors.text.secondary} />}
+            return <ExperimentNowLine icon={endMark(best ? view.confirmed !== 'not_known' ? 'good' : 'open' : hasUnkeptBetterVersion(view) ? 'open' : 'over')}
                 title={best ? view.chosen ? t('experiments.chosenTally', { name: best.name }) : t('experiments.compareEnd', { name: best.name }) : t(hasUnkeptBetterVersion(view) ? 'experiments.compareEndNotKept' : 'experiments.compareEndNone')} line={best ? again ?? undefined : t('experiments.endStays')} />;
         }
         const sure = end === 'reached' && view.confirmed !== 'not_known';
         return (
-            <ExperimentNowLine icon={<Icon name={sure ? 'check-circle' : 'minus-circle'} size={ICON_SIZE.sm} color={sure ? theme.colors.state.success.foreground : theme.colors.text.secondary} />}
+            // What ended it at a limit is over; what failed, or has no answer, isn't settled.
+            <ExperimentNowLine icon={endMark(sure ? 'good' : end === 'stopped' ? 'stopped' : end === 'failed' || end === 'reached' ? 'open' : 'over')}
                 title={sure && view.measure.target !== null ? capitalizeExperimentWords(view.measure.formatTarget(view.measure.target)) : view.endReason !== undefined && isExperimentStartUnmeasured(view) ? t('experiments.moved.unmeasured') : describeExperimentEnd(end)}
                 line={best && best.value !== null ? view.confirmed === 'held' && view.confirmedByOwnCheck !== true ? t('experiments.endHeldTwice', { value: view.measure.format(best.value), name: best.name }) : [t('experiments.endBest', { value: view.measure.format(best.value), name: best.name }), ...(again === null ? [] : [again])].join(' ') : view.endReason ?? t('experiments.endStays')} />
         );

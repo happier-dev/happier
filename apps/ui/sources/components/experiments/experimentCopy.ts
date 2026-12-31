@@ -1,3 +1,4 @@
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { describeVersionFailure } from '@/components/projects/deployments/versions/useVersionEffect';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -65,6 +66,12 @@ export function describeExperimentVisitorRound(view: ExperimentView): string | n
     const { current, visitors } = view;
     if (!visitors || view.end !== null) return null;
     return visitors.now?.kind === 'question' ? t('experimentVisitors.round.asks') : current ? t('experimentVisitors.now.round', { count: current.order }) : null;
+}
+
+/** What the message field asks for: a word for what comes next, and after the end simply a message to the Agent. */
+export function describeExperimentMessagePlaceholder(view: Pick<ExperimentView, 'end' | 'visitors'>, agentId: string | null): string {
+    if (view.end === null) return t(view.visitors ? 'experimentVisitors.round.say' : 'experiments.sayNext');
+    return agentId === null ? t('experiments.sayAfter') : t('session.collaboration.discussion.controls.writeTo', { name: resolveAgentCatalogTitle(agentId) });
 }
 
 export function describeExperimentStage(current: Pick<ExperimentCurrentTry, 'stage' | 'readingsDone' | 'readingsTotal'>): string {
