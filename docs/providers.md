@@ -4723,6 +4723,12 @@ reasoning fields as supplied. Home enforces any configured reasoning effort
 limit. The provider handles Messages thinking budgets. If Home refuses a
 request under the share's policy, the Session receives the broker's reason.
 
+An attached Run on another person's computer can use the brokered share and
+model applied to its Session. The broker uses the Session's admitted requester
+and applies the share's limits. This also works with Restricted computer access,
+without storing the requester's sign-in on that computer. Runs that need the
+requester's own saved sign-in still require it.
+
 For a placed Session, the Team broker projects its controller endpoint through
 the Session's existing guest loopback and preserves the discovered application
 path. The holder passes the admitted late credential overlay to the native

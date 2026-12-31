@@ -5,7 +5,7 @@ import { isSignedInOnAnotherAccountsMachine } from '../sessionEncryption/ownMach
 import { offersModelReasoningEffort } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { readPersonalConnectedAccountMachineRefusal } from '../connectedServices/connectedAccountMachinePlacement';
 import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED, type SessionConnectedServiceAuthSwitchErrorCode } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
-import { callLocalSessionRunnerRestartAdmission } from '@/session/transport/rpc/localSessionRpcChannel';
+import { callLocalSessionRunnerRestartAdmission, readLocalSessionRunBrokerAuthority } from '@/session/transport/rpc/localSessionRpcChannel';
 import type { SessionRunnerRestartAdmissionAttempt } from '../plannedRunnerRestart/sessionRunnerRestartAdmission';
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
 import { continueSessionGrantUsageLimitReset } from '../connectedServices/sessionGrants/continueSessionGrantUsageLimitReset';
@@ -1940,24 +1940,35 @@ export async function startDaemonSessionControlRuntime(
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
     if (!tracked) return unavailable;
     const signal = shutdownCancellationDomains.daemonWorkSignal;
+    const custodianAccountId = params.externalActionAccountId ?? readPreviewAccountIdFromToken(params.credentials.token);
+    const request = { v: 1 as const, executionRunId: input.executionRunId,
+      ...(input.expectedIntent !== undefined ? { expectedIntent: input.expectedIntent } : {}),
+      expectedOccurrenceId: input.expectedOccurrenceId };
+    const isTrackedCurrent = () => !signal.aborted && !controlRuntimeResourcesDisposed && !isRuntimePublicationQuiescing()
+      && isCurrentTrackedSession(params.trackedSessionsByKey, tracked) && tracked.reportMarkerCustody?.retiring !== true;
+    const admittedRequester = readTrackedRequester(tracked, params.serverId);
+    if (admittedRequester && (tracked.scopedSessionRequester || admittedRequester.accountId !== custodianAccountId)
+      && !input.expectedDirectMaterialUse) {
+      if (admittedRequester.accountId !== input.requestingAccountId
+        || admittedRequester.serverId !== params.serverId || admittedRequester.machineId !== params.machineId) {
+        return { status: 'not_current', reason: 'identity_mismatch' };
+      }
+      if (!isTrackedCurrent()) return unavailable;
+      const authority = await readLocalSessionRunBrokerAuthority({ sessionId: input.sessionId, accountId: admittedRequester.accountId,
+        expectedHostPid: tracked.sessionRunnerPid ?? tracked.pid, request, signal });
+      return isTrackedCurrent() && authority ? authority : unavailable;
+    }
     return await withSessionAccountContext(input.sessionId, async requester => {
-      const custodianAccountId = params.externalActionAccountId ?? readPreviewAccountIdFromToken(params.credentials.token);
       const accountId = requester?.bootstrap.attribution.accountId ?? custodianAccountId;
       if (accountId !== input.requestingAccountId) return { status: 'not_current', reason: 'identity_mismatch' } as const;
       return await withTrackedSessionRpcContext({
         tracked, credentials: params.credentials, custodianAccountId,
         serverId: params.serverId, machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl,
         ...(requester ? { requesterBootstrap: requester.bootstrap } : {}), signal,
-        isTrackedCurrent: () => !controlRuntimeResourcesDisposed && !isRuntimePublicationQuiescing()
-          && isCurrentTrackedSession(params.trackedSessionsByKey, tracked) && tracked.reportMarkerCustody?.retiring !== true
-          && (!requester || tracked.requesterSessionRuntimeContext === requester),
+        isTrackedCurrent: () => isTrackedCurrent() && (!requester || tracked.requesterSessionRuntimeContext === requester),
       }, async callRpc => SessionExecutionRunBrokerAuthorityResponseV1Schema.parse(await callRpc(
         `${input.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1}`,
-        { v: 1, executionRunId: input.executionRunId,
-          ...(input.expectedIntent !== undefined ? { expectedIntent: input.expectedIntent } : {}),
-          expectedOccurrenceId: input.expectedOccurrenceId,
-          ...(input.expectedDirectMaterialUse ? { expectedDirectMaterialUse: input.expectedDirectMaterialUse } : {}),
-        },
+        { ...request, ...(input.expectedDirectMaterialUse ? { expectedDirectMaterialUse: input.expectedDirectMaterialUse } : {}) },
       ))) ?? unavailable;
     }, undefined, signal);
   };
@@ -15270,6 +15281,36 @@ export async function startDaemonSessionControlRuntime(
       }
     }
   };
+  const prepareRunnerTeamModelBinding = async (request: ExecutionRunProviderLaunchRequest,
+    context: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1], tracked: TrackedSession,
+    authority: { providerSettingsOperationContext?: SavedSecretOperationContextV1 }
+      | Pick<ReturnType<typeof createScopedSessionTeamModelReads>, 'brokerAuthority' | 'homeDomainAction'>) => {
+    const team = request.teamCredentialModel;
+    if (!team || !params.openTeamCredentialProviderBinding
+      || !request.selection || !('providerConnectionId' in request.selection) || request.selection.providerConnectionId !== null
+      || request.selection.agentTargetKey !== team.agentTargetKey || request.selection.modelId !== team.modelId) {
+      throw new SessionTeamCredentialLaunchUnavailableError();
+    }
+    if (team.deliveryMode === 'vendor-native') {
+      const accepted = tracked.spawnOptions?.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
+      if (accepted?.resourceId !== team.resourceId || accepted.teamId !== team.teamId
+        || accepted.deliveryMode !== team.deliveryMode || !team.nativeDelivery
+        || !isDeepStrictEqual(accepted.nativeDelivery, team.nativeDelivery)) {
+        throw new SessionTeamCredentialLaunchUnavailableError();
+      }
+    }
+    const signal = context.signal ?? shutdownCancellationDomains.daemonWorkSignal;
+    const lent = 'brokerAuthority' in authority ? {}
+      : await readLentTeamModelForRun({ token: params.credentials.token, serverId: params.serverId,
+          serverHttpBaseUrl: params.serverBaseUrl }, { sessionId: context.sessionId, tracked, selection: team,
+          requesterToken: authority.providerSettingsOperationContext?.credentials.token, signal });
+    return await params.openTeamCredentialProviderBinding({ sessionId: context.sessionId,
+      consumer: { kind: 'execution_run', executionRunId: request.runId },
+      teamId: team.teamId, resourceId: team.resourceId, expectedResourceRevision: team.expectedResourceRevision,
+      deliveryMode: team.deliveryMode, ...(team.nativeDelivery ? { nativeDelivery: team.nativeDelivery } : {}),
+      agentId: request.agentId, agentTargetKey: team.agentTargetKey, modelId: team.modelId, ...lent, ...authority, signal,
+    });
+  };
   const resolveRunnerProviderPreparation = async (request: ExecutionRunProviderLaunchRequest,
     context: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1]): Promise<RunnerExecutionRunProviderPreparation | null> => {
     const unavailable = readDaemonProviderUnavailable();
@@ -15278,8 +15319,43 @@ export async function startDaemonSessionControlRuntime(
     if (!tracked) throw reportRunProviderAuthorizationRefusal('run_runner_missing', 'runner_snapshot');
     if (!await context.isCurrent()) throw reportRunProviderAuthorizationRefusal('runner_service_no_longer_current', 'runner_snapshot');
     context.signal?.throwIfAborted();
+    const expectedScopeKey = request.expectedAccountSettingsScopeKey;
+    const readFeatureEnabled = async () => {
+      const serverSnapshot = await traceRunPreparationPhase(request.runId, 'request_features', context.signal,
+        () => readServerFeaturesSnapshotForRead({
+          serverUrl: params.serverBaseUrl,
+          signal: context.signal,
+          readOwner: params.resolveServerFeaturesSnapshot,
+        }));
+      return resolveCliFeatureDecision({ featureId: 'providers', env: params.processEnv,
+        ...(serverSnapshot ? { serverSnapshot } : {}) }).state === 'enabled';
+    };
+    if (expectedScopeKey === undefined) {
+      const refuse = (reason: RunProviderAuthorizationRefusal) => reportRunProviderAuthorizationRefusal(reason, 'runner_snapshot');
+      const attribution = readTrackedRequester(tracked, params.serverId);
+      if (!attribution || request.teamCredentialModel?.deliveryMode !== 'brokered') throw refuse('request_account_missing');
+      const custody = readScopedRequesterSessionCustody({ trackedSessions: params.trackedSessionsByKey,
+        sessionId: context.sessionId, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
+        attribution, isCurrent: context.isCurrent });
+      if (!custody) throw refuse('request_account_missing');
+      const restricted = await readRestrictedTeamModelAccess({ token: params.credentials.token, serverId: params.serverId,
+        serverHttpBaseUrl: params.serverBaseUrl }, context.sessionId, tracked.scopedSessionRequester);
+      if (!restricted) throw refuse('run_authority_unavailable');
+      const readCurrentnessRefusal = async (): Promise<RunProviderAuthorizationRefusal | null> => readDaemonProviderUnavailable()
+        ?? (await custody.isCurrent() ? null : readDaemonProviderUnavailable() ?? 'requester_custody_replaced');
+      const featureEnabled = await readFeatureEnabled();
+      const refusal = await readCurrentnessRefusal();
+      if (refusal) throw refuse(refusal);
+      return { providerAccountId: custody.attribution.accountId, machineId: params.machineId, happyHomeDir: configuration.happyHomeDir,
+        featureEnabled, readCurrentnessRefusal,
+        prepareTeamCredentialProviderBinding: async () => prepareRunnerTeamModelBinding(request, context, tracked, {
+          homeDomainAction: restricted.reads.homeDomainAction,
+          brokerAuthority: restricted.reads.brokerAuthority,
+        }),
+      };
+    }
     const account = await traceRunPreparationPhase(request.runId, 'request_account_context', context.signal, () =>
-      resolveAttachedProviderAccount(context.sessionId, tracked, request.expectedAccountSettingsScopeKey,
+      resolveAttachedProviderAccount(context.sessionId, tracked, expectedScopeKey,
         shutdownCancellationDomains.daemonWorkSignal, 'provider_authorization_changed', request));
     try {
       if (!account.broughtProvider && account.savedSecretOperationContext && request.selection && 'providerConnectionId' in request.selection) {
@@ -15292,12 +15368,7 @@ export async function startDaemonSessionControlRuntime(
         () => account.readCheckedAccountSnapshot());
       if (settings.reason) throw account.refuse(settings.reason);
       const accountSettingsSnapshot = settings.snapshot;
-      const serverSnapshot = await traceRunPreparationPhase(request.runId, 'request_features', context.signal,
-        () => readServerFeaturesSnapshotForRead({
-          serverUrl: params.serverBaseUrl,
-          signal: context.signal,
-          readOwner: params.resolveServerFeaturesSnapshot,
-        }));
+      const featureEnabled = await readFeatureEnabled();
       const projectProviderModels = params.projectProviderModels;
       const refusal = await readCurrentnessRefusal();
       if (refusal) throw account.refuse(refusal);
@@ -15308,8 +15379,7 @@ export async function startDaemonSessionControlRuntime(
           ? { daemonNativeHomeEnvironment: params.processEnv ?? process.env } : {}),
         readAccountSettingsSnapshot: account.readCurrentAccountSettingsSnapshot,
         ...(account.savedSecretOperationContext ? { savedSecretOperationContext: account.savedSecretOperationContext } : {}),
-        featureEnabled: resolveCliFeatureDecision({ featureId: 'providers', env: params.processEnv,
-          ...(serverSnapshot ? { serverSnapshot } : {}) }).state === 'enabled',
+        featureEnabled,
         readCurrentnessRefusal,
         readBackgroundTaskUnavailable: () => {
           const reason = readDaemonProviderUnavailable();
@@ -15330,41 +15400,17 @@ export async function startDaemonSessionControlRuntime(
                 read: (projection, signal) => projectProviderModels(projection, signal),
               } } : {}),
             }),
-        ...(request.teamCredentialModel ? { prepareTeamCredentialProviderBinding: async () => {
-          const team = request.teamCredentialModel!;
-          if (!params.openTeamCredentialProviderBinding
-            || !request.selection || !('providerConnectionId' in request.selection) || request.selection.providerConnectionId !== null
-            || request.selection.agentTargetKey !== team.agentTargetKey || request.selection.modelId !== team.modelId) {
-            throw new SessionTeamCredentialLaunchUnavailableError();
-          }
-          if (team.deliveryMode === 'vendor-native') {
-            const accepted = tracked.spawnOptions?.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
-            if (accepted?.resourceId !== team.resourceId || accepted.teamId !== team.teamId
-              || accepted.deliveryMode !== team.deliveryMode || !team.nativeDelivery
-              || !isDeepStrictEqual(accepted.nativeDelivery, team.nativeDelivery)) {
-              throw new SessionTeamCredentialLaunchUnavailableError();
-            }
-          }
-          const signal = context.signal ?? shutdownCancellationDomains.daemonWorkSignal;
-          const lent = await readLentTeamModelForRun({ token: params.credentials.token, serverId: params.serverId,
-            serverHttpBaseUrl: params.serverBaseUrl }, { sessionId: context.sessionId, tracked, selection: team,
-            requesterToken: account.savedSecretOperationContext?.credentials.token, signal });
-          return await params.openTeamCredentialProviderBinding({ sessionId: context.sessionId,
-            consumer: { kind: 'execution_run', executionRunId: request.runId },
-            teamId: team.teamId, resourceId: team.resourceId, expectedResourceRevision: team.expectedResourceRevision,
-            deliveryMode: team.deliveryMode, ...(team.nativeDelivery ? { nativeDelivery: team.nativeDelivery } : {}),
-            agentId: request.agentId, agentTargetKey: team.agentTargetKey, modelId: team.modelId, ...lent,
-            ...(account.savedSecretOperationContext ? { providerSettingsOperationContext: account.savedSecretOperationContext } : {}),
-            signal,
-          });
-        } } : {}),
+        ...(request.teamCredentialModel ? { prepareTeamCredentialProviderBinding: async () =>
+          prepareRunnerTeamModelBinding(request, context, tracked,
+            account.savedSecretOperationContext ? { providerSettingsOperationContext: account.savedSecretOperationContext } : {}),
+        } : {}),
         prepareManagedEndpoint: async ({ scope, authorization, registerCleanup, signal, backgroundTaskDirect }) => {
           const unavailable = () => createForegroundProviderError('provider_endpoint_unavailable');
           if (scope.kind !== 'execution_run' || scope.executionRunId !== request.runId || !request.controllerOccurrenceId
             || !await context.isCurrent() || !await account.isCurrent()) throw unavailable();
           const proof: ManagedRunBindingProof = { executionRunId: request.runId,
             executionRunOccurrenceId: request.controllerOccurrenceId, agentId: request.agentId, modelId: authorization.binding.selection.model.id,
-            runtimeBindingBasis: projectProviderRuntimeBindingBasis(authorization), expectedAccountSettingsScopeKey: request.expectedAccountSettingsScopeKey };
+            runtimeBindingBasis: projectProviderRuntimeBindingBasis(authorization), expectedAccountSettingsScopeKey: expectedScopeKey };
           const opened = await openAttachedManagedRunBinding({ sessionId: context.sessionId, tracked, proof,
             signal: signal ?? context.signal ?? shutdownCancellationDomains.daemonWorkSignal });
           const binding = opened ? providerBrokerBindingReleaseById.get(opened.bindingId) : null;

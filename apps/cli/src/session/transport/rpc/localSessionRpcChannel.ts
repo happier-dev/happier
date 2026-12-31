@@ -18,6 +18,10 @@ import { chmod, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/p
 import { createServer, request as httpRequest, type Agent, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createNetServer, type Server as NetServer, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
+import {
+  SessionExecutionRunBrokerAuthorityRequestV1Schema, SessionExecutionRunBrokerAuthorityResponseV1Schema,
+  type SessionExecutionRunBrokerAuthorityResponseV1,
+} from '@happier-dev/protocol/daemon/executionRuns';
 import { AccountEncryptionCurrentnessResponseSchema, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountActivityDeliveryPresenceV1Schema } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
 import { z } from 'zod/mini';
@@ -74,6 +78,11 @@ const TRANSCRIPT_SECRETS_PATH = '/v1/session-rpc/transcript-secrets';
 const CAPABILITY_NOTICE_PATH = '/v1/session-rpc/capability-notice';
 /** The daemon reads the live work a Session's own runner already reports to it, without any sign-in for that Session. */
 const LIVE_WORK_PATH = '/v1/session-rpc/live-work';
+// The daemon can attest a live Run for Home even when the runner cannot serve owner Session RPC.
+const RUN_BROKER_AUTHORITY_PATH = '/v1/session-rpc/run-broker-authority';
+const LocalRunBrokerAuthorityRequestSchema = z.pick(SessionExecutionRunBrokerAuthorityRequestV1Schema, {
+  v: true, executionRunId: true, expectedIntent: true, expectedOccurrenceId: true,
+});
 const RUNNER_RESTART_ADMISSION_PATH = '/v1/session-rpc/runner-restart-admission';
 const CONTENT_CONTEXT_PATH = '/v1/session-rpc/content-context';
 const LocalSessionContentContextSchema = z.discriminatedUnion('mode', [
@@ -433,7 +442,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
   }
   if (request.method !== 'POST' || (request.url !== CALL_PATH && request.url !== CANCEL_PATH
     && request.url !== TRANSCRIPT_SECRETS_PATH && request.url !== CAPABILITY_NOTICE_PATH && request.url !== LIVE_WORK_PATH
-    && request.url !== RUNNER_RESTART_ADMISSION_PATH
+    && request.url !== RUNNER_RESTART_ADMISSION_PATH && request.url !== RUN_BROKER_AUTHORITY_PATH
     && request.url !== CONTENT_CONTEXT_PATH && request.url !== STOP_REASON_PATH && request.url !== IDLE_SESSION_STOP_NOTICE_PATH)) {
     reply(response, 404, { error: 'Not found', errorCode: 'local_session_unavailable' });
     return;
@@ -498,6 +507,32 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
       return;
     }
     reply(response, 200, { liveWork: await registered.target.readLiveWork().catch(() => null) });
+    return;
+  }
+  if (request.url === RUN_BROKER_AUTHORITY_PATH) {
+    const { sessionId, accountId, request: authorityRequest } = readRecord(body);
+    const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
+    if (!registered || !registered.accountId || registered.accountId !== accountId || typeof sessionId !== 'string') {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    if (!await isTrustedCaller(registered.target, request)) {
+      reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
+      return;
+    }
+    const method = SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1;
+    const authorization = resolveSocketRpcSameAccountSessionAuthorizationV1(method, sessionId);
+    const parsed = LocalRunBrokerAuthorityRequestSchema.safeParse(authorityRequest);
+    if (!parsed.success || !authorization) {
+      reply(response, 400, { error: 'Invalid Run broker authority request', errorCode: 'RPC_FORBIDDEN' });
+      return;
+    }
+    reply(response, 200, await registered.target.handleRequest({
+      method: `${sessionId}:${method}`,
+      params: parsed.data,
+      authorization,
+      callerAuthority: 'account_automation',
+    }));
     return;
   }
   if (request.url === RUNNER_RESTART_ADMISSION_PATH) {
@@ -1004,6 +1039,22 @@ export async function readLocalSessionLiveWork(input: Readonly<{
   if (!descriptor || descriptor.pid !== input.expectedHostPid) return null;
   const response = await postJson(descriptor, LIVE_WORK_PATH, { sessionId: input.sessionId }, input.signal).catch(() => null);
   const parsed = SessionInputLiveWorkSchema.safeParse((response?.body as { liveWork?: unknown } | null | undefined)?.liveWork);
+  return response?.status === 200 && parsed.success ? parsed.data : null;
+}
+
+/** Read broker authority from the exact adopted requester runner through its daemon-only channel. */
+export async function readLocalSessionRunBrokerAuthority(input: Readonly<{
+  sessionId: string;
+  accountId: string;
+  expectedHostPid: number;
+  request: z.infer<typeof LocalRunBrokerAuthorityRequestSchema>;
+  signal?: AbortSignal;
+}>): Promise<SessionExecutionRunBrokerAuthorityResponseV1 | null> {
+  const descriptor = readDescriptor(input.sessionId);
+  if (!descriptor || descriptor.accountId !== input.accountId || descriptor.pid !== input.expectedHostPid) return null;
+  const response = await postJson(descriptor, RUN_BROKER_AUTHORITY_PATH,
+    { sessionId: input.sessionId, accountId: input.accountId, request: input.request }, input.signal).catch(() => null);
+  const parsed = SessionExecutionRunBrokerAuthorityResponseV1Schema.safeParse(response?.body);
   return response?.status === 200 && parsed.success ? parsed.data : null;
 }
 

@@ -145,6 +145,7 @@ export type TeamCredentialProviderBrokerOpenInput = Readonly<{
     actorAccountId: string;
     authentication: SessionAccessAuthentication;
     request: ProviderBrokerOpenRequestV1;
+    restrictedAttachedSessionId?: string;
     readCurrentPresence: BrokerOpenPresenceReader;
     nowMs: number;
     grantId: string;
@@ -462,6 +463,9 @@ async function resolveOpenExecutionRunCurrentness(
         ...(options?.resolveCredentialContext ? { resolveCredentialContext: true } : {}),
     });
     if (!current.ok) return current;
+    if (input.restrictedAttachedSessionId !== undefined && current.parentSessionId !== input.restrictedAttachedSessionId) {
+        return failure('operation_not_current');
+    }
     if (expectedOccurrenceId !== null && current.occurrenceId !== expectedOccurrenceId) {
         return closedFailure('operation_not_current', 'execution_run_occurrence_mismatch');
     }

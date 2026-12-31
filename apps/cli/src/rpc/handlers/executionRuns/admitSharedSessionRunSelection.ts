@@ -15,17 +15,22 @@ const sharedStartFields = new Set([
 /** The Session runtime owns the concrete selection. A shared start uses it as applied. */
 export function admitSharedSessionRunSelection(
   input: Record<string, unknown>, selection: ExecutionRunAppliedParentSelection | undefined,
+  permission: 'inherit' | 'owner_choice' = 'inherit',
 ) {
   const mismatch = {
     ok: false as const, errorCode: 'execution_run_selection_mismatch',
     error: 'Start this Agent Run with the Session’s Agent, model, sign-in and permission mode.',
     details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
   };
-  if (!selection || selection.status !== 'applied' || !selection.permissionMode) return {
-    ok: false as const, errorCode: 'execution_run_parent_selection_unavailable',
-    error: 'The Session’s current Agent, model and sign-in are unavailable.',
-    details: withExecutionRunStartFailureDetails(selection?.status === 'unavailable' ? selection.failureCause : undefined, 'noRunCreated'),
-  };
+  if (!selection || selection.status !== 'applied' || !selection.permissionMode) {
+    const failureCause = selection?.status === 'unavailable' ? selection.failureCause : undefined;
+    return {
+      ok: false as const, errorCode: 'execution_run_parent_selection_unavailable',
+      error: 'The Session’s current Agent, model and sign-in are unavailable.',
+      ...(failureCause ? { failureCause } : {}),
+      details: withExecutionRunStartFailureDetails(failureCause, 'noRunCreated'),
+    };
+  }
   const sessionPermission = executionRunPermissionModeFromSessionModeV1(selection.permissionMode);
   const request = ExecutionRunStartAdmissionRequestSchema.safeParse({
     ...input,
@@ -40,11 +45,11 @@ export function admitSharedSessionRunSelection(
     || modelSelection !== undefined && !sameStrictJsonValue(modelSelection, selection.modelSelection ?? null)
     || teamCredentialModel !== undefined && !sameStrictJsonValue(teamCredentialModel, selection.teamCredentialModel)
     || connectedServices !== undefined && !sameStrictJsonValue(connectedServices, selection.connectedServices)
-    || permissionMode !== sessionPermission) return mismatch;
+    || permission === 'inherit' && permissionMode !== sessionPermission) return mismatch;
   const ceiling = executionRunPermissionIntentV1(sessionPermission);
   const { modelId: _modelId, modelSelection: _modelSelection, teamCredentialModel: _teamCredentialModel,
     connectedServices: _connectedServices, ...start } = input;
   return { ok: true as const, ceiling, selection, launchOrigin: request.data.launchOrigin,
-    input: { ...start, backendTarget: selection.backendTarget, permissionMode: sessionPermission },
+    input: { ...start, backendTarget: selection.backendTarget, permissionMode },
   };
 }

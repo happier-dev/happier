@@ -72,7 +72,8 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
     // Only the actual Provider or Team model can occupy the retained launch slot.
     if (providerLaunch && (sourceBound || team)) {
         const expectedAccountSettingsScopeKey = accountSettingsSnapshot?.scopeKey ?? resolveAccountSettingsSnapshot?.admittedAccountScopeKey;
-        if (!expectedAccountSettingsScopeKey) {
+        const sessionBrokerWithoutSignIn = input.scope === 'session_owned' && team?.deliveryMode === 'brokered';
+        if (!expectedAccountSettingsScopeKey && !sessionBrokerWithoutSignIn) {
             if (team) throw new SessionTeamCredentialLaunchUnavailableError();
             throw Object.assign(new Error('provider_connection_not_found'), { code: 'provider_connection_not_found' });
         }
@@ -87,7 +88,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
             ...(controllerOccurrenceId ? { controllerOccurrenceId } : {}),
             connectedServices: input.connectedServices ?? null,
             ...(input.providerConnectedServices ? { providerConnectedServices: input.providerConnectedServices } : {}),
-            expectedAccountSettingsScopeKey,
+            ...(expectedAccountSettingsScopeKey ? { expectedAccountSettingsScopeKey } : {}),
         }, input.signal));
         if (prepared.cleanupOnExit) input.retainCleanup?.(prepared.cleanupOnExit);
         return prepared;

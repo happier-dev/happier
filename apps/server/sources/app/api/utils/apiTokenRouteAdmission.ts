@@ -227,7 +227,9 @@ export async function admitRestrictedMachineActionRoute(
         let teamId = body.teamId;
         let resourceId = body.resourceId;
         if (opensTeamBroker) {
-            if (request.url !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1 || consumer?.kind !== "session" || body.initiatorMachineId !== machineId) return false;
+            if (request.url !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1
+                || (consumer?.kind !== "session" && consumer?.kind !== "execution_run")
+                || body.initiatorMachineId !== machineId) return false;
         } else {
             if (body.executionMachineId !== machineId || body.cursor !== undefined || body.observeSource !== undefined) return false;
             if (request.url === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
@@ -862,7 +864,9 @@ export function readRestrictedCredentialRouteField(
         }
         case "body.consumer.sessionId": {
             const consumer = readRecord(body?.consumer);
-            return consumer?.kind === "session" ? consumer.sessionId : undefined;
+            return consumer?.kind === "session"
+                || (consumer?.kind === "execution_run" && request.routeOptions?.url === PROVIDER_BROKER_OPEN_HTTP_PATH_V1)
+                ? consumer.sessionId : undefined;
         }
         case "query.sessionId":
             return query?.sessionId;

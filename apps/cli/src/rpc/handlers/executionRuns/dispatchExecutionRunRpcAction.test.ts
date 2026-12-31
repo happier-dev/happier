@@ -45,6 +45,7 @@ import { registerExecutionRunActionRpcHandlers } from './actionRpcRegistration';
 import {
   createExecutionRunRpcActionDeps,
   createExecutionRunRpcActionExecutor,
+  readRpcRunRequestedBy,
   type ExecutionRunRpcApprovalDeps,
 } from './dispatchExecutionRunRpcAction';
 
@@ -255,6 +256,17 @@ function createAgentExecutionRunStartExecutor(
   });
 }
 
+it('preserves the Restricted Session owner on a Run’s later turn', () => {
+  const sessionId = 'sess_1';
+  const serverId = 'home';
+  const accountId = 'restricted-session-owner';
+  const host = { sessionId, cwd: '/workspace', guestSessionRequesterAccountId: accountId,
+    readHomeServerIdentityId: () => serverId };
+  const rpcSessionAuthorization = { kind: 'session.write', sessionId, authority: 'sessionOwner' } as const;
+  expect(readRpcRunRequestedBy(host, { callerAuthority: 'present_user', rpcSessionAuthorization, actingAccountId: accountId }))
+    .toMatchObject({ requester: { serverId, accountId }, persona: { serverId, sessionId } });
+});
+
 describe('execution-run RPC Action settings provider', () => {
   it.each(['admitted', 'bare RPC', 'wrong Session', 'wrong Account'] as const)(
     'starts a guest’s Run only within the exact Session and Account admitted by the daemon (%s)', async (variant) => {
@@ -263,7 +275,7 @@ describe('execution-run RPC Action settings provider', () => {
       }));
       const executor = createExecutionRunRpcActionExecutor({
         manager: createExecutionRunBridgeWithRun({ start }),
-        context: { sessionId: 'sess_1', cwd: '/workspace', guestSession: true, runtimeAccountId: 'guest' },
+        context: { sessionId: 'sess_1', cwd: '/workspace', guestSessionRequesterAccountId: 'guest', runtimeAccountId: 'guest' },
         policy: resolveExecutionRunPolicy(),
         isExecutionRunsEnabled: () => true,
       });
@@ -288,7 +300,7 @@ describe('execution-run RPC Action settings provider', () => {
   it('checks a running guest Run without needing its launch settings', async () => {
     const executor = createExecutionRunRpcActionExecutor({
       manager: createExecutionRunBridgeWithRun({ ensure: async () => ({ ok: true }) }),
-      context: { sessionId: 'sess_1', cwd: '/workspace', guestSession: true,
+      context: { sessionId: 'sess_1', cwd: '/workspace', guestSessionRequesterAccountId: 'guest',
         readProtectedRunSettings: async () => { throw new Error('Requester Run settings are unavailable'); } },
       policy: resolveExecutionRunPolicy(),
       isExecutionRunsEnabled: () => true,

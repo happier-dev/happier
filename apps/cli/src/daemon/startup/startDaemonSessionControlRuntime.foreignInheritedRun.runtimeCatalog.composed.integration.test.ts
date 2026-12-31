@@ -7,8 +7,11 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { FeaturesResponseSchema, SessionExecutionRunBrokerAuthorityResponseV1Schema } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ConnectedAccountSessionModelRefV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -18,13 +21,14 @@ import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREA
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readStoredCredentials, writeDaemonState } from '@/persistence';
+import { readStoredCredentials, writeCredentialsTokenOnly, writeDaemonState, writeStoredCredentialsForServerId } from '@/persistence';
+import { retireRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import * as daemonControlHttp from '@/daemon/controlHttp';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority,
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
-import { readProcessIdentityByPid } from '@/daemon/processIdentity';
+import { captureProcessBirthWitness, readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { resolveSessionRunnerEntrypointIdentityFromProcessCommand } from '@/daemon/sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
 import { hashProcessCommand, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { listExecutionRunMarkers } from '@/daemon/executionRunRegistry';
@@ -37,6 +41,12 @@ import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/regis
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { resolveHostSessionRuntimeFactoryResult } from '@/agent/runtime/session/loop/factoryResult';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createSessionRpcAuthorization } from '@/api/session/client/sessionRpcAuthorization';
+import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach';
+import { buildRestrictedSessionRuntime, readRestrictedSessionLaunchPrincipal, RestrictedSessionSocketProofSchema } from '@/agent/runtime/sessionAttachPayload';
+import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
+import { readScopedSessionHomeAuthority } from '@/daemon/spawn/scopedSessionHomeCalls';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createSnapshotSessionPendingTransport } from '@/rpc/handlers/executionRuns/sessionRunnerSnapshot.fixture';
@@ -52,7 +62,10 @@ import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
 import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import type { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
-import * as sessionRpcTransport from '@/session/transport/rpc/sessionRpc';
+import * as socketTransport from '@/session/transport/rpc/withUserScopedRpcSocket';
+import { registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
+import { openTeamCredentialProviderBroker } from '@/api/client/providerBrokerApi';
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerOpenRequestV1Schema, type ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { logger } from '@/ui/logger';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -68,7 +81,10 @@ vi.mock('@/daemon/controlServer', async original => {
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); reloadConfiguration(); });
 
-it('answers an omitted-selection Run from a foreign recipient’s applied Team binding using live requester authority', async () => {
+it.each(['Full', 'Restricted'] as const)('runs a foreign recipient’s applied Team model with %s access using live requester authority', async access => {
+  const restricted = access === 'Restricted';
+  const signedStartToken = 'fixture-scoped-session-start';
+  const homeIdentityId = 'srv_runabroad_fixture';
   vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
   vi.stubEnv('HAPPIER_FEATURE_PROVIDERS__ENABLED', '1');
   vi.stubEnv('HAPPIER_BUILD_FEATURES_ALLOW', 'execution.runs,providers');
@@ -78,37 +94,35 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
   const teamSelection = { kind: 'team_credential_provider_model' as const, teamId: 'shared-team', resourceId: 'shared-resource',
     expectedResourceRevision: 3, deliveryMode: 'brokered' as const, agentTargetKey: `agent:${agentId}`, modelId: 'shared-model' };
   const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({
-    features: { execution: { enabled: true, runs: { enabled: true } }, providers: { enabled: true } }, capabilities: {},
+    features: { execution: { enabled: true, runs: { enabled: true } }, providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } },
   }) };
   const runAuthority: unknown[] = [];
   const opens: unknown[] = [];
   const foreignAuthority: unknown[] = [];
-  const installedAccountToken = 'installed-account-token';
+  const installedAccountToken = `e30.${Buffer.from(JSON.stringify({ sub: 'custodian',
+    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
   let brokerResourceAvailable = true;
   const daemonFailures: unknown[] = [];
   const authorityDiagnostics = vi.spyOn(logger, 'infoFile');
   let fixture: Awaited<ReturnType<typeof createInstalledProjectAgentDaemonFixture>>;
   const openTeamCredentialProviderBinding: NonNullable<Parameters<typeof startDaemonSessionControlRuntime>[0]['openTeamCredentialProviderBinding']> = async input => {
     if (input.consumer?.kind === 'execution_run') {
-      const authority = await resolveDaemonExecutionRunBrokerAuthority({ v: 1, requestNonce: '11111111-1111-4111-8111-111111111111',
-        serverIdentityId: 'session-home', requestingAccountId: 'requester', workerMachineId: 'machine',
-        executionRunId: input.consumer.executionRunId, expectedOccurrenceId: null }, {
-        currentIdentity: { serverIdentityId: 'session-home', accountId: 'custodian', machineId: 'machine' },
-        listMarkers: listExecutionRunMarkers, isPidAlive: pid => pid === process.pid,
-        resolveLiveAuthority: async request => {
-          if (request.sessionId === null) return { status: 'not_current', reason: 'detached' };
-          return await fixture.daemon.resolveExecutionRunLiveBrokerAuthority({ ...request, sessionId: request.sessionId });
-        },
-      });
-      runAuthority.push(authority);
-      foreignAuthority.push(await fixture.daemon.resolveExecutionRunLiveBrokerAuthority({
-        sessionId: fixture.sessionId, requestingAccountId: 'another-account',
-        executionRunId: input.consumer.executionRunId, expectedOccurrenceId: null,
-      }));
-      if (authority.status !== 'current') throw Object.assign(new Error('execution_run_authority_unavailable'), { code: 'execution_run_authority_unavailable' });
-      expect(authority).toMatchObject({ requestingAccountId: 'requester', parentSessionId: fixture.sessionId,
-        teamCredentialProviderModel: { resourceId: teamSelection.resourceId, deliveryMode: 'brokered' } });
-      if (!brokerResourceAvailable) throw new SessionTeamCredentialLaunchUnavailableError('resource_unavailable', 'binding');
+      // The provider adapter can be simulated. The broker open must use the real Home client.
+      const request: ProviderBrokerOpenRequestV1 = { v: 1, resourceId: input.resourceId,
+        expectedResourceRevision: input.expectedResourceRevision, modelId: input.modelId, sourceRevision: 'example-source',
+        initiatorMachineId: 'machine', consumer: input.consumer, application: { agentTargetKey: input.agentTargetKey,
+          implementationIdentity: { pluginId: 'acme.project-launch', localId: 'gateway' },
+          endpointTemplateId: 'responses', protocol: 'openai-responses' },
+      };
+      if (restricted) {
+        expect(input.providerSettingsOperationContext).toBeUndefined();
+        expect(input.brokerAuthority?.accountId).toBe('requester');
+      }
+      const broker = input.brokerAuthority ? await input.brokerAuthority.open(request, input.signal)
+        : await openTeamCredentialProviderBroker({ request, signal: input.signal,
+            token: input.providerSettingsOperationContext?.credentials.token ?? installedAccountToken,
+            serverBaseUrl: 'https://session-home.test' });
+      if (!broker.ok) throw new SessionTeamCredentialLaunchUnavailableError(broker.reasonCode, 'binding');
     }
     opens.push(input);
     return { providerBinding: {
@@ -120,7 +134,10 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
       additionalRedactionValues: [], cleanup: async () => {} };
   };
   fixture = await createInstalledProjectAgentDaemonFixture(() => boundary.control as Parameters<typeof startDaemonControlServer>[0],
-    undefined, true, { manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch', contributes: {
+    undefined, true, { manifest: createPluginManifestV2Fixture({ id: 'acme.project-launch',
+      ...(restricted ? { hostAccess: { required: [{ id: 'native-home', capability: 'environment',
+        reason: 'Read the declared native home.', scope: { keys: ['FOREIGN_AGENT_NATIVE_HOME'] } }], optional: [] } } : {}),
+      contributes: {
       connectedAccountDescriptors: [{ id: 'subscription', title: 'Native Account', authentication: {
         defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual', outcomeReconciliation: 'none',
           fields: [{ id: 'token', title: 'Token', secret: true, schema: { type: 'string' } }] }],
@@ -137,7 +154,7 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
       'agent.mjs': `import { appendFile } from 'node:fs/promises'; import { join } from 'node:path';
         export function factory() { return { sessions: { async open(request) {
           let emit; let sequence = 0;
-          await appendFile(join(request.cwd, 'foreign-native-opens.jsonl'), JSON.stringify({ model: request.launchEnvironment?.values?.FOREIGN_TEAM_MODEL }) + '\\n');
+          await appendFile(join(request.cwd, 'foreign-native-opens.jsonl'), JSON.stringify({ model: request.launchEnvironment?.values?.FOREIGN_TEAM_MODEL, nativeHome: request.launchEnvironment?.values?.FOREIGN_AGENT_NATIVE_HOME }) + '\\n');
           return { async send(input) {
             await appendFile(join(request.cwd, 'foreign-native-tasks.jsonl'), JSON.stringify(input.input.text) + '\\n');
             const event = body => emit({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: Date.now(), ...body });
@@ -157,13 +174,81 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
           refresh: unused, revoke: unused, status: unused, materialize: unused,
         });
         api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 },
+          ${restricted ? `connectedAccountLaunch: { stateSharingDescriptor: {
+            nativeHome: { environmentKey: 'FOREIGN_AGENT_NATIVE_HOME', defaultRelativePath: '.foreign-agent', materializedDirectoryName: 'native-home' },
+            providerSupportStatus: 'supported', config: { supported: true, modes: ['isolated'], entries: [] },
+            state: { supported: true, modes: ['isolated'], entries: [] },
+            authIsolation: { mode: 'materialized_home', secretEntries: ['credential.json'] },
+          } },` : ''}
           providerBinding: { v: 1, adapterVersion: 1, prepare() { return { v: 1, materialization: 'spawnEnv' }; },
             materialize(input) { return { v: 1, kind: 'spawnEnv', env: [{ name: 'FOREIGN_TEAM_MODEL', value: input.binding.selection.model.id, source: 'provider' }] }; } } }); }`,
     } }, undefined, { credentials: { token: installedAccountToken, encryption: null }, openTeamCredentialProviderBinding, machineAccess: { custodianAccountId: 'custodian', role: 'use' },
-      resolveServerFeaturesSnapshot: () => features });
+      resolveServerFeaturesSnapshot: () => features, homeServerIdentityId: homeIdentityId });
   const { f, daemon, sessionId, requester, tracked, retainedAgent, cwd } = fixture;
   expect(requester.bootstrap.credentials.token === installedAccountToken).toBe(false);
   expect(Boolean(await readStoredCredentials())).toBe(true);
+  if (restricted) {
+    // The setup fixture hung an Account bootstrap off this Session. The
+    // Restricted runner and daemon have only the installed sign-in and scoped start.
+    await requester.dispose();
+    const installedCredentials = { token: installedAccountToken, encryption: null };
+    await writeCredentialsTokenOnly(installedCredentials);
+    await writeStoredCredentialsForServerId('session-home', installedCredentials);
+    expect((await readStoredCredentials())?.token).toBe(installedAccountToken);
+    expect(await retireRequesterSessionCredentialCustody({ happyHomeDir: f.directory, sessionId,
+      serverId: f.bootstrap.attribution.serverId })).toBe(true);
+    tracked.requesterSessionRuntimeContext = undefined;
+    tracked.scopedSessionRequester = { attribution: { ...f.bootstrap.attribution, serverId: homeIdentityId },
+      homeServerIdentityId: homeIdentityId,
+      start: { v: 1, token: signedStartToken,
+        binding: { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+          accountEncryptionMode: 'plain', accountId: 'requester', custodianAccountId: 'custodian',
+          serverIdentityId: homeIdentityId, machineId: 'machine', installationId: f.installation.installationId,
+          requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+          restrictedTarget: true },
+      },
+    };
+  }
+  const homePost = vi.mocked(axios.post).getMockImplementation();
+  if (!homePost) throw new Error('Missing installed Home HTTP boundary');
+  vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+    if (new URL(String(url)).pathname !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1) return await homePost(url, body, options);
+    expect(options?.headers?.Authorization).toBe(`Bearer ${restricted ? installedAccountToken : requester.bootstrap.credentials.token}`);
+    expect(options?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(restricted ? signedStartToken : undefined);
+    const request = ProviderBrokerOpenRequestV1Schema.parse(body);
+    expect(request).toMatchObject({ resourceId: teamSelection.resourceId, modelId: teamSelection.modelId,
+      initiatorMachineId: 'machine', consumer: { kind: 'execution_run' } });
+    if (request.consumer.kind !== 'execution_run') throw new Error('Expected attached Run broker open');
+    if (restricted) expect(request.consumer).toMatchObject({ sessionId });
+    const authority = await resolveDaemonExecutionRunBrokerAuthority({ v: 1, requestNonce: '11111111-1111-4111-8111-111111111111',
+      serverIdentityId: homeIdentityId, requestingAccountId: 'requester', workerMachineId: 'machine',
+      executionRunId: request.consumer.executionRunId, expectedOccurrenceId: null }, {
+      currentIdentity: { serverIdentityId: homeIdentityId, machineId: 'machine' },
+      listMarkers: listExecutionRunMarkers, isPidAlive: pid => pid === process.pid,
+      resolveLiveAuthority: async request => request.sessionId === null
+        ? { status: 'not_current', reason: 'detached' }
+        : await daemon.resolveExecutionRunLiveBrokerAuthority({ ...request, sessionId: request.sessionId }),
+    });
+    runAuthority.push(authority);
+    foreignAuthority.push(await daemon.resolveExecutionRunLiveBrokerAuthority({
+      sessionId, requestingAccountId: 'another-account',
+      executionRunId: request.consumer.executionRunId, expectedOccurrenceId: null,
+    }));
+    if (authority.status !== 'current') return { status: 200, data: { ok: false, reasonCode: 'execution_run_authority_unavailable' } };
+    expect(authority).toMatchObject({ requestingAccountId: 'requester', parentSessionId: sessionId,
+      teamCredentialProviderModel: { resourceId: teamSelection.resourceId, deliveryMode: 'brokered' } });
+    if (!brokerResourceAvailable) return { status: 200, data: { ok: false, reasonCode: 'resource_unavailable' } };
+    const endpointId = 'b'.repeat(64);
+    return { status: 200, data: { ok: true, authority: { payload: {
+      v: 1, grantId: 'grant', aud: 'happier-provider-broker-route-v1', issuedAt: 1, expiresAt: 2, teamId: teamSelection.teamId,
+      resourceId: request.resourceId, sourceRevision: request.sourceRevision, brokerPlacementFingerprint: 'c'.repeat(64), initiatorTokenEpoch: 0,
+      initiator: { accountId: 'requester', machineId: 'machine', endpointId: 'a'.repeat(64) },
+      target: { custodianAccountId: 'model-lender', machineId: 'broker', endpointId },
+      consumer: { kind: 'execution_run', executionRunId: request.consumer.executionRunId },
+      executionRunOccurrenceId: authority.occurrenceId, application: request.application,
+    }, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } },
+      target: { custodianAccountId: 'model-lender', brokerMachineId: 'broker', endpointId, endpointRevision: 1, endpoint: { endpointId } } } };
+  });
   let ambientPurposeUnavailable = false;
   const ambientPurposeReads: string[] = [];
   const homeGet = vi.mocked(axios.get).getMockImplementation();
@@ -195,8 +280,11 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     const response = await homeGet(url, options);
     if (path !== `/v2/sessions/${sessionId}` || response.status !== 200) return response;
     const { session } = V2SessionByIdResponseSchema.parse(response.data);
+    const scoped = options?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === signedStartToken;
     return { ...response, data: { ...response.data,
-      session: { ...session, acceptedTeamCredentialBinding } } };
+      session: { ...session, acceptedTeamCredentialBinding, ...(scoped ? { dataEncryptionKey: null } : {}) },
+      ...(scoped ? { accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } : {}),
+    } };
   });
   const originalTitle = process.title;
   process.title = join(f.directory, 'src', 'index.ts');
@@ -215,7 +303,8 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
   tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
   await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, happySessionId: sessionId, startedBy: 'daemon',
     processStartTimeMs: fixture.runner.processStartTimeMs, processCommandHash: fixture.runner.processCommandHash,
-    requesterWorkAttributionV1: tracked.requesterWorkAttributionV1,
+    ...(!restricted ? { requesterWorkAttributionV1: tracked.requesterWorkAttributionV1 } : {}),
+    ...(tracked.scopedSessionRequester ? { scopedSessionRequester: tracked.scopedSessionRequester } : {}),
     runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
   const issued = await publishAgentRuntimeDaemonServiceAuthority({ happyHomeDir: f.directory, publicReleaseRing: configuration.publicReleaseRing,
     path: authorityPath, sessionId, runner: fixture.runner, retainedAgent, httpPort: daemon.controlPort });
@@ -244,10 +333,39 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
   const metadata = createTestMetadata({ path: cwd, machineId: 'machine', runtimeDescriptorV1: { v: 1, agentId, agent: {} },
     mcpSelectionV1: { v: 1, managedServersEnabled: false, happierToolsEnabled: true,
       forceIncludeServerIds: [], forceExcludeServerIds: [] } });
+  const sessionServer = { serverId: 'session-home', serverUrl: 'https://session-home.test' };
+  const rpcHandlerManager = restricted ? new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session',
+    localMachineId: 'machine', encryptionMode: 'plain', logger: () => {},
+    authorizeRequest: createSessionRpcAuthorization({ sessionId, localMachineId: 'machine', serverUrl: sessionServer.serverUrl,
+      isClosed: () => false, readHomeServerIdentityId: () => homeIdentityId }),
+  }) : undefined;
+  let principal: ReturnType<typeof readRestrictedSessionLaunchPrincipal> = { token: f.bootstrap.credentials.token };
+  if (restricted) {
+    const scoped = tracked.scopedSessionRequester;
+    if (!scoped) throw new Error('Missing scoped Session custody');
+    const signed = await readScopedSessionHomeAuthority({ token: installedAccountToken,
+      serverId: sessionServer.serverId, serverHttpBaseUrl: sessionServer.serverUrl }, scoped);
+    if (!signed) throw new Error('No signed authority for the scoped Session');
+    const proof = RestrictedSessionSocketProofSchema.parse(await signed.authority.authorizeRequest({ method: 'GET',
+      path: bindRestrictedSessionSocketSigningPathV1(sessionId) }));
+    const detailProof = RestrictedSessionSocketProofSchema.parse(await signed.authority.authorizeRequest({ method: 'GET',
+      path: `/v2/sessions/${encodeURIComponent(sessionId)}` }));
+    const restrictedSessionRuntime = buildRestrictedSessionRuntime({ sessionId, binding: signed.authorization.binding,
+      projection: signed.authority.projection, machineBearer: installedAccountToken, proof, detailProof });
+    const { filePath } = await createSessionAttachFile({ happySessionId: sessionId, payload: { v: 2, encryptionMode: 'plain',
+      restrictedSessionRuntime, snapshot: { metadataLayoutVersion: 1,
+        metadata: { v: 1, machineId: 'machine', path: cwd },
+        metadataVersion: 1, agentState: null, agentStateVersion: 1 } } });
+    const base = await createBaseSessionForAttach({ existingSessionId: sessionId, metadata,
+      sessionAttachFilePath: filePath, state: { controlledByUser: false } });
+    principal = readRestrictedSessionLaunchPrincipal(base, installedAccountToken);
+    expect(principal).toEqual({ token: installedAccountToken, runtimePrincipalAccountId: 'requester' });
+  }
   let manager: ExecutionRunHostBridgeContract | undefined;
   const session = createMutableApiSessionClientFixture({ sessionId, metadata,
     serverBinding: { serverId: 'session-home', serverUrl: 'https://session-home.test' }, overrides: {
     ...createSnapshotSessionPendingTransport('requester'),
+    ...(rpcHandlerManager ? { rpcHandlerManager } : {}),
     ownAccountId: 'requester',
     getServerFeaturesSnapshot: () => features,
     enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: true }),
@@ -293,7 +411,7 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     };
     const applied = nativeParent.readAppliedTeamCredentialModel();
     return applied ? { status: 'applied', backendTarget: target, modelId: applied.modelId,
-      teamCredentialModel: applied, connectedServices: { v: 2, bindingsByServiceId: {
+      teamCredentialModel: applied, permissionMode: 'read-only', connectedServices: { v: 2, bindingsByServiceId: {
         // The parent's Team model was admitted through a brokered Provider purpose.
         // Its original service selection is also present in the applied readback.
         'happier.agent.muse/muse-account': { source: 'team_resource', resourceId: applied.resourceId, deliveryMode: 'brokered' },
@@ -303,11 +421,12 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
   applySessionRuntimeControls(controls, {
     prepareRunTeamCredentialProviderBinding: nativeParent.prepareRunTeamCredentialProviderBinding.bind(nativeParent),
     readPermissionHandler: () => permissions,
-    resolveAccountSettingsSnapshot: async () => requester.readAccountSettingsSnapshot(),
+    resolveAccountSettingsSnapshot: async () => restricted ? null : requester.readAccountSettingsSnapshot(),
     readAppliedChildSelection,
   });
-  const registration = registerSessionClientRuntimeHandlers({ serverId: 'session-home', serverUrl: 'https://session-home.test',
-    rpcHandlerManager: session.rpcHandlerManager, token: f.bootstrap.credentials.token, readOwnerAccountCredentials: async () => f.bootstrap.credentials,
+  const registration = registerSessionClientRuntimeHandlers({ ...sessionServer, ...principal, localMachineId: 'machine',
+    rpcHandlerManager: session.rpcHandlerManager,
+    readOwnerAccountCredentials: async () => restricted ? null : f.bootstrap.credentials,
     metadataPath: cwd, metadata, sessionId, session, getSessionMetadata: () => session.getMetadataSnapshot(), sessionRuntimeControls: controls,
     getServerFeaturesSnapshot: () => features,
     enqueueSessionUserMessage: () => {}, enqueueUserTextMessageCommitted: async () => ({ persisted: true, delivered: true }),
@@ -317,14 +436,63 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
   });
   onTestFinished(async () => { await manager?.dispose?.(); await registration.dispose(); });
-  const sessionRpc = vi.spyOn(sessionRpcTransport, 'callSessionRpc').mockImplementation(async request => {
-    expect(request.token).toBe(requester.bootstrap.credentials.token);
-    return await session.rpcHandlerManager.handleRequest({ method: request.method, params: request.request, callerAuthority: 'present_user' });
+  const daemonBirth = await captureProcessBirthWitness(process.pid);
+  if (!daemonBirth) throw new Error('Could not prove the test daemon process birth');
+  // A Full-access runner on a foreign computer serves admitted starts locally.
+  // Its Session-scoped socket cannot receive the owner's generic Session RPC.
+  const runnerCredentialToken = `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
+    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+  const handleLocalRequest = vi.fn(async (request: Parameters<typeof session.rpcHandlerManager.handleRequest>[0]) =>
+    await session.rpcHandlerManager.handleRequest(request, undefined, 'local_session_channel'));
+  const retireLocalRunner = await registerLocalSessionRpcTarget({ sessionId,
+    credentialToken: restricted ? principal.token : runnerCredentialToken,
+    rpcCalls: false, admittedStarts: restricted ? { reviewAccountId: 'requester' } : true, readTrustedCaller: async () => daemonBirth,
+    handleRequest: handleLocalRequest, cancelRequest: requestId => session.rpcHandlerManager.cancelTransportRequest(requestId),
+  });
+  onTestFinished(retireLocalRunner);
+  const remoteSessionRpc = vi.spyOn(socketTransport, 'withUserScopedRpcSocket').mockImplementation(async () => {
+    throw new Error('Foreign Session runtime is not registered for owner-only socket RPC');
   });
   const start = (instructions: string, selection?: typeof teamSelection) => session.rpcHandlerManager.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
     callerAuthority: 'present_user', params: { intent: 'delegate', backendTarget: target, instructions,
       ...(selection ? { teamCredentialModel: selection } : {}),
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } });
+  if (restricted) {
+    const task = 'Answer using the model lent to this Restricted Session.';
+    const requestedStart = ExecutionRunStartRequestSchema.parse({ intent: 'delegate', backendTarget: target, instructions: task,
+      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      notifyParentOnCompletion: false });
+    const response = await session.rpcHandlerManager.handleRequest({
+      method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1}`,
+      params: { runId: null, resume: false, start: requestedStart }, callerAuthority: 'present_user',
+      authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+    }, undefined, 'authenticated_home_socket');
+    expect(response).toMatchObject({ ok: true, created: true });
+    const started = ExecutionRunStartResponseSchema.parse(response);
+    await vi.waitFor(() => expect(manager?.getPublic(started.runId),
+      JSON.stringify({ run: manager?.getPublic(started.runId), runAuthority, daemonFailures }))
+      .toMatchObject({ status: 'succeeded' }), { timeout: 10_000 });
+    expect(manager?.get(started.runId)).toMatchObject({ summary: 'FOREIGN_TEAM_NATIVE_CHILD_ANSWER',
+      launch: { selectionSource: 'inherited', teamCredentialModel: teamSelection } });
+    const readRun = (sessionOwner: boolean) => session.rpcHandlerManager.handleRequest({
+      method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`,
+      params: { runId: started.runId }, callerAuthority: 'present_user',
+      authorization: { kind: 'session.write', sessionId, ...(sessionOwner ? { authority: 'sessionOwner' } : {}) },
+      ...(sessionOwner ? {} : { machineAdmission: { actorAccountId: 'custodian', custodianAccountId: 'custodian',
+        machineId: 'machine', installationId: f.installation.installationId, role: 'manage', encryptionMode: 'plain' } }),
+    }, undefined, 'authenticated_home_socket');
+    expect(await readRun(true)).toMatchObject({ run: { runId: started.runId, status: 'succeeded' } });
+    expect(await readRun(false)).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+    expect(await readFile(join(cwd, 'foreign-native-tasks.jsonl'), 'utf8')).toContain(task);
+    const nativeOpens = (await readFile(join(cwd, 'foreign-native-opens.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(nativeOpens).toEqual(expect.arrayContaining([expect.objectContaining({
+      model: teamSelection.modelId, nativeHome: expect.stringContaining(join(f.directory, 'connected-services', 'requester-accounts', 'account-requester')),
+    })]));
+    expect(runAuthority).toEqual([expect.objectContaining({ status: 'current', requestingAccountId: 'requester' })]);
+    expect(foreignAuthority).toEqual([{ status: 'not_current', reason: 'identity_mismatch' }]);
+    expect(remoteSessionRpc).not.toHaveBeenCalled();
+    return;
+  }
   const turn = createNativeAgentSessionOperations({ async send() { return { status: 'admitted' }; }, watch: () => ({ dispose() {} }), dispose() {} },
     sessionId, undefined, undefined, undefined, undefined, undefined, {
       context: {} as AgentSessionRuntimeContext, cwd, connectedAccounts: [],
@@ -383,8 +551,10 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
 
   ambientPurposeUnavailable = true;
   const explicit = ExecutionRunStartResponseSchema.parse(await start('Answer using the explicit Team model.', teamSelection));
-  await vi.waitFor(() => expect(manager?.getPublic(explicit.runId), JSON.stringify(manager?.getPublic(explicit.runId)))
+  await vi.waitFor(() => expect(manager?.getPublic(explicit.runId),
+    JSON.stringify({ run: manager?.getPublic(explicit.runId), runAuthority, daemonFailures }))
     .toMatchObject({ status: 'succeeded' }), { timeout: 10_000 });
+  expect(remoteSessionRpc).not.toHaveBeenCalled();
   expect(manager?.get(explicit.runId)).toMatchObject({ summary: 'FOREIGN_TEAM_NATIVE_CHILD_ANSWER',
     launch: { selectionSource: 'explicit', teamCredentialModel: teamSelection } });
   expect(manager?.getPublic(explicit.runId)?.connectedServicesDefaultWarning).toMatchObject({
@@ -436,22 +606,22 @@ it('answers an omitted-selection Run from a foreign recipient’s applied Team b
     return path === '/v1/account/encryption/currentness' || path === `/v2/sessions/${sessionId}`;
   }).length;
   const transportReadsBeforeAuthority = countTransportReads();
-  const rpcReadsBeforeAuthority = sessionRpc.mock.calls.length;
+  const rpcReadsBeforeAuthority = handleLocalRequest.mock.calls.length;
   for (let observation = 0; observation < 2; observation += 1) {
     const terminal = await daemon.resolveExecutionRunLiveBrokerAuthority({ sessionId, requestingAccountId: 'requester',
       executionRunId: run.runId, expectedOccurrenceId: null });
     // The launch-time current answer must not survive the native Run's completion.
     expect(terminal).toMatchObject({ status: 'not_current' });
   }
-  expect(sessionRpc.mock.calls).toHaveLength(rpcReadsBeforeAuthority + 2);
+  expect(handleLocalRequest.mock.calls).toHaveLength(rpcReadsBeforeAuthority + 2);
   // Broker observations need fresh Run authority, not a fresh Session record or
   // encryption witness after the tracked runner's RPC context was admitted.
   expect(countTransportReads()).toBe(transportReadsBeforeAuthority);
-  const readsBeforeRefusal = sessionRpc.mock.calls.length;
+  const readsBeforeRefusal = handleLocalRequest.mock.calls.length;
   const wrongRecipient = await daemon.resolveExecutionRunLiveBrokerAuthority({ sessionId, requestingAccountId: 'another-account',
     executionRunId: run.runId, expectedOccurrenceId: null });
   expect(SessionExecutionRunBrokerAuthorityResponseV1Schema.parse(wrongRecipient)).toEqual({ status: 'not_current', reason: 'identity_mismatch' });
-  expect(sessionRpc.mock.calls).toHaveLength(readsBeforeRefusal);
+  expect(handleLocalRequest.mock.calls).toHaveLength(readsBeforeRefusal);
 
   brokerResourceAvailable = false;
   const revoked = ExecutionRunStartResponseSchema.parse(await call('execution.run.start', { intent: 'delegate', backendTarget: target,

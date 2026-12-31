@@ -81,7 +81,10 @@ export function createScopedSessionTeamModelReads(input: Readonly<{
     brokerAuthority: {
       accountId: authority.projection.accountId,
       open: (request: ProviderBrokerOpenRequestV1, signal?: AbortSignal) => openTeamCredentialProviderBroker({
-        token, serverBaseUrl: serverUrl, request, signal, authorizeRequest: authority.authorizeRequest,
+        token, serverBaseUrl: serverUrl,
+        request: request.consumer.kind === 'execution_run'
+          ? { ...request, consumer: { ...request.consumer, sessionId } } : request,
+        signal, authorizeRequest: authority.authorizeRequest,
       }),
     },
     readRecorded: async (signal?: AbortSignal) => (await runWithServerHttpBaseUrl(serverUrl, () => fetchRestrictedSessionAttachDetail({

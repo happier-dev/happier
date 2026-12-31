@@ -5330,8 +5330,26 @@ describe("external Action execution authorization", () => {
             const endpoint = { endpointTemplateId: application.endpointTemplateId, normalizedUrl: 'https://lent-endpoint.example/v1',
                 protocol: application.protocol, publicHeaders: {} };
             let sourceProjectionReads = 0;
-            // The sharer's computer is the network boundary: it names the models its connection serves.
-            app.forwardRpcForUser = async (request: Readonly<{ userId: string; method: string }>) => {
+            const attachedRunId = crypto.randomUUID();
+            const otherSessionRunId = crypto.randomUUID();
+            const stoppedRunId = crypto.randomUUID();
+            const occurrenceId = crypto.randomUUID();
+            const { DaemonExecutionRunBrokerAuthorityRequestV1Schema, DaemonExecutionRunBrokerAuthorityResponseV1Schema } =
+                await import('@happier-dev/protocol/daemon/executionRuns');
+            // Keep the computers at the network boundary. Home still parses the daemon's exact attestation.
+            app.forwardRpcForUser = async request => {
+                if (input.broker && request.method === `${machineId}:${RPC_METHODS.DAEMON_EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE}`) {
+                    expect(request.userId).toBe(input.custodianAccountId);
+                    const current = DaemonExecutionRunBrokerAuthorityRequestV1Schema.parse(request.params);
+                    expect(current).toMatchObject({ serverIdentityId: homeId, requestingAccountId: recipient.id, workerMachineId: machineId });
+                    expect([attachedRunId, otherSessionRunId, stoppedRunId]).toContain(current.executionRunId);
+                    const { v, expectedIntent, expectedOccurrenceId, ...binding } = current;
+                    return { ok: true, result: DaemonExecutionRunBrokerAuthorityResponseV1Schema.parse(
+                        current.executionRunId === stoppedRunId ? { status: 'not_current', requestNonce: binding.requestNonce, reason: 'terminal' }
+                            : { ...binding, status: 'current', occurrenceId,
+                                parentSessionId: current.executionRunId === attachedRunId ? sessionId : 'another-session',
+                                intent: 'agent', runtimeState: 'idle', teamCredentialProviderModel: null }) };
+                }
                 if (request.userId !== custodian.id) return { ok: false };
                 if (input.broker && request.method === `${sharerMachineId}:${RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY}`) {
                     return { ok: true, result: { status: 'eligible' } };
@@ -5413,6 +5431,26 @@ describe("external Action execution authorization", () => {
                 if (!binding?.resourceId) throw new Error('The Home recorded no shared model');
                 if (input.broker) {
                     if (!binding.teamId) throw new Error('Expected the brokered Team model');
+                    const openAttachedRun = (executionRunId: string) => reads.brokerAuthority.open({
+                        ...brokerRequest, consumer: { kind: 'execution_run', executionRunId },
+                    });
+                    const attached = await openAttachedRun(attachedRunId);
+                    expect(attached).toMatchObject({
+                        ok: true, authority: { payload: { initiator: { accountId: recipient.id, machineId },
+                            consumer: { kind: 'execution_run', executionRunId: attachedRunId }, executionRunOccurrenceId: occurrenceId } },
+                    });
+                    await expect(reads.brokerAuthority.open({
+                        ...brokerRequest, modelId: 'model-a', consumer: { kind: 'execution_run', executionRunId: attachedRunId },
+                    })).resolves.toMatchObject({ ok: true, authority: { payload: { consumer: { kind: 'execution_run', executionRunId: attachedRunId } } } });
+                    if (!attached.ok) throw new Error('Expected the attached Run broker grant');
+                    // A normal share's grant cannot authorize a pool member open. The signed route
+                    // reaches the same grant verification as an ordinary pool member request.
+                    await expect(reads.brokerAuthority.open({
+                        ...brokerRequest, consumer: { kind: 'execution_run', executionRunId: attachedRunId },
+                        poolMember: { authority: attached.authority, usageEventId: crypto.randomUUID() },
+                    })).resolves.toMatchObject({ ok: false, reasonCode: 'invalid_request' });
+                    await expect(openAttachedRun(otherSessionRunId)).resolves.toMatchObject({ ok: false, reasonCode: 'operation_not_current' });
+                    await expect(openAttachedRun(stoppedRunId)).resolves.toMatchObject({ ok: false, reasonCode: 'execution_run_terminal' });
                     const { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } =
                         await import('../../../../../../cli/src/providers/broker/providerBrokerPrivateProtocol');
                     const signingRoot = input.broker.signingRoot;

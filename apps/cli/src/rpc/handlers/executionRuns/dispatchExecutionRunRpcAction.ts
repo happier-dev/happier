@@ -216,7 +216,7 @@ type ExecutionRunRpcActionDepsParams = Readonly<{
   approvalDeps?: Partial<ExecutionRunRpcApprovalDeps>;
 }>;
 
-type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machineId' | 'readHomeServerIdentityId' | 'guestSession'> & Readonly<{
+type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machineId' | 'readHomeServerIdentityId' | 'guestSessionRequesterAccountId'> & Readonly<{
   /** Installed host Account whose Review ports this registration holds. */
   runtimeAccountId?: string;
   projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
@@ -331,6 +331,7 @@ type RunInvocation = Pick<ExecutionRunRpcActionContext, 'projectLaunchContext' |
   heldReviewRunKey?: HeldReviewRunKey;
   heldStartEnvironment?: RunStartEnvironmentV1;
   admittedGuestStart?: boolean;
+  brokeredSessionRequesterAccountId?: string;
   appliedSessionSelection?: ExecutionRunStartCaller['appliedSessionSelection'];
 }>;
 const personRunStarterAccountId = Symbol('personRunStarterAccountId');
@@ -377,6 +378,17 @@ function readRunSessionWriteReceipt(sessionId: string | null, receipt: RpcAction
   return sessionId !== null && receipt?.kind === 'session.write' && receipt.sessionId === sessionId ? receipt : undefined;
 }
 
+function isPresentSessionOwnerRunRequest(
+  host: ExecutionRunRpcActionContext,
+  caller: RpcActionExecutorContext | undefined,
+): caller is RpcActionExecutorContext {
+  const { rpcSessionAuthorization, ...withoutReceipt } = caller ?? {};
+  return readRunSessionWriteReceipt(host.sessionId, rpcSessionAuthorization)?.authority === 'sessionOwner'
+    && caller?.surface === 'rpc' && caller.authority === 'present_user'
+    && (!caller.actionCaller || caller.actionCaller.kind === 'host')
+    && !host.attachedRequesterAuthorization && !carriesNonLocalRequesterAuthority(withoutReceipt);
+}
+
 /** Start and Send read the turn's requester separately from Run custody. */
 function readRunRequestAttribution(
   host: ExecutionRunRpcActionContext,
@@ -395,7 +407,8 @@ function readRunRequestAttribution(
     && (ownerReceipt || (!receipt && admittedAccountId === runtimeAccountId));
   if (ownerPresent) return 'account_owner';
 
-  const requester = ownerReceipt ? (origin ? null : runtimeAccountId)
+  const requester = ownerReceipt ? (origin ? null : runtimeAccountId
+      ?? (isPresentSessionOwnerRunRequest(host, caller) ? host.guestSessionRequesterAccountId : undefined))
     : receipt ? caller?.actingAccountId
     : admittedAccountId !== runtimeAccountId ? admittedAccountId : null;
   const serverId = receipt ? host.readHomeServerIdentityId?.() : host.serverId;
@@ -605,7 +618,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       && receipt.sessionId === sessionId;
     const { runtimeAccountId: _hostAccountId, ...callerIdentity } = caller ?? {};
     return readAdmittedActionRequesterAccountId(callerIdentity)
-      ?? (sessionOwner ? params.context.runtimeAccountId : undefined);
+      ?? (sessionOwner ? params.context.runtimeAccountId ?? params.context.guestSessionRequesterAccountId : undefined);
   }
 
   /** A protected Session scopes Run access to the admitted requester. */
@@ -783,7 +796,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? await params.manager.getForRequest(callingRunId, sessionId, requesterScope, { scopedWorkProof: undefined }) : null;
       const callingRunRequester = sessionId !== null || callingRun?.guestWorkKey
         ? readCallingRunRequester(callingRun, caller, params.context.runtimeAccountId) : undefined;
-      const usesAttachedAgentDefault = sessionId !== null && !parsed.data.resumeHandle
+      const brokeredSessionRequester = invocation?.brokeredSessionRequesterAccountId;
+      const usesAttachedAgentDefault = !brokeredSessionRequester && sessionId !== null && !parsed.data.resumeHandle
         && (parsed.data.childSelection === 'agentDefault' || (invocation?.protectedSettings?.settingsWithheld === true
           && startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, parsed.data)));
       const admittedRequester = params.context.admittedReplayRequester ?? callingRunRequester;
@@ -797,7 +811,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const admittedDetachedWorkflowAgentRun = sessionId === null && parsed.data.intent === 'agent'
         && caller?.admittedWorkflowStepStart === EXECUTION_RUN_START_ACTION_ID_V1 ? admittedWorkflowRun : undefined;
       const openedRequester = readRequesterAccountActionTransportContext(attachedRequesterAuthorization);
-      const qualification = sessionId === null || admittedRequester ? undefined
+      const qualification = sessionId === null || admittedRequester || brokeredSessionRequester ? undefined
         : invocation?.requesterQualification
           ?? await qualifyAttachedRunRequester(params.context, sessionId, caller, attachedRequesterAuthorization);
       if (qualification && 'ok' in qualification) return beforeStart(qualification);
@@ -849,9 +863,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           return beforeStart({ ok: false, errorCode: 'present_user_required', error: 'Only a person can ask about a Session outside it' });
         }
       }
-      const runAdmission = admittedRequester ? { admittedAccountId: admittedRequester.admittedAccountId,
-        admittedWithoutAccount: admittedRequester.admittedWithoutAccount } : readRunAdmission(sessionId, caller,
-        attachedRequesterAuthorization ?? actionOptions?.externalActionExecutionAuthorization);
+      const runAdmission = brokeredSessionRequester ? { admittedAccountId: brokeredSessionRequester }
+        : admittedRequester ? { admittedAccountId: admittedRequester.admittedAccountId,
+          admittedWithoutAccount: admittedRequester.admittedWithoutAccount } : readRunAdmission(sessionId, caller,
+          attachedRequesterAuthorization ?? actionOptions?.externalActionExecutionAuthorization);
       const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
       const turnRequester = typeof requestedBy === 'object' ? requestedBy.requester : undefined;
       const hostHomeId = params.context.readHomeServerIdentityId?.() ?? params.context.serverId;
@@ -869,7 +884,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       try {
         accountSettings = usesRequesterCustody
           ? await openedRequester?.readAccountSettings?.(actionOptions?.signal) ?? null
-          : invocation?.protectedSettings ?? await params.context.resolveAccountSettings?.() ?? null;
+          : invocation?.protectedSettings ?? (brokeredSessionRequester ? null : await params.context.resolveAccountSettings?.() ?? null);
       } catch (error) {
         return beforeStart(executionRunSetupFailure(error), error);
       }
@@ -964,7 +979,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? readDetachedRunRequester(actionOptions?.externalActionExecutionAuthorization, projectLaunchContext) : undefined;
       const workflowRoleReferences = sessionId === null && admittedWorkflowRun ? caller?.workflowRoleReferences : undefined;
       // Work with captured requester custody reads through that Account.
-      let promptCredentials = requesterExecutionAuthorization
+      let promptCredentials = brokeredSessionRequester ? undefined : requesterExecutionAuthorization
         ? openedRequester?.credentials
         : sessionId === null && actionOptions?.externalActionExecutionAuthorization
           ? requester?.credentials
@@ -1980,8 +1995,8 @@ function isBoundAgentRunCaller(sessionId: string | null, caller: RpcActionExecut
  * requester's settings or is a scoped (guest) Session with no settings custody authorizes it by the
  * admitted requester and never falls back to the installed Account's settings.
  */
-function hasProtectedObservationScope(context: Pick<ExecutionRunRpcActionContext, 'readProtectedRunSettings' | 'guestSession'>): boolean {
-  return context.readProtectedRunSettings !== undefined || context.guestSession === true;
+function hasProtectedObservationScope(context: Pick<ExecutionRunRpcActionContext, 'readProtectedRunSettings' | 'guestSessionRequesterAccountId'>): boolean {
+  return context.readProtectedRunSettings !== undefined || context.guestSessionRequesterAccountId !== undefined;
 }
 
 /**
@@ -2011,11 +2026,41 @@ export function createExecutionRunRpcActionExecutor(
         && !callerContext.agentAuthoredContent && (!callerContext.actionCaller || callerContext.actionCaller.kind === 'host')
         && starter && !starter.useSessionSelection && starter.sessionId === host.sessionId && starter.accountId === host.runtimeAccountId
         && resolveExecutionRunScope(input, { ...callerContext, defaultSessionId: starter.sessionId }) === starter.sessionId;
-      if (host.guestSession && !admittedGuestStart
-        && (isAgentStartActionV1(actionId) || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1)) {
-        return { ...refuseActionOnSessionWithoutRequesterSignInV1(), details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
-      }
       let appliedSessionSelection: RunInvocation['appliedSessionSelection'];
+      let brokeredSessionRequesterAccountId: RunInvocation['brokeredSessionRequesterAccountId'];
+      const guestRequester = host.guestSessionRequesterAccountId;
+      if (guestRequester && !admittedGuestStart
+        && (isAgentStartActionV1(actionId) || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1)) {
+        const refuse = () => ({ ...refuseActionOnSessionWithoutRequesterSignInV1(),
+          details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') });
+        const request = readRecord(input);
+        const start = readRecord(request.start);
+        const sessionId = host.sessionId;
+        if (actionId !== EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 || !sessionId || request.runId || request.resume === true
+          || !isPresentSessionOwnerRunRequest(host, callerContext) || callerContext.agentAuthoredContent
+          || callerContext.contentFromAnotherPerson || callerContext.actionRequestAttributionV1
+          || callerContext.admittedSessionRunStarter
+          || (callerContext.machineAdmission && callerContext.machineAdmission.actorAccountId !== guestRequester)
+          || (callerContext.actingAccountId && callerContext.actingAccountId !== guestRequester)
+          || resolveExecutionRunScope(request, callerContext) !== sessionId
+          || resolveExecutionRunScope(start, callerContext) !== sessionId
+          || startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, start)) return refuse();
+
+        const applied = await params.manager.readAppliedRunSelection?.(sessionId, callerContext.signal);
+        if (applied?.status === 'applied') {
+          const model = applied.teamCredentialModel;
+          if (model?.deliveryMode !== 'brokered'
+            || Object.values(applied.connectedServices?.bindingsByServiceId ?? {}).some(binding =>
+              binding.source !== 'team_resource' || binding.deliveryMode !== 'brokered' || binding.resourceId !== model.resourceId)) {
+            return refuse();
+          }
+        }
+        const selected = admitSharedSessionRunSelection(start, applied, 'owner_choice');
+        if (!selected.ok) return selected;
+        appliedSessionSelection = selected.selection;
+        brokeredSessionRequesterAccountId = guestRequester;
+        input = { ...request, start: selected.input };
+      }
       if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && callerContext && starter?.useSessionSelection) {
         const sessionId = host.sessionId;
         if (!sessionId || starter.sessionId !== sessionId
@@ -2130,7 +2175,7 @@ export function createExecutionRunRpcActionExecutor(
         && resumesKeptRun && (heldStartEnvironment !== undefined
           || admittedLocalStart && hasProtectedObservationScope(params.context)
           && localStarter && localStarter.sessionId === sessionId && localStarter.accountId === params.context.runtimeAccountId);
-      const readsProtectedSettings = !skipsRunSettings && !continuesWithKeptChoices && readProtectedRunSettings !== undefined
+      const readsProtectedSettings = !skipsRunSettings && !continuesWithKeptChoices && !brokeredSessionRequesterAccountId && readProtectedRunSettings !== undefined
         && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId);
       if (readsProtectedSettings || encryptedGuestRun) {
         try {
@@ -2171,7 +2216,7 @@ export function createExecutionRunRpcActionExecutor(
       // Account governance precedes Project custody/preparation. A disabled
       // Action must still report its own policy result without a launch context.
       try {
-        if (!skipsRunSettings && !continuesWithKeptChoices && !protectedSettings) {
+        if (!skipsRunSettings && !continuesWithKeptChoices && !protectedSettings && !brokeredSessionRequesterAccountId) {
           await params.context.resolveAccountSettings?.(actionId, { allowCacheFallback });
         }
       } catch (error) {
@@ -2190,7 +2235,7 @@ export function createExecutionRunRpcActionExecutor(
       let context: RpcActionExecutorContext & RunInvocationContext = skipsRunSettings
         ? callerContext ?? {}
         : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, {
-          protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment, appliedSessionSelection, admittedGuestStart,
+          protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment, appliedSessionSelection, admittedGuestStart, brokeredSessionRequesterAccountId,
         });
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
@@ -2257,11 +2302,7 @@ export function createExecutionRunRpcActionExecutor(
       }
       if (startsRun && params.context.sessionId !== null) {
         const sessionId = params.context.sessionId;
-        const { rpcSessionAuthorization: ownerReceipt, ...withoutOwnerReceipt } = context;
-        const localOwner = ownerReceipt?.kind === 'session.write' && ownerReceipt.authority === 'sessionOwner'
-          && ownerReceipt.sessionId === sessionId && context.surface === 'rpc' && context.authority === 'present_user'
-          && (!context.actionCaller || context.actionCaller.kind === 'host')
-          && !params.context.attachedRequesterAuthorization && !carriesNonLocalRequesterAuthority(withoutOwnerReceipt);
+        const localOwner = brokeredSessionRequesterAccountId !== undefined || isPresentSessionOwnerRunRequest(params.context, context);
         const admittedOwnerAccountId = params.context.runtimeAccountId;
         const carriedContext = withoutSessionOwnerReceipt(sessionId, context) ?? context;
         const localStarter = context.admittedSessionRunStarter;
@@ -2273,7 +2314,8 @@ export function createExecutionRunRpcActionExecutor(
         if ((localOwner || carriedOwner) && !context.agentAuthoredContent
           && resolveExecutionRunScope(input, context) === sessionId) {
           const origin = ExecutionRunAuthoredLaunchOriginSchema.safeParse(runStartInput?.launchOrigin);
-          const accountId = carriedOwner ? admittedOwnerAccountId : context.machineAdmission?.actorAccountId ?? admittedOwnerAccountId;
+          const accountId = brokeredSessionRequesterAccountId
+            ?? (carriedOwner ? admittedOwnerAccountId : context.machineAdmission?.actorAccountId ?? admittedOwnerAccountId);
           context = {
             ...context,
             ...(accountId ? { [personRunStarterAccountId]: accountId } : {}),

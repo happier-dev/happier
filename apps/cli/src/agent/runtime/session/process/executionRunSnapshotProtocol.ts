@@ -56,7 +56,6 @@ const ProviderLaunchRequestShape = {
   sessionConfigOptionOverrides: z.optional(asHostProtocolZod(AcpConfigOptionOverridesV1Schema)),
   backendTarget: asHostProtocolZod(StrictBackendTargetRefV2Schema),
   agentId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), controllerOccurrenceId: z.optional(z.string().check(z.minLength(1))),
-  expectedAccountSettingsScopeKey: z.string().check(z.minLength(1)),
   connectedServices: z.optional(z.nullable(asHostProtocolZod(ConnectedServiceBindingsV2Schema))),
 };
 const ProviderLaunchRefusalShape = {
@@ -96,8 +95,10 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
     comparisonRepositoryRoot: z.optional(z.string().check(z.minLength(1))) }),
   // Compatibility acknowledgement for surviving older Session runners; launch
   // authorization belongs exclusively to execution_run.provider.prepare_v1.
-  z.strictObject({ kind: z.literal('execution_run.provider.admit_v1'), ...ProviderLaunchRequestShape }),
+  z.strictObject({ kind: z.literal('execution_run.provider.admit_v1'), ...ProviderLaunchRequestShape,
+    expectedAccountSettingsScopeKey: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('execution_run.provider.prepare_v1'), ...ProviderLaunchRequestShape,
+    expectedAccountSettingsScopeKey: z.optional(z.string().check(z.minLength(1))),
     providerConnectedServices: z.optional(asHostProtocolZod(ConnectedServiceBindingsV2Schema)) }),
   z.strictObject({ kind: z.literal('execution_run.provider.revalidate_v1') }),
   z.strictObject({ kind: z.literal('execution_run.provider.generate_background_task_v1'), prompt: z.string() }),

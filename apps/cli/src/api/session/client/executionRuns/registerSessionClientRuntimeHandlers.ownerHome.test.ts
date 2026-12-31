@@ -19,6 +19,11 @@ import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPostResponseV1Schema, DiscussionDetailsResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach';
+import type { ExecutionRunAppliedParentSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
+import { buildRestrictedSessionRuntime, readRestrictedSessionLaunchPrincipal } from '@/agent/runtime/sessionAttachPayload';
+import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
+import { createSessionRpcAuthorization } from '../sessionRpcAuthorization';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { ApiSessionClient } from '@/api/session/sessionClient';
@@ -30,9 +35,11 @@ import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessio
 import { createWorkspaceWritesPolicyPreparation } from '@/session/roles/workspaceWritesPolicyPreparation';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { API_TOKEN_FULL_GRANT_V1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import * as persistence from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -770,6 +777,109 @@ describe('Session RPC owner Home Settings custody', () => {
       }
     } finally { await registration.dispose(); }
   });
+  it('passes a Restricted Session owner’s provider-safe Run start and its selection refusals through', async () => {
+    await withTempDir('happier-restricted-session-run-', async (directory) => {
+      vi.stubEnv('HAPPIER_HOME_DIR', directory);
+      vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
+      reloadConfiguration();
+      try {
+        const sessionId = 'restricted-brokered-run-session';
+        const serverId = 'restricted-brokered-run-home';
+        const machineId = 'lender-machine';
+        const serverUrl = 'http://owner.invalid';
+        const requester = 'session-requester';
+        const hostToken = accountToken('machine-owner');
+        const proof = {
+          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'home-signed-start',
+          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'machine-signature',
+          [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
+          [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'session-target',
+        } as const;
+        const backendTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const model = { kind: 'team_credential_provider_model', teamId: 'lender-team', resourceId: 'shared-model',
+          agentTargetKey: buildBackendTargetKeyV2(backendTarget), modelId: 'brokered-codex', deliveryMode: 'brokered', expectedResourceRevision: 3 } as const;
+        const metadata = createTestMetadata({ path: directory, machineId, flavor: 'codex' });
+        const restrictedSessionRuntime = buildRestrictedSessionRuntime({
+          sessionId, binding: { machineId, accountId: requester, serverIdentityId: serverId },
+          projection: { serverId, serverHttpBaseUrl: serverUrl }, machineBearer: hostToken,
+          proof, detailProof: { ...proof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'detail-proof' },
+        });
+        const { filePath } = await createSessionAttachFile({ happySessionId: sessionId, payload: {
+          v: 2, encryptionMode: 'plain', restrictedSessionRuntime,
+          snapshot: { metadataLayoutVersion: 1, metadata: { v: 1, machineId, path: directory },
+            metadataVersion: 1, agentState: null, agentStateVersion: 1 },
+        } });
+        const session = await createBaseSessionForAttach({ existingSessionId: sessionId, metadata,
+          sessionAttachFilePath: filePath, state: { controlledByUser: false } });
+        const principal = readRestrictedSessionLaunchPrincipal(session, hostToken);
+        const socket = createApiSessionSocketStub();
+        const parent = new ApiSessionClient(principal.token, session, {
+          metadataAuthority: { kind: 'shared_editor' },
+          runtimePrincipalAccountId: principal.runtimePrincipalAccountId,
+          getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+            features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } }) }),
+          transport: { serverId, serverUrl,
+            createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+        });
+        const runtimeSession = applyRunnerMcpSessionContext(parent, { getBackendTarget: () => backendTarget });
+        // The Agent's applied selection reports the binding its own Session is already running on.
+        let appliedSelection: ExecutionRunAppliedParentSelection = { status: 'applied', backendTarget, modelId: model.modelId,
+          teamCredentialModel: model, connectedServices: null, permissionMode: 'read-only' };
+        const controls = { readAppliedChildSelection: async () => appliedSelection };
+        parent.setSessionRuntimeControls(controls);
+        const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId,
+          encryptionMode: 'plain', logger: () => {}, authorizeRequest: createSessionRpcAuthorization({
+            sessionId, localMachineId: machineId, serverUrl, isClosed: () => false, readHomeServerIdentityId: () => serverId,
+          }) });
+        const unexpectedWrite = async (): Promise<never> => { throw new Error('Unexpected transcript write'); };
+        const registration = registerSessionClientRuntimeHandlers({
+          rpcHandlerManager: rpc, ...principal, serverId, serverUrl, localMachineId: machineId, readOwnerAccountCredentials: async () => null,
+          metadataPath: metadata.path, metadata, sessionId, getSessionMetadata: () => metadata, session: runtimeSession, sessionRuntimeControls: controls,
+          enqueueSessionUserMessage: unexpectedWrite, enqueueUserTextMessageCommitted: unexpectedWrite,
+          enqueueAgentMessageCommitted: unexpectedWrite, enqueueVoiceAgentTranscriptTurnCommitted: unexpectedWrite,
+          sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
+          getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
+          persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+        });
+        try {
+          const start = ExecutionRunStartRequestSchema.parse({ intent: 'delegate', backendTarget,
+            instructions: 'Delegate with the Session’s model.', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
+          const run = (requestedStart: typeof start, sessionOwner = true) => rpc.handleRequest({
+            method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1}`,
+            params: { runId: null, resume: false, start: requestedStart }, callerAuthority: 'present_user',
+            authorization: { kind: 'session.write', sessionId, ...(sessionOwner ? { authority: 'sessionOwner' } : {}) },
+          }, undefined, 'authenticated_home_socket');
+          const unavailable = { ok: false, errorCode: 'requester_account_material_unavailable',
+            failureCause: { phase: 'execution_authorization', nativeErrorReason: 'session_runs_without_requester_sign_in' },
+            details: { executionRunStart: { runCreation: 'noRunCreated' } } };
+          // The Run must get as far as the native Agent contribution boundary in this fixture.
+          const inherited = await run(start);
+          expect(inherited).toMatchObject({ ok: false, errorCode: 'execution_run_contribution_snapshot_unavailable' });
+          expect(await run({ ...start, childSelection: 'agentDefault' })).toMatchObject(unavailable);
+          expect(await run(start, false)).toMatchObject(unavailable);
+
+          const mismatchedSelection = await run({ ...start, teamCredentialModel: { ...model, resourceId: 'other-model' } });
+          const failureCause = { phase: 'provider.model_projection', errorClass: 'Error',
+            errorCode: 'provider_model_not_found', httpStatus: null } as const;
+          appliedSelection = { status: 'unavailable', failureCause };
+          const unavailableSelection = await run(start);
+          const details = { executionRunStart: { v: 1, runCreation: 'noRunCreated' } };
+          expect([mismatchedSelection, unavailableSelection]).toMatchObject([
+            { ok: false, errorCode: 'execution_run_selection_mismatch', details },
+            { ok: false, errorCode: 'execution_run_parent_selection_unavailable', failureCause, details },
+          ]);
+        } finally {
+          await registration.dispose();
+          await parent.close();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        reloadConfiguration();
+      }
+    });
+  });
+
   it('admits a signed Workflow Role write through a native root Session prepared Account context', async () => {
     await withNativeRootSession(async ({ rpc, owner, credentials, mutations, settingsReads, sessionId, serverId, machineId, directory }) => {
       const input = { sessionId, roleId: 'builder' };

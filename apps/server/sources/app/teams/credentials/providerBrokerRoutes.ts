@@ -355,10 +355,16 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             });
             return reply.send(admitResponse(ProviderBrokerActionOpenResponseV3Schema, result));
         }
+        const attachedRun = openRequest.consumer.kind === 'execution_run' && openRequest.consumer.sessionId
+            ? { sessionId: openRequest.consumer.sessionId, executionRunId: openRequest.consumer.executionRunId } : null;
+        if (attachedRun && request.restrictedMachineSessionAdmission?.kind !== 'team_model') {
+            return reply.send({ ok: false, reasonCode: 'resource_forbidden' });
+        }
         const openInput: TeamCredentialProviderBrokerOpenInput = {
             actorAccountId: request.userId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
-            request: openRequest,
+            request: attachedRun ? { ...openRequest, consumer: { kind: 'execution_run', executionRunId: attachedRun.executionRunId } } : openRequest,
+            ...(attachedRun ? { restrictedAttachedSessionId: attachedRun.sessionId } : {}),
             readCurrentPresence: sessionRuntimePrincipal
                 ? createTeamCredentialBrokerPresenceReader(app.machineDaemonPresence, sessionRuntimePrincipal)
                 : readCurrentPresence,

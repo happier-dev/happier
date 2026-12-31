@@ -295,24 +295,27 @@ export function registerSessionClientRuntimeHandlers(
         })
         : null;
     // Account G's Session on Account M's Machine: G is the runtime principal, the token is M's bearer.
-    const guestSession = params.runtimePrincipalAccountId !== undefined && restrictedRuntimeAdmission === null;
+    const guestSessionRequesterAccountId = restrictedRuntimeAdmission === null ? params.runtimePrincipalAccountId : undefined;
     const runtimeAccountId = params.runtimePrincipalAccountId !== undefined
         ? restrictedRuntimeAdmission?.accountId
         : tokenAccountId ?? undefined;
     const markerReadScope = Object.freeze({ happyHomeDir: configuration.happyHomeDir,
         publicReleaseRing: configuration.publicReleaseRing });
     const readRequesterWorkAttributionV1 = async () => {
-        if (!runtimeAccountId) return null;
-        const credentials = await readOwnerAccountCredentials();
-        if (!credentials || credentials.token !== params.token) return null;
-        const scope = credentials.requesterSessionCredentialScope;
-        if (scope && (scope.serverId !== params.serverId
-            || scope.serverHttpBaseUrl !== normalizeServerHttpBaseUrl(params.serverUrl))) return null;
-        const child = scope?.requesterSession;
-        if (child) {
-            return child.sessionId === params.sessionId
-                && child.attribution.serverId === params.serverId
-                && child.attribution.accountId === runtimeAccountId ? child.attribution : null;
+        const requesterAccountId = runtimeAccountId ?? guestSessionRequesterAccountId;
+        if (!requesterAccountId) return null;
+        if (runtimeAccountId) {
+            const credentials = await readOwnerAccountCredentials();
+            if (!credentials || credentials.token !== params.token) return null;
+            const scope = credentials.requesterSessionCredentialScope;
+            if (scope && (scope.serverId !== params.serverId
+                || scope.serverHttpBaseUrl !== normalizeServerHttpBaseUrl(params.serverUrl))) return null;
+            const child = scope?.requesterSession;
+            if (child) {
+                return child.sessionId === params.sessionId
+                    && child.attribution.serverId === params.serverId
+                    && child.attribution.accountId === requesterAccountId ? child.attribution : null;
+            }
         }
         // Ordinary daemon-launched custody already has a canonical accepted
         // marker. Only its exact live process generation may supply this fact.
@@ -321,10 +324,13 @@ export function registerSessionClientRuntimeHandlers(
         const [marker, identity] = await Promise.all([
             readSessionMarker(trackingKey, markerReadScope), readProcessIdentityByPid(process.pid),
         ]);
-        const stamp = marker?.requesterWorkAttributionV1;
+        // A scoped start records its requester under the signed Home identity.
+        const scopedRequester = guestSessionRequesterAccountId ? marker?.scopedSessionRequester : undefined;
+        const stamp = guestSessionRequesterAccountId ? scopedRequester?.attribution : marker?.requesterWorkAttributionV1;
+        const requesterServerId = guestSessionRequesterAccountId ? params.session?.getServerIdentityId() : params.serverId;
         if (!marker || !identity || !stamp || marker.pid !== process.pid
             || marker.happySessionId !== params.sessionId
-            || stamp.serverId !== params.serverId || stamp.accountId !== runtimeAccountId
+            || stamp.serverId !== requesterServerId || stamp.accountId !== requesterAccountId
             || marker.processStartTimeMs === undefined || identity.processStartTimeMs === undefined
             || !processGenerationMatches(marker.processStartTimeMs, identity.processStartTimeMs)
             || !marker.processCommandHash || marker.processCommandHash !== hashProcessCommand(identity.command)) return null;
@@ -1560,7 +1566,7 @@ export function registerSessionClientRuntimeHandlers(
         },
         sessionList,
         ...(runtimeAccountId ? { runtimeAccountId } : {}),
-        guestSession,
+        ...(guestSessionRequesterAccountId ? { guestSessionRequesterAccountId } : {}),
         cwd: workingDirectory,
         ...(sessionMachineId.length > 0
             ? { machineId: sessionMachineId }

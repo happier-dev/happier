@@ -201,7 +201,13 @@ export const ProviderBrokerOpenRequestV1Schema = lazyZodSchema(() => z.strictObj
   modelId: ProviderModelIdSchema,
   sourceRevision: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
   initiatorMachineId: IdentitySchema,
-  consumer: ProviderBrokerRuntimeConsumerV1Schema,
+  consumer: z.discriminatedUnion('kind', [
+    runtimeConsumerVariants[0],
+    z.extend(runtimeConsumerVariants[1], {
+      /** The signed Session start under which an attached Run opens this broker. */
+      sessionId: z.optional(IdentitySchema),
+    }),
+  ]),
   application: ProviderBrokerApplicationBindingV1Schema,
   /** A previously Home-signed open may be presented only to reauthorize its
    * exact target for another carrier handshake. The Home verifies and
