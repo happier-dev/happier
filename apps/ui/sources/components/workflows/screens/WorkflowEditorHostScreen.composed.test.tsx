@@ -132,7 +132,8 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { WorkflowDefinitionArtifactHeaderV1Schema, WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
-import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, type RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import { createCommunityIndexUpdatesFixtureResponse } from '@/dev/testkit/fixtures/communityIndexUpdates';
 import { z } from 'zod/mini';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { AutomationDefinitionDetailSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
@@ -1328,7 +1329,12 @@ function isAutomationSetWrite({ path, method }: Readonly<{ path: string; method:
 function serveWeeklyReviewListing(source: Readonly<{ sourceId: string; itemId: string }>, publication: unknown, paths: string[]) {
     const listing = '/v1/community-index/listings/weekly-review';
     const summary = { sourceId: source.sourceId, itemId: source.itemId, kind: 'workflow', title: 'Weekly review version two', version: '2' };
-    return (request: Readonly<{ method: string; path: string }>): Response | undefined => {
+    return (request: Readonly<{ method: string; path: string; body?: unknown }>): Response | undefined => {
+        if (request.path === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 && request.method === 'POST') {
+            paths.push(`POST ${request.path}`);
+            return createCommunityIndexUpdatesFixtureResponse(request.body, slug =>
+                slug === source.itemId ? { slug, status: 'live', kind: 'workflow', version: summary.version } : undefined);
+        }
         if (!request.path.startsWith(listing)) return undefined;
         paths.push(`${request.method} ${request.path}`);
         if (request.method !== 'GET') return undefined;
@@ -1407,7 +1413,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     }>,
     registry?: Readonly<{
         source: RegistrySourceV1;
-        handleRequest(request: Readonly<{ method: string; path: string }>): Response | undefined;
+        handleRequest(request: Readonly<{ method: string; path: string; body?: unknown }>): Response | undefined;
     }>, artifactHttp?: Pick<ArtifactStoreBoundary, 'handle'>) {
     // The memory writer has a prepared HTTP boundary as well as the Home's
     // ordinary transport. Both consume this fixture's same explicit policy.
@@ -1534,7 +1540,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         const registryCatalogResponse = registryCatalog && await registryCatalog.handle(request.path, { method: request.method,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
         if (registryCatalogResponse) return registryCatalogResponse;
-        const registryResponse = registry?.handleRequest({ method: request.method, path: request.path });
+        const registryResponse = registry?.handleRequest({ method: request.method, path: request.path, body: request.body });
         if (registryResponse) return registryResponse;
         if (request.path === '/v1/account/encryption/currentness') {
             return Response.json(currentness);
@@ -2077,7 +2083,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             boundary.automations.set(automation.id, automation);
         }
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-        await vi.waitFor(() => expect(registryPaths).toEqual(['GET /v1/community-index/listings/weekly-review']), { timeout: 5000 });
+        await vi.waitFor(() => expect(registryPaths).toEqual([`POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`]), { timeout: 5000 });
         await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-notice')).not.toBeNull());
         await waitForHomeGovernance(() => {
             if (triggerState === 'saved') expect(screen.getTextContent()).toContain(t('workflows.save.storeUpdateTriggers'));
@@ -2125,8 +2131,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' });
         expect(readConfirmation()).toBeUndefined();
         expect(registryPaths).toEqual([
-            'GET /v1/community-index/listings/weekly-review', // Open-time notice.
-            'GET /v1/community-index/listings/weekly-review', // Apply verifies that version 2 is still offered.
+            `POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`, // Open-time notice.
+            `POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`, // Apply verifies that version 2 is still offered.
             'GET /v1/community-index/listings/weekly-review/versions/2',
         ]);
         const header = WorkflowDefinitionArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(boundary.artifact.header));
@@ -2144,7 +2150,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         await screen.unmount();
         const reopened = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
         await vi.waitFor(() => expect(registryPaths).toHaveLength(4));
-        expect(registryPaths.at(-1)).toBe('GET /v1/community-index/listings/weekly-review');
+        expect(registryPaths.at(-1)).toBe(`POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`);
         await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' }));
         expect(reopened.findHostByTestId('workflow-editor-store-update-notice')).toBeNull();
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -2409,7 +2415,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         }));
 
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-        await vi.waitFor(() => expect(registryPaths).toEqual(['GET /v1/community-index/listings/weekly-review']), { timeout: 5000 });
+        await vi.waitFor(() => expect(registryPaths).toEqual([`POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`]), { timeout: 5000 });
         const [{ decodePlainArtifactStoredContent, encodePlainArtifactStoredContent: encodeStoredContent },
             { WorkflowDefinitionArtifactBodyV1Schema: WorkflowBodySchema, WorkflowDefinitionArtifactHeaderV1Schema: WorkflowHeaderSchema },
             { publishHomeAccountChange }] = await Promise.all([
@@ -2443,7 +2449,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         await vi.waitFor(() => expect(readConfirmation()).toBeUndefined());
         expect(boundary.updates).toHaveLength(0);
         expect(boundary.creates).toHaveLength(0);
-        expect(registryPaths).toEqual(['GET /v1/community-index/listings/weekly-review']);
+        expect(registryPaths).toEqual([`POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`]);
     });
 
     it('keeps a locally changed Store Workflow and creates the upstream version as a separate copy', async () => {
@@ -2475,7 +2481,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         }));
 
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-        await vi.waitFor(() => expect(registryPaths).toEqual(['GET /v1/community-index/listings/weekly-review']), { timeout: 5000 });
+        await vi.waitFor(() => expect(registryPaths).toEqual([`POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`]), { timeout: 5000 });
         await screen.pressByTestIdAsync('workflow-editor-menu.trigger');
         await settlePopoverLayout(screen);
         await screen.pressByTestIdAsync('workflow-editor-menu-store-update-keep-separate');
@@ -2489,7 +2495,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             source: { ...source, version: '2' }, baseContentHash: hashRegistryCopyContentV1(v2Definition),
         } });
         expect(registryPaths).toEqual([
-            'GET /v1/community-index/listings/weekly-review',
+            `POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`,
             'GET /v1/community-index/listings/weekly-review/versions/2',
         ]);
     });
@@ -2663,7 +2669,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl, format: 'happier-catalog',
                 kinds: ['workflow'], enabled: true, addedAt: 1 }, handleRequest: request => {
                     const response = serveListing(request);
-                    return offline && request.path === '/v1/community-index/listings/weekly-review'
+                    return offline && request.path === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1
                         ? Response.json({}, { status: 503 }) : response;
                 } });
         boundary.artifact.header = encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
@@ -2673,7 +2679,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         }));
 
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-        await vi.waitFor(() => expect(registryPaths).toEqual(['GET /v1/community-index/listings/weekly-review']), { timeout: 5_000 });
+        await vi.waitFor(() => expect(registryPaths).toEqual([`POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`]), { timeout: 5_000 });
         await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-notice')).not.toBeNull());
         await screen.pressByTestIdAsync('workflow-editor-store-update-compare');
         await vi.waitFor(() => expect(readCustomModal('workflow-editor-store-update-comparison-modal')).toBeDefined());
@@ -2698,7 +2704,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         }
         expect(generalRow).toBeNull();
         expect(registryPaths).toEqual([
-            'GET /v1/community-index/listings/weekly-review',
+            `POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`,
             'GET /v1/community-index/listings/weekly-review/versions/2',
         ]);
         expect(screen.findHostByTestId('workflow-editor-store-update-comparison-keep') !== null).toBe(choice !== 'unedited');

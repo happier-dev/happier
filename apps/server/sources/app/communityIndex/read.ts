@@ -9,6 +9,7 @@ import {
     type HappierCatalogV1,
     type RegistryAssetMemberBytesV1,
     type RegistryItemPayloadV1,
+    type RegistryKindV1,
     type RegistryItemV1,
 } from '@happier-dev/protocol/registries';
 
@@ -150,7 +151,7 @@ export async function readCommunityIndexListing(
     });
 }
 
-/** Installed items need only the current public version or the existing public refusal. */
+/** Selected listings expose current public metadata and the existing public refusals. */
 export async function readCommunityIndexListingUpdates(slugs: readonly string[]): Promise<CommunityIndexListingUpdatesV1> {
     const selected = [...new Set(slugs)];
     if (!selected.length) return { listings: [] };
@@ -158,7 +159,7 @@ export async function readCommunityIndexListingUpdates(slugs: readonly string[])
         const listings = await tx.communityIndexListing.findMany({
             where: { slug: { in: selected } },
             select: {
-                slug: true, status: true, restrictionReason: true,
+                slug: true, kind: true, status: true, restrictionReason: true,
                 versions: { where: publishedVersionWhere, select: { version: true }, take: 1, orderBy: versionOrder },
             },
         });
@@ -167,8 +168,8 @@ export async function readCommunityIndexListingUpdates(slugs: readonly string[])
             const listing = bySlug.get(slug);
             const unavailable = availability(listing ?? null);
             const latest = listing?.versions[0];
-            return unavailable || !latest ? { slug, ...(unavailable ?? notFound) }
-                : { slug, status: liveListing.status, version: latest.version };
+            return unavailable || !listing || !latest ? { slug, ...(unavailable ?? notFound) }
+                : { slug, status: liveListing.status, kind: listing.kind as RegistryKindV1, version: latest.version };
         }) };
     });
 }

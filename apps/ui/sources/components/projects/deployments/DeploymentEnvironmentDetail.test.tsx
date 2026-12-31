@@ -616,7 +616,7 @@ it.each(['update_available', 'removed_from_source', 'unchecked', 'cold', 'settin
     const boundary = await answerExternalActionAccountForHome(homes, serverId, { actionId: 'registries.updates.check',
       machineId: member.machineId, installationId: member.installationId, tokenEpoch: 0, requesterInvocation: 'none', execute: async raw => {
         const input = REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check'].parse(raw);
-        if (input.kind !== 'app') throw new Error('Expected app update demand');
+        if (!('environments' in input)) throw new Error('Expected app update demand');
         // The remote host is the process boundary; its real finite registry checker decides the observation.
         const checked = await checkRegistryAppUpdatesV1({ http: upstreamHttp }, { environments: input.environments,
           readEnvironment: async () => detail, readSources: async () => [{ ...source, origin: { kind: 'user' }, removable: true }] });

@@ -3,7 +3,7 @@ import type { RegistrySourceV1, RegistryFormatV1, RegistryKindV1, RegistryPackag
 import type { RegistryItemV1, RegistrySkillItemV1, RegistryContentRefV1, RegistryRemoteProvenanceV1 } from '../registryItemsV1.js';
 import type { RegistryFetchErrorV1, RegistryListPageV1, RegistrySourceStatusV1, RegistryContributionFamilyV1 } from '../registryListV1.js';
 export type RegistryHttpResultV1<T> = Readonly<{ ok: true; value: T; fetchedAt: number }>
-  | Readonly<{ ok: false; status: Exclude<RegistrySourceStatusV1, {state:'ok'}>; routeMissing?: true }>;
+  | Readonly<{ ok: false; status: Exclude<RegistrySourceStatusV1, {state:'ok'}> }>;
 export type RegistryHttpReadOptionsV1 = Readonly<{
   source?: RegistrySourceV1;
   /** An independently addressed repository may require access of its own. */

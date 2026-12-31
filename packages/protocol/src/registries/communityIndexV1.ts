@@ -140,7 +140,7 @@ export const CommunityIndexRestrictedV1Schema = z.strictObject({ status: z.liter
 export const CommunityIndexNotFoundV1Schema = z.strictObject({ status: z.literal('not_found') });
 export const CommunityIndexListingUpdatesInputV1Schema = z.strictObject({ slugs: z.array(CommunityIndexSlugV1Schema) });
 export const CommunityIndexListingUpdatesV1Schema = z.strictObject({ listings: z.array(z.discriminatedUnion('status', [
-  z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, status: z.literal('live'), version: CommunityIndexVersionV1Schema }),
+  z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, status: z.literal('live'), kind: RegistryKindV1Schema, version: CommunityIndexVersionV1Schema }),
   z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexRestrictedV1Schema.shape }),
   z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexNotFoundV1Schema.shape }),
 ])) });

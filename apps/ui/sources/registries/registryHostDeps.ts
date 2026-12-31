@@ -384,7 +384,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     return { ...checked, results: checked.results.map(item => item.kind === 'browserExtension' || item.kind === 'plugin'
                         ? { ...item, machineId: target } : item) };
                 };
-                if (filter && 'source' in filter) {
+                if (filter && ('source' in filter || 'copies' in filter)) {
                     const target = carrierForSource(source);
                     if (!target) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
                     return checkOnMachine(target, filter);

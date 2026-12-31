@@ -17,7 +17,9 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import type { RegistryKindV1, RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, CommunityIndexListingReadV1Schema,
+    type RegistryKindV1, type RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import { createCommunityIndexUpdatesFixtureResponse } from '@/dev/testkit/fixtures/communityIndexUpdates';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import type { IModal } from '@/modal';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -154,6 +156,15 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
             if (catalogResponse) return catalogResponse;
             const transported = await transport?.(path, init);
             if (transported) return transported;
+            if (init?.method === 'POST' && path === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1) {
+                return createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug => {
+                    const listingPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings/${encodeURIComponent(slug)}`;
+                    const listing = routes.get(`GET ${listingPath}`) ?? routes.get(listingPath);
+                    if (!listing || 'select' in listing) return undefined;
+                    const { summary } = CommunityIndexListingReadV1Schema.parse(listing.body);
+                    return { slug, status: 'live', kind: summary.kind, version: summary.version };
+                });
+            }
             const route = routes.get(`${init?.method ?? 'GET'} ${path}`) ?? routes.get(path)
                 ?? routes.get(path.split('?')[0]!);
             if (!route) return null;
@@ -1257,13 +1268,13 @@ it.each([
     }
     let reachable = false;
     let checks = 0;
-    serve(async path => {
-        if (path.split('?')[0] !== listingPath) return null;
+    serve(async (path, init) => {
+        if (path !== COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 || init?.method !== 'POST') return null;
         checks += 1;
-        return reachable ? Response.json({ status: 'live',
-            summary: { sourceId, kind: 'prompt', itemId, version: found, title: 'Release review' },
-            markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
-            versions: [{ version: found, changelog: null, createdAt: 1 }] }) : Response.json({ error: 'unavailable' }, { status: 503 });
+        return reachable
+            ? createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug =>
+                slug === itemId ? { slug, status: 'live', kind: 'prompt', version: found } : undefined)
+            : Response.json({ error: 'unavailable' }, { status: 503 });
     });
     const { t: copy } = await import('@/text');
     const { storage } = await import('@/sync/domains/state/storage');
@@ -1568,6 +1579,10 @@ it.each(['prompt', 'projectSetup', 'role'] as const)('opens a new encrypted %s t
                 const row = rows.find(({ key }) => path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`);
                 return Response.json(row ? { status: 'present', revision: row.revision, content: row.content } : { status: 'absent' });
             }
+            if (path === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 && method === 'POST') {
+                return createCommunityIndexUpdatesFixtureResponse(body, slug =>
+                    slug === itemId ? { slug, status: 'live', kind: listingKind, version: String(latest) } : undefined);
+            }
             if (path === listingPath) return Response.json({ status: 'live', summary: summary(String(latest)),
                 markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
                 versions: versions.slice(0, latest).map((_, index) => ({ version: String(index + 1), changelog: null, createdAt: 1 })) });
@@ -1720,6 +1735,10 @@ it.each(['reviewed', 'cold'] as const)('protects the %s listing while its held c
     const { createArtifactInventoryDemandHarness } = await import('@/dev/testkit/harness/artifactInventoryDemandHarness');
     const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
     const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 && init?.method === 'POST') {
+            return createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug =>
+                slug === itemId ? { slug, status: 'live', kind: 'prompt', version: '2' } : undefined);
+        }
         if (url.pathname === `/v1/community-index/listings/${itemId}`) return Response.json({ status: 'live',
             summary: { sourceId, kind: 'prompt', itemId, version: '2', title: 'Patch review' },
             markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
@@ -1867,19 +1886,20 @@ it('checks an unchanged Store Workflow copy without reading the publication body
     const current = publication('1', 'Original');
     const reads: string[] = [];
     serve(async (path, init) => {
-        if ((init?.method ?? 'GET') !== 'GET' || !path.startsWith('/v1/community-index/')) return null;
-        reads.push(path);
-        if (path === listingPath) return Response.json({
-            status: 'live', summary: current.summary, markdownDescription: '', galleryKeys: [], cover: null,
-            creatorAccountId: null, versions: [{ version: '1', changelog: null, createdAt: 1 }],
-        });
+        if (!path.startsWith('/v1/community-index/')) return null;
+        reads.push(`${init?.method ?? 'GET'} ${path}`);
+        if (path === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 && init?.method === 'POST') {
+            return createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug =>
+                slug === current.summary.itemId
+                    ? { slug, status: 'live', kind: current.summary.kind, version: current.summary.version } : undefined);
+        }
         if (path === `${listingPath}/versions`) return Response.json(current);
         return null;
     });
 
     await expect(checkStoreCopyUpdate({ kind: 'workflow', definitionId, lineage, definition: root.definition, recipient }))
         .resolves.toMatchObject({ state: 'up_to_date' });
-    expect(reads).toEqual([listingPath]);
+    expect(reads).toEqual([`POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`]);
 });
 
 it('requires a choice before replacing a Store Workflow bundle with a locally edited member', async () => {

@@ -85,6 +85,7 @@ it.each(['none', 'first', 'last', 'all'] as const)('settles Check now with faile
             ? { errorCode: result, error: 'External Action placement refused' } : null,
         execute: (input, context) => {
             const filter = REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check'].parse(input);
+            if ('copies' in filter) throw new Error('Expected installed update demand');
             const machineId = context.target.machineId;
             calls.push({ machineId, ...(filter.kind ? { kind: filter.kind } : {}) });
             if (failed === 'all' && machineId === installedMachine) return 'permission_denied';

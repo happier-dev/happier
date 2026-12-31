@@ -1264,14 +1264,15 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
             return { fetchedAt: 1, text: JSON.stringify({ v: 1, kind: 'happier-catalog', items: [{ summary: {
                 sourceId: copySourceId, kind: 'workflow', itemId: 'same-id', title: 'Requester workflow', version: '2',
             } }] }) };
-        } }, http: { async getJson(url, options) {
+        } }, http: { async postJson(url, body, options) {
             expect(options?.source?.token).toEqual(botCopyRecord.token);
             copyReads.push(url);
-            expect(url).toBe('https://requester-store.example/v1/community-index/listings/garden-bot');
-            return { ok: true, fetchedAt: 1, value: { status: 'live', summary: { sourceId: botCopySourceId,
-                kind: 'botTemplate', itemId: 'garden-bot', title: 'Garden', version: '9' },
-                markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null, versions: [] } };
-        }, async getText() { throw new Error('No body demand'); }, async getBytes() { throw new Error('No body demand'); } },
+            expect(url).toBe('https://requester-store.example/v1/community-index/listings/updates');
+            expect(body).toEqual({ slugs: ['garden-bot'] });
+            return { ok: true, fetchedAt: 1, value: {
+                listings: [{ slug: 'garden-bot', status: 'live', kind: 'botTemplate', version: '9' }],
+            } };
+        }, async getJson() { throw new Error('No listing detail demand'); }, async getText() { throw new Error('No body demand'); }, async getBytes() { throw new Error('No body demand'); } },
     });
     const installationId = 'shared-registry-installation';
     // Each variant owns its Account and Home so the shared read caches cannot carry the first run into the second.
@@ -1400,7 +1401,7 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
         const appDemand = actionId === 'registries.updates.check' && envelope.input !== null
             && typeof envelope.input === 'object' && 'kind' in envelope.input && envelope.input.kind === 'app';
         const appInput = appDemand ? REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check'].parse(envelope.input) : null;
-        const result = appInput?.kind === 'app' ? await checkRegistryAppUpdatesV1({ http: appHttp }, {
+        const result = appInput && 'environments' in appInput ? await checkRegistryAppUpdatesV1({ http: appHttp }, {
             environments: appInput.environments,
             readEnvironment: async id => {
                 appAdmissionReads++;
@@ -1585,7 +1586,7 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
                 await vi.waitFor(() => expect(botInfo.getTextContent()).toContain(needsMachine));
                 expect(copyReads).toEqual([]);
                 await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
-                await vi.waitFor(() => expect(copyReads).toEqual(['https://requester-store.example/v1/community-index/listings/garden-bot']));
+                await vi.waitFor(() => expect(copyReads).toEqual(['https://requester-store.example/v1/community-index/listings/updates']));
                 await vi.waitFor(() => expect(botInfo.getTextContent()).not.toContain(needsMachine));
                 expect(botInfo.findByTestId('bot-template-review-updates')).toBeNull();
             } finally { await botInfo.unmount(); }

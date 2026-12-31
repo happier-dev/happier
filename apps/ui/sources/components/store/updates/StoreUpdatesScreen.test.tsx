@@ -139,6 +139,77 @@ it.each(['none', 'only', 'sibling'] as const)('keeps theme updates visible with 
     await screen.unmount();
 });
 
+it.each([2, 20])('checks %i copies through a single selected-slug update request', async count => {
+    const home = await account.restore({ currentAccount: true, serverIdentityId: 'srv_store_copy_batch' });
+    const scope = storage.getState().settingsScope!;
+    const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+    const { COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 } = await import('@happier-dev/protocol/registries');
+    const { createUiRegistryActionExecuteV1 } = await import('@/registries/registryHostDeps');
+    const registry = await import('@/registries/registryHostDeps');
+    const copyActions = vi.fn();
+    const executeSpy = vi.spyOn(registry, 'createUiRegistryActionExecuteV1').mockImplementation((...args) => {
+        const execute = createUiRegistryActionExecuteV1(...args);
+        return (operation: Parameters<typeof execute>[0]) => {
+            if (operation.actionId === 'registries.updates.check' && operation.input && typeof operation.input === 'object'
+                && ('source' in operation.input || 'copies' in operation.input)) copyActions(operation.input);
+            return execute(operation);
+        };
+    });
+    const url = 'https://copy-batch.test/v1/community-index/catalog.json';
+    const sourceId = deriveMarketplaceSourceId(url);
+    const slugs = Array.from({ length: count }, (_, index) => `copied-prompt-${index}`);
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, sources: [{ id: sourceId, title: 'Copy catalog', url, format: 'happier-catalog',
+            kinds: ['prompt'], enabled: true, addedAt: 1 }], disabledSourceIds: [] } }] });
+    for (const path of ['/v1/account/entity-rows/prompt-library', '/v1/account/entity-rows/prompt-library/registry-sources']) {
+        account.home.answer(home.serverId, 'GET ' + path, { select: async () => ({ body: await (await catalog.handle(path))!.json() }) });
+    }
+    const exact: string[] = [];
+    const selected: string[][] = [];
+    const disposeFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+        const requested = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+        if (requested.origin !== 'https://copy-batch.test') return next(input, init);
+        if (requested.pathname === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1) {
+            const { slugs: requestedSlugs } = JSON.parse(String(init?.body)) as { slugs: string[] };
+            selected.push(requestedSlugs);
+            return Response.json({ listings: requestedSlugs.map(slug => ({ slug, kind: 'prompt', status: 'live', version: '2' })) });
+        }
+        const itemId = requested.pathname.split('/').at(-1)!;
+        exact.push(itemId);
+        return Response.json({ status: 'live', summary: { sourceId, itemId, kind: 'prompt', title: itemId, version: '2' },
+            markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null, versions: [] });
+    });
+    try {
+        const copies = slugs.map(itemId => createPlainArtifactHttpFixture({
+            id: itemId, isDecrypted: true, title: itemId, sourceServerId: scope.serverId,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            rawHeader: { v: 1, kind: 'prompt_doc.v2', title: itemId, storeCopy: { lineage: {
+                source: { sourceId, itemId, version: '1' }, baseContentHash: 'a'.repeat(64),
+            } } },
+        }, scope.accountId));
+        for (const copy of copies) account.home.artifacts(home.serverId).replaceStoredRow(copy);
+        account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => ({ body:
+            await createArtifactListHttpResponse(new URL(request.url), copies).json(),
+        }) });
+        const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
+            <StoreMachineScopeContext.Provider value={null}><StoreUpdatesScreen /></StoreMachineScopeContext.Provider>
+        </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
+        await vi.waitFor(() => {
+            expect(storage.getState().artifacts[slugs.at(-1)!]).toBeDefined();
+            expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
+        });
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('1 → 2'));
+        expect({ actions: copyActions.mock.calls.length, requests: selected.length, exact: exact.length })
+            .toEqual({ actions: 1, requests: 1, exact: 0 });
+        expect(new Set(selected[0])).toEqual(new Set(slugs));
+        await screen.unmount();
+    } finally {
+        disposeFetch();
+        executeSpy.mockRestore();
+    }
+});
+
 it('waits for the Home copy inventory and recovers it before checking a copied item', async () => {
     const home = await account.restore({ currentAccount: true, serverIdentityId: 'srv_store_copy_failure',
         machines: [createMachineFixture({ id: 'updates-machine', activeAt: Date.now() })] });
@@ -566,7 +637,7 @@ it('checks only the selected Project and keeps the last Home count in the badge'
             const previous = await TokenStorage.getCredentialsForServerUrl(url, { serverId: scope.serverId });
             if (!previous) throw new Error('Expected the mounted Account credential');
             await act(async () => {
-                await TokenStorage.setCredentialsForServerUrl(url, { serverId: scope.serverId },
+                await account.home.switchAccount(home.serverId, scope.accountId,
                     { ...previous, token: previous.token.replace(/[^.]+$/, 'renewed-signature') });
             });
             heldCopyResponse = null;

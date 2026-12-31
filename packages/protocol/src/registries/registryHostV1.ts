@@ -2,7 +2,7 @@ import { normalizeActionExecutorThrownError } from '../actions/executor/normaliz
 import { readRecord } from '../inputs/inputRecords.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import type { RegistryThemeAcquisitionV1 } from './registryThemeV1.js';
-import { checkRegistryCopyUpdateV1, checkRegistryUpstreamV1 } from './registryUpdatesV1.js';
+import { checkRegistryCopyUpdatesV1, checkRegistryUpstreamV1 } from './registryUpdatesV1.js';
 import type { RegistryContentRefV1, RegistryProvenanceV1 } from './registryItemsV1.js';
 import { decodeBase64,encodeBase64 } from '../crypto/base64.js';
 import { REGISTRY_ACTION_INPUT_SCHEMAS_V1,REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,type RegistryActionIdV1 } from './registryActionsV1.js';
@@ -766,24 +766,24 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       }
       case 'registries.updates.check': {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
-        if ('source' in args) {
-          const sources = await deps.readSources();
-          const source = sources.find(source => source.id === resolveLegacyRegistrySourceRefV1(args.source.sourceId));
-          try {
-            output = await checkRegistryCopyUpdateV1(ctx, { demand: args, source,
-              admitSource: source => admitSource(source, ctx),
-              read: (source, readDirect) => withFetchPlacement(source, { op: 'read' }, placement => {
-                if (placement === 'direct') return readDirect();
-                if (!clientUpdates) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
-                return clientUpdates(args, source);
-              }),
-            });
-          } catch (error) {
-            deps.signal?.throwIfAborted();
-            if (!(error instanceof RegistryTransportFailureV1)) throw error;
-            output = { checkedAt: Date.now(), results: [{ kind: args.kind, key: args.source.itemId,
-              upstream: { state: 'unchecked', reason: { state: 'unreachable' } } }] };
-          }
+        if ('source' in args || 'copies' in args) {
+          output = await checkRegistryCopyUpdatesV1(ctx, {
+            copies: 'source' in args ? [args] : args.copies, sources: await deps.readSources(),
+            ...('source' in args ? { key: () => args.source.itemId } : {}),
+            admitSource: source => admitSource(source, ctx),
+            read: async (source, copies, readDirect) => {
+              try {
+                return await withFetchPlacement(source, { op: 'read' }, async placement => {
+                  if (placement === 'direct') return readDirect();
+                  if (!clientUpdates) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
+                  return clientUpdates('source' in args ? args : { copies: [...copies] }, source);
+                });
+              } catch (error) {
+                if (error instanceof RegistryTransportFailureV1) throw new RegistryFetchErrorV1({ state: 'unreachable' });
+                throw error;
+              }
+            },
+          });
           break;
         }
         if ((args.kind === undefined || args.kind === 'theme') && deps.readThemeUpdateItems) {

@@ -22542,20 +22542,14 @@ Stored addresses are not converted. An earlier development build that knows only
 of that computer, and the whole source list a Machine returns, until it is
 updated. It overwrites nothing. Version 0.2 has neither list.
 
-## Community Index installed update checks (unreleased 0.3)
+## Community Index update checks (unreleased 0.3)
 
-The App and CLI check installed Community versions with one public
-`POST /v1/community-index/listings/updates` per source. The V1 request carries
-listing slugs. Its closed response gives each slug's current version, public
-restriction reason, or absence. An Index disabled on the Home returns the
-existing typed public 404 for the whole request. The batch cannot disclose
-listing bodies, publisher data, or adoption counts.
-
-An earlier 0.3 Home returns its generic route-level 404 for this POST. The
-client then uses the existing exact listing reads. An exact 404 on that Home
-leaves the installed item unchecked because the Home may have disabled the
-whole Index. Older clients continue to use exact reads on updated Homes.
-Installed provenance and stored listing and version formats are unchanged.
+The App and CLI check installed versions with one public
+`POST /v1/community-index/listings/updates` per Index source. Store Check now
+submits saved copy pointers in a single `registries.updates.check` Action and
+uses the same selected-slug endpoint. Its closed response gives each live slug's
+kind and current version, a public restriction reason, or absence. An Index
+disabled on the Home returns the typed public 404 for the whole request.
 
 ## Community Index listing description and tags (unreleased 0.3)
 

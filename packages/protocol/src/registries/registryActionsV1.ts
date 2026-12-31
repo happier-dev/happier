@@ -19,6 +19,12 @@ const RegistryTokenBindingV1Schema=lazyZodSchema(()=>RegistrySourceTokenV1Schema
 })));
 export type RegistryActionIdV1=typeof REGISTRY_ACTION_IDS_V1[number];
 const id=()=>z.string().check(z.minLength(1));
+const RegistryCopyUpdateDemandV1Schema = lazyZodSchema(() =>
+  z.strictObject({ kind: z.enum(COMMUNITY_ARTIFACT_KINDS_V1), source: RegistryItemPointerV1Schema }));
+export type RegistryCopyUpdateDemandV1 = z.infer<typeof RegistryCopyUpdateDemandV1Schema>;
+export const registryCopyUpdateKeyV1 = ({ kind, source }: RegistryCopyUpdateDemandV1) =>
+  JSON.stringify([kind, source.sourceId, source.itemId, source.version]);
+
 export const REGISTRY_ACTION_INPUT_SCHEMAS_V1={
   'registries.sources.list':lazyZodSchema(()=>z.strictObject({kind:z.optional(RegistryKindV1Schema)})),
   'registries.sources.detect':lazyZodSchema(()=>z.strictObject({url:id(),kind:z.optional(z.literal('designSystem'))})),
@@ -31,14 +37,15 @@ export const REGISTRY_ACTION_INPUT_SCHEMAS_V1={
   'registries.items.list':lazyZodSchema(()=>z.strictObject({kind:RegistryKindV1Schema,sourceIds:z.optional(z.array(id())),categoryId:z.optional(id()),contributionFamily:z.optional(RegistryContributionFamilyV1Schema),query:z.optional(z.string()),cursor:z.optional(z.nullable(z.string())),refresh:z.optional(z.boolean())})),
   'registries.items.read':lazyZodSchema(()=>z.strictObject({kind:RegistryKindV1Schema,sourceId:id(),itemId:z.string(),version:z.optional(id()),creatorProfile:z.optional(z.literal(true)),listingDetails:z.optional(z.literal(true)),appMappingCorrection:z.optional(RegistryAppMappingV1Schema)})),
   'registries.updates.check':lazyZodSchema(()=>z.union([
-    z.strictObject({ kind: z.enum(COMMUNITY_ARTIFACT_KINDS_V1), source: RegistryItemPointerV1Schema }),
+    RegistryCopyUpdateDemandV1Schema,
+    z.strictObject({ copies: z.array(RegistryCopyUpdateDemandV1Schema) }),
     z.strictObject({ kind: z.literal('app'), environments: z.array(RegistryAppUpdateDemandV1Schema) }),
     z.strictObject({kind:z.optional(z.enum(RegistryKindV1Schema.options.filter(kind => kind !== 'app'))),keys:z.optional(z.array(id()))}),
   ])),
 };
 export type RegistryUpdateCheckInputV1 = z.infer<typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check']>;
 /** The existing installed/App checker has no Store-copy operand. */
-export type RegistryInstalledUpdateCheckInputV1 = Exclude<RegistryUpdateCheckInputV1, { source: unknown }>;
+export type RegistryInstalledUpdateCheckInputV1 = Exclude<RegistryUpdateCheckInputV1, { source: unknown } | { copies: unknown }>;
 export const RegistryDetectedSourceV1Schema=lazyZodSchema(()=>z.union([
   z.strictObject({format:RegistryFormatV1Schema,kinds:z.array(RegistryKindV1Schema).check(z.minLength(1)),title:id(),itemCount:z.optional(z.number().check(z.int(), z.nonnegative()))}),
   z.strictObject({unsupported:z.enum(['organisation','unknown_format','needs_token','unreachable'])}),

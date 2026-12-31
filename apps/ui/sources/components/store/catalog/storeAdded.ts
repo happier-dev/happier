@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { registrySkillReferenceKeyV1, type RegistrySkillReferenceV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -18,7 +17,7 @@ import { useAcpCatalogData } from '@/sync/store/useAcpCatalog';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 
-import { HELD_STORE_COPY_ARTIFACT_KINDS, heldCopyScope, noSubscription, readStoreCopySource } from '../community/useHeldStoreCopy';
+import { HELD_STORE_COPY_ARTIFACT_KINDS, heldCopyScope, noSubscription, readHeldStoreCopyRegistryKind, readStoreCopySource } from '../community/useHeldStoreCopy';
 import { matchInstalledAssetCopy, useInstalledAssetCopies } from './storeAssetsInstalled';
 
 const NO_COPIES: readonly string[] = Object.freeze([]);
@@ -84,9 +83,10 @@ export function useCopyAdded(presented: boolean): (item: RegistryCatalogItemSumm
         presented ? heldCopyScope : noSubscription);
     useArtifactInventoryRead(presented && !loaded, HELD_STORE_COPY_ARTIFACT_KINDS);
     const copies = useStorage(useShallow(state => !presented ? NO_COPIES : Object.values(state.artifacts).flatMap(artifact => {
-        const source = HELD_STORE_COPY_ARTIFACT_KINDS.includes(String(artifact.rawHeader?.kind)) && readArtifactAccessCapabilities(artifact).isOwner
+        const artifactKind = String(artifact.rawHeader?.kind);
+        const source = HELD_STORE_COPY_ARTIFACT_KINDS.includes(artifactKind) && readArtifactAccessCapabilities(artifact).isOwner
             ? readStoreCopySource(artifact) : null;
-        const kind = source ? getArtifactKindPolicyV1(artifact.rawHeader?.kind).registryKind : undefined;
+        const kind = source ? readHeldStoreCopyRegistryKind(artifactKind) : undefined;
         return source && kind ? [copyItemKey(kind, source.sourceId, source.itemId)] : [];
     })), presented ? heldCopyScope : noSubscription);
     return React.useCallback(item => copies.includes(copyItemKey(item.kind, item.sourceId, item.itemId)), [copies]);

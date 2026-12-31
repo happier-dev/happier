@@ -1,3 +1,5 @@
+import { COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 } from '@happier-dev/protocol/registries';
+import { createCommunityIndexUpdatesFixtureResponse } from '@/dev/testkit/fixtures/communityIndexUpdates';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
@@ -568,10 +570,17 @@ describe('Template Info slot', () => {
             const catalogResponse = await catalog.handle(path, init);
             if (catalogResponse) return catalogResponse;
             const listing = '/v1/community-index/listings/garden-bot';
-            if (path !== new URL(sourceUrl).pathname && !path.startsWith(listing)) return null;
+            const checking = community && path === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 && init?.method === 'POST';
+            if (!checking && path !== new URL(sourceUrl).pathname && !path.startsWith(listing)) return null;
             reads.push(path);
-            if (failure === 'restricted') return Response.json({ status: 'restricted', reason: restrictionReason }, { status: 403 });
             if (failure === 'unreachable') return new Response(null, { status: 503 });
+            if (checking) {
+                return createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug =>
+                    slug !== pointer.itemId ? undefined : failure === 'restricted'
+                        ? { slug, status: 'restricted', reason: restrictionReason }
+                        : { slug, status: 'live', kind: 'botTemplate', version: latestVersion });
+            }
+            if (failure === 'restricted') return Response.json({ status: 'restricted', reason: restrictionReason }, { status: 403 });
             const summary = { ...pointer, kind: 'botTemplate', title: 'Garden', version: latestVersion };
             const payload = { kind: 'botTemplate', version: latestVersion, artifactKind: BOT_TEMPLATE_ARTIFACT_KIND_V1,
                 header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) };
@@ -607,7 +616,7 @@ describe('Template Info slot', () => {
             const unchanged = await renderScreen(recipient());
             await waitForHomeGovernance(() => expect(reads.length).toBeGreaterThan(0));
             await waitForHomeGovernance(() => expect(unchanged.findByTestId('bot-template-review-updates')).toBeNull());
-            if (community) expect(reads).toEqual(['/v1/community-index/listings/garden-bot']);
+            if (community) expect(reads).toEqual([COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1]);
             else expect(reads).toEqual(['/templates.json']);
             expect(availableVersion).toBeNull();
             expect(home.requests.some(request => request.path.startsWith('/v1/artifacts/'))).toBe(false);
@@ -618,7 +627,7 @@ describe('Template Info slot', () => {
             await refreshLegacyCatalog();
             const changed = await renderScreen(recipient());
             await waitForHomeGovernance(() => expect(availableVersion).toBe('2.0.0'));
-            if (community) expect(reads).toEqual(['/v1/community-index/listings/garden-bot', '/v1/community-index/listings/garden-bot/versions/10']);
+            if (community) expect(reads).toEqual([COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, '/v1/community-index/listings/garden-bot/versions/10']);
             else expect(reads).toEqual(['/templates.json']);
             await changed.unmount();
             const skipped = await renderScreen(recipient({ skippedVersion: '2.0.0' }));

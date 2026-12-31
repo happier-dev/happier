@@ -288,11 +288,28 @@ describe('Community Index through the server API', () => {
                 await check(installed.slice(0, 1));
                 expect(requests).toEqual([`POST ${batchPath}`]);
                 expect(listingReads).toEqual(['findMany']);
+                requests.length = 0;
+                listingReads.length = 0;
+                const copies = installed.map(itemId => ({ kind: 'designSystem',
+                    source: { sourceId: source.id, itemId, version: '1.0.0' } }));
+                await expect(createRegistryHostV1({ host: 'node', readSources: async () => [source], http }).execute(
+                    'registries.updates.check', { copies })).resolves.toMatchObject({ results: [
+                    { upstream: { state: 'update_available', latest: { version: '2.0.0' } } },
+                    { upstream: { state: 'unchecked', reason: { state: 'restricted' } } },
+                    { upstream: { state: 'removed_from_source' } },
+                ] });
+                expect(requests).toEqual([`POST ${batchPath}`]);
+                expect(listingReads).toEqual(['findMany']);
+                expect(replies.at(-1)).toMatchObject({ listings: [
+                    { slug: 'narrow-live', kind: 'designSystem', version: '2.0.0' },
+                    { slug: 'narrow-restricted', status: 'restricted' },
+                    { slug: 'narrow-missing', status: 'not_found' },
+                ] });
             } finally {
                 stop();
             }
             expect(replies[0]).toEqual({ listings: [
-                { slug: 'narrow-live', status: 'live', version: '2.0.0' },
+                { slug: 'narrow-live', status: 'live', kind: 'designSystem', version: '2.0.0' },
                 { slug: 'narrow-restricted', status: 'restricted', reason: 'Attribution review' },
                 { slug: 'narrow-missing', status: 'not_found' },
             ] });
@@ -301,23 +318,6 @@ describe('Community Index through the server API', () => {
                 ['narrow-restricted', { state: 'unchecked', reason: { state: 'restricted', reason: 'Attribution review' } }],
                 ['narrow-missing', { state: 'removed_from_source' }],
             ]);
-            await withAuthenticatedTestApp(async older => {
-                const { createApiCorsOptions } = await import('@/app/api/api');
-                older.register(import('@fastify/cors'), createApiCorsOptions(process.env));
-            }, async older => {
-                requests.length = 0;
-                const transport = { ...http, postJson: (url: string, body: object) => read('POST', url, body, older) };
-                const fallback = await check(installed, transport);
-                expect(requests).toEqual([`POST ${batchPath}`, ...installed.map(slug => `GET /v1/community-index/listings/${slug}`)]);
-                expect([...fallback]).toEqual([
-                    ['narrow-live', results.get('narrow-live')],
-                    ['narrow-restricted', results.get('narrow-restricted')],
-                    ['narrow-missing', { state: 'unchecked', reason: { state: 'not_found' } }],
-                ]);
-                expect(await checkCopy('narrow-missing', 'designSystem', transport)).toMatchObject({ results: [{
-                    kind: 'designSystem', key: 'narrow-missing', upstream: { state: 'unchecked', reason: { state: 'not_found' } },
-                }] });
-            });
             const purged = await app.inject({ method: 'POST', url: '/v1/community-index/operator/listings/narrow-live/purge',
                 headers: bearer(token), payload: { reason: 'Remove the latest version', version: '2.0.0' },
             });
