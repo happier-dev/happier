@@ -1496,9 +1496,12 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       }
       const exactStoppedInput = current.execution?.kind === 'session' && fact.lifecycle === 'cancelled'
         && (fact.reason === 'workflow_origin_input_withdrawn' || fact.replyOutcome?.kind === 'cancelled');
+      // An already dispatched Action can finish while Stop sweeps its admitting row.
+      const exactCompletedAction = fact.lifecycle === 'completed' && current.execution?.kind === 'action'
+        && refreshed?.recordId === current.recordId && refreshed.attempt === current.attempt;
       if ((fact.lifecycle === 'cancelled' || fact.lifecycle === 'completed' || fact.lifecycle === 'failed')
         && refreshed?.lifecycle === 'cancel_requested'
-        && (current.lifecycle !== 'admitting' || exactStoppedInput)
+        && (current.lifecycle !== 'admitting' || exactStoppedInput || exactCompletedAction)
         && refreshed.contentRevision !== current.contentRevision
         && sameStrictJsonValue(current.execution, refreshed.execution)
         && (fact.execution === undefined || sameStrictJsonValue(fact.execution, current.execution))) {

@@ -1842,7 +1842,7 @@ describe('Workflow preview data creation capture composition', () => {
                     };
                     const fillSignal = actionSignal('fill');
                     expect(fillSignal).toBeDefined();
-                    expect(actionSignal('remove-data')).toBe(fillSignal);
+                    expect(actionSignal('remove-data')).toBeDefined();
                     expect(actionSignal('run-create')).not.toBe(fillSignal);
                 }
                 const referenceCount = partialSave ? 1 : 2;

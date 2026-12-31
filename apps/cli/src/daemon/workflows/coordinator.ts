@@ -619,6 +619,13 @@ export class WorkflowRuntimeInterruption extends Error {
   }
 }
 
+// Stop between always blocks leaves the enclosing frames open for cancel cleanup.
+class WorkflowAlwaysHandoff extends WorkflowControlBoundary {
+  constructor() {
+    super('cancelled');
+  }
+}
+
 export type WorkflowAbortClassification =
   | 'none'
   | 'cancelled'
@@ -1985,6 +1992,7 @@ type ExecutionContext = Readonly<{
   startReviewedProfiles?: ReadonlyMap<string, WorkflowStartReviewedProfile>;
   hasApprovedOperation?: boolean;
   signal?: AbortSignal;
+  alwaysAdmissionSignal?: AbortSignal;
   inCancelCleanup?: boolean;
   inWorkflowHandler?: boolean;
   settlesCaughtFailures: boolean;
@@ -2569,7 +2577,7 @@ async function executeBodyFrame(params: Readonly<{
     await params.afterBlocks?.(key);
   } catch (error) {
     if (error instanceof WorkflowLeafFailure || error instanceof WorkflowInputResolutionError || error instanceof WorkflowInvocationSettlementFailure && error.terminal || (error instanceof WorkflowControlBoundary && error.state === 'cancelled'
-      && classifyWorkflowAbort(params.context.signal) !== 'fail_stop')) {
+      && !(error instanceof WorkflowAlwaysHandoff) && classifyWorkflowAbort(params.context.signal) !== 'fail_stop')) {
       const abort = classifyWorkflowAbort(params.context.signal);
       await params.context.deps.store.commitFact({
         key,
@@ -2641,7 +2649,7 @@ async function ensureAndCommitContainer(
       throw error;
     }
     if (error instanceof WorkflowLeafFailure || error instanceof WorkflowInvocationSettlementFailure && error.terminal || (error instanceof WorkflowControlBoundary && error.state === 'cancelled'
-      && classifyWorkflowAbort(context.signal) !== 'fail_stop')) {
+      && !(error instanceof WorkflowAlwaysHandoff) && classifyWorkflowAbort(context.signal) !== 'fail_stop')) {
       const abort = classifyWorkflowAbort(context.signal);
       await context.deps.store.commitFact({
         key,
@@ -2737,7 +2745,7 @@ async function executeWorkflowHandlers(params: Readonly<{
     if (failure) {
       if (!params.onFailure && !params.always) throw error;
     } else if (isWorkflowCancellationBoundary(error)) {
-      if (!params.always || !canRunAlwaysInFrame(params.context.signal)) throw error;
+      if (error instanceof WorkflowAlwaysHandoff || !params.always || !canRunAlwaysInFrame(params.context.signal)) throw error;
       terminalControl = error;
       cancelCleanup = true;
     } else if (error instanceof WorkflowFinishNoWorkTermination) {
@@ -2773,14 +2781,30 @@ async function executeWorkflowHandlers(params: Readonly<{
       recovered = await settleHandler(() => params.onFailure!(failure!), params.context) && params.recover === true;
       if (recovered) failure = undefined;
     } catch (error) {
-      if (!isWorkflowCancellationBoundary(error) || !params.always || !canRunAlwaysInFrame(params.context.signal)) throw error;
+      if (error instanceof WorkflowAlwaysHandoff || !isWorkflowCancellationBoundary(error)
+        || !params.always || !canRunAlwaysInFrame(params.context.signal)) throw error;
       terminalControl = error;
       cancelCleanup = true;
     }
   }
   if (params.always) {
     const alwaysContext = cancelCleanup ? createCancelCleanupContext(params.context) : params.context;
-    await settleHandler(() => params.always!(alwaysContext), alwaysContext, params.onAlwaysFailure);
+    const signal = alwaysContext.signal;
+    if (alwaysContext.inCancelCleanup || alwaysContext.alwaysAdmissionSignal || !signal || signal.aborted) {
+      await settleHandler(() => params.always!(alwaysContext), alwaysContext, params.onAlwaysFailure);
+    } else {
+      const controller = new AbortController();
+      using listener = addAbortListener(signal, () => {
+        if (classifyWorkflowAbort(signal) !== 'cancelled') controller.abort(signal.reason);
+      });
+      const storageSignal = alwaysContext.deps.storageSignal;
+      const handlerContext = {
+        ...alwaysContext,
+        signal: storageSignal && storageSignal !== signal ? AbortSignal.any([controller.signal, storageSignal]) : controller.signal,
+        alwaysAdmissionSignal: signal,
+      };
+      await settleHandler(() => params.always!(handlerContext), handlerContext, params.onAlwaysFailure);
+    }
   }
   if (terminalControl !== undefined) throw terminalControl;
   if (failure) throw failure;
@@ -3101,6 +3125,7 @@ async function executeSequenceBlock(
   supplementalInputValues?: readonly WorkflowJsonValue[],
   excludedTest?: boolean,
 ): Promise<void> {
+  if (classifyWorkflowAbort(context.alwaysAdmissionSignal) === 'cancelled') throw new WorkflowAlwaysHandoff();
   const block = readWorkflowSequenceMemberV1(blocks, index)!;
   const path = { blockId: block.id, scope };
   const reused = context.seed !== undefined && !context.seed.shouldExecute(path);

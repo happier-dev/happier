@@ -37,6 +37,7 @@ const { resolveWorkflowRunProblemPresentation } = await import('../../../../ui/s
 const { t } = await import('../../../../ui/sources/text');
 
 import { once } from 'node:events';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createServer } from 'node:http';
 import axios from 'axios';
 import { x25519 } from '@noble/curves/ed25519';
@@ -5092,6 +5093,125 @@ describe('production workflow coordinator', () => {
     await restored.readByLogicalInvocation(earlierFollowUps[0]!.index.id);
     await restored.refreshStepProgress();
     expect(rootProgress()?.destinations).toEqual(beforeReload?.destinations);
+  });
+
+  it.each([
+    { name: 'Action obeys its abort signal', abortOnSignal: true, nested: false },
+    { name: 'Action ignores its abort signal', abortOnSignal: false, nested: false },
+    { name: 'Action obeys its abort signal inside a Group', abortOnSignal: true, nested: true },
+  ])('finishes alwaysAtEnd after Stop crosses production coordination ($name)', async ({ abortOnSignal, nested }) => {
+    const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+    const cleanupAction = (id: string): WorkflowActionLeafV1 => ({
+      kind: 'action', id, actionId: 'machines.command.run', input: { command: { kind: 'literal', value: id } },
+    });
+    const cleanup = [cleanupAction('cleanup-1'), cleanupAction('cleanup-2')];
+    const authored: WorkflowDefinitionV1 = {
+      version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'action', id: 'work', actionId: 'machines.list', input: {} }],
+      alwaysAtEnd: nested ? [{ kind: 'group', id: 'cleanup-group', body: cleanup }] : cleanup,
+    };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: authored,
+      context: {
+        source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+      },
+      admission: { kind: 'user' },
+      effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      },
+    });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    const runId = 'stop-during-production-cleanup';
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+    }));
+    const boundary = createWorkflowRunStorageTestkit({
+      runId, accountId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, hasCleanup: true,
+    });
+    const stop = new AbortController();
+    const worker = new AbortController();
+    const release = new AbortController();
+    const cleanupStarted = Promise.withResolvers<AbortSignal | undefined>();
+    const started: string[] = [];
+    const finished: string[] = [];
+    const aborted: string[] = [];
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      machinesList: async () => ({ items: [] }),
+      machineCommandRun: async ({ command }, context) => {
+        started.push(command);
+        if (command === 'cleanup-1') {
+          cleanupStarted.resolve(context.signal);
+          try {
+            await once(release.signal, 'abort', { signal: abortOnSignal ? context.signal : undefined });
+          } catch {
+            aborted.push(command);
+            // The command started, but the transport lost its terminal acknowledgement.
+            throw createActionExecuteFailureError({
+              ok: false, errorCode: 'action_outcome_unknown', error: 'Cleanup result is unknown after abort',
+            });
+          }
+        }
+        finished.push(command);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      },
+    });
+    const actionContext = { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo', bypassApprovals: true } as const;
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token: 'token', accountId, machineId, storage: boundary,
+      execution: { ...productionExecution(), action: { executor,
+        buildContext: async execution => ({ ...actionContext, signal: execution.signal,
+          externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } }),
+        observeRun: async () => { throw new Error('immediate Action does not launch a child Run'); } } },
+      resolveControllerContext: async () => actionContext,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    const running = coordinate({
+      runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: witness, signal: stop.signal, storageSignal: worker.signal,
+    });
+    const signal = await Promise.race([
+      cleanupStarted.promise,
+      running.then(result => { throw new Error(`Run settled before cleanup-1 started: ${JSON.stringify(result)}`); }),
+    ]);
+    boundary.requestControl('cancel_requested');
+    stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    release.abort();
+    const result = await running;
+
+    const observed = JSON.stringify({
+      result, rows: boundary.rows().map(row => row.index.lifecycle),
+      actionFacts: boundary.calls.filter(call => call.operation === 'invocations.fact'
+        && (call.lifecycle === 'outcome_uncertain' || call.expectedLifecycle === 'admitting'))
+        .map(call => ({ expected: call.expectedLifecycle, lifecycle: call.lifecycle })),
+    });
+    expect(signal).toBeDefined();
+    expect(aborted, observed).toEqual([]);
+    expect(started, observed).toEqual(['cleanup-1', 'cleanup-2']);
+    expect(finished).toEqual(['cleanup-1', 'cleanup-2']);
+    expect(result).toMatchObject({ state: 'cancelled' });
+    expect(boundary.run()).toMatchObject({ state: 'cancelled' });
+    const rows = boundary.rows();
+    expect(rows.some(row => row.index.lifecycle === 'outcome_uncertain')).toBe(false);
+    const second = rows.find(row => {
+      const progress = openWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
+          sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+          memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
+      });
+      return progress.kind === 'available' && progress.content.invocationPath.blockId === 'cleanup-2';
+    });
+    expect(second?.index.lifecycle).toBe('completed');
+    expect(boundary.calls.some(call => call.cancelCleanup === true
+      && ((call.operation === 'invocations.admit' && Array.isArray(call.invocations)
+          && call.invocations.some(row => row.id === second?.index.id && row.lifecycle === 'admitting'))
+        || (call.operation === 'invocations.fact' && call.invocationId === second?.index.id && call.lifecycle === 'admitting')))).toBe(true);
   });
 
   it.each(['then', 'otherwise', 'all_taken', 'seq_1', 'seq_3', 'seq_4', 'seq_4_claim', 'seq_4_cancel', 'seq_10', 'fanout_5'] as const)('projects finished and skipped Action steps through the Run presenter (%s)', async branch => {
