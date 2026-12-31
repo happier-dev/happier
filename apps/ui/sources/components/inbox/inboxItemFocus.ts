@@ -11,8 +11,9 @@ import type { AccountNoticeListItemV1, AccountNoticeArtifactHeaderV1, UsageNotic
 import { inboxNoticeFocusKeyV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { machinePageHref, machineVitalsNoticeHref } from '@/components/machines/page/machinePageHref';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
-import { homeAdministrationCommunityReportPath, homeAdministrationComputePath, homeAdministrationComputeProviderPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
-import { teamComputePath, teamComputeProviderPath, teamUsagePath, teamUsageSharingPath } from '@/components/settings/teams/teamsRoutes';
+import { computeLimitRoute } from '@/components/settings/compute/computeLimitRoute';
+import { homeAdministrationCommunityReportPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { teamUsagePath, teamUsageSharingPath } from '@/components/settings/teams/teamsRoutes';
 import type { InboxItemView } from './inboxItemProjection';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
@@ -148,12 +149,10 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
             const target = source.target;
             const computeServerId = resolveServerProfileScopeIdForIdentifier(target.serverId) || serverId;
             const providerId = 'providerId' in target ? target.providerId : undefined;
-            if (target.teamId) {
-                const address = { serverId: computeServerId, teamId: target.teamId };
-                return providerId ? teamComputeProviderPath(address, providerId) : teamComputePath(address);
-            }
-            return source.cause === 'unmatched_provider_resource' || !providerId ? homeAdministrationComputePath(computeServerId)
-                : homeAdministrationComputeProviderPath(computeServerId, providerId);
+            // The Home's own list says what doesn't match; its provider page doesn't.
+            const listOnly = source.cause === 'unmatched_provider_resource' && !target.teamId;
+            return computeLimitRoute({ serverId: computeServerId, ...(target.teamId ? { teamId: target.teamId } : {}),
+                ...(providerId && !listOnly ? { providerId } : {}) });
         }
         if (source.cause === 'stopped_files_delete' && source.teamId) {
             return teamUsagePath({ serverId, teamId: source.teamId });

@@ -639,6 +639,8 @@ type WorkflowTriggerRunHistoryProps = Readonly<{
     trigger?: OnceScheduleSource;
     /** The server's reason this recurring schedule waits, from the same trigger set read. */
     hold?: ScheduleHold;
+    /** What its host says of a schedule that rests until its limit's next month, with the way to go on. */
+    pause?: React.ReactNode;
 }>;
 
 /** Mounted only for the expanded trigger; the shared Run window owns reads and pagination. */
@@ -805,6 +807,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                         target: { machineId: observingMachineId, serverId: sourceHomeId } }) as never);
                 },
             } : undefined} /> : null}
+        {props.pause}
         {/* The hold says why in full: it wraps, and Open run moves beneath it when the row is narrow (R11 M8). */}
         {held ? <Item testID={`session-work-trigger-history:${props.automationId}-held`} title={held.text} mode="info"
             titleLines={0} accessoryLayout="adaptive"

@@ -13,12 +13,12 @@ function stepAt(amount: number, unit: Unit): number {
     return amount < 1_000_000 ? 100_000 : amount < 100_000_000 ? 1_000_000 : 10_000_000;
 }
 
-function withAmount(limit: WorkSpendingLimitV1, amount: number): WorkSpendingLimitV1 {
+function withAmount<Limit extends WorkSpendingLimitV1>(limit: Limit, amount: number): Limit {
     return { ...limit, amount: String(amount) };
 }
 
 /** The limit one press lower or higher; null where there is none lower. */
-export function moveWorkSpendingLimit(limit: WorkSpendingLimitV1, direction: -1 | 1): WorkSpendingLimitV1 | null {
+export function moveWorkSpendingLimit<Limit extends WorkSpendingLimitV1>(limit: Limit, direction: -1 | 1): Limit | null {
     const amount = Number(limit.amount);
     if (direction === 1) {
         const step = stepAt(amount, limit.unit);
@@ -43,6 +43,23 @@ export function firstWorkSpendingLimit(used: Readonly<{ rows: readonly UsageAnal
     const wanted = (paidPerUse ? used.money ?? 0 : used.tokens ?? 0) * 1.4;
     const step = stepAt(wanted, limit.unit);
     return withAmount(limit, Math.max(1, Math.ceil(wanted / step)) * step);
+}
+
+/** The limit a schedule begins with: it counts by calendar month where the person is, and pauses the schedule. */
+export function firstMonthlySpendingLimit(basis: WorkSpendingLimitV1['basis'], timeZoneOffsetMinutes: number): WorkSpendingLimitV1 {
+    const terms = { period: { kind: 'month', timeZoneOffsetMinutes }, response: 'pause' } as const;
+    return basis === 'tokens' ? { ...terms, basis, unit: 'total_tokens', amount: '5000000' }
+        : { ...terms, basis, unit: 'cost_usd', amount: '5' };
+}
+
+/** A schedule's limit in words: "$5.00 a month". */
+export function describeMonthlySpendingLimit(limit: WorkSpendingLimitV1): string {
+    const amount = formatLimitAmount(limit);
+    switch (limit.basis) {
+        case 'tokens': return t('stayInCharge.limitMonthlyTokens', { amount });
+        case 'money_billed': return t('stayInCharge.limitMonthlyBilled', { amount });
+        case 'value_at_api_prices': return t('stayInCharge.limitMonthlyAtPrices', { amount });
+    }
 }
 
 function formatLimitAmount(limit: WorkSpendingLimitV1): string {

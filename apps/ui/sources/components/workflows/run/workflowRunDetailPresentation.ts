@@ -1,3 +1,4 @@
+import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { workflowWaitDateSettlementReasonV1, type WorkflowLoopOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { formatReviewImproveEnd, formatWorkflowLoopExhaustion } from '../presentation/workflowTriggerRunFoldPresentation';
@@ -1233,6 +1234,7 @@ export function formatQuietSkippedRunRowSubtitle(params: QuietSkippedRunFacts & 
         case 'abstain': outcome = t('workflows.triggers.row.skippedAbstained'); break;
         case 'source_unavailable': outcome = t('workflows.triggers.row.skippedSourceUnavailable'); break;
         case 'bot_paused': outcome = t('workflows.problem.botPaused'); break;
+        case WORK_SPENDING_LIMIT_REACHED_V1: outcome = t('stayInCharge.limitMonthlySkipped'); break;
         case 'no_matching_tests': outcome = t('workflows.problem.noMatchingTests'); break;
         case 'no_work':
         default: {

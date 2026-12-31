@@ -6,7 +6,7 @@ import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBl
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { t } from '@/text';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
-import { presentScheduleHold, readTriggerScheduleHold } from './scheduleHoldPresentation';
+import { presentScheduleHold, presentSpendingLimitPause, readTriggerScheduleHold } from './scheduleHoldPresentation';
 import { formatNextScheduledRun, formatNextScheduledRunAccessibilityLabel, formatNextScheduledRunTime, formatTriggerSummary, readNextScheduledRunRefreshAtMs } from './formatTriggerSummary';
 import { describeTriggerTarget } from './sessionTriggerGroups';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
@@ -66,7 +66,8 @@ const ScheduledRow = React.memo(function ScheduledRow(props: Readonly<{
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, row.trigger.nextRunAt !== null);
     const title = describeTriggerTarget(row.set.target, props.resolveWorkflowTitle ?? (() => null));
     const enabled = row.set.enabled && row.trigger.enabled;
-    const hold = presentScheduleHold(readTriggerScheduleHold(row.set, row.trigger.id), row.trigger.nextRunAt, nowMs);
+    const hold = presentSpendingLimitPause(row.set, row.trigger.id, nowMs)
+        ?? presentScheduleHold(readTriggerScheduleHold(row.set, row.trigger.id), row.trigger.nextRunAt, nowMs);
     const authoredLeaves = row.set.target?.kind === 'inline'
         ? new Map(walkWorkflowBlocks(row.set.target.definition.blocks).map(block => [block.id, block])) : null;
     const steps = row.set.destinations?.leaves.flatMap(leaf => {

@@ -12,6 +12,7 @@ import { formatAutomationSourceRemoval, formatAutomationSourceSetupWarning, form
 
 import { formatTriggerSetSummary } from './formatTriggerSummary';
 import { describeLegacyTriggerSet, describeTriggerTarget, describeWorkflowTriggerUnavailableSource, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
+import { presentSpendingLimitPause } from './scheduleHoldPresentation';
 import { resolveTriggerEventGroup } from './triggerEventGroups';
 
 const OFF_SAID_BY_ROW = Object.freeze({ offSaidElsewhere: true });
@@ -94,7 +95,7 @@ export function projectAccountTriggerRows(params: Readonly<{
             const ownStepsUnread = !set && !target;
             const sourceWarning = attachment.summary.kind === 'pluginEvent'
                 ? formatAutomationSourceSetupWarning(attachment.summary.sourceSetupRequired)
-                : null;
+                : set?.enabled && attachment.enabled ? presentSpendingLimitPause(set, attachment.triggerId, Date.now())?.text : null;
             return {
                 automationId: attachment.automationId,
                 triggerId: attachment.triggerId,
@@ -139,7 +140,7 @@ export function projectAccountTriggerRows(params: Readonly<{
             ? formatAutomationSourceSetupWarning(trigger.sourceSetupRequired)
                 ?? (off ? null : formatAutomationWebhookTerminationReason(trigger.webhookTerminationReason))
                 ?? formatAutomationSourceRemoval(trigger.sourceStatus)?.label
-            : null;
+            : trigger && !off ? presentSpendingLimitPause(set, trigger.id, Date.now())?.text : null;
         return {
             automationId: set.automationId,
             triggerId: trigger?.id ?? null,

@@ -7,6 +7,7 @@ import { useSessionMachineName } from '@/components/sessions/agents/presentation
 import { useSessionMachineDisplayTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { readSessionAgentLabel } from '@/components/sessions/companion/summary/useSessionSummaryModel';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Text } from '@/components/ui/text/Text';
@@ -23,6 +24,8 @@ export type RepeatResultFact = Readonly<{
     short: string;
     title: string;
     body: string | null;
+    /** Where the person changes it. */
+    link?: Readonly<{ label: string; onPress: () => void }>;
 }>;
 
 /** Where the next one is made and what pays for it, as the conversation has it now. */
@@ -70,18 +73,19 @@ export function RepeatResultOptions(props: Readonly<{
         {open ? <View style={styles.facts}>
             {props.sources?.length ? <FactRow testID={`${props.testID}.fact-sources`} icon={<Icon name="file-text" size={18} color={theme.colors.text.secondary} />}
                 title={t('repeatResult.readsSame')} body={joinList(props.sources.map(source => source.name))} /> : null}
-            {props.facts.map(fact => <FactRow key={fact.key} testID={`${props.testID}.fact-${fact.key}`} icon={fact.icon} title={fact.title} body={fact.body} />)}
+            {props.facts.map(fact => <FactRow key={fact.key} testID={`${props.testID}.fact-${fact.key}`} icon={fact.icon} title={fact.title} body={fact.body} link={fact.link} />)}
             {props.more}
         </View> : null}
     </View>;
 }
 
-function FactRow(props: Readonly<{ testID: string; icon: React.ReactNode; title: string; body: string | null }>) {
+function FactRow(props: Readonly<{ testID: string; icon: React.ReactNode; title: string; body: string | null; link?: RepeatResultFact['link'] }>) {
     return <View testID={props.testID} style={styles.fact}>
         {props.icon}
         <View style={styles.words}>
             <Text variant="label">{props.title}</Text>
             {props.body ? <Text variant="body" style={styles.quiet}>{props.body}</Text> : null}
+            {props.link ? <TextLinkButton testID={`${props.testID}-link`} tone="link" label={props.link.label} onPress={props.link.onPress} /> : null}
         </View>
     </View>;
 }

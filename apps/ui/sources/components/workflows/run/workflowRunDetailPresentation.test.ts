@@ -1,3 +1,4 @@
+import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { describe, expect, it } from 'vitest';
 import { WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1, WORKFLOW_CODE_TIMEOUT_PHASE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -77,6 +78,11 @@ it.each([
 it('says in a Run row that its Bot was paused', () => {
     const summary = createWorkflowRunSummaryFixture({ state: 'skipped', errorCode: 'bot_paused' });
     expect(readQuietWorkflowRunRowSubtitle(summary)).toBe(t('workflows.problem.botPaused'));
+});
+
+it('says in a Run row that a schedule did not run because its monthly limit was reached', () => {
+    const summary = createWorkflowRunSummaryFixture({ state: 'skipped', errorCode: WORK_SPENDING_LIMIT_REACHED_V1 });
+    expect(readQuietWorkflowRunRowSubtitle(summary)).toBe(t('stayInCharge.limitMonthlySkipped'));
 });
 
 it('says in a Run row that the work is done but its answer never reached the chat', () => {

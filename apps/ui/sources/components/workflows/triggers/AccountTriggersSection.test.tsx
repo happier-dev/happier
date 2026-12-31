@@ -3139,6 +3139,87 @@ describe('Account Workflow Library and settings', () => {
         await screen.unmount();
     });
 
+    it('sets, changes and removes a monthly limit under Options, and goes on before the month is over', async () => {
+        const { FieldSelect } = await import('./TriggerPopover');
+        const { sync } = await import('@/sync/sync');
+        const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { buildTriggerTarget } = await import('./sessionTriggerForm');
+        const target = buildTriggerTarget({ kind: 'sendPrompt', prompt: 'Write the report',
+            selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }, 'account');
+        if (target?.kind !== 'inline') throw new Error('Expected an inline prompt');
+        await addWorkflowTrigger({ trigger: { kind: 'schedule', enabled: true,
+            schedule: { kind: 'cron', scheduleExpr: '0 9 1 * *', everyMs: null, timezone: 'UTC' } }, target, project });
+        const id = rows[0]!.id;
+        const savedLimit = () => {
+            const recipe = rows[0]?.executionRecipe;
+            if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected a canonical plain recipe');
+            return Object.values(AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v).spendingLimits ?? {})[0] ?? null;
+        };
+        // Connected, so what the Home paused meanwhile reaches the open list.
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+        if (!credentials) throw new Error('Account credential fixture required');
+        sourceIntakeConnection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a', credentials, request: home.request });
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${id}`)).not.toBeNull());
+        const openLimit = async () => {
+            await screen.pressByTestIdAsync(`workflows-column:trigger:${id}`);
+            await screen.pressByTestIdAsync('workflows-column-trigger.options');
+        };
+        const choose = async (basis: string) => {
+            await act(async () => screen.findAllByType(FieldSelect).find(field => field.props.testID === 'workflows-column-trigger-limit')!.props.onSelect(basis));
+        };
+        const save = async () => {
+            const before = writes().length;
+            await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+            await waitForHomeGovernance(() => expect(writes()).toHaveLength(before + 1));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull());
+        };
+        await openLimit();
+        await choose('money_billed');
+        await screen.pressByTestIdAsync('workflows-column-trigger-limit-more');
+        await save();
+        expect(savedLimit()).toMatchObject({ basis: 'money_billed', unit: 'cost_usd', amount: '6', response: 'pause', period: { kind: 'month' } });
+
+        const saved = rows[0]!;
+        const until = Date.now() + 86_400_000;
+        rows = [{ ...saved, triggers: saved.triggers.map(trigger => trigger.kind === 'schedule'
+            ? { ...trigger, pausedUntil: until, pauseSource: 'spending_limit' as const } : trigger) }];
+        await act(async () => { await sync.refreshAutomations(); });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('stayInCharge.limitMonthlyPaused'));
+        await screen.pressByTestIdAsync(`workflows-column:trigger:${id}`);
+        const resumes: unknown[] = [];
+        home.answer(serverId, `PATCH /v3/automations/${id}/triggers`, { select: input => {
+            resumes.push(input);
+            rows = [{ ...saved, triggers: saved.triggers.map(trigger => ({ ...trigger, updatedAt: until })) }];
+            return { body: rows[0] };
+        } });
+        await screen.pressByTestIdAsync('workflows-column-trigger-limit-pause-resume');
+        await waitForHomeGovernance(() => expect(resumes).toMatchObject([{ pausedUntil: null }]));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('stayInCharge.limitMonthlyPaused'));
+
+        await openLimit();
+        await choose('none');
+        await save();
+        expect(savedLimit()).toBeNull();
+
+        // A limited schedule can still become an Event; the limit is not sent back as an edit.
+        await openLimit();
+        await choose('tokens');
+        await save();
+        expect(savedLimit()).toMatchObject({ basis: 'tokens' });
+        await screen.pressByTestIdAsync(`workflows-column:trigger:${id}`);
+        const event = { kind: 'pluginEvent' as const, enabled: true, eventRef: { pluginId: 'acme.monitor', localId: 'machine-offline' },
+            sourceInstanceId: 'machine:m1', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'Machine went offline', filter: null,
+            maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: {
+                machineId: 'observer-machine', pluginId: 'acme.monitor', materializationId: 'monitor-1' } } };
+        await act(async () => { await screen.findByType(TriggerPopover).props.onSubmit({ enabled: true, when: { kind: 'pluginEvent', value: event },
+            then: { kind: 'sendPrompt', prompt: 'Write the report' } }, { trigger: event, target, inputs: {} }); });
+        expect(rows[0]?.triggers).toMatchObject([{ kind: 'pluginEvent' }]);
+        await screen.unmount();
+    });
+
     it.each(['notify', 'machine-alert'])('reopens a saved executable Event and edits its %s notification', async stepId => {
         const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
         const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');

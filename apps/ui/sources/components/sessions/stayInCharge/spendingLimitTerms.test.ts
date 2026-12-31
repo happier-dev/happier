@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import type { UsageAnalyticsContribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { StandaloneScheduleSpendingLimitV1Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { WorkSpendingLimitV1Schema, type WorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 
 import { t } from '@/text';
 
-import { describeUsedOfLimit, describeWorkSpendingLimit, firstWorkSpendingLimit, moveWorkSpendingLimit } from './spendingLimitTerms';
+import { describeMonthlySpendingLimit, describeUsedOfLimit, describeWorkSpendingLimit, firstMonthlySpendingLimit, firstWorkSpendingLimit, moveWorkSpendingLimit } from './spendingLimitTerms';
 
 const row = (billingContext: UsageAnalyticsContribution['cost']['billingContext']): UsageAnalyticsContribution => ({
     id: 'row', observedAtMs: 1, sessionId: 'lead', turnId: null, agentId: 'claude', modelId: null, providerSource: 'native', providerAttribution: 'known',
@@ -33,6 +34,14 @@ describe('the terms of a spending limit', () => {
         const value: WorkSpendingLimitV1 = { ...tokens('0'), basis: 'value_at_api_prices', unit: 'cost_usd', amount: '12.5' };
         expect(moveWorkSpendingLimit(value, 1)).toEqual({ ...value, amount: '13' });
         expect(describeWorkSpendingLimit(value)).toBe(t('stayInCharge.limitAtPrices', { amount: '$12.50' }));
+    });
+
+    it('begins a schedule with a monthly limit its Home takes, and says it by the month', () => {
+        for (const basis of ['tokens', 'money_billed', 'value_at_api_prices'] as const) {
+            const limit = firstMonthlySpendingLimit(basis, 60);
+            expect(StandaloneScheduleSpendingLimitV1Schema.parse(limit)).toEqual({ ...limit, basis, period: { kind: 'month', timeZoneOffsetMinutes: 60 }, response: 'pause' });
+        }
+        expect(describeMonthlySpendingLimit(firstMonthlySpendingLimit('money_billed', 0))).toBe(t('stayInCharge.limitMonthlyBilled', { amount: '$5.00' }));
     });
 
     it('never says that a job under its limit has reached it', () => {

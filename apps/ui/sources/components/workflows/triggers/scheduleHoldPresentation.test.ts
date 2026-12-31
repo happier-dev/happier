@@ -6,10 +6,13 @@ vi.mock('@/text', async () => {
   return createTextModuleMock();
 });
 
-const { presentScheduleHold, readTriggerScheduleHold } =
+const { presentScheduleHold, presentSpendingLimitPause, readTriggerScheduleHold } =
   await import('./scheduleHoldPresentation');
 const { formatNextScheduledRun, formatNextScheduledRunTime } =
   await import('./formatTriggerSummary');
+
+const { formatCalendarDate } = await import('./triggerSchedule');
+const { t: textKey } = await import('@/text');
 
 const triggerId = AutomationTriggerIdSchema.parse('hourly-trigger');
 const reasonOnly = { triggerId, reason: 'open_occurrence' as const };
@@ -58,6 +61,29 @@ describe('presentScheduleHold', () => {
       readTriggerScheduleHold({ scheduleHolds: [running] }, triggerId),
     ).toBe(running);
     expect(readTriggerScheduleHold({}, triggerId)).toBeUndefined();
+  });
+});
+
+describe('presentSpendingLimitPause', () => {
+  // The first instant of February for a limit set two hours ahead of UTC: still January in UTC.
+  const until = Date.UTC(2027, 0, 31, 22);
+  const paused = (facts: object, timeZoneOffsetMinutes = 120) => ({
+    triggers: [{ id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, nextRunAt: until, kind: 'schedule' as const,
+      schedule: { kind: 'cron' as const, scheduleExpr: '0 9 1 * *', everyMs: null, timezone: null }, ...facts }],
+    context: { spendingLimits: { [triggerId]: { basis: 'money_billed' as const, unit: 'cost_usd' as const, amount: '5',
+      period: { kind: 'month' as const, timeZoneOffsetMinutes }, response: 'pause' as const } } },
+  });
+
+  it('names the first of the month its limit counts by, until that day comes', () => {
+    const set = paused({ pausedUntil: until, pauseSource: 'spending_limit' });
+    const date = formatCalendarDate({ month: 2, day: 1 });
+    expect(presentSpendingLimitPause(set, triggerId, until - 1)).toEqual({
+      text: textKey('stayInCharge.limitMonthlyPaused', { date }), short: textKey('stayInCharge.limitMonthlyPausedShort', { date }) });
+    expect(presentSpendingLimitPause(set, triggerId, until)).toBeNull();
+  });
+
+  it('says nothing of a limit when a person paused it', () => {
+    expect(presentSpendingLimitPause(paused({ pausedUntil: until }), triggerId, until - 1)).toBeNull();
   });
 });
 

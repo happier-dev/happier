@@ -85,6 +85,8 @@ import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { formatTriggerSummary } from './formatTriggerSummary';
 import { presentSpentOnceSchedule } from './triggerSchedule';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
+import { ScheduleLimitPause } from './ScheduleLimitPause';
+import { canLimitScheduleSpending, canLimitWhen, ScheduleSpendingLimit, type ScheduleLimit } from './ScheduleSpendingLimit';
 
 /**
  * The Account's inline trigger sets through `workflow.trigger.list {scope:'account_inline'}`, the one
@@ -202,6 +204,9 @@ export function AccountTriggerEditorPopover(props: Readonly<{
     const openEnabled = open.set.turnOffPending === true || (open.set.enabled && openTrigger?.enabled !== false);
     // A one-time schedule that already ran stays enabled on the server; Turn off/on would read as armed (R12 M12).
     const openSpent = openTrigger ? presentSpentOnceSchedule(openTrigger) : null;
+    const limitPause = (part: string) => open.triggerId !== null && open.set.enabled ? <ScheduleLimitPause testID={`workflows-column-trigger-limit-pause${part}`}
+        set={open.set} triggerId={open.triggerId} accountLifetime={props.accountLifetime}
+        onResumed={(written) => { refresh(written); setOpen(null); }} /> : null;
     // History reads the current list's occurrence, not the revision kept open for editing.
     const liveSet = open.history ? sets.find(set => set.automationId === open.set.automationId) ?? open.set : undefined;
     const liveTrigger = liveSet?.triggers.find(trigger => trigger.id === open.triggerId);
@@ -211,7 +216,8 @@ export function AccountTriggerEditorPopover(props: Readonly<{
         content: <WorkflowTriggerRunHistory automationId={open.set.automationId} triggerId={openTrigger.id}
             triggerName={formatTriggerSummary(openTrigger)} {...actionOptions} trigger={liveTrigger ?? openTrigger}
             nextRunAt={liveSet?.enabled && liveTrigger?.enabled && liveTrigger.kind === 'schedule' ? liveTrigger.nextRunAt : null}
-            hold={liveSet?.enabled && liveTrigger?.enabled ? readTriggerScheduleHold(liveSet, liveTrigger.id) : undefined} /> } : undefined;
+            hold={liveSet?.enabled && liveTrigger?.enabled ? readTriggerScheduleHold(liveSet, liveTrigger.id) : undefined}
+            pause={openEnabled ? limitPause('-history') : null} /> } : undefined;
     const onToggleEnabled = openSpent || (open.refusal !== undefined && !open.sourceUnavailable) || open.set.legacy?.lockedReason === 'review_required'
         ? undefined : { enabled: openEnabled, onPress: () => {
             setOpen(null);
@@ -236,6 +242,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
             onRequestClose={() => setOpen(null)}
             {...(openTrigger ? { onHistory: () => setOpen({ ...open, history: true }) } : {})}
             pushedPage={history}
+            limitPause={openEnabled && !open.refusal ? limitPause('') : null}
             onWritten={refresh}
             {...(openSpent ? { subtitle: joinHappierFacts(openSpent.line, t('workflows.triggers.once.runAgain')) } : {})}
             onToggleEnabled={onToggleEnabled}
@@ -383,6 +390,7 @@ function AccountTriggerPopover(props: Readonly<{
     subtitle?: string;
     onHistory?: () => void;
     pushedPage?: React.ComponentProps<typeof TriggerPopover>['pushedPage'];
+    limitPause?: React.ReactNode;
     onSaveAsWorkflow?: (target: TriggerTargetV1) => void;
     initialEventSeed?: PluginUiOpenAutomationEventRequestV1;
     initialEventEditSeed?: PluginEventAutomationEditSeed;
@@ -478,6 +486,8 @@ function AccountTriggerPopover(props: Readonly<{
             if (accountLifetime.isCurrent()) Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
         }
     };
+    const savedLimit = triggerId === null ? null : set.context?.spendingLimits?.[triggerId] ?? null;
+    const [limit, setLimit] = React.useState(savedLimit);
     const deploymentTrigger = set.context?.deploymentTriggers?.find(trigger => trigger.triggerId === triggerId);
     const { serverId: deploymentServerId, environmentId: deploymentEnvironmentId } = set.context?.inputs ?? {};
     const deploymentEnvironment = typeof deploymentServerId === 'string' && typeof deploymentEnvironmentId === 'string'
@@ -486,6 +496,8 @@ function AccountTriggerPopover(props: Readonly<{
     const [actionApproval, setActionApproval] = React.useState<'automatic' | 'ask' | undefined>();
     const savedActionApproval = set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) ? 'automatic' : 'ask';
     const managed = set.target && readManagedMachineTriggerAction(set.target);
+    // Ending a computer on a schedule uses no AI.
+    const limitsSpending = !managed && canLimitScheduleSpending(set);
     const activeAccountScope = useActiveServerAccountScope();
     const accountScope = props.accountLifetime === undefined ? activeAccountScope : props.accountLifetime?.scope;
     const serverId = accountScope?.serverId ?? '';
@@ -560,6 +572,7 @@ function AccountTriggerPopover(props: Readonly<{
             readOnly={set.executionPlacement === 'cloud' ? { notice: t('workflows.triggers.popover.ownerManagedSchedule') } : undefined}
             setRows={(when, onChange) => {
                 return <>
+                {props.limitPause}
                 {set.turnOffPending ? <TriggerTurnOffPendingCard testID="workflows-column-trigger-turn-off-pending" set={set}
                     accountLifetime={props.accountLifetime} onTurnedOff={(written) => { props.onWritten(written); props.onRequestClose(); }} /> : null}
                 {accountReviewHabit && isSessionLifecycleWhen(when) ? <ReviewHabitLaunchProfileField
@@ -599,7 +612,8 @@ function AccountTriggerPopover(props: Readonly<{
                 approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
                 environment={deploymentEnvironment}
                 source={when.kind === 'pluginEvent' ? when.value : undefined}
-                confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField : undefined}
+                confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField
+                : limitsSpending ? when => <ScheduleSpendingLimit testID="workflows-column-trigger" when={when} placement={project?.sessionPlacement} limit={limit} onChange={setLimit} /> : undefined}
             onRunNow={!needsReview && triggerId === null ? async () => { await runNow.runNow(set.automationId, 'newSession'); } : undefined}
             onToggleEnabled={props.onToggleEnabled}
             subtitle={props.subtitle}
@@ -636,7 +650,7 @@ function AccountTriggerPopover(props: Readonly<{
                         ...(!patchChangedFields && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, inlineSavedBy: _inlineSavedBy, onComplete: _onComplete,
                             actionApprovals: _actionApprovals, actionAsks: _actionAsks, deploymentTriggers: _deploymentTriggers,
                             approvalProfileId: _approvalProfileId, approvalProfileChosen: _approvalProfileChosen,
-                            workflowTarget: _workflowTarget, presetTarget: _presetTarget,
+                            workflowTarget: _workflowTarget, presetTarget: _presetTarget, spendingLimits: _spendingLimits,
                             ...context }) => context)(base.context) : {}),
                         ...(nextApproval === undefined ? {} : { actionApproval: nextApproval }),
                         ...(managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId }),
@@ -645,6 +659,7 @@ function AccountTriggerPopover(props: Readonly<{
                         ...(changed(target, base.target) ? { target } : {}),
                         ...(!set.deploymentEnvironment && changed(project, base.project) ? { project } : {}),
                         ...(triggerId === null || definition === null ? {} : { trigger: definition }),
+                        ...(limitsSpending && definition?.kind === 'schedule' && canLimitWhen(value.when) && !sameStrictJsonValue(limit, savedLimit) ? { spendingLimit: limit } : {}),
                         ...(needsReview ? { enabled: value.enabled } : {}),
                         ...(changed(executionTarget, base.context?.executionTarget) ? { executionTarget } : {}),
                         ...(changed(inputs, base.context?.inputs ?? {}) ? { inputs } : {}),
@@ -775,6 +790,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const brokerAvailable = usePrivateBrokerAvailable(props.accountLifetime?.scope.serverId,
         (offersCloudRunner || offersProvisioning()) && props.accountLifetime !== null);
     const cloud = brokerAvailable && wantsCloud;
+    const [limit, setLimit] = React.useState<ScheduleLimit | null>(null);
     const [fundedProvisioning, setFundedProvisioning] = React.useState(false);
     const [view, setView] = React.useState<HostedDataViewSelection | null>(props.initialDataView ?? null);
     const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
@@ -891,6 +907,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     }}
                 />}
             </>}
+            afterRows={cloud || committed || props.onAddWorkflowSchedule ? undefined : when => <ScheduleSpendingLimit
+                testID="workflows-column-new-trigger" when={when} placement={project?.sessionPlacement} limit={limit} onChange={setLimit} />}
             onSubmit={async (value, write) => {
                 if (cloud) {
                     if (write.trigger?.kind !== 'schedule' || view === null) return false;
@@ -934,6 +952,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     executionTarget: buildTriggerExecutionTarget(value.then, receipt.refused?.set.context?.executionTarget
                         ?? (props.initialActionTargets ? { kind: 'detached_run' } : undefined)),
                     inputs: write.inputs,
+                    ...(limit !== null && canLimitWhen(value.when) ? { spendingLimit: limit } : {}),
                     ...(write.actionApproval === undefined ? {} : { actionApproval: write.actionApproval }),
                     ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
                     ...(useFundedProvisioning ? { armingCustody: 'hosted', armingIssuer: 'private_provision_broker' } : {}),

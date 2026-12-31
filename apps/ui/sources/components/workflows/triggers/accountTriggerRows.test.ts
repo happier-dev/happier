@@ -103,6 +103,17 @@ describe('projectAccountTriggerRows', () => {
             { off: false, relation: 'schedule', setUpBy: { accountId: 'member', displayName: null }, attachment: attachedPage.attached[1] },
         ]);
     });
+    it('says on a page\'s own row that its monthly limit paused the schedule', () => {
+        const pausedUntil = Date.now() + 86_400_000;
+        const attachedPage = WorkflowAttachedTriggerPageV1Schema.parse({ attached: [
+            { automationId: 'report', triggerId: 'monthly', workflowDefinitionId: null, relation: 'direct', enabled: true, revision: 1,
+                summary: { kind: 'schedule', schedule: daily('monthly', '0 7 1 * *').schedule }, setUpBy: { accountId: 'viewer', displayName: null } },
+        ], nextCursor: null, skippedNotSharedCount: 0 });
+        const row = (pauseSource?: 'spending_limit') => projectAccountTriggerRows({ attachedPage, accountId: 'viewer', resolveWorkflowTitle: () => null,
+            sets: [set('report', { triggers: [{ ...daily('monthly', '0 7 1 * *'), pausedUntil, ...(pauseSource ? { pauseSource } : {}) }] })] })[0];
+        expect(row('spending_limit')?.sourceWarning).toContain('stayInCharge.limitMonthlyPaused');
+        expect(row()?.sourceWarning).toBeUndefined();
+    });
     it.each(['before', 'after'] as const)('retains %s Action and latest-started Run facts without an opened Workflow body', phase => {
         const startedAt = '2026-11-17T01:00:00.000Z';
         const attachedPage = WorkflowAttachedTriggerPageV1Schema.parse({ attached: [{

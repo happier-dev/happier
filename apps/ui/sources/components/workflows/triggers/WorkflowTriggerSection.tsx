@@ -54,6 +54,7 @@ import {
 } from './formatTriggerSummary';
 import { useSessionLifecycleScopeNames } from './useSessionLifecycleScopeNames';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
+import { ScheduleLimitPause } from './ScheduleLimitPause';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
 import {
     carryPullRequestApprovalProfile,
@@ -701,6 +702,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     sessionContext={sessionContext}
                     {...(savedSchedule ? { savedNextRunAt: props.set?.enabled ? readNextRunAt(row) : null,
                         savedScheduleHold: readTriggerScheduleHold(props.set, row.kind === 'saved' ? row.triggerId : null),
+                        ...(row.kind === 'saved' && props.set?.enabled && row.enabled ? { schedulePause: <ScheduleLimitPause testID={`${props.testIDPrefix}-trigger:${row.key}-limit-pause`}
+                            set={props.set} triggerId={row.triggerId} accountLifetime={props.accountLifetime} onResumed={props.onRetry} /> } : {}),
                         spentOnce: presentSpentOnceSchedule(row.trigger) } : {})}
                     {...(isViewOnlySubjectTrigger(row.trigger, when, edited !== undefined) ? { viewOnlySubject: true } : {})}
                     {...(row.kind === 'saved' && props.set && row.trigger.kind === 'pluginEvent'
