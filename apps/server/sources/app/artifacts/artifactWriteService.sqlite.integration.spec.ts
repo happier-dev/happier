@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
@@ -11,6 +11,7 @@ import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { logger } from '@/utils/logging/log';
 import { readAccountPqModeConversionBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createAccountPqMigrationRecipient, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -85,6 +86,25 @@ describe('Artifact writer (SQLite)', () => {
         expect(winner).toMatchObject({ headerVersion: 2, bodyVersion: 1 });
         const lost = results.find(result => !result.ok);
         expect(lost).toMatchObject({ ok: false, error: 'version-mismatch', current: { headerVersion: 2, header: winner.header } });
+    });
+
+    it('names the place of an unexpected failure in the Home log without its message', async () => {
+        const input = content();
+        await createArtifact(input);
+        const failing = async () => { throw new TypeError('private-title is not defined'); };
+        const diagnostic = vi.spyOn(logger, 'error');
+        try {
+            expect(await updateArtifact({ actorUserId, artifactId: input.artifactId, mutationGuard: failing,
+                header: { bytes: plain({ title: 'New' }), expectedVersion: 1 } })).toEqual({ ok: false, error: 'internal' });
+            expect(await createArtifact({ ...content(), mutationGuard: failing })).toEqual({ ok: false, error: 'internal' });
+            for (const event of ['update', 'create']) {
+                expect(diagnostic).toHaveBeenCalledWith(expect.objectContaining({ module: 'artifact-write', event, errorClass: 'TypeError',
+                    stackFrames: expect.arrayContaining([expect.objectContaining({ line: expect.any(Number) })]) }), expect.any(String));
+            }
+            expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private-title');
+        } finally {
+            diagnostic.mockRestore();
+        }
     });
 
     it('requires the matching header version for a body-only write to the Account PQ head', async () => {

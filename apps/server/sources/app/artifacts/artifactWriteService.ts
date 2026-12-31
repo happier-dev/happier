@@ -6,6 +6,7 @@ import { removeHostedDataViewsForArtifactInTx } from '@/app/dataViews/hostedData
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { InvalidReviewRoundStateError, linkReviewWorkflowRunInTx, writeReviewRoundState } from '@/app/reviews/reviewRecordService';
 import { WorkflowRunAccessError } from '@/app/workflows/workflowRunAccess';
+import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { resolveReviewCreationPolicyInTx } from '@/app/reviews/reviewCreationPolicy';
 import { isTransactionStorageError, readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { readArtifactReviewGraphsInTx, artifactReviewGraphMatches, artifactReviewGraphReplacementValid, writeArtifactReviewGraphInTx } from './artifactReviewGraphAccountEncryptionMigration';
@@ -1122,6 +1123,7 @@ export async function createArtifact(params: {
         // inTx already owns conflict/acquisition recovery. Preserve its terminal
         // typed refusal for HTTP callers rather than starting another budget.
         if (isTransactionStorageError(error) || error instanceof PrivateStorageUnavailableError) throw error;
+        logUnexpectedRequestError(error, { module: 'artifact-write', event: 'create' });
         return { ok: false, error: "internal" };
     } finally {
         if (!admitted) await discardAfterRefusal(() => discardArtifactBlobCandidate(preparedBlob));
@@ -1701,6 +1703,7 @@ export async function updateArtifact(params: {
     } catch (error) {
         if (error instanceof InvalidApprovalTranscriptVisualPublicationError || error instanceof InvalidReviewRoundStateError) return { ok: false, error: 'invalid-params' };
         if (isTransactionStorageError(error) || error instanceof PrivateStorageUnavailableError) throw error;
+        logUnexpectedRequestError(error, { module: 'artifact-write', event: 'update' });
         return { ok: false, error: "internal" };
     } finally {
         if (!admitted) await discardAfterRefusal(() => discardArtifactBlobCandidate(preparedBlob));
