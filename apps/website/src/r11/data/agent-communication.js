@@ -17,6 +17,7 @@ import * as jumpers from '../scenes/agent-communication/jumpers.js';
 import * as meadow from '../scenes/agent-communication/meadow.js';
 import * as quilt from '../scenes/agent-communication/quilt.js';
 import * as talk from '../scenes/agent-communication/talk.js';
+import * as goat from '../scenes/notifications/goat.js';
 
 const more = (...links) => `<p class="ed-more">${links.map(([href, label]) => `<a href="${href}">${label} →</a>`).join('')}</p>`;
 /** A scene, what else is true about it, and where to read on. */
@@ -58,16 +59,19 @@ const WHOSE = table('Who answers which question', ['The question', 'Who answers'
 ]);
 
 const STUDIES = `<div class="sy">${[
-  ['Two agents, one codebase', 'Stanford University and SAP, January 2026', 'Over 600 coding tasks, each with two features that can get in each other’s way. Two agents with one feature each did worse than one agent that built both. Being able to write to each other led to fewer clashes in the code, and still not to more finished tasks.', 'It’s about coding only, and mostly about pairs. In a small extra test with three and four agents, the results got worse still.', 'https://arxiv.org/abs/2601.13295', 'CooperBench'],
-  ['It depends on the job', 'Google Research, Google DeepMind and MIT, December 2025', '260 setups on six kinds of work. Where a question could be split up, as in financial analysis, a team with one coordinator did far better than a single agent. Where every step needs the one before, every kind of team did worse.', 'The largest team had nine agents, and the size of the effect differs a lot between the six kinds of work.', 'https://arxiv.org/abs/2512.08296', 'Scaling Agent Systems'],
-  ['How they’re organised matters more', 'Salesforce AI Research, December 2026', 'Groups of up to eight coding agents without a lead. More messages didn’t reliably help. How the group was organised mattered more. Rules for who owns a piece meant less double work, and a vote on when to stop saved a third to a half of the tokens at similar results.', 'It’s the first version of the paper. The test with these rules used four agents of one model.', 'https://arxiv.org/abs/2612.31265', 'Decentralized Agent Swarms'],
-].map(([t, by, found, limits, href, name]) => `<article><h3>${t}</h3><small>${by}</small><p>${found}</p><p class="sy__l"><b>Keep in mind</b> ${limits}</p><a href="${href}" rel="noopener">${name} →</a></article>`).join('')}</div><p class="sy__so">So in Happier there’s somebody in the lead, every piece has somebody who does it, and a question has a place to go. None of these studies tested Happier. They’re why we set it up like&nbsp;this.</p>`;
+  ['Talking helped', 'Letta, December 2026', 'One lead with workers, three times, with the same model. When the workers could write to each other, they made another model’s answers 42% faster. When the lead wrote them a program, 33%. When they only reported to the lead, 13%.', 'Two tasks, and three different programs. Letta doesn’t say how often each was run.', 'https://www.letta.com/blog/studying-swarm-architectures/', 'Studying Swarm Architectures'],
+  ['Sharing finds helped, too', 'Microsoft Research and UC Berkeley, September 2026', 'Teams that told each other what they had found solved more puzzles than the same number of agents working alone, and some that no single one solved.', 'Only where progress could be measured and there was enough to spend. On ordinary tasks in a terminal it made no difference.', 'https://arxiv.org/abs/2609.21032', 'Scaling Discovery'],
+  ['Two agents, one codebase', 'Stanford University and SAP, January 2026', 'Over 600 coding tasks, each with two features that can get in each other’s way. Two agents with one feature each did worse than one agent that built both. Being able to write to each other led to fewer clashes in the code, and still not to more finished tasks.', 'There was no lead. In a small extra test with three and four agents, the results got worse still.', 'https://arxiv.org/abs/2601.13295', 'CooperBench'],
+  ['They stopped talking', 'Cursor, February 2026', 'For a web browser written by agents, Cursor ended up with planners and hundreds of workers. The workers “don’t communicate with any other planners or workers”. Each one hands in its result with notes.', 'A report about building one thing, with nothing beside it to compare.', 'https://cursor.com/blog/self-driving-codebases', 'Towards self-driving codebases'],
+  ['It depends on the job', 'Google Research, Google DeepMind and MIT, December 2025', '260 setups on six kinds of work. Where a question could be split up, as in financial analysis, a team with one coordinator did far better than a single agent. Where every step needs the one before, every kind of team did worse, and at repairing code a little worse, too.', 'Mostly small teams, nine agents at most, and the size of the effect differs a lot between the six.', 'https://arxiv.org/abs/2512.08296', 'Scaling Agent Systems'],
+  ['How they’re organised matters more', 'Salesforce AI Research, December 2026', 'Groups of up to eight coding agents without a lead. More messages didn’t reliably help. Rules for who owns a piece meant less double work, and a vote on when to stop saved a third to a half of the tokens at similar results.', 'It’s the first version of the paper. The test with these rules used four agents of one model.', 'https://arxiv.org/abs/2612.31265', 'Decentralized Agent Swarms'],
+].map(([t, by, found, limits, href, name]) => `<article><h3>${t}</h3><small>${by}</small><p>${found}</p><p class="sy__l"><b>Keep in mind</b> ${limits}</p><a href="${href}" rel="noopener">${name} →</a></article>`).join('')}</div><p class="sy__so">So it depends. If several look for the best answer, let them tell each other what they find. If everybody has a clear part of their own, a lead and a few messages are enough. In Happier you can have both. None of these studies tested&nbsp;Happier.</p><p class="ed-more"><a href="/features/orchestration#evidence">What speaks for how we do it, and what against it →</a></p>`;
 
 export default {
   docs: 'https://docs.happier.dev/sessions/orchestrator',
 
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'notify'],
 
   hero: {
     layout: 'center',
@@ -110,6 +114,17 @@ export default {
         ['It takes questions back', 'If the answer turns up on the way, the question disappears from your list.'],
         ['Where it doesn’t work', 'Your agent needs Happier’s tools for it. <a href="#faq">When it doesn’t have them</a>.'],
       ], ['/features/decisions#went-ahead', 'How such a question looks']),
+    },
+    {
+      id: 'answered',
+      title: 'It says a hundred things.<br>One answers&nbsp;you.',
+      lede: 'You asked for something that takes a while. The agent goes on with its work, talks to the others, and an hour later it has it. Only the agent knows which of its messages that is, so it marks it, and you get&nbsp;pinged.',
+      ...scene(goat, [
+        ['You choose it when you ask', '“Tell me when it’s answered” is one of the ways to send a message. It counts for that one message.'],
+        ['“I’ll look into it” isn’t an answer', 'The agent is told to mark the message with the whole answer in it, not the first one it writes.'],
+        ['Helpers don’t ping you', 'They report to their lead. The lead puts it together and decides which message you should read.'],
+        ['It isn’t a question to you', 'If the agent needs something decided, it asks. This one is only for reading.'],
+      ], ['/features/notifications', 'Every way an agent can reach you'], ['/features/decisions#to-read', 'What waits for you to read']),
     },
     {
       id: 'once',
@@ -174,7 +189,7 @@ export default {
     { type: 'custom', id: 'by-itself', title: 'What happens<br>if you change&nbsp;nothing.', lede: 'This is the way we recommend. You ask for something big, and the rest goes like&nbsp;this.', html: BY_ITSELF },
     { type: 'custom', id: 'who', title: 'Who can<br>ask&nbsp;whom.', lede: 'Up, down, sideways, and across to somebody&nbsp;else.', html: WHO },
     { type: 'custom', id: 'whose', title: 'Who answers<br>what.', lede: 'With a lead that answers its workers’ questions, as it’s set when you&nbsp;begin.', html: WHOSE },
-    { type: 'custom', id: 'studies', title: 'Why not let them<br>all talk to&nbsp;everybody?', lede: 'Because talking isn’t the same as getting something done together. Three studies we’ve read, what they found, and what they can’t tell&nbsp;you.', html: STUDIES },
+    { type: 'custom', id: 'studies', title: 'Should they all talk<br>to&nbsp;everybody?', lede: 'Some found that it helps a lot, others that it hardly matters. Here are six, with what they found, and what they can’t tell&nbsp;you.', html: STUDIES },
     {
       type: 'extras',
       id: 'more',

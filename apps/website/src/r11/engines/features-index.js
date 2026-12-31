@@ -21,6 +21,7 @@ const PAGES = {
   'agent-swarms':      { palette: 'indigo', sky: 'dawn', brief: 'Swarms and crews (.project/plans/2026-12-20-goal-directed-work COORDINATION.md, 2026-12-11-presets-and-crews)', related: ['agents', 'software-factory', 'decisions'] },
   'orchestration':     { palette: 'glacier', sky: 'dawn', brief: 'Orchestration (.project/plans/2026-12-27-agents-at-work CONTRACT section 3, 01, 07, 16)', related: ['agent-swarms', 'agent-communication', 'workflows'] },
   'agent-communication': { palette: 'daybreak', sky: 'blue', brief: 'Agents that ask (.project/plans/2026-12-27-agents-at-work/01, 02 U6h, 09)', related: ['agent-swarms', 'decisions', 'discussions'] },
+  notifications: { palette: 'glacier', sky: 'dawn', brief: 'Being told (.project/plans/2026-12-27-agents-at-work/09 U9, 16 U2; docs organize/attention-surfaces)', related: ['decisions', 'tell-me-when', 'mobile'] },
   sessions:            { palette: 'glacier', sky: 'warm', brief: 'R11 Sessions', related: ['agents', 'actions', 'boards'] },
   decisions:           { palette: 'orchid', sky: 'dawn', brief: 'Decisions and Inbox (.project/plans/2026-12-24-decisions-inbox)', related: ['sessions', 'actions', 'mobile'] },
   actions:             { palette: 'daybreak', sky: 'warm', brief: 'R11 Actions & Approvals', related: ['workflows', 'cli-sdk', 'teams'] },

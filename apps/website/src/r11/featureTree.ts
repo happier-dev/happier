@@ -53,6 +53,7 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
         { page: 'agent-swarms', lead: true, line: 'One lead, many agents on one job. They split it, work side by side and report back up.' },
         { page: 'orchestration', lead: true, line: 'It works out how many agents a job takes and who does what. You can change every part of it.' },
         { page: 'agent-communication', lead: true, line: 'Agents ask each other and their lead, go on working meanwhile, and bring you only the big questions.' },
+        { page: 'notifications', lead: true, line: 'Ask something, go on with your day, and get pinged with exactly the message that answers you.' },
         { page: 'agent-swarms', at: 'crew-shape', name: 'Crews', icon: 'team', lead: true, line: 'Save the team that works well. A crew can have crews of its own, each with its own lead.' },
         { page: 'agents', name: 'Subagents', line: 'Let Claude Code hand a job to Codex, and follow both.' },
         { page: 'decisions', line: 'Every open question in one place, with a recommendation and what it unblocks.' },

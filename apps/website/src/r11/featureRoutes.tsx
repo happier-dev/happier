@@ -14,6 +14,7 @@ import actionsData from './data/actions.js';
 import agentSwarmsData from './data/agent-swarms.js';
 import orchestrationData from './data/orchestration.js';
 import agentCommunicationData from './data/agent-communication.js';
+import notificationsData from './data/notifications.js';
 import agentsData from './data/agents.js';
 import appTestingData from './data/app-testing.js';
 import appMapData from './data/app-map.js';
@@ -128,6 +129,15 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogTitle: 'They ask each other before they ask you.',
         ogDescription: 'How agents in Happier ask one another, their lead and you, without stopping, and how a big job runs when you change nothing.',
         data: agentCommunicationData,
+    },
+    {
+        slug: 'notifications',
+        title: 'Notifications — get pinged with the answer | Happier',
+        description:
+            'Ask an agent something, go on with your day, and get pinged with exactly the message that answers you. Choose what may ring, when, and on which device.',
+        ogTitle: 'You ask, and you go. The answer finds you.',
+        ogDescription: 'Your agents work for hours. You hear when your answer is there, when somebody needs you and when something goes wrong, and you decide how much more.',
+        data: notificationsData,
     },
     {
         slug: 'connect-your-assistant',
