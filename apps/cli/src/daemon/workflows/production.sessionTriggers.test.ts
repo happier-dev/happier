@@ -1777,6 +1777,7 @@ describe('scoped workflow claim admission', () => {
       const { coordinate, snapshots, effects } = admissionHarness(
         () => { throw new Error('Workspace must remain unopened after refusal'); },
       );
+      if (!request.definitionEnvelope) throw new Error('Expected a frozen workflow definition');
       const recipe = JSON.parse(request.definitionEnvelope);
       recipe.v.spendingLimits = { [triggerId]: monthlyLimit };
       await expect(coordinate({ ...request, scopeSessionId: null, definitionEnvelope: JSON.stringify(recipe),
