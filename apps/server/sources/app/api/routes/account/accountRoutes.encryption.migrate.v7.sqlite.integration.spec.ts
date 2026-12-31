@@ -120,7 +120,7 @@ import { openAesGcmPayloadWebCrypto, sealAesGcmPayloadWebCrypto } from '@happier
 import { frameSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import * as privateFiles from '@/storage/blob/files';
 import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
-import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { encodeArtifactKindV1, tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus } from '@/app/discussions/accessService';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -2133,6 +2133,72 @@ describe("account encryption migration .7 SQLite matrix", () => {
         } finally { await app.close(); }
     });
 
+    it("allows an over-limit Account to switch to a smaller artifact footprint", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1", HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none" });
+        process.env.HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES = "1";
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const artifactId = randomUUID();
+        const sourceBody = Buffer.alloc(1024, 2);
+        const sourceKey = Buffer.from([3, 4, 5]);
+        await db.artifact.create({ data: { id: artifactId, accountId: account.id,
+            header: Buffer.alloc(512, 6), body: sourceBody, headerVersion: 1, bodyVersion: 3,
+            dataEncryptionKey: sourceKey, revisions: { create: [{ bodyVersion: 1, body: Buffer.alloc(512, 7) }] } } });
+        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+        const payload = { toMode: "plain" as const, expectedAccountVersion: account.seq,
+            expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+            expectedSettingsVersion: 0, settingsContent: null, connectedServices: { action: "assert_empty" as const },
+            automations: { action: "assert_empty" as const }, machines: { action: "assert_empty" as const }, todos: { action: "assert_empty" as const },
+            sessions: { action: "assert_empty" as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
+            artifacts: { action: "migrate" as const, items: [{ artifactId, expectedHeaderVersion: 1, expectedBodyVersion: 3,
+                expectedDataEncryptionKey: privacyKit.encodeBase64(sourceKey), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                recipientKeyEnvelopes: [], blobs: [], header: encodePlainArtifactStoredContent({ title: "T" }),
+                body: encodePlainArtifactStoredContent({ body: "B" }), revisions: [{ bodyVersion: 1,
+                    expectedBody: privacyKit.encodeBase64(Buffer.alloc(512, 7)), body: encodePlainArtifactStoredContent({ body: "R" }) }] }] } };
+        const app = createTestApp();
+        try {
+            const response = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate",
+                headers: { "x-test-user-id": account.id, ...currentCompatibilityHeaders() }, payload });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { encryptionMode: true } })).toEqual({ encryptionMode: "plain" });
+        } finally { await app.close(); }
+    });
+
+     it("does not charge approval growth to the Account quota, but charges an ordinary document", async () => {
+        const run = async (kind: string | null, expectStatus: number) => {
+            harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+                HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1", HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none" });
+            process.env.HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES = "3";
+            const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+            const artifactId = randomUUID();
+            const sourceKey = Buffer.from([3, 4, 5]);
+            await db.artifact.create({ data: { id: artifactId, accountId: account.id, kind,
+                header: Buffer.from([2]), body: Buffer.from([3, 4]), headerVersion: 1, bodyVersion: 3,
+                dataEncryptionKey: sourceKey } });
+            const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+            const targetHeader = kind === null ? { title: "Document" } : { kind: "approval_request.v1", approvalStatus: "pending" };
+            const targetBody = { body: "x".repeat(200) };
+            const payload = { toMode: "plain" as const, expectedAccountVersion: account.seq,
+                expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                expectedSettingsVersion: 0, settingsContent: null, connectedServices: { action: "assert_empty" as const },
+                automations: { action: "assert_empty" as const }, machines: { action: "assert_empty" as const }, todos: { action: "assert_empty" as const },
+                sessions: { action: "assert_empty" as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
+                artifacts: { action: "migrate" as const, items: [{ artifactId, expectedHeaderVersion: 1, expectedBodyVersion: 3,
+                    expectedDataEncryptionKey: privacyKit.encodeBase64(sourceKey), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    recipientKeyEnvelopes: [], blobs: [], header: encodePlainArtifactStoredContent(targetHeader),
+                    body: encodePlainArtifactStoredContent(targetBody), revisions: [] }] } };
+            const app = createTestApp();
+            try {
+                const response = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate",
+                    headers: { "x-test-user-id": account.id, ...currentCompatibilityHeaders() }, payload });
+                expect(response.statusCode, response.body).toBe(expectStatus);
+                if (expectStatus === 200) expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { encryptionMode: true } })).toEqual({ encryptionMode: "plain" });
+                else expect(response.json()).toMatchObject({ error: "quota_exceeded", budget: "account", limitBytes: 3 });
+            } finally { await app.close(); }
+        };
+        await run(encodeArtifactKindV1({ kind: "other", kindHint: "approval_request.v1" }), 200);
+        await run(null, 413);
+    });
     it.each(["plain", "e2ee"] as const)("converts current Project Trust atomically without history and replays exact row acknowledgements (%s source)", async (fromMode) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1", HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none" });
         const retained = createRetainedAccountKeys();

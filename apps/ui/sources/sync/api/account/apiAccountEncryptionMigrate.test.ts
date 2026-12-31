@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { isServerFetchConnectivityProbeRequest } from '@/dev/testkit/mocks/serverFetch';
 import { getAccountEncryptionModeCacheRevision } from './apiAccountEncryptionMode';
@@ -106,6 +107,22 @@ describe('migrateAccountEncryptionMode', () => {
         && error.code === 'quota_exceeded'
         && error.status === 413
         && error.message === t('settingsAccount.encryptionUpdateFailed')
+        && error.requestId === 'migration-request');
+  });
+
+  it('presents the account artifact quota refusal with its byte values', async () => {
+    const response = jsonResponse({ error: 'quota_exceeded', budget: 'account', limitBytes: 1024, usedBytes: 2048 }, 413);
+    response.headers.set('x-request-id', 'migration-request');
+    fetchBoundary.mockResolvedValueOnce(response);
+    await expect(migrateAccountEncryptionMode({ token: 't' }, PLAIN_REQUEST, { retry: 'none' }))
+      .rejects.toSatisfy((error: unknown) => error instanceof HappyError
+        && error.code === 'quota_exceeded'
+        && error.status === 413
+        && error.message === t('artifacts.browser.quota.accountRefusedBody', {
+          needed: formatAppDataBytes(2048, { kind: 'storage' }),
+          limit: formatAppDataBytes(1024, { kind: 'storage' }),
+        })
+        && error.details !== undefined
         && error.requestId === 'migration-request');
   });
 

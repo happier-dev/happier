@@ -6,6 +6,7 @@ import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifact
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { backoff } from '@/utils/timing/time';
 import { createServerFetchAtEndpoint, createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
 import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
@@ -113,6 +114,14 @@ export function accountEncryptionMigrationResponseError(
     }
     if (err.error === 'migration_too_large') {
       return accountEncryptionMigrationTooLargeError(status, err.reason, requestId);
+    }
+    if (err.error === 'quota_exceeded' && err.budget === 'account') {
+      return new HappyError(t('artifacts.browser.quota.accountRefusedBody', {
+        needed: formatAppDataBytes(err.usedBytes, { kind: 'storage' }),
+        limit: formatAppDataBytes(err.limitBytes, { kind: 'storage' }),
+      }), false, {
+        status, requestId, kind: 'server', code: err.error, details: err,
+      });
     }
     const message = err.error === 'invalid-params' && err.presetWithComputerToDelete !== undefined
       ? t('settingsAccount.encryptionPresetComputerBlocks', { name: err.presetWithComputerToDelete })

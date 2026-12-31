@@ -52,7 +52,7 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_
 import { resolveResourceBirthEnvelopeV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
-import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, homeMaySetArtifactAccountLimit, projectArtifactStorageWriteInTx, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
+import { checkArtifactAccountStorageMigrationBudgetInTx, checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, homeMaySetArtifactAccountLimit, projectArtifactStorageWriteInTx, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
 import {
     openArtifactDesignBuildManifest,
     openArtifactDesignBuildDecisions,
@@ -72,6 +72,7 @@ import {
 } from "./artifactStoredContent";
 import {
     artifactClassificationFromRelations,
+    isApprovalStoredKind,
     artifactOrdinaryWhere,
     artifactOrdinarySqlPredicate,
     artifactVisibleWhere,
@@ -881,23 +882,35 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 entityId: artifactId,
             });
         });
+    let accountBilledBytesDelta = 0;
+    for (const item of params.directive.items) {
+        const replacement = prepared.get(item.artifactId)!;
+        if (!replacement.ordinary || isApprovalStoredKind(replacement.kind)) continue;
+        const revisionBytesDelta = replacement.revisions.reduce((sum, revision) => sum + revision.body.byteLength - revision.expectedStoredBody.byteLength
+            + (revision.provenance?.byteLength ?? 0) - (revision.expectedStoredProvenance?.byteLength ?? 0), 0);
+        const designBuildBytesDelta = replacement.designBuilds.reduce((sum, build) => sum + build.storedBytes - build.sourceBytes, 0);
+        const blobBytesDelta = replacement.blobs.reduce((sum, blob) => sum + Number(blob.target.row.storedSizeBytes - blob.source.storedSizeBytes), 0);
+        const quota = await checkArtifactStorageBudgetInTx(params.tx, {
+            accountId: params.accountId, artifactId: item.artifactId, currentKind: replacement.kind, nextKind: replacement.kind,
+            nextHeaderBytes: replacement.header.byteLength, nextBodyBytes: replacement.body.byteLength,
+            currentHeaderBytes: replacement.currentHeaderBytes, currentBodyBytes: replacement.currentBodyBytes,
+            currentProvenanceBytes: replacement.currentProvenanceBytes, nextProvenanceBytes: replacement.provenance?.byteLength ?? 0,
+            revisionBytesDelta,
+            currentBlobId: replacement.currentBlobId,
+            designBuildBytesDelta, blobBytesDelta,
+        }, undefined, { enforceAccountLimit: false });
+        if (quota) throw new ArtifactAccountEncryptionMigrationQuotaExceededError(quota);
+        accountBilledBytesDelta += replacement.header.byteLength + replacement.body.byteLength + (replacement.provenance?.byteLength ?? 0)
+            - replacement.currentHeaderBytes - replacement.currentBodyBytes - replacement.currentProvenanceBytes
+            + revisionBytesDelta + designBuildBytesDelta + blobBytesDelta;
+    }
+    const accountQuota = await checkArtifactAccountStorageMigrationBudgetInTx(params.tx, {
+        accountId: params.accountId, billedBytesDelta: accountBilledBytesDelta,
+    });
+    if (accountQuota) throw new ArtifactAccountEncryptionMigrationQuotaExceededError(accountQuota);
     const deploymentReadersToNotify = new Set<string>();
     for (const item of params.directive.items) {
         const replacement = prepared.get(item.artifactId)!;
-        if (replacement.ordinary) {
-            const quota = await checkArtifactStorageBudgetInTx(params.tx, {
-                accountId: params.accountId, artifactId: item.artifactId, currentKind: replacement.kind, nextKind: replacement.kind,
-                nextHeaderBytes: replacement.header.byteLength, nextBodyBytes: replacement.body.byteLength,
-                currentHeaderBytes: replacement.currentHeaderBytes, currentBodyBytes: replacement.currentBodyBytes,
-                currentProvenanceBytes: replacement.currentProvenanceBytes, nextProvenanceBytes: replacement.provenance?.byteLength ?? 0,
-                revisionBytesDelta: replacement.revisions.reduce((sum, revision) => sum + revision.body.byteLength - revision.expectedStoredBody.byteLength
-                        + (revision.provenance?.byteLength ?? 0) - (revision.expectedStoredProvenance?.byteLength ?? 0), 0),
-                currentBlobId: replacement.currentBlobId,
-                designBuildBytesDelta: replacement.designBuilds.reduce((sum, build) => sum + build.storedBytes - build.sourceBytes, 0),
-                blobBytesDelta: replacement.blobs.reduce((sum, blob) => sum + Number(blob.target.row.storedSizeBytes - blob.source.storedSizeBytes), 0),
-            });
-            if (quota) throw new ArtifactAccountEncryptionMigrationQuotaExceededError(quota);
-        }
         const nextHead = { headerVersion: item.expectedHeaderVersion + 1, bodyVersion: item.expectedBodyVersion };
         const updated = await params.tx.artifact.updateMany({
             where: {
