@@ -101,6 +101,7 @@ export type CodexAppServerEvent =
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-complete';
       lengthStop?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>['lengthStop'];
+      interruptedAnswerMessageIds?: string[];
     }>)
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-failed';

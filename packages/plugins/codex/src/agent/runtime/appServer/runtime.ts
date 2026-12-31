@@ -156,7 +156,7 @@ import {
   isCodexAppServerWorkspaceRoutingUnauthorizedError,
 } from './turns/failure.js';
 import { readCodexAppServerErrorPayload } from './turns/errorPayload.js';
-import { createCodexAppServerAssistantReasoningProjector } from './projection/assistantReasoning.js';
+import { buildAssistantItemStreamKey, createCodexAppServerAssistantReasoningProjector } from './projection/assistantReasoning.js';
 import {
   hasCodexAppServerCollaborationMode,
   readCodexAppServerModels,
@@ -338,6 +338,8 @@ type PendingTurn = {
     params: unknown;
   }> | null;
   providerPrompt: PendingProviderPrompt | null;
+  openAnswerItemId?: string;
+  answerItemsInterruptedBySteer?: Set<string>;
   /** The turn has done something, so text arriving now did not start it. */
   hasActivity?: true;
   startUserMessageSeq: number | null;
@@ -1905,6 +1907,10 @@ export function createCodexAppServerRuntime(
       if (prompt.hostTurnId !== activeTurn.sessionTurnId || prompt.localInputIds[0] !== clientId) continue;
       const acceptance = prompt.providerAcceptance;
       if (acceptance && !acceptance.settled) {
+        const answerItemId = activeTurn.openAnswerItemId;
+        if (answerItemId) {
+          (activeTurn.answerItemsInterruptedBySteer ??= new Set()).add(answerItemId);
+        }
         acceptance.settled = true;
         acceptance.resolve();
       }
@@ -1969,6 +1975,21 @@ export function createCodexAppServerRuntime(
     const context = childContext ?? (activeTurn ? { sidechainId: null, streamScopeId: activeTurn.sessionTurnId } : null);
     if (!context) return false;
     const projector = childContext?.projector ?? assistantReasoningProjector;
+    if (!childContext && params.executionRunId === undefined && activeTurn?.agentTurnId
+      && readProviderEventTurnId(notificationParams) === activeTurn.agentTurnId) {
+      const itemType = readNormalizedProviderEventItemType(notificationParams);
+      const itemId = readProviderEventItemId(notificationParams);
+      const itemPhase = readProviderEventItemRecord(notificationParams)?.phase;
+      if (itemId && method === 'item/started' && itemType === 'agentmessage'
+        && (itemPhase == null || itemPhase === 'partial_answer' || itemPhase === 'final_answer')) {
+        activeTurn.openAnswerItemId = itemId;
+      } else if (itemId && ((method === 'item/completed' && itemType === 'agentmessage')
+        || (method === 'rawResponseItem/completed' && itemType === 'message'
+          && readProviderEventItemRole(notificationParams) === 'assistant'))) {
+        if (activeTurn.openAnswerItemId === itemId) activeTurn.openAnswerItemId = undefined;
+        activeTurn.answerItemsInterruptedBySteer?.delete(itemId);
+      }
+    }
     if (!options?.terminalSummary
       && (method === 'item/started' || method === 'item/completed')
       && readNormalizedProviderEventItemType(notificationParams) === 'contextcompaction') {
@@ -2356,11 +2377,19 @@ export function createCodexAppServerRuntime(
         ...(agentTurnId ? { agentTurnId } : {}),
       });
     } else {
+      // Only a native completed turn proves that the accepted steer left this item unfinished.
+      const interruptedAnswerMessageIds = readRecord(readRecord(notificationParams)?.turn)?.status === 'completed'
+        && activeTurn.answerItemsInterruptedBySteer?.size
+        ? [...activeTurn.answerItemsInterruptedBySteer].map(itemId => (
+          `codex:${buildAssistantItemStreamKey(activeTurn.sessionTurnId, itemId)}`
+        ))
+        : undefined;
       publishRuntimeEvent({
         kind: 'turn-complete',
         turnId: activeTurn.sessionTurnId,
         ...(agentTurnId ? { agentTurnId } : {}),
         ...(lengthStop ? { lengthStop } : {}),
+        ...(interruptedAnswerMessageIds ? { interruptedAnswerMessageIds } : {}),
       });
       if (!lengthStop) void reactivateUsageLimitedGoalAfterSuccessfulTurn(activeTurn.threadId);
     }

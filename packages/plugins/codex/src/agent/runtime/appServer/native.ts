@@ -508,6 +508,7 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
         ...(event.lengthStop ? { lengthStop: event.lengthStop } : {}),
+        ...(event.interruptedAnswerMessageIds ? { interruptedAnswerMessageIds: event.interruptedAnswerMessageIds } : {}),
       };
     case 'turn-failed':
       return {

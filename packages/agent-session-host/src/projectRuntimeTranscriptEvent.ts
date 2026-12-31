@@ -627,7 +627,16 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   const { event } = params;
   let turnId = event.turnId;
   try {
-    summaries = await params.bridge.flushAll({
+    const interruptedIds = event.kind === 'turn-complete' ? event.interruptedAnswerMessageIds : undefined;
+    const interruptedAnswers = interruptedIds?.length
+      ? await params.bridge.flushAll({
+        reason: 'abort',
+        interruptedReason: 'added-message',
+        selectStream: stream => stream.foregroundTurnId === event.turnId && stream.sidechainId === null
+          && stream.messageId !== undefined && interruptedIds.includes(stream.messageId),
+      })
+      : [];
+    summaries = [...interruptedAnswers, ...await params.bridge.flushAll({
       reason: params.reason,
       selectStream: (stream) => {
         if (stream.foregroundTurnId === undefined) return false;
@@ -635,7 +644,7 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
         return stream.foregroundTurnId === turnId;
       },
       ...(params.interruptedReason ? { interruptedReason: params.interruptedReason } : {}),
-    });
+    })];
   } catch (error) {
     throw streamedTranscriptFinalizationFailure(error, event.kind, event.kind === 'turn-complete');
   }

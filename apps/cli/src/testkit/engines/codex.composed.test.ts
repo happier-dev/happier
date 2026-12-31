@@ -1,3 +1,4 @@
+import { SessionMessageStreamSegmentV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import axios from 'axios';
 import { copyFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -27,6 +28,7 @@ import childApprovalRecording from './recordings/codex-child-approval.json';
 import stopRecording from './recordings/codex-stop.conversation.json';
 import commandRelayRecording from './recordings/codex-command-relay.json';
 import scriptRefusalRecording from './recordings/codex-script-refusal.json';
+import halfAnswerRecording from './recordings/codex-halfanswer.json';
 import terminalTurnRecording from './recordings/codex-terminal-turn.json';
 import recording from './recordings/codex.json';
 import planRecording from './recordings/codex-plan.conversation.json';
@@ -2527,6 +2529,43 @@ function nativeUserEcho(request: Record<string, unknown>, itemId: string) {
   };
   return [{ method: 'item/started', params }, { method: 'item/completed', params }];
 }
+
+it.each(['unfinished', 'completed'] as const)('records an added message in a Codex turn where the first answer is %s', answer => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'CDXTERM APP control');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    await vendor.replay!(halfAnswerRecording.before);
+    await vi.waitFor(() => expect(session.shown()).toContain('CDXTERM APP answer'));
+    if (answer === 'completed') {
+      const completed = halfAnswerRecording.after.find(frame => frame.method === 'item/completed')!;
+      await vendor.replay!([{ ...completed, params: {
+        ...completed.params, item: { ...completed.params.item, id: 'msg_1' },
+      } }]);
+    }
+    const replied = vendor.deferNextSteerEcho();
+    await session.sendWhileBusy('CDXTERM app steer', 'add to turn');
+    await replied;
+    const steer = vendor.permissionRequests('turn/steer')[0]!;
+    await vendor.replay!(halfAnswerRecording.accepted.map(frame => ({
+      ...frame, params: { ...frame.params, item: { ...frame.params.item, clientId: steer.clientUserMessageId } },
+    })));
+    await vendor.replay!(halfAnswerRecording.after);
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => {
+      const answers = session.readAppTranscriptSources().rows.flatMap(row => {
+        if (row.role !== 'agent' || !row.content.some(item => item.type === 'text' && item.text === 'CDXTERM APP answer')) return [];
+        const parsed = SessionMessageStreamSegmentV1Schema.safeParse(row.meta?.happierStreamSegmentV1);
+        return parsed.success ? [parsed.data] : [];
+      });
+      expect(answers).toHaveLength(2);
+      expect(answers[0]).toMatchObject(answer === 'unfinished'
+        ? { segmentState: 'interrupted', interruptedReason: 'added-message' }
+        : { segmentState: 'complete' });
+      expect(answers[1]).toMatchObject({ segmentState: 'complete' });
+    });
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
 
 it('keeps App steers single when the native item follows the reply or the turn end', () => withCodexEngine(async engine => {
   const { vendor } = engine;

@@ -261,7 +261,11 @@ const LifecycleSchemas = [
     selectedPermissionMode: z.enum(AGENT_PERMISSION_INTENTS_V1),
   })),
   lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-agent-id-observed'), agentTurnId: ProviderIdSchema })),
-  lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-complete') })),
+  lazyZodSchema(() => z.strictObject({
+    ...TurnEventBaseShape,
+    kind: z.literal('turn-complete'),
+    interruptedAnswerMessageIds: z.optional(z.array(ProviderIdSchema)),
+  })),
   lazyZodSchema(() => z.strictObject({ ...TurnEventBaseShape, kind: z.literal('turn-failed'), diagnostic: AgentRuntimeDiagnosticDataV1Schema })),
   lazyZodSchema(() => z.strictObject({
     ...TurnEventBaseShape,

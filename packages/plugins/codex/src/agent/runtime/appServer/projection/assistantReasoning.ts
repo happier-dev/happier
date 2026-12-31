@@ -56,6 +56,10 @@ function readString(value: unknown): string | null {
     return typeof value === 'string' ? value : null;
 }
 
+export function buildAssistantItemStreamKey(scopeId: string, itemId: string): string {
+    return `${scopeId}:assistant:${itemId}`;
+}
+
 export function createCodexAppServerAssistantReasoningProjector(params: Readonly<{
     bridge: AssistantReasoningBridge;
 }>) {
@@ -72,8 +76,6 @@ export function createCodexAppServerAssistantReasoningProjector(params: Readonly
     const buildRawFallbackStateKey = (scopeId: string): string => `${scopeId}:raw-response-item`;
     const buildItemStreamKey = (scopeId: string, kind: 'assistant' | 'reasoning', itemId: string): string =>
         `${scopeId}:${kind}:${itemId}`;
-    const buildAssistantItemStreamKey = (scopeId: string, itemId: string): string =>
-        buildItemStreamKey(scopeId, 'assistant', itemId);
 
     const appendStreamDelta = (
         itemKey: string,

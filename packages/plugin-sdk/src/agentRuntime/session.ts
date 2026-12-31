@@ -331,6 +331,8 @@ export type AgentSessionRuntimeEvent =
       turnId: string;
       agentTurnId?: string;
       kind: 'turn-complete';
+      /** Exact foreground answers left open when the provider accepted another input. */
+      interruptedAnswerMessageIds?: string[];
       /** Native terminal evidence that generation reached the provider's limit. */
       lengthStop?: PluginDiagnosticData;
     }>
