@@ -685,9 +685,11 @@ function DatabaseConsoleBody(props: Readonly<{
           {stacked ? (props.accessStatus ? (
             <Row gap="small" align="center" wrap>{modeControl}{props.accessStatus}</Row>
           ) : modeControl) : null}
-          {folded ? <>{stacked ? null : history}{savedQueryMenu.body}</> : null}
+          {folded && !stacked ? history : null}
         </ContentInset>
       ) : null}
+      {/* The View form keeps its place when the navigation bar takes the header actions. */}
+      {savedQueryMenu.body}
       {/* A blur can publish pending SQL during a Run press. Keep parameter changes inside the editor pane so they cannot move the toolbar under the pointer. */}
       <Stack gap="medium" style={EDITOR_PANE_STYLE}>
         <DatabaseConsoleEditor targetKey={props.targetKey} error={sql.error} />

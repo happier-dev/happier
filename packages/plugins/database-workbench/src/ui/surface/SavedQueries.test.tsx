@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '../../../../../../apps/cli/src/testkit/async/deferred.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, encodeAnalyticsViewArtifact, openAnalyticsViewArtifact, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import {
   computeSha256HexDigest,
   PluginError,
@@ -412,6 +412,7 @@ async function mountWorkbench(
     headerBar?: boolean;
     /** Mount under a phone's page chrome, which takes the header's actions into its navigation bar. */
     phone?: boolean;
+    onFoldedLayout?: (setFolded: (folded: boolean) => void) => void;
     onHeaderCommit?: () => void;
     teams?: readonly { id: string; name: string }[];
     sharingReads?: string[];
@@ -498,6 +499,9 @@ async function mountWorkbench(
     async openCollectionQuery() { throw new Error('Unexpected collection query'); },
   });
   function MountedConsole(context: RenderContext) {
+    const [foldedLayout, setFoldedLayout] = useState(false);
+    const onFoldedLayout = options.onFoldedLayout;
+    useEffect(() => { onFoldedLayout?.(setFoldedLayout); }, [onFoldedLayout]);
     const sdkHostApi = context.hostApi;
     const hostApi = useMemo((): RenderContext['hostApi'] => {
       if (!holdSqliteConnection) return sdkHostApi;
@@ -526,7 +530,7 @@ async function mountWorkbench(
       },
       { pageLocation: false },
     );
-    return (
+    const console = (
       mounted && (
         <WorkbenchProvider instance={mounted}>
           {options.readRailPage ? <WorkbenchRail targetKey={targetKey} /> : options.showRail
@@ -541,9 +545,13 @@ async function mountWorkbench(
         </WorkbenchProvider>
       )
     );
+    return onFoldedLayout
+      ? <HappierPageChromeProvider chrome={foldedLayout ? phoneChrome : wideChrome}>{console}</HappierPageChromeProvider>
+      : console;
   }
   let consoleReads = 0;
   let consoleText: JsonValue = { sql: options.sql, history: [] };
+  const wideChrome = { showsTitle: false };
   const phoneChrome = { showsTitle: true, publishTitle: () => {},
     renderNavigationActions: (actions: ReactNode) => <div data-testid="phone-navigation-actions">{actions}</div> };
   const page = await createPluginUiTestkit({
@@ -1850,7 +1858,7 @@ describe('saved queries in the Console', () => {
       expect.objectContaining({ view: ANALYTICS_VIEW_DETAIL_SURFACE_V1, input: { artifactId: 'data-view' }, subPath: 'data-view' })]));
   });
 
-  it('creates and edits a chart from an exact saved query revision and reopens the same View', { timeout: 15_000 }, async () => {
+  it('keeps a chart through a wide/phone/wide layout change, then saves, reopens and edits the View', { timeout: 15_000 }, async () => {
     vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
     cleanups.push(async () => { vi.useRealTimers(); });
     const sql = "SELECT day AS period, :period AS orders, :period * 2 AS total, :region AS description FROM report_days";
@@ -1912,9 +1920,11 @@ describe('saved queries in the Console', () => {
       if (responseGate) await responseGate;
       return projectNativeJsonValueForTransport(result);
     }
+    let setConsoleFolded = (_folded: boolean) => { throw new Error('The Console layout is unavailable'); };
     const { page, control, remote, instance, targetKey } = await mountConsole({
       sql,
       invokeAnalyticsView,
+      onFoldedLayout: setFolded => { setConsoleFolded = setFolded; },
       setupDatabase: database => database.exec("CREATE TABLE report_days(day DATE); INSERT INTO report_days VALUES ('2026-12-09'), ('2026-12-10');"),
     });
     const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
@@ -1998,8 +2008,21 @@ describe('saved queries in the Console', () => {
     await act(async () => preview.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 150 } } }));
     expect(preview.querySelectorAll('[data-testid^="workbench-saved-query-view-preview-mark-dot-"]')).toHaveLength(1);
     expect(writes).toHaveLength(0);
+
+    await act(async () => setConsoleFolded(true));
+    await settle();
+    expect(document.querySelector('[data-testid="phone-navigation-actions"]')).not.toBeNull();
+    expect.soft(await page.queryByRole('button', { name: 'Presentation: Chart' }), 'phone layout keeps the chart draft').toBeDefined();
+    await act(async () => setConsoleFolded(false));
+    await settle();
+    expect(document.querySelector('[data-testid="phone-navigation-actions"]')).toBeNull();
+    expect.soft(await page.queryByRole('button', { name: 'Presentation: Chart' }), 'wide layout keeps the chart draft').toBeDefined();
+
     await act(async () => control.press('Save Data View'));
     expect(writes).toHaveLength(1);
+    expect(openAnalyticsViewArtifact(readArtifact().artifact).presentation).toEqual({
+      kind: 'chart', series: { periodColumn: 'period', measureColumn: 'orders', granularity: 'day' },
+    });
     const read = remote.invoked.filter(call => call.action === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1));
     expect(read).toHaveLength(4);
     for (const call of read) {

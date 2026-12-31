@@ -8,7 +8,9 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import {
   Action,
   Button,
+  ContentInset,
   Field,
+  FlowSheet,
   HAPPIER_PAGE_METRICS,
   ModalCardFooterActions,
   ModalHeader,
@@ -553,7 +555,7 @@ export function ShareSavedQuery(
 export type SavedQueryMenu = Readonly<{
   /** For the page header's actions: "More" on a wide page, the actions themselves under a phone header's "…". */
   header: React.ReactElement | null;
-  /** For the page body on a phone: the Data View form a header row opens, and Action failures. */
+  /** For the stable page body: the Data View form and, on a phone, header Action failures. */
   body: React.ReactElement | null;
 }>;
 
@@ -603,17 +605,17 @@ export function useSavedQueryMenu(
   };
   const label = t('plugins.database.savedQuery.more', 'More');
   const createViewLabel = t('plugins.database.savedQuery.createView', 'Create Data View');
-  const viewForm = creatingView && exact ? (
-    <SavedQueryViewForm key={JSON.stringify(savedQueryRef(saved))} query={saved}
-      onDone={() => { setOpen(false); setCreatingView(false); }} />
-  ) : null;
+  const viewOpen = creatingView && exact;
   const actions = (
     <>
       {exact ? (
         <Button
           variant="plain"
           title={createViewLabel}
-          onPress={() => setCreatingView(true)}
+          onPress={() => {
+            setOpen(false);
+            setCreatingView(true);
+          }}
         />
       ) : null}
       {input && saved.status === 'draft' ? (
@@ -723,46 +725,35 @@ export function useSavedQueryMenu(
       />
     </>
   );
-  if (folded) {
-    return {
-      header: actions,
-      // The header's "…" closes when a row is chosen, so the form it opens and a refusal it gets are drawn by the page.
-      body: (
-        <>
-          <Popover
-            open={viewForm !== null}
-            onOpenChange={(next) => { if (!next) setCreatingView(false); }}
-            trigger={createViewLabel}
-            triggerAccessibilityLabel={createViewLabel}
-            triggerHidden
-            sheet={{ title: saved.label }}
-          >
-            {viewForm}
-          </Popover>
+  return {
+    header: folded ? actions : (
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          setExecution({ status: 'idle' });
+        }}
+        trigger={label}
+        triggerAccessibilityLabel={label}
+        triggerIcon="more"
+        sheet={{ title: saved.label }}
+      >
+        <Stack gap="small">
+          {actions}
           <Action.Failure execution={execution} />
-        </>
-      ),
-    };
-  }
-  return { body: null, header: (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        setCreatingView(false);
-        setExecution({ status: 'idle' });
-      }}
-      trigger={label}
-      triggerAccessibilityLabel={label}
-      triggerIcon="more"
-      sheet={{ title: saved.label }}
-    >
-      {viewForm ?? <Stack gap="small">
-        {actions}
-        <Action.Failure execution={execution} />
-      </Stack>}
-    </Popover>
-  ) };
+        </Stack>
+      </Popover>
+    ),
+    body: (
+      <>
+        <FlowSheet open={viewOpen} onOpenChange={setCreatingView} title={saved.label}>
+          {viewOpen ? <SavedQueryViewForm key={JSON.stringify(savedQueryRef(saved))} query={saved}
+            onDone={() => setCreatingView(false)} /> : null}
+        </FlowSheet>
+        {folded && execution.status !== 'idle' ? <ContentInset><Action.Failure execution={execution} /></ContentInset> : null}
+      </>
+    ),
+  };
 }
 
 type QueryListContinuation = { status: 'loading' } | { status: 'unavailable'; error: unknown };
