@@ -169,7 +169,7 @@ function createReviewActionSpecs(): readonly [
     inputSchema: ReviewListRequestV1Schema, outputSchema: ReviewListResponseV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, executionPlacement: 'machine', safety: 'safe', sideEffectClass: 'write',
+    id: REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, executionPlacement: 'machine', safety: 'safe', sideEffectClass: 'write', changesAccount: false,
     approval: { result: 'optional', flow: 'deferred' }, title: 'Start Review comparison',
     description: 'Replay the tester’s captured steps against the supplied base address.',
     approvalPolicy: { agentDefaultForInput: () => true },
