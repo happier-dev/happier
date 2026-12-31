@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { AutomationActionConsentTriggerSchema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
@@ -42,6 +43,11 @@ describe('formatTriggerSummary', () => {
     it('names a Folder trigger by its event, never by its id, while the Machine catalog is not loaded (LAB-PARITY D8)', () => {
         const folder = { kind: 'pluginEvent' as const, eventRef: { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' } };
         expect(formatTriggerSummary(folder, { projection: null, form: 'name' })).toBe('workflows.triggers.summary.folderFileArrivedName');
+    });
+
+    it('names a check the Home runs, which no computer watches', () => {
+        expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+            observationTransport: { kind: 'checkpointedPull' } })).toContain('Home view check reached');
     });
 
     it('names retained Health events without a Machine catalog or private source label', () => {

@@ -397,7 +397,7 @@ describe('Stop while keeping a worker report', () => {
     const saved = await runWithServerHttpBaseUrl(homeUrl, () =>
       store.read(artifactId, { includeSharedAudience: false, prepareRecipients: false }));
     expect(saved).toMatchObject({ body: 'Already saved', revision: { headerVersion: 1, bodyVersion: 1 } });
-    expect(readArtifactReturnedV1(saved?.header)).toBeNull();
+    expect(readArtifactReturnedV1(saved!.header)).toBeNull();
   });
 
   it('stops an attached Run while recording an existing edition', async () => {

@@ -19,7 +19,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployment
 import type { AutomationActionConsentTrigger, AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { AutomationPluginEventTrigger } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
-import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { AutomationHomeViewCheckDefinitionTrigger, AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
@@ -132,7 +132,8 @@ export type TriggerSummarySource =
     }>
     | (Pick<AutomationPluginEventTrigger, 'kind' | 'eventRef'> & Readonly<{ displayLabel?: string; sourceConfig?: unknown }>
         & Partial<Pick<AutomationPluginEventTrigger, 'observation'>>
-        & Partial<Pick<AutomationPluginEventDefinitionTrigger, 'observationTransport'>>)
+        & Readonly<{ observationTransport?: AutomationPluginEventDefinitionTrigger['observationTransport']
+            | AutomationHomeViewCheckDefinitionTrigger['observationTransport'] }>)
     | Readonly<{ kind: 'prComment' | 'ciFailed'; pullRequest?: Readonly<{ repository: string; number: number }> }>
     | Readonly<{
         kind: 'sessionLifecycle';
@@ -368,9 +369,11 @@ function readDeclaredEventTitle(
 ): Readonly<{ title: string; sentenceTitle: string }> | null {
     const observation = trigger.observation;
     const transport = trigger.observationTransport;
+    // A check the Home runs has no watching computer.
+    const watcher = transport && 'watcherMaterializationRef' in transport ? transport.watcherMaterializationRef : undefined;
     const machineId = context?.machineId ?? (observation
         ? observation.kind === 'durablePush' ? observation.endpointMaterializationRef?.machineId : observation.watcher?.machineId
-        : transport?.kind === 'durablePush' ? transport.endpointMaterializationRef.machineId : transport?.watcherMaterializationRef.machineId);
+        : transport?.kind === 'durablePush' ? transport.endpointMaterializationRef.machineId : watcher?.machineId);
     const cached = context?.projection === undefined ? readCachedDaemonMergedProjectionCacheEntry({
         machineId, serverId: context?.serverId, sections: ['automationEligibleEvents'],
     }) : null;

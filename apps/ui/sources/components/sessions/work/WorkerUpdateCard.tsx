@@ -181,7 +181,7 @@ function useWorkerFileLinks(sessionId: string | null, serverId: string | null | 
     const session = useSessionDisplayNameSource(sessionId ?? '', serverId);
     const workspacePath = useSessionWorkspacePath(sessionId, serverId);
     const { canOpen, onMarkdownLinkPress } = useTranscriptFileLinks({
-        sessionId: sessionId ?? '', serverId, workspacePath, homeDir: session?.metadata?.homeDir,
+        sessionId: sessionId ?? '', serverId, workspacePath, homeDir: session?.metadata?.homeDir ?? undefined,
         canOpenFiles: workspacePath !== null && deriveTranscriptInteraction({ kind: 'session', access: session?.access }).canOpenFiles === true,
     });
     return { workspaceFileLinks: canOpen, onLinkPress: canOpen ? onMarkdownLinkPress : undefined };
