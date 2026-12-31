@@ -2384,6 +2384,34 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     return cancelled;
   }
 
+  async settleUsageLimitWaitAfterSessionTurn(input: Readonly<{
+    sessionId: string;
+    observedAtMs: number;
+    status: 'in_progress' | 'completed' | 'cancelled';
+  }>): Promise<boolean> {
+    if (input.status === 'in_progress') return false;
+    const superseded = (intent: RuntimeAuthRecoveryIntent) => intent.status === 'resumed_awaiting_proof'
+      && intent.classification.kind === 'usage_limit'
+      && intent.armedAtMs < input.observedAtMs;
+    let settled = false;
+    for (const intent of this.#readForSession(input.sessionId).filter(superseded)) {
+      const result = await this.#scheduler.cancel({
+        sessionId: this.#keyForIntent(intent),
+        matches: current => current.attemptId === intent.attemptId && superseded(current),
+        selectIntent: current => current && {
+          ...current,
+          terminalReason: 'usage_limit_recovery_superseded',
+          lastError: 'usage_limit_recovery_superseded',
+        },
+      });
+      settled ||= result !== null;
+    }
+    if (!settled) return false;
+    this.#notifyInputContinuation(input.sessionId);
+    this.wakePendingVisibleEventDrain(input.sessionId);
+    return true;
+  }
+
   async cancelByKey(input: RuntimeAuthRecoveryKeyParts): Promise<RuntimeAuthRecoveryIntent | null> {
     const cancelled = await this.#scheduler.cancel({ sessionId: this.#buildKey(input) });
     this.#notifyInputContinuation(input.sessionId);

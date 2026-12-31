@@ -2,7 +2,8 @@ import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/ses
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import {
-  isSessionUsageLimitRecoveryForIssue, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema,
+  isSessionUsageLimitRecoveryForIssue, readSessionUsageLimitWaitFromMetadata,
+  SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema,
   type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -59,8 +60,8 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
   const nowMs = deps.nowMs ?? Date.now;
   let disposed = false;
   let acceptedFailure: SessionRuntimeIssueV1 | null = null;
-  // The daemon-kept wait isn't readable here. Only a start or a failed turn can leave one, so ordinary turns report nothing.
-  let daemonMayKeepWait = true;
+  // A reopened runner can inherit a wait. After that, a quota failure can arm another one.
+  let daemonMayKeepWait: boolean | undefined;
   const daemonOwned = { ok: false, errorCode: 'unsupported_session_runtime_method' } as const;
   const read = (): SessionUsageLimitRecoveryV1 | null => {
     const parsed = storedUsageLimitRecoverySchema.safeParse(deps.getMetadata()?.[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
@@ -254,7 +255,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     },
     observeFailure: async (issue: SessionRuntimeIssueV1) => {
       acceptedFailure = issue.source === 'usage_limit' ? issue : null;
-      daemonMayKeepWait = true;
+      if (acceptedFailure) daemonMayKeepWait = true;
       if (disposed) return;
       const daemonOwner = deps.daemonOwner?.keepsWait() ? deps.daemonOwner : null;
       const existing = daemonOwner ? null : read();
@@ -282,13 +283,16 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     observeSupersession: async (turn: Readonly<{ turnId: string; observedAt: number }>, published?: Promise<void>) => {
       acceptedFailure = null;
       if (deps.daemonOwner?.keepsWait()) {
-        if (disposed || !daemonMayKeepWait) return;
-        daemonMayKeepWait = false;
+        if (disposed) return;
+        daemonMayKeepWait ??= readSessionUsageLimitWaitFromMetadata(deps.getMetadata()) !== null;
+        if (!daemonMayKeepWait) return;
+        // Begin can settle a native wait. A connected account still needs the terminal turn.
+        if (!published) daemonMayKeepWait = false;
         try {
           await published;
           if (!disposed) await deps.daemonOwner.publish({ kind: 'supersede', turnId: turn.turnId, observedAt: turn.observedAt });
         } catch (error) {
-          daemonMayKeepWait = true;
+          if (!published) daemonMayKeepWait = true;
           throw error;
         }
         return;

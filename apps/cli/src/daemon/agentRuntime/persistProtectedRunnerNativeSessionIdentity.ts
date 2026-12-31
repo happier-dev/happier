@@ -13,6 +13,7 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/i
 import {
   applySessionOwnerRuntimeFacts,
   createSessionModelIntentCandidate,
+  matchesPublishedTurnForUsageLimitRecoverySupersession,
   type SessionOwnerRuntimeFacts,
   type SessionOwnerRuntimeFactsReceipt,
 } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
@@ -51,6 +52,10 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
   retainedAgent: AgentSessionRunnerBindingV1;
   sessionId: string;
   publication: ProtectedRunnerOwnerPublication;
+  settleRuntimeAuthUsageLimitWaitAfterTurn?(input: Readonly<{
+    observedAtMs: number;
+    status: 'in_progress' | 'completed' | 'cancelled';
+  }>): Promise<boolean>;
   followApprovalProfile?(profile: Exclude<SessionOwnerRuntimeFacts['approvalProfile'], undefined>): Promise<boolean>;
   isTrackedCurrent(): boolean | Promise<boolean>;
   signal: AbortSignal;
@@ -166,6 +171,14 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
         });
       },
     });
+    const usageLimitRecovery = publication.kind === 'runtimeFacts' ? publication.facts.usageLimitRecovery : undefined;
+    if (usageLimitRecovery?.kind === 'supersede'
+      && matchesPublishedTurnForUsageLimitRecoverySupersession(usageLimitRecovery, rawSession)) {
+      await input.settleRuntimeAuthUsageLimitWaitAfterTurn?.({
+        observedAtMs: usageLimitRecovery.observedAt,
+        status: rawSession.latestTurnStatus,
+      });
+    }
     if (goalConditions) return { goalConditions };
     if (modelIntent) {
       const { accepted, updatedAt } = modelIntent.readState();

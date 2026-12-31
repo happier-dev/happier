@@ -17366,6 +17366,9 @@ export async function startDaemonSessionControlRuntime(
                 if (!runtime) throw new Error('protected_runner_owner_metadata_account_context_unavailable');
                 return await persistProtectedRunnerOwnerMetadata({
                   runtime, sessionId, retainedAgent, publication: facts, signal,
+                  settleRuntimeAuthUsageLimitWaitAfterTurn: input => runtimeAuthRecoveryScheduler.settleUsageLimitWaitAfterSessionTurn({
+                    sessionId, ...input,
+                  }),
                   followApprovalProfile: tracked.scopedSessionRequester ? async approvalProfile => {
                     if (!await keepScopedSessionRespawnChoices(tracked.trackingKey, sessionId, { approvalProfile })) return false;
                     tracked.followedApprovalProfile = approvalProfile;

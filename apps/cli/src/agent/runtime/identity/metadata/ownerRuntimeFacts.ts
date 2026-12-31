@@ -357,6 +357,17 @@ export function applySessionNativeResumeIdentity(
 
 type PublishedTurn = Pick<RawSessionRecord, 'latestTurnId' | 'latestTurnStatus' | 'latestTurnStatusObservedAt'>;
 
+export function matchesPublishedTurnForUsageLimitRecoverySupersession(
+  fact: NonNullable<SessionOwnerRuntimeFacts['usageLimitRecovery']>,
+  publishedTurn: PublishedTurn | undefined,
+): publishedTurn is PublishedTurn & { latestTurnStatus: 'in_progress' | 'completed' | 'cancelled' } {
+  if (fact.kind !== 'supersede') return false;
+  const status = publishedTurn?.latestTurnStatus;
+  return publishedTurn?.latestTurnId === fact.turnId
+    && (status === 'in_progress' || status === 'completed' || status === 'cancelled')
+    && (publishedTurn.latestTurnStatusObservedAt ?? -1) >= fact.observedAt;
+}
+
 /** The runner holds no owner key, so the wait it reports is compared with the Session's stored accounts and Home's own turn here. */
 function applyUsageLimitRecoveryFact(
   metadata: Metadata,
@@ -369,10 +380,7 @@ function applyUsageLimitRecoveryFact(
     if (!matchesCurrentBinding(metadata, fact.value.selectedAuth)) return metadata;
     return mergeUsageLimitRecoveryFieldIntoMetadata({ latestMetadata: metadata, candidateMetadata: { [key]: fact.value } }) as Metadata;
   }
-  const status = publishedTurn?.latestTurnStatus;
-  if (publishedTurn?.latestTurnId !== fact.turnId
-    || status !== 'in_progress' && status !== 'completed' && status !== 'cancelled'
-    || (publishedTurn.latestTurnStatusObservedAt ?? -1) < fact.observedAt) return metadata;
+  if (!matchesPublishedTurnForUsageLimitRecoverySupersession(fact, publishedTurn)) return metadata;
   const wait = readSessionUsageLimitRecoveryFromMetadata(metadata);
   if (!wait || wait.runtimeAuthRecoveryAttemptId || !isPendingUsageLimitRecoveryStatus(wait.status)
     || wait.armedAtMs >= fact.observedAt) return metadata;
