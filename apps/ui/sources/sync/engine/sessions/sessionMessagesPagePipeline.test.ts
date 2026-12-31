@@ -1,4 +1,4 @@
-import { type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { type SessionMessagePageRowV1, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
@@ -52,7 +52,9 @@ function buildEncryptedApiMessage(params: {
     } as SessionMessageV1;
 }
 
-function buildTextContent(message: SessionMessageV1, text = `hello-${message.id}`) {
+type PageRowFacts = Pick<SessionMessagePageRowV1, 'id' | 'seq' | 'localId' | 'createdAt'>;
+
+function buildTextContent(message: PageRowFacts, text = `hello-${message.id}`) {
     return {
         id: message.id,
         seq: message.seq,
@@ -65,7 +67,7 @@ function buildTextContent(message: SessionMessageV1, text = `hello-${message.id}
     };
 }
 
-function buildLifecycleContent(message: SessionMessageV1) {
+function buildLifecycleContent(message: PageRowFacts) {
     return {
         id: message.id,
         seq: message.seq,
@@ -349,7 +351,7 @@ describe('runSessionMessagesPagePipeline', () => {
         const row = buildEncryptedApiMessage({ id: 'actor-refresh', seq: 1 });
         const sessionReceivedMessages = new Map<string, Map<string, number>>();
         const profile = { firstName: 'Alice', lastName: null, username: null, avatarUrl: null };
-        const decryptMessages = vi.fn(async (rows: SessionMessageV1[]) => rows.map((item) => buildTextContent(item)));
+        const decryptMessages = vi.fn(async (rows: SessionMessagePageRowV1[]) => rows.map((item) => buildTextContent(item)));
         let messageActionReference: MessageActionReferenceV1 | undefined = { v: 1, sessionId: 's1', messageId: row.id, observedRevision: 'revision-1' };
         const refresh = (accountActor: { v: 1; accountId: string; profile: typeof profile | null } | null | undefined) =>
             runSessionMessagesPagePipeline({
@@ -396,7 +398,7 @@ describe('runSessionMessagesPagePipeline', () => {
     it('shows a changed supporter ring and name on a row that is otherwise unchanged', async () => {
         const row = buildEncryptedApiMessage({ id: 'actor-ring', seq: 1 });
         const sessionReceivedMessages = new Map<string, Map<string, number>>();
-        const decryptMessages = vi.fn(async (rows: SessionMessageV1[]) => rows.map((item) => buildTextContent(item)));
+        const decryptMessages = vi.fn(async (rows: SessionMessagePageRowV1[]) => rows.map((item) => buildTextContent(item)));
         const base = { name: 'Alice', firstName: 'Alice', lastName: null, username: 'alice', avatarUrl: null };
         const refresh = async (profile: typeof base & { supporter?: true }) => {
             await runSessionMessagesPagePipeline({
@@ -444,7 +446,7 @@ describe('runSessionMessagesPagePipeline', () => {
         const newRow = buildEncryptedApiMessage({ id: 'new-content', seq: 2, updatedAt: 200 });
         const received = new Map([['s1', new Map([[row.id, 100]])]]);
         const applyMessageMetadata = vi.fn();
-        const decryptMessages = vi.fn(async (rows: SessionMessageV1[]) => {
+        const decryptMessages = vi.fn(async (rows: SessionMessagePageRowV1[]) => {
             // A newer authenticated socket update wins while this page yields.
             received.get('s1')!.set(row.id, 300);
             return rows.map((message) => buildTextContent(message));
@@ -480,7 +482,7 @@ describe('runSessionMessagesPagePipeline', () => {
             JSON.stringify({ messages: [message], hasMore: false, nextAfterSeq: null }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
         ));
-        const decryptMessages = vi.fn(async (messages: SessionMessageV1[]) => messages.map((candidate) =>
+        const decryptMessages = vi.fn(async (messages: SessionMessagePageRowV1[]) => messages.map((candidate) =>
             buildTextContent(candidate, 'server-corrected text'),
         ));
         const applyMessages = vi.fn<(sessionId: string, messages: NormalizedMessage[]) => void>();
@@ -542,7 +544,7 @@ describe('runSessionMessagesPagePipeline', () => {
         const pendingDecryption = new Promise<DecryptedPageMessage[]>((resolve) => {
             releaseDecryption = resolve;
         });
-        const decryptMessages = vi.fn((_messages: SessionMessageV1[]) => pendingDecryption);
+        const decryptMessages = vi.fn((_messages: SessionMessagePageRowV1[]) => pendingDecryption);
         const sessionReceivedMessages = new Map<string, Map<string, number>>([
             ['s1', new Map([['stale-row', 2_010]])],
         ]);
@@ -697,7 +699,7 @@ describe('runSessionMessagesPagePipeline', () => {
         const requestStarted = new Promise<void>((resolve) => {
             markRequestStarted = resolve;
         });
-        const decryptMessages = vi.fn(async (messages: SessionMessageV1[]) => messages.map((candidate) => buildTextContent(candidate)));
+        const decryptMessages = vi.fn(async (messages: SessionMessagePageRowV1[]) => messages.map((candidate) => buildTextContent(candidate)));
         const sessionReceivedMessages = new Map<string, Map<string, number>>();
         const applyMessages = vi.fn<(sessionId: string, messages: NormalizedMessage[]) => void>();
 
@@ -989,7 +991,7 @@ describe('runSessionMessagesPagePipeline', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
         ));
 
-        const decryptMessages = vi.fn(async (messages: SessionMessageV1[]) =>
+        const decryptMessages = vi.fn(async (messages: SessionMessagePageRowV1[]) =>
             messages.map((message) => buildTextContent(message)),
         );
         const applyMessages = vi.fn<(sessionId: string, messages: NormalizedMessage[]) => void>();
@@ -1056,7 +1058,7 @@ describe('runSessionMessagesPagePipeline', () => {
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
         ));
-        const decryptMessages = vi.fn(async (messages: SessionMessageV1[]) =>
+        const decryptMessages = vi.fn(async (messages: SessionMessagePageRowV1[]) =>
             messages.map((message) => buildLifecycleContent(message)),
         );
         const onTaskLifecycleEvent = vi.fn();
@@ -1141,7 +1143,7 @@ describe('runSessionMessagesPagePipeline', () => {
             },
             lifecyclePolicy: 'emit',
             getSessionEncryption: sessionEncryptionGetter({
-                decryptMessages: async (messages: SessionMessageV1[]) => messages.map((message) => (
+                decryptMessages: async (messages) => messages.map((message) => (
                     message.id === recoveredLifecycle.id
                         ? buildLifecycleContent(message)
                         : buildTextContent(message)
@@ -1201,7 +1203,7 @@ describe('runSessionMessagesPagePipeline', () => {
             },
             lifecyclePolicy: 'suppress',
             getSessionEncryption: sessionEncryptionGetter({
-                decryptMessages: async (messages: SessionMessageV1[]) => messages.map((message) => buildTextContent(message)),
+                decryptMessages: async (messages) => messages.map((message) => buildTextContent(message)),
             }),
             request,
             sessionReceivedMessages: new Map<string, Map<string, number>>(),
