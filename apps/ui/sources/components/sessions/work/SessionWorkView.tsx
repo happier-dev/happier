@@ -647,7 +647,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const showsFlow = view === 'flow' && projection !== null;
     const showsTimeline = view === 'timeline' && projection !== null;
     const showsList = !(showsBoard || showsFlow || showsTimeline || (view === 'map' && workMap));
-    const crewTree = showsList ? crewRoster : null;
+    const crewTree = showsList && show !== 'work' ? crewRoster : null;
     const [missingAccount, setMissingAccount] = React.useState<(CrewRowAccountMissing & {
         serverId: string | null; sessionId: string; accountId: string | undefined;
     })>();
