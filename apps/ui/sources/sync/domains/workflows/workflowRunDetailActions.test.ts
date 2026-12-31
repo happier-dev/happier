@@ -471,11 +471,12 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         const open = async () => {
             const accountLifetime = captureActiveServerAccountScopeLifetime();
             if (!accountLifetime) throw new Error('Expected an active test Account');
-            const hook = await renderHook(({ openId }: { openId: string | null }) => {
+            const initialProps: { openId: string | null } = { openId: null };
+            const hook = await renderHook(({ openId }) => {
                 const { view, experiment } = useExperimentRunView({ run, accountLifetime, title: 'Checkout', maxTries: null });
                 const tryEvidence = { accountLifetime, experiment };
                 return { view, tryEvidence, detail: useExperimentTryDetail(view, openId, tryEvidence) };
-            }, { initialProps: { openId: null } });
+            }, { initialProps });
             await act(async () => vi.waitFor(() => expect(hook.getCurrent().view?.tries[0]).toMatchObject({
                 id: 'compare-trials:1', name: 'Kept candidate', value: 12,
             })));

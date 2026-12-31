@@ -11,7 +11,7 @@ import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { t } from '@/text';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ExperimentRun } from '@/sync/domains/workflows/experimentRun';
+import type { ExperimentAttempt, ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 import type { ExperimentMeasure, ExperimentTry, ExperimentView } from '@/components/experiments/experimentView';
 
 const seconds = (value: number) => `${value.toFixed(1)} s`;
@@ -112,11 +112,11 @@ export const EXPERIMENT_REVIEWS: Readonly<Record<string, ExperimentReviewByTry>>
 const measured = (index: number) => ({ runId: 'cmexperimentsource0000000', invocationRecordId: `measured-${index}`, invocationAttempt: '0' });
 const SOURCE_EXPERIMENT: ExperimentRun = {
     mode: 'compare', runId: 'this-experiment', machineId: 'this-computer', state: 'succeeded', baselineReadings: [], keptVersion: { status: 'none' },
-    attempts: [1, 2, 3].map((index) => ({
+    attempts: [1, 2, 3].map<ExperimentAttempt>((index) => ({
         scope: { blockId: 'compare-trials', index }, state: 'completed', usageCoverage: 'complete',
         readings: [{ source: { invocation: measured(index), revision: 'a'.repeat(40), environment: 'shop', runner: 'shop' },
             reading: { kind: 'value', measure: 'load', subject: 'product page', unit: 's', period: { from: 100, to: 200 }, value: 2, coverage: 'complete' } }],
-        conditions: [{ id: 'pay', address: measured(index), result: { status: 'met', evidence: [{ kind: 'invocation', invocation: { ...measured(index), ...(index === 3 ? { runId: 'cmexperimentcheck00000000' } : {}) } }] } }],
+        conditions: [{ id: 'pay', address: measured(index), result: { conditionId: 'pay', status: 'met', evidence: [{ kind: 'invocation', invocation: { ...measured(index), ...(index === 3 ? { runId: 'cmexperimentcheck00000000' } : {}) } }] } }],
     })),
 };
 

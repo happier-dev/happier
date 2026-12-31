@@ -172,7 +172,9 @@ function improve({
     }
 
     async function admit(scope: Scope) {
-        const ruleInput = { phase: 'rule', ...config, previous, starting: await starting, boldness: 'careful', misses, strikes: 3 } as const;
+        const ruleInput = WorkflowExperimentInputV1Schema.parse({
+            phase: 'rule', ...config, previous, starting: await starting, boldness: 'careful', misses, strikes: 3,
+        });
         const rule = await run.execute(ruleInput);
         run.row('what-counts-now', scope, { input: json(ruleInput), result: json(rule) });
         if (!rule || !('samples' in rule) || !rule.samples) throw new Error('Expected the experiment to admit a rule');
