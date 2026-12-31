@@ -19,7 +19,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
-import { openSessionForRead, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, type OpenedSessionForRead, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -265,7 +265,7 @@ async function readSessionRow(params: SessionRowProjection) {
   }));
 }
 
-function projectSessionRow(raw: SessionRowProjection['raw'], storagePolicy: StoragePolicy, opened: NonNullable<Awaited<ReturnType<typeof openSessionForRead>>>) {
+function projectSessionRow(raw: SessionRowProjection['raw'], storagePolicy: StoragePolicy, opened: OpenedSessionForRead) {
   const { presentation: { metadata }, rawOwnerMetadata, crypto } = opened;
   const { machineId, projectId } = projectPluginSessionAccessIdentity(raw, metadata);
   const state = sessionState(raw);

@@ -722,7 +722,7 @@ type SessionReadOpeningInput = SessionPresentationContentInput & Readonly<{
   includeRawOwnerMetadata?: boolean;
   openedSealedOwnerMetadata?: SessionOwnerMetadataV1 | null;
 }>;
-type OpenedSessionForRead = Readonly<{
+export type OpenedSessionForRead = Readonly<{
   /** The content key for this Session's rows; null when it could not be opened. */
   crypto: SessionStoredContentCryptoContext | null;
   keyCustody: SessionKeyCustody | null;
