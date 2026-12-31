@@ -71,7 +71,7 @@ import { readPublishableSessionProjectSourceId } from '@/session/metadata/sessio
 type SpawnError = Extract<SpawnSessionResult, { type: 'error' }>;
 
 function projectActionSpawnFailure(code: Parameters<typeof projectSpawnValidationFailure>[0], message: string | undefined,
-  cause: ReturnType<typeof readActionFailureCauseV1>): SpawnError {
+  cause: ReturnType<typeof readActionFailureCauseV1> | undefined): SpawnError {
   const refusal = projectSpawnValidationFailure(code, message);
   return cause ? { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause: {
     phase: 'client_start', failureReason: 'unknown', actionCause: cause,
@@ -303,7 +303,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
       metadata: launchMetadata(birthIdentity), keptOutsideHome: direct, managedCreation,
       onHttpRefusal: status => noteRefusal('birth', status),
-    }).catch(error => {
+    }).catch((error): Readonly<{ errorDetail: NonNullable<ReturnType<typeof readSessionCreationTerminalSpawnErrorDetail>> }>
+      | Readonly<{ publicationRefusal: SpawnError }> | null => {
       const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
       if (errorDetail) return { errorDetail };
       const failure = parseActionExecuteFailure(error);

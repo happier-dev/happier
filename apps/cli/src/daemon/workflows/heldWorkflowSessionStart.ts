@@ -67,7 +67,8 @@ function prepareWorkflowStepSignIn(
     modelRef: authoredModel?.ref,
   });
   if (!projected.ok) throwStepSignInFailure(projected);
-  const { connectedServices, teamCredentialModel, poolName } = projected;
+  const { teamCredentialModel, poolName } = projected;
+  const connectedServices = projected.connectedServices ?? undefined;
   let modelSelection = start.modelSelection;
   if (teamCredentialModel) {
     const { kind: _kind, ...teamModelRef } = teamCredentialModel;
@@ -135,7 +136,7 @@ function prepareWorkflowStepSessionPublication(input: Readonly<{
       if (!teamModelPick) throw error;
       const failure = projectRestrictedSpawnPublicationFailureV1(error, sessionId);
       if (failure.errorCode === 'outcome_unknown') throw error;
-      const modelId = teamModelPick.providerModelSelection?.modelId;
+      const modelId = teamModelPick.resourceId === null ? undefined : teamModelPick.providerModelSelection?.modelId;
       throw createActionExecuteFailureError(poolName ? nameSharedPoolStartFailureV1(poolName, failure)
         : modelId ? { ...failure, error: describeUnavailableStepTeamModel(modelId) } : failure);
     } finally { dataKey?.fill(0); }
