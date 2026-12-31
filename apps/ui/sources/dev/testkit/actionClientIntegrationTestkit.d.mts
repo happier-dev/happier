@@ -471,7 +471,9 @@ export function resolveServerCredentialAccountScope(serverId: string): Promise<B
 }>>;
 export function captureServerCredentialAccountScopeLifetime(resolution: BoundProjectSetupScope): ProjectSetupScopeLifetime;
 type ProjectSetupActionExecute = Awaited<ReturnType<typeof connectUiActionClient>>['execute'];
-export function createFrontDoorActionExecute(): ProjectSetupActionExecute;
+export function createFrontDoorActionExecute(executor?: undefined, options?: Readonly<{
+    presentUserActionConfirmation?: Parameters<typeof createActionExecutor>[0]['presentUserActionConfirmation'];
+}>): ProjectSetupActionExecute;
 export function readProjectSourcesCatalog(lifetime: ProjectSetupScopeLifetime, execute: ProjectSetupActionExecute): Readonly<{
     read(search: string, selectedId?: string): Readonly<{load(): Promise<void>; getSnapshot(): unknown}>;
 }>;

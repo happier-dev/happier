@@ -349,7 +349,7 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         const { openSkillFromFinishedWork } = await import('./openSkillFromFinishedWork');
         vi.mocked(Modal.show).mockClear();
         await openSkillFromFinishedWork({ title, goal: 'Explain the changes', selectedMessages: [], lifetime: captureActiveServerAccountScopeLifetime(), push: vi.fn() });
-        const { text } = (vi.mocked(Modal.show).mock.calls.at(-1)![0] as { props: { params: { initialWriteDraft: { text: string } } } }).props.params.initialWriteDraft;
+        const { text } = (vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props as { params: { initialWriteDraft: { text: string } } }).params.initialWriteDraft;
         expect(/^name: (.+)$/m.exec(text)?.[1]).toBe(name);
         expect(text).toContain(`# ${title}`);
         expect(text).toContain('Explain the changes');
