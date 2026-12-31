@@ -6,7 +6,6 @@ import { markSessionPendingAnswer } from '@/activity/source/pendingNavigationRun
 import { isQuestionForPerson, readQuickQuestion } from '@/activity/presentation/questionSummary';
 import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
 import { useSessionPendingFirstRead, useSessionPendingMessagesRead } from '@/components/sessions/transcript/source/useSessionPendingMessagesRead';
-import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
 import { buildQuestionFormAnswers } from '@/components/tools/renderers/workflow/questionAnswers';
 import { sendQuestionAnswer, sessionQuestionAnswerKey } from '@/components/tools/renderers/workflow/sendQuestionAnswer';
 import { useQuestionForm } from '@/components/tools/renderers/workflow/useQuestionForm';
@@ -96,7 +95,12 @@ export function useQuickQuestionAnswer({ serverId, sessionId, session, request, 
         setAttempt({ key, optionIndex, error: null, phase: 'idle' });
         try {
             let retainedLocalId: string | undefined;
-            const actions = createAppSessionTranscriptActions(sessionId, binding.serverId, {
+            const transcriptActions = await import('@/components/sessions/transcript/source/appSessionTranscriptActions').catch((error: unknown) => {
+                if (binding.isCurrent() && latest.current.key === key) setAttempt({ key, optionIndex, error, phase: 'failed' });
+                return null;
+            });
+            if (!transcriptActions || !binding.isCurrent() || latest.current.key !== key) return;
+            const actions = transcriptActions.createAppSessionTranscriptActions(sessionId, binding.serverId, {
                 expectedAccountId: binding.accountId,
                 onRetainedAnswer: localId => { retainedLocalId = localId; },
             });
@@ -125,6 +129,8 @@ export function useQuickQuestionAnswer({ serverId, sessionId, session, request, 
         update(current => ({ ...current, busy: true }));
         const optionIndex = attempt?.optionIndex ?? null;
         try {
+            const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+            if (!binding.isCurrent() || latest.current.key !== key) return;
             const outcome = await createAppSessionTranscriptActions(sessionId, binding.serverId, { expectedAccountId: binding.accountId })
                 .readRequestOutcome?.(request.id, facts);
             if (!binding.isCurrent()) return;
