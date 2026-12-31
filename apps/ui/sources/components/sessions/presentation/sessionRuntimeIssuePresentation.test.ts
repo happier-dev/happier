@@ -367,7 +367,7 @@ it.each([
 ] as const)('says in the Run and the Session that the program of the Agent ended: $code', async (failure) => {
     await useLanguage('en');
     const runtimeIssueV1 = issue(failure);
-    const agent = 'agentId' in failure ? { opencode: 'OpenCode', pi: 'Pi' }[failure.agentId] : 'The agent';
+    const agent = 'agentId' in failure && failure.agentId ? { opencode: 'OpenCode', pi: 'Pi' }[failure.agentId] : 'The agent';
     const sentence = `${agent}’s program ended unexpectedly, so its answer may be incomplete. Try again.`;
     const historyRow = (text: string, native = false) => resolveTranscriptMessageDisplayText({
         kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text,

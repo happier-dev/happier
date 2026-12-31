@@ -343,7 +343,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
         const begin = session.enqueueSessionTurnMutation.mock.calls.map(([mutation]) => mutation)
           .find(mutation => mutation.action === 'begin' && mutation.turnId === turnId);
         expect(begin).toBeDefined();
-        expect(begin?.transcriptAnchors?.continuesTurnId).toBeUndefined();
+        expect(begin).not.toHaveProperty('transcriptAnchors.continuesTurnId');
       });
       emit({ kind: 'turn-progress', turnId, retry: { attempt: 1, reason: 'rate_limited' } });
       await vi.waitFor(() => expect(readSharedProgress()).toMatchObject({ turnId, attempt: 1 }));

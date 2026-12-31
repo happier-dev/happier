@@ -1727,6 +1727,14 @@ describe('composed finite Run model recovery', () => {
               delivering.delete(localId);
               pending.unshift(row);
             },
+            runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
+            returnInputForPreparation: async (localId) => {
+              const row = delivering.get(localId);
+              if (!row) return false;
+              delivering.delete(localId);
+              pending.unshift(row);
+              return true;
+            },
             observeProviderInputSettlement: async (outcome) => {
               if (outcome.kind === 'accepted') {
                 delivering.delete(outcome.localId);
