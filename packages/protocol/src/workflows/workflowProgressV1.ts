@@ -32,7 +32,7 @@ export { WorkflowTargetUnavailableReasonV1Schema, type WorkflowTargetUnavailable
 import { WorkflowDiscussionOriginV1Schema } from './workflowDestinationsV1.js';
 import { SessionMessageReplyOutcomeV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { z } from '../zodRuntimePolicy.js';
-import { LeveledSettingDecisionSourceV1Schema } from '../teams/managedDefaults.js';
+import { LeveledSettingDecisionSourceV1Schema } from '../teams/leveledSettingChoicesV1.js';
 import { ActionCompletionStateV1Schema, readActionCompletionPendingObservationCodeV1 } from '../actions/actionCompletion.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionCurrentSessionScopeFailureDetailsV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipDetailsV1Schema } from '../actions/actionExecutionResult.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';

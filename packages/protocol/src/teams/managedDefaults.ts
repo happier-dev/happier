@@ -15,6 +15,7 @@ import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from 
 import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID,
   LeveledSettingChoicesV1Schema, type SessionMessageCollectV1, type SessionMessageCollectBirthV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1,
   type LeveledSettingValueV1 } from './leveledSettingsV1.js';
+import { LeveledSettingDecisionSourceV1Schema, MANAGED_DEFAULT_SOURCES_V1, nearerSourcesV1 } from './leveledSettingChoicesV1.js';
 import { ManagedConnectedServiceDefaultV1Schema, ManagedSessionDefaultsV1Schema,
   type ManagedConnectedServiceDefaultV1, type ManagedSessionDefaultsV1, type ManagedSessionPlacementV1,
 } from './managedSessionDefaultsV1.js';
@@ -32,6 +33,7 @@ export {
   type ManagedSessionDefaultsV1,
 } from './managedSessionDefaultsV1.js';
 
+export { LeveledSettingDecisionSourceV1Schema, MANAGED_DEFAULT_SOURCES_V1 } from './leveledSettingChoicesV1.js';
 export { LEVELED_SETTING_IDS_V1, LEVELED_SETTINGS_V1, isLeveledSettingIdV1, readLeveledSettingChoiceV1, projectStoredAccountLeveledSettingsV1 } from './leveledSettingsV1.js';
 
 type ManagedSessionRequestPlacementV1 =
@@ -107,7 +109,6 @@ export const ManagedSessionDefaultsContextV1Schema = lazyZodSchema(() => z.stric
 }));
 export type ManagedSessionDefaultsContext = Readonly<z.infer<typeof ManagedSessionDefaultsContextV1Schema>>;
 /** Choices nearer than any default: this request, what was authored for the work, its setup, and what a lead passes on. */
-const nearerSourcesV1 = ['request', 'step', 'workflow', 'automation', 'bot', 'preset', 'crew-row', 'role', 'parent'] as const;
 export type LeveledSettingNearerSourceV1 = typeof nearerSourcesV1[number];
 export type LeveledSettingNearerLayerV1 = Readonly<{
   source: LeveledSettingNearerSourceV1;
@@ -134,15 +135,6 @@ export type LeveledSettingDecisionV1<Value> = Readonly<{
   lock: ManagedDefaultDecision<unknown>['lock'];
   groupConflict: boolean;
 }>;
-export const MANAGED_DEFAULT_SOURCES_V1 = [
-  'policy', 'explicit', 'personal-project', 'project', 'member', 'machine', 'group', 'team', 'home', 'none', ...nearerSourcesV1,
-] as const;
-const leveledSettingDecisionSourcesV1 = [
-  ...MANAGED_DEFAULT_SOURCES_V1.filter(source => source !== 'explicit' && source !== 'machine' && source !== 'none'),
-  'default',
-] as const;
-
-export const LeveledSettingDecisionSourceV1Schema = lazyZodSchema(() => z.enum(leveledSettingDecisionSourcesV1));
 
 function leveledSettingDecisionBasisV1() {
   return {

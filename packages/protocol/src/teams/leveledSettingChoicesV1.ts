@@ -9,3 +9,15 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 export const LeveledSettingChoicesV1Schema = lazyZodSchema(() =>
   z.record(z.string().check(z.minLength(1)), StrictJsonValueSchema));
 export type LeveledSettingChoicesV1 = z.infer<typeof LeveledSettingChoicesV1Schema>;
+
+/** The places a value can come from. A stored failure reads them too, so they stand apart from the chooser's imports. */
+export const nearerSourcesV1 = ['request', 'step', 'workflow', 'automation', 'bot', 'preset', 'crew-row', 'role', 'parent'] as const;
+export const MANAGED_DEFAULT_SOURCES_V1 = [
+  'policy', 'explicit', 'personal-project', 'project', 'member', 'machine', 'group', 'team', 'home', 'none', ...nearerSourcesV1,
+] as const;
+const leveledSettingDecisionSourcesV1 = [
+  ...MANAGED_DEFAULT_SOURCES_V1.filter(source => source !== 'explicit' && source !== 'machine' && source !== 'none'),
+  'default',
+] as const;
+
+export const LeveledSettingDecisionSourceV1Schema = lazyZodSchema(() => z.enum(leveledSettingDecisionSourcesV1));

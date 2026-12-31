@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { LeveledSettingDecisionSourceV1Schema } from '../teams/managedDefaults.js';
+import { LeveledSettingDecisionSourceV1Schema } from '../teams/leveledSettingChoicesV1.js';
 
 /** Closed, content-free availability reasons shared by Action and Workflow starts. */
 export const WorkflowTargetUnavailableReasonV1Schema = lazyZodSchema(() => z.enum([
