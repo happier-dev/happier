@@ -1,4 +1,4 @@
-import { hasSessionAgentInputAccess, isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { hasSessionAgentInputAccess, isSessionAccessOwner, isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -67,7 +67,7 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     readinessOperationId: string;
     usesSessionSelection?: boolean;
     detachedProtocolObservation?: DetachedExecutionRunProtocolObservation | null;
-}>) {
+}>, executionAuthority?: Parameters<typeof ensureExecutionRunHostSessionActive>[1]) {
     const { session, exactSettings, accountLifetime, machineId, serverId, sessionId, requirements } = input;
     input.signal?.throwIfAborted();
     const detached = sessionId === null;
@@ -131,7 +131,8 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
         signal: input.signal,
         ...(input.machineTarget ? { machineTarget: input.machineTarget } : {}),
         readinessOperationId: input.readinessOperationId,
-        ...(asksMachine && machineId ? { expectedMachineId: machineId } : {}) });
+        ...(asksMachine && machineId ? { expectedMachineId: machineId } : {}) },
+    isSessionAccessOwner(session.access, session.accessLevel) ? executionAuthority : undefined);
     input.signal?.throwIfAborted();
     if (!active.ok) {
         if ('refusal' in active) {

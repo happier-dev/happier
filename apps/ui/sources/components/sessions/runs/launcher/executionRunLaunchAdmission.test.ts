@@ -23,6 +23,7 @@ import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/sta
 import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { MetadataSchema } from '@happier-dev/session-core/state';
+import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ScmComparisonCaptureOutputSchema, ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
@@ -1332,6 +1333,57 @@ describe('real execution Run launch admission', () => {
             },
         };
     }
+
+    it.each([
+        { entry: 'Start task', actionId: 'subagents.delegate.start', input: {
+            backendTargetKeys: ['agent:happier.agent.claude/claude'], instructions: 'Inspect the work.', permissionMode: 'read_only',
+        }, result: { results: [{ ok: true, result: { runId: 'run-after-resume' } }] } },
+        { entry: 'Delegate conversation', actionId: 'execution.run.start', input: {
+            intent: 'delegate', instructions: 'Inspect the work.', retentionPolicy: 'ephemeral',
+            runClass: 'bounded', ioMode: 'request_response', permissionMode: 'read_only',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        }, result: { runId: 'run-after-resume' } },
+    ] as const)('resumes the present owner’s manually stopped Session before $entry sends the Run', async ({ actionId, input: actionInput, result }) => {
+        const { home, input, session } = await launchFixture();
+        await retainInteractiveLaunchHome(home);
+        const stopped = { ...session, metadata: { ...session.metadata!,
+            sessionExplicitStopV1: { v: 1 as const, cause: 'explicit_stop' as const, requestId: 'owner-stop', requestedAtMs: 1 },
+        } };
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
+            sessions: { [session.id]: stopped } });
+        const effects: string[] = [];
+        boundary.rpc.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return supportedCapabilities;
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return supportedDescribeCapabilities;
+            if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
+                const authorization = (request.payload as { executionAuthorization?: { provenance?: string } }).executionAuthorization;
+                const admission = authorization?.provenance === 'user_request' ? 'eligible' : resolveSessionAutoResumeAdmissionV1({
+                    metadata: stopped.metadata, machineAvailable: true, authorityAvailable: true,
+                });
+                if (admission !== 'eligible') {
+                    const errorDetail = { kind: 'launch_error', code: admission, message: 'Session is held after explicit Stop' };
+                    return { type: 'error', errorCode: admission, errorMessage: errorDetail.message, errorDetail };
+                }
+                effects.push('resume');
+                storage.setState({ sessions: { [session.id]: { ...stopped, active: true } } });
+                return { type: 'success', sessionId: session.id };
+            }
+            return { error: 'Method not found', errorCode: 'METHOD_NOT_FOUND' };
+        });
+        boundary.sessionRpc.mockImplementation(async request => {
+            if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) return { runs: [] };
+            effects.push('run');
+            return { runId: 'run-after-resume', callId: 'run-call', sidechainId: 'run-call' };
+        });
+        const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, home.id));
+
+        await expect(admitExecutionRunLaunchTarget({ ...input, session: stopped })).rejects.toMatchObject({
+            errorCode: 'held_by_person',
+        });
+        const started = await hook.getCurrent().startAction(actionId, actionInput, 'pressed-delegate');
+        expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result });
+        expect(effects).toEqual(['resume', 'run']);
+    });
 
     it('keeps the typed startup refusal when Run admission resumes a stopped host Session', async () => {
         const { input } = await launchFixture();

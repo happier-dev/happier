@@ -188,11 +188,13 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
             ? () => wakeUiManagedMachineForRunLaunch({ scope: accountLifetime.scope, machineId, ...explicitStart,
                 power: powerInput => executor.execute(MANAGED_POWER_SET_ACTION_ID_V1, powerInput, { confirmed: true, signal }),
             }) : undefined;
+        // A pressed start is a user request; draft and target admission carry no press.
         await admitExecutionRunLaunchTarget({ sessionId, serverId, session, exactSettings: currentSettings, settings: currentSettings ?? settingsDefaults, accountLifetime: account,
             signal, wakeDetachedMachine,
             ...(workspace ? { cwd: workspace.cwd } : {}),
             machineId, ...(machineTarget ? { machineTarget } : {}), machineReachable, startsAsleepMachine, resumeCapabilityOptions,
-            defaultBackend, runBackendTargets, requirements: requires, readinessOperationId, usesSessionSelection, detachedProtocolObservation: detachedProtocol });
+            defaultBackend, runBackendTargets, requirements: requires, readinessOperationId, usesSessionSelection, detachedProtocolObservation: detachedProtocol },
+        explicitStart ? 'present_user' : undefined);
     }, [session, readExactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, startsAsleepMachine, resumeCapabilityOptions, defaultBackend, workspace?.cwd, executor.execute, executor.getSignal, detachedProtocol, startsDetachedMachine]);
     // The start and unsaved authoring copy share the exact selected placement.
     const prepareStartInput = React.useCallback((actionId: ActionId, input: Record<string, unknown>) => ({

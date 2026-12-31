@@ -11,7 +11,7 @@ import {
 import { buildResumeSessionBaseOptionsFromSession } from '@/sync/domains/session/resume/resumeSessionBase';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { resumeSession, type ResumeSessionResult } from '@/sync/ops/sessions';
+import { resumeSession, type ResumeSessionOptions, type ResumeSessionResult } from '@/sync/ops/sessions';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -45,7 +45,7 @@ export async function ensureExecutionRunHostSessionActive(input: Readonly<{
     readinessOperationId?: string;
     /** Exact Machine proven by Run capability admission before an inactive resume. */
     expectedMachineId?: string;
-}>): Promise<EnsureExecutionRunHostSessionActiveResult> {
+}>, executionAuthority?: ResumeSessionOptions['executionAuthority']): Promise<EnsureExecutionRunHostSessionActiveResult> {
     if (input.session.active !== false && input.startsAsleepMachine !== true) return { ok: true };
     if (!input.machineReachable) return { ok: false, reason: 'machine_offline' };
     if (input.expectedMachineId) {
@@ -78,6 +78,7 @@ export async function ensureExecutionRunHostSessionActive(input: Readonly<{
 
     const result = await resumeSession({
         ...base,
+        executionAuthority,
         ...(input.signal ? { signal: input.signal } : {}),
         ...(input.accountLifetime ? { accountLifetime: input.accountLifetime } : {}),
         ...(input.serverId ? { serverId: input.serverId } : {}),
