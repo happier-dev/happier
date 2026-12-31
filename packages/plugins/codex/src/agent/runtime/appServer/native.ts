@@ -38,6 +38,7 @@ import type {
 } from './core.js';
 import { forkCodexNativeAppServerConversation } from '../../surfaces/sessions/fork/native.js';
 import { describeOpenedCodexTranscriptSource } from '../../surfaces/sessions/external/models.js';
+import { inferCodexExternalSessionsSourceFromHome } from '../../rollout/discovery/homeEntries.js';
 import { fetchCodexRateLimitResetCredits } from '../../auth/services/quota/rateLimitResetCreditsClient.js';
 import { resolveCodexAppServerApprovalReviewer } from './permissionProfile.js';
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
@@ -1298,16 +1299,24 @@ export async function openCodexNativeAppServerConversation(
   );
   // A daemon-proxied resume reuses a server this open did not launch.
   const homePath = appServerTransport === 'daemonProxy' ? runtimeDescriptor?.homePath : resolveCodexHome(processEnv);
+  const activeServerDir = session?.context.session.services.activeServerDir;
+  const localSource = appServerTransport !== 'daemonProxy' && activeServerDir
+    ? inferCodexExternalSessionsSourceFromHome({ codexHome: homePath, activeServerDir })
+    : null;
+  // The account can change live while the rollout stays in the opened home.
+  const openedHome = localSource?.home === 'connectedService' ? localSource : {
+    home: runtimeDescriptor?.home,
+    connectedServiceId: runtimeDescriptor?.connectedServiceId,
+    connectedServiceProfileId: runtimeDescriptor?.connectedServiceProfileId,
+    connectedServiceGroupId: runtimeDescriptor?.connectedServiceGroupId,
+  };
   const runtimeDescriptorV1 = buildCodexAgentRuntimeDescriptorV1({
     backendMode: 'appServer',
     appServerTransport,
     // Opening can move the conversation to a thread of its own.
     providerSessionId: runtime.identity.read().providerSessionId ?? providerSessionId,
-    home: runtimeDescriptor?.home,
+    ...openedHome,
     homePath,
-    connectedServiceId: runtimeDescriptor?.connectedServiceId,
-    connectedServiceProfileId: runtimeDescriptor?.connectedServiceProfileId,
-    connectedServiceGroupId: runtimeDescriptor?.connectedServiceGroupId,
   });
   const sessionCapabilities = sessionRuntime.runtimeCapabilities?.sessionCapabilities;
   return {
@@ -1315,13 +1324,7 @@ export async function openCodexNativeAppServerConversation(
     describeExternalTranscriptSource({ providerSessionId }) {
       const rolloutPath = runtime.readNativeTranscriptPath?.(providerSessionId);
       if (!rolloutPath) return undefined;
-      if (runtimeDescriptor?.home === 'connectedService') {
-        return describeOpenedCodexTranscriptSource({ home: 'connectedService', homePath,
-          connectedServiceId: runtimeDescriptor.connectedServiceId,
-          connectedServiceProfileId: runtimeDescriptor.connectedServiceProfileId,
-          connectedServiceGroupId: runtimeDescriptor.connectedServiceGroupId }, rolloutPath);
-      }
-      return describeOpenedCodexTranscriptSource({ home: 'user', homePath }, rolloutPath);
+      return describeOpenedCodexTranscriptSource({ ...openedHome, home: openedHome.home ?? 'user', homePath }, rolloutPath);
     },
     goals: runtime.goals,
     usageLimitRecovery: runtime.usageLimitRecovery,

@@ -40,6 +40,7 @@ import { fakePoolIdentity, fakePoolOAuthValues, poolClaudeScopes, startConnected
 import {
   createQualifiedConnectedAccountGroup, fetchQualifiedConnectedAccountGroup, resolveQualifiedConnectedAccountServiceForLegacyServiceId,
 } from '../../src/testkit/connectedServicesRecovery';
+import { upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -1256,6 +1257,77 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
 });
 
 describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native Codex manual account switch', () => {
+  it.each(['profiles', 'pool'] as const)('reopens Codex with isolated conversation storage after changing %s', async selection => {
+    if (!tlsDir) throw new Error('Start the Linux box with scripts/test-native-connected-account-pools.sh');
+    const cleanups: (() => Promise<void>)[] = [];
+    onTestFinished(async () => {
+      for (const cleanup of cleanups.reverse()) await cleanup();
+    });
+    const { vendor, machine, owner, baseUrl, setupPool, answer, getSession } =
+      await openNativePoolFixture(tlsDir, cleanup => cleanups.push(cleanup));
+    await upsertPlainAccountSettingsV2({
+      baseUrl, token: owner.auth.token,
+      settings: { connectedServicesProviderStateSharingSettingsV1: {
+        v: 1, byAgentId: { codex: { stateMode: 'isolated' } },
+      } },
+    });
+    const pool = await setupPool('codex', `isolated-${selection}`);
+    const sessionId = await pool.spawn(selection === 'profiles' ? 'profile' : 'pool');
+    cleanups.push(async () => { await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId }); });
+
+    const history: string[] = [];
+    async function answerWithHistory(input: string, account: string) {
+      const firstCall = vendor.turns.length;
+      await answer(sessionId, input, account);
+      const turn = vendor.turns.slice(firstCall).find(turn => turn.status === 200 && turn.input.includes(input));
+      expect(turn?.account).toBe(account);
+      for (const previous of history) expect(turn?.input).toContain(previous);
+      history.push(input);
+    }
+
+    async function choose(profileId: string) {
+      const switched = await daemonControlPostJson<{ ok: boolean; result: unknown }>({
+        port: machine.daemon.state.httpPort,
+        path: '/connected-service-auth/session/switch',
+        controlToken: machine.daemon.state.controlToken,
+        timeoutMs: 90_000,
+        body: SessionConnectedServiceAuthSwitchRpcParamsSchema.parse({
+          sessionId, agentId: 'codex', expectedGroupGenerationByServiceId: {},
+          bindings: { v: 2, bindingsByServiceId: {
+            [pool.serviceId]: { source: 'connected', selection: 'profile', profileId },
+          } },
+        }),
+      });
+      expect(switched.status, JSON.stringify(switched.data)).toBe(200);
+      expect(SessionConnectedServiceAuthSwitchReceiptSchema.parse(switched.data.result))
+        .toMatchObject({ ok: true, action: 'hot_applied' });
+    }
+
+    async function stop() {
+      const stopped = await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId });
+      expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true });
+      await waitForApi(async () => !(await getSession(sessionId)).active, { context: 'Session stopped' });
+    }
+
+    await answerWithHistory('Remember the first landmark: a purple tower.', pool.first);
+    if (selection === 'profiles') {
+      await choose(pool.second);
+    } else {
+      vendor.limit(pool.first, Date.now() + 1_800_000);
+    }
+    await answerWithHistory('Remember the next landmark: a brass fountain.', pool.second);
+    if (selection === 'pool') {
+      expect((await fetchQualifiedConnectedAccountGroup(pool.group)).activeConnectedAccountId).toBe(pool.second);
+    }
+    await stop();
+    await answerWithHistory('Remember the third landmark: a copper gate.', pool.second);
+    if (selection === 'profiles') {
+      await choose(pool.first);
+      await stop();
+      await answerWithHistory('Name all three landmarks.', pool.first);
+    }
+  });
+
   it.each([{ mode: 'plain', replaceChoice: false }, { mode: 'e2ee', replaceChoice: true }] as const)(
     'finishes the active Codex answer before changing account ($mode)',
     { timeout: 240_000 },
