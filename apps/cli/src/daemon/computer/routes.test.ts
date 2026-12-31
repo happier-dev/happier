@@ -85,7 +85,10 @@ function installBothDrivers() {
       const data = args.includes('list-windows') ? [window]
         : args.includes('permissions') ? { screen_recording: { state: 'granted' }, accessibility: { state: 'granted' } }
         : args.includes('list-displays') ? [{ id: '0', bounds: { x: 0, y: 0, width: 800, height: 600 }, is_primary: true, scale: 1 }]
-          : args.includes('snapshot') ? { snapshot_id: 's1', window, complete: true, tree: { ref_id: '@s1:e1', role: 'button', name: 'Apply' } }
+          : args.includes('snapshot') ? { snapshot_id: 's1', window, complete: true, tree: { role: 'window', children: [
+              { ref_id: '@s1:e1', role: 'button', name: 'Apply' },
+              { role: 'statictext', name: 'Probe result 10', bounds: { x: 25, y: 35, width: 40, height: 12 } },
+            ] } }
             : args.includes('screenshot') ? { data: png, format: 'png', width: 200, height: 100, scale_factor: 1 }
               : { disposition: { delivery: 'delivered_unverified', retry: 'unsafe' } };
       child.stdout.end(JSON.stringify({ version: '2.5', ok: true, data }));
@@ -514,7 +517,8 @@ describe('native computer route authority', () => {
       const cuaCapture = ComputerQueryResponseV1Schema.parse(await routes.dispatch('computer.query', { machineId: 'machine' }, context));
       const agentCapture = ComputerQueryResponseV1Schema.parse(await routes.dispatch('computer.query', { machineId: 'machine', provider: 'agent-desktop' }, context));
       expect(cuaCapture).toMatchObject({ provider: 'cua', status: 'queried', captureId: 'capture-1' });
-      expect(agentCapture).toMatchObject({ provider: 'agent-desktop', status: 'queried', captureId: expect.any(String), accessibility: { nodes: [{ id: '@s1:e1' }] } });
+      expect(agentCapture).toMatchObject({ provider: 'agent-desktop', status: 'queried', captureId: expect.any(String),
+        accessibility: { status: 'complete', nodes: [{ id: '@s1:e1' }, { role: 'statictext', name: 'Probe result 10' }] } });
       if (!('sourceId' in cuaCapture) || !('sourceId' in agentCapture) || !('captureId' in agentCapture)) throw new Error('Missing queried source identity');
       const workBefore = [native.tools.length, processBoundary.calls.length];
       expect(await routes.dispatch('computer.input', { machineId: 'machine', provider: 'cua', sourceId: agentCapture.sourceId,
@@ -523,6 +527,14 @@ describe('native computer route authority', () => {
       expect(await routes.dispatch('computer.input', { machineId: 'machine', provider: 'cua', sourceId: cuaCapture.sourceId,
         captureId: agentCapture.captureId, operation: { kind: 'element', elementId: '0', action: 'click' } }, context))
         .toMatchObject({ status: 'failed', code: 'computer_element_stale' });
+      if (agentCapture.status !== 'queried') throw new Error('Expected a window query');
+      const label = agentCapture.accessibility.nodes.find(node => node.role === 'statictext')!;
+      expect(label.bounds).toBeUndefined();
+      for (const action of [{ action: 'click' }, { action: 'set_value', value: 'replacement' }] as const) {
+        expect(await routes.dispatch('computer.input', { machineId: 'machine', provider: 'agent-desktop', sourceId: agentCapture.sourceId,
+          captureId: agentCapture.captureId, operation: { kind: 'element', elementId: label.id, ...action } }, context))
+          .toMatchObject({ status: 'failed', code: 'computer_element_stale' });
+      }
       expect([native.tools.length, processBoundary.calls.length]).toEqual(workBefore);
       expect(await routes.dispatch('computer.input', { machineId: 'machine', sourceId: cuaCapture.sourceId,
         captureId: 'capture-1', operation: { kind: 'element', elementId: '0', action: 'click' } }, context))

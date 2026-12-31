@@ -144,18 +144,24 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     ], signal));
     if (target.kind === 'window' && data.window.id !== target.windowId) throw new ComputerDriverError('target_mismatch');
     const nodes: ComputerAccessibilityNodeV1[] = [];
+    const refs: string[] = [];
     let focusedRef: string | undefined;
     const visit = (value: unknown): void => {
       const node = nodeSchema.parse(value);
-      if (node.ref_id) {
-        nodes.push({ id: node.ref_id, role: node.role, ...(node.name !== undefined ? { name: node.name } : {}),
-          ...(node.value !== undefined ? { value: node.value } : {}), ...(node.bounds ? { bounds: node.bounds } : {}) });
-        if (node.states?.includes('focused')) focusedRef = node.ref_id;
+      if (node.ref_id || node.name || node.value) {
+        // Like Cua observations, text without a ref has neither clickable bounds nor an input token.
+        nodes.push({ id: node.ref_id || `observation:${nodes.length}`, role: node.role,
+          ...(node.name !== undefined ? { name: node.name } : {}), ...(node.value !== undefined ? { value: node.value } : {}),
+          ...(node.ref_id && node.bounds ? { bounds: node.bounds } : {}) });
+        if (node.ref_id) {
+          refs.push(node.ref_id);
+          if (node.states?.includes('focused')) focusedRef = node.ref_id;
+        }
       }
       for (const child of node.children ?? []) visit(child);
     };
     visit(data.tree);
-    return { nodes, complete: data.complete, focusedRef };
+    return { nodes, complete: data.complete, focusedRef, elementTokens: Object.fromEntries(refs.map(ref => [ref, ref])) };
   };
   const prepareCapture: ManagedComputerDriver['prepareCapture'] = async (target, options) => {
     const signal = options?.signal;
@@ -165,10 +171,12 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     // A failed AX observation keeps usable vision with an explicit degraded reason.
     let accessibility: ComputerDriverCapture['accessibility'] = { nodes: [], complete: false };
     let focusedRef: string | undefined;
+    let elementTokens: Record<string, string> = {};
     if (options?.includeAccessibility !== false) {
       try {
         const tree = await snapshot(target, signal);
         focusedRef = tree.focusedRef;
+        elementTokens = tree.elementTokens;
         accessibility = { nodes: tree.nodes, complete: tree.complete };
       } catch (error) {
         if (!(error instanceof ComputerDriverError) || error.code === 'driver_unavailable' || error.code === 'driver_result_invalid' || error.code === 'target_mismatch') throw error;
@@ -178,7 +186,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     signal?.throwIfAborted();
     const captureId = randomUUID();
     return { capture: { ...frame, captureId, accessibility }, binding: {
-      captureId, target, geometry: frame.geometry, elementTokens: Object.fromEntries(accessibility.nodes.map(node => [node.id, node.id])),
+      captureId, target, geometry: frame.geometry, elementTokens,
       ...(focusedRef ? { focusedRef } : {}),
     } };
   };
