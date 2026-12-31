@@ -89,6 +89,8 @@ const APPROVED_CATALOG_VOCABULARY = [
   'Collection', 'CollectionAddMenu', 'CollectionFilterMenu', 'CollectionLoadingRows', 'CollectionToolbar',
   // Embeddable Happier plan 05: a host-mediated live Session (one controller, composable parts).
   'SessionProvider', 'SessionTranscript', 'SessionComposer', 'SessionChat',
+  // Teamwork: who has a Task and what came back, drawn by the App on a Task's page.
+  'TaskPersonTop',
   // Pane states and shell columns: existing public adapters over shared presentation owners.
   'FreshnessLine', 'NavigationList', 'NavigationList.Group', 'NavigationList.Row',
   'DetailPage', 'DetailsPane', 'DetailsPaneFooter', 'DetailsPaneOpenAsPageButton', 'PaneHeaderContent', 'Avatar', 'AgentCursor', 'PresenceCapsule', 'StatusCapsule',
@@ -1979,6 +1981,24 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
       reason: 'A live Session is host product composition; hosted and declarative realms use the embed route.',
     },
   })),
+  {
+    publicName: 'TaskPersonTop',
+    propTypeName: 'TaskPersonTopProps',
+    family: 'Host-mediated Task person',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/TaskPersonTop.tsx', symbol: 'TaskPersonTop' },
+    // The App draws people, access and taking a Task; plugin-ui only shows what the page says instead without it.
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderTaskPersonTop' },
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/triage/src/ui/detail/taskStory.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'People and access on a Task are host product composition.' },
+  },
   {
     publicName: 'ApprovalPendingNotice',
     propTypeName: 'ApprovalPendingNoticeProps',
@@ -4794,6 +4814,7 @@ describe('graduated shared presentation families (§8.2)', () => {
       'SessionTranscript',
       'SessionComposer',
       'SessionChat',
+      'TaskPersonTop',
       'ApprovalPendingNotice',
       'ApprovalPrompt',
       'ApprovalFields',
