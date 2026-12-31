@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto';
-
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { decodeGithubJsonResponse, type GithubApiResponseV1 } from '../../observations/githubApiClient.js';
@@ -381,7 +379,8 @@ export async function publishGithubCheckComment(input: CheckCommentInput,
   if (existing.kind === 'absent' && input.mode === 'update_only') return { kind: 'absent' };
 
   const pictureSet = input.pictures?.length
-    ? createHash('sha256').update(JSON.stringify(input.pictures.map(({ title, jpegBase64 }) => [title, jpegBase64]))).digest('hex')
+    ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(
+      JSON.stringify(input.pictures.map(({ title, jpegBase64 }) => [title, jpegBase64]))))), byte => byte.toString(16).padStart(2, '0')).join('')
     : undefined;
   const pictureHeader = pictureSet === undefined ? undefined
     : `${CHECK_PICTURES}\n<!-- happier-check-picture-set:${pictureSet} -->`;
