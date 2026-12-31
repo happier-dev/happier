@@ -5124,8 +5124,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                 || !sameScmHostingRepositoryIdentity(pr.data.baseRepository, base)
                 || (pr.data.baseRepositoryId !== undefined && pr.data.baseRepositoryId !== saved.repositoryId)) return null;
 
+              const credentialRef = QualifiedConnectedAccountRefSchema.safeParse(config.credentialRef);
               const account = provider === 'github' ? await readTriggerPublicationAccount(trigger)
-                : QualifiedConnectedAccountRefSchema.safeParse(config.credentialRef).data;
+                : credentialRef.success ? credentialRef.data : null;
               if (!account) return null;
               const providerId = provider === 'github'
                 ? (await import('@happier-dev/plugins-scm-github/daemon')).GITHUB_SCM_HOSTING_PROVIDER_ID
