@@ -102,7 +102,7 @@ export function summarizeTriageBulkSettlementV1(input: Readonly<{
             continue;
         }
         const start = result.outcome.start;
-        if (start.type === 'creationPending') {
+        if (start.type === 'creationPending' || ('delivery' in start && start.delivery === 'outcomeUnknown')) {
             unknown += 1;
             continue;
         }

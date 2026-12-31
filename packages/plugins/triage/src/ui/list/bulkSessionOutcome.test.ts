@@ -133,4 +133,34 @@ describe('bulk per-entry settlement', () => {
             refusalCount: 0,
         })).toEqual({ opened: 0, unknown: 1, notStarted: 1, left: 0 });
     });
+
+    it.each([
+        { type: 'opened' as const },
+        { type: 'linked' as const },
+        { type: 'openPending' as const, retryDelivery: true as const },
+    ])('counts an uncertain %s delivery as unknown', ({ type, retryDelivery }) => {
+        const start = {
+            v: 1 as const,
+            type,
+            sessionId: 'session-a',
+            disposition: 'created' as const,
+            delivery: 'outcomeUnknown' as const,
+            ...(retryDelivery ? { retryDelivery } : {}),
+        };
+
+        const confirmed = {
+            v: 1, type: 'opened', sessionId: 'session-b', disposition: 'created', delivery: 'accepted',
+        } as const;
+
+        expect(summarizeTriageBulkSettlementV1({
+            results: [start, confirmed].map((item, index) => ({
+                status: 'settled',
+                outcome: { start: item, entries: projectTriageBulkEntryOutcomesV1({
+                    entries: [entries[index]!], start: item, secondaryLinks: [], compose: 'notRequested',
+                }) },
+            })),
+            unavailableCount: 0,
+            refusalCount: 0,
+        })).toEqual({ opened: 1, unknown: 1, notStarted: 0, left: 0 });
+    });
 });

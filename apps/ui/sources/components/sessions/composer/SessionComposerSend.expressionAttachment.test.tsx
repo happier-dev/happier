@@ -241,6 +241,43 @@ describe('Main Session composer send', () => {
         }
     });
 
+    it('uses the Task first-turn row as the only retry notice while it is visible', async () => {
+        const { preserveCreatedSessionDraftAfterUnacceptedFirstTurn } = await import('../new/modules/newSessionDraftLifecycle');
+        const { projectSettledNewSessionFirstTurn } = await import('../new/navigation/presentCreatedNewSession');
+        const { useSessionPendingMessages } = await import('@/sync/store/hooks');
+        const { PendingMessagesTranscriptBlock } = await import('../pending/PendingMessagesTranscriptBlock');
+        const sessionId = 'task-live-replay';
+        const { scope } = await prepareMainComposer(sessionId);
+        const text = 'Carry the Task forward';
+        const localId = 'task-live-replay-first-turn';
+        expect(preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
+            scope, sessionId, draftText: text, messageLocalId: localId, taskFirstTurn: {},
+        })).toBe(true);
+        projectSettledNewSessionFirstTurn({ authorScope: scope, sessionId, localId, text }, null);
+        function PendingTranscript() {
+            const { messages, discarded } = useSessionPendingMessages(sessionId, undefined, scope);
+            return <PendingMessagesTranscriptBlock sessionId={sessionId} serverId={runtime.serverId}
+                pendingMessages={messages} discardedMessages={discarded} />;
+        }
+        const screen = await renderScreen(<>
+            <SessionView id={sessionId} routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />
+            <PendingTranscript />
+        </>, {
+            wrapper: runtime.Wrapper,
+            createNodeMock: () => Object.assign(new EventTarget(), {
+                getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 100 }),
+                measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 400, 100),
+                scrollTop: 0, scrollLeft: 0,
+            }),
+        });
+        try {
+            expect(screen.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeTruthy();
+            expect(screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)?.props.cardNotice).toBeUndefined();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['committed', 'queued', 'edited'] as const)(
         'shows a reloaded Task first turn once and settles it when the exact message arrives (%s)', async (arrival) => {
         const sessionId = `task-first-turn-${arrival}`;

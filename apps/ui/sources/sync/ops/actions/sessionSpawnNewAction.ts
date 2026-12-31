@@ -207,6 +207,7 @@ export type ManualSessionSpawnNewActionExecutionResult =
         status: 'executed';
         action: SessionSpawnNewActionResult;
         custody: ManualSessionSpawnNewActionCustody;
+        replayed: boolean;
     }>
     | Readonly<{
         status: 'custody_unavailable';
@@ -829,7 +830,7 @@ export async function executeManualSessionSpawnNewAction(
     const custody = await settleManualSessionSpawnNewActionCustody({ acquired: { ...acquired, record: submitted }, action,
         committed: readCommittedSessionSpawnNewActionResult(action), executionTarget: input.executionTarget,
         sourceAdmissionRetired });
-    return { status: 'executed', action, custody };
+    return { status: 'executed', action, custody, replayed: Boolean(observedForReplay ?? reconciledForReplay) };
 }
 
 /** Clears custody only after the caller has durably consumed the Action result. */

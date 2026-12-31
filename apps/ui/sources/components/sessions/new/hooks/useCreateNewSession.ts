@@ -253,6 +253,7 @@ import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/c
 import { readSpawnAttemptCustodyState } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, readManagedMachineSelectionName, managedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { readTaskFirstTurnArrival } from '@/sync/ops/sessionDrafts/retainedTaskFirstTurn';
 import { flushSessionDraftLocally, getSessionComposerDraftSnapshot, getSessionDraftSnapshot, readSessionDraftLaunchCurrentness, retainSessionDraftHomePictureStart } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { isManagedMachineGone } from '@/components/settings/machines/managed/managedMachineDeleteReview';
@@ -1306,8 +1307,8 @@ export function useCreateNewSession(params: Readonly<{
             localId: string;
             text: string | null;
             structuredInput: RawIngressStructuredInputV1 | undefined;
-        }>): Promise<boolean> => {
-            if (!canArchiveRefusedTaskSession || !mountedRef.current || !input.text
+        }>, showRetryRow = false): Promise<boolean> => {
+            if (!canArchiveRefusedTaskSession || !(mountedRef.current || launchOutlivesSurfaceRef.current) || !input.text
                 || opts?.initialInputReviewComments) return false;
             const structuredInput = RawIngressStructuredInputV1Schema.safeParse(input.structuredInput);
             if (!preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
@@ -1319,7 +1320,17 @@ export function useCreateNewSession(params: Readonly<{
                 },
             })) return false;
             await flushSessionDraftLocally({ scope: input.scope, address: { kind: 'session', sessionId: input.sessionId } });
-            clearLaunchingNewSessionFirstTurn({ sessionId: input.sessionId, localId: input.localId });
+            if (showRetryRow) {
+                const text = input.text.trim();
+                projectSettledNewSessionFirstTurn({
+                    authorScope: input.scope, sessionId: input.sessionId, localId: input.localId, text,
+                    fallbackAgentId: current.agentType,
+                    fallbackPermissionMode: current.permissionMode,
+                    fallbackModelMode: current.modelMode,
+                }, null, { text, structuredInput: structuredInput.success ? structuredInput.data : undefined });
+            } else {
+                clearLaunchingNewSessionFirstTurn({ sessionId: input.sessionId, localId: input.localId });
+            }
             return true;
         };
         const giveBackAfterRefusal = async (error: unknown, onRefusal?: () => Promise<boolean>) => {
@@ -1332,10 +1343,30 @@ export function useCreateNewSession(params: Readonly<{
             localId: string;
             structuredInput: RawIngressStructuredInputV1 | undefined;
             onFirstTurnAccepted?: () => void;
-        }>, onRefusal?: () => Promise<boolean>) => {
+        }>, onRefusal?: () => Promise<boolean>, replay?: Readonly<{
+            scope: ServerAccountScope;
+            signal: AbortSignal;
+            isCurrent: () => boolean;
+        }>) => {
             const review = opts?.initialInputReviewComments;
             const { structuredInput } = input;
             if (!input.text && !review && !structuredInput) return;
+            const taskText = canArchiveRefusedTaskSession && !review ? input.text?.trim() : undefined;
+            const unconfirmed = () => createActionExecuteFailureError({
+                ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
+            });
+            if (taskText && replay) {
+                const arrival = await readTaskFirstTurnArrival({
+                    ...replay, sessionId: input.sessionId, localId: input.localId, message: taskText,
+                });
+                replay.signal.throwIfAborted();
+                if (!replay.isCurrent() || arrival === 'unknown') throw unconfirmed();
+                if (arrival === 'arrived') {
+                    input.onFirstTurnAccepted?.();
+                    return;
+                }
+            }
+            let accepted = false;
             await followUpSpawnedSessionWithServerScope({
                 sessionId: input.sessionId,
                 targetServerId: input.serverId,
@@ -1343,7 +1374,10 @@ export function useCreateNewSession(params: Readonly<{
                 displayText: review?.displayText,
                 profileId: current.selectedProfileId,
                 messageLocalId: input.localId,
-                ...(input.onFirstTurnAccepted ? { onFirstTurnAccepted: input.onFirstTurnAccepted } : {}),
+                onFirstTurnAccepted: () => {
+                    accepted = true;
+                    input.onFirstTurnAccepted?.();
+                },
                 metaOverrides: {
                     ...(structuredInput ? { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } : {}),
                     ...(review ? { happier: { kind: 'review_comments.v1', payload: { sessionId: input.sessionId, comments: review.comments } } } : {}),
@@ -1352,6 +1386,7 @@ export function useCreateNewSession(params: Readonly<{
                 await giveBackAfterRefusal(error, onRefusal);
                 throw error;
             });
+            if (taskText && !accepted) throw unconfirmed();
         };
         let createdSessionPrerequisiteRefusal: Readonly<{
             session: ServerAccountScope & { sessionId: string };
@@ -2713,11 +2748,13 @@ export function useCreateNewSession(params: Readonly<{
                                         await deliverDeferredFirstMessage({
                                             ...taskFirstTurn, serverId: resolvedTargetServerId,
                                             onFirstTurnAccepted: linkAcceptedSuggestion && (() => linkAcceptedSuggestion(executionAccountScope.serverId, sessionId)),
-                                        }, releaseRefusedInput);
+                                        }, releaseRefusedInput, createdForThisSend ? undefined : {
+                                            scope: executionAccountScope, signal: sourceDraftCancellation.signal, isCurrent: isLaunchScopeStillActive,
+                                        });
                                     } catch (error) {
                                         if (!sourceDraftCancellation.signal.aborted && isLaunchScopeStillActive()
                                             && !isSessionInputClearlyRefusedV1(parseActionExecuteFailure(error))) {
-                                            retainedTaskFirstMessage = await retainUnconfirmedTaskFirstTurn(taskFirstTurn);
+                                            retainedTaskFirstMessage = await retainUnconfirmedTaskFirstTurn(taskFirstTurn, true);
                                             if (retainedTaskFirstMessage) return;
                                         }
                                         throw error;
@@ -3987,7 +4024,7 @@ export function useCreateNewSession(params: Readonly<{
                         return;
                     }
                     createdSessionId = actionResult.result.sessionId;
-                    createdForThisSend = actionResult.result.disposition === 'created' && !current.sourceContext?.continuation;
+                    createdForThisSend = actionResult.result.disposition === 'created' && !execution.replayed && !current.sourceContext?.continuation;
                     const includeSummary = formatWorktreeIncludeSummary(actionResult.result.worktreeInclude);
                     if (includeSummary && isLaunchScopeStillCurrent()) {
                         publishPresentationNotice({
@@ -4166,6 +4203,7 @@ export function useCreateNewSession(params: Readonly<{
                         if (sourceDraftCancellation.signal.aborted) cancellation.abort();
                     }
                     // A replay of this follow-up may follow a Send whose outcome was unknown.
+                    const replay = !createdForThisSend;
                     const archiveOnFirstRefusal = canArchiveRefusedTaskSession && createdForThisSend && initialInputResult?.status === 'notRequested';
                     createdForThisSend = false;
                     try {
@@ -4242,11 +4280,13 @@ export function useCreateNewSession(params: Readonly<{
                                 await deliverDeferredFirstMessage({
                                     ...taskFirstTurn, serverId: resolvedTargetServerId,
                                     onFirstTurnAccepted: linkAcceptedSuggestion && (() => linkAcceptedSuggestion(executionAccountScope.serverId, createdSessionId)),
-                                }, releaseRefusedInput);
+                                }, releaseRefusedInput, replay ? {
+                                    scope: executionAccountScope, signal: cancellation.signal, isCurrent: isLaunchScopeStillActive,
+                                } : undefined);
                             } catch (error) {
                                 if (!cancellation.signal.aborted && isLaunchScopeStillActive()
                                     && !isSessionInputClearlyRefusedV1(parseActionExecuteFailure(error))) {
-                                    retainedTaskFirstMessage = await retainUnconfirmedTaskFirstTurn(taskFirstTurn);
+                                    retainedTaskFirstMessage = await retainUnconfirmedTaskFirstTurn(taskFirstTurn, true);
                                     if (retainedTaskFirstMessage) return;
                                 }
                                 throw error;
@@ -4416,6 +4456,7 @@ export function useCreateNewSession(params: Readonly<{
                     await clearCompletedDraft(launchAttempt.attemptId);
                     reportAfterCreatedSettlement({ status: 'rejected', sessionId: createdSessionId, transferredFirstMessageDrafts: true });
                     launchAttempt = markNewSessionLaunchAttemptComplete(launchAttempt);
+                    if (waitsForComposerFollowUp && !unconfirmedTaskTake) handOffAdmittedLaunch();
                 } else if (deferredFirstMessageRetained && deferredFirstMessage) {
                     const address = { kind: 'session' as const, sessionId: createdSessionId };
                     if (deferredFirstMessageDrafts.length > 0) {

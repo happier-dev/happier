@@ -57,7 +57,7 @@ import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type Permission
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
 import { resendNewSessionFirstTurn } from '@/components/sessions/pending/resendNewSessionFirstTurn';
 import { isRetainedContinuationRefusal, readWaitingMessagesForNewSession } from '@/components/sessions/pending/waitingMessagesForNewSession';
-import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, isPendingMessageBlockedUntilRestart, isUnacknowledgedLocalPendingMessage, offersPendingDeliverAndResume, pendingDeliveryWaitsForOwnerInEmbed, pendingMessagesStateStartFailure, readQueuedInputDeliverable, resolvePendingMessageContentPresentation, resolvePendingMessageEditMode } from '@/components/sessions/pending/pendingMessageVisualState';
+import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, isReadablePendingMessage, isRetryableNewSessionFirstTurn, isPendingMessageBlockedUntilRestart, isUnacknowledgedLocalPendingMessage, offersPendingDeliverAndResume, pendingDeliveryWaitsForOwnerInEmbed, pendingMessagesStateStartFailure, readQueuedInputDeliverable, resolvePendingMessageContentPresentation, resolvePendingMessageEditMode } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
 import { useComposerTextStore, type ComposerTextSource } from "@/components/sessions/agentInput/composerTextStore";
@@ -3665,6 +3665,16 @@ export function useSessionComposerController({
     );
     const hasUndeliveredFirstMessage = undeliveredFirstMessage !== null;
     const retainedTaskLocalId = undeliveredFirstMessage?.taskFirstTurn ? undeliveredFirstMessage.localId : null;
+    const taskRetryRowVisible = useStorage(
+        React.useCallback((state: StorageState) => {
+            if (!retainedTaskLocalId || !sessionAccountScope) return false;
+            const messages = state.sessionPending[sessionId]?.messages ?? [];
+            return messages.some(message => message.localId === retainedTaskLocalId && isRetryableNewSessionFirstTurn(message)
+                && isReadablePendingMessage(message, messages, sessionAccountScope));
+        }, [retainedTaskLocalId, sessionAccountScope, sessionId]),
+        React.useMemo<StorageSubscriptionScope>(() => retainedTaskLocalId
+            ? { sessionPending: [sessionId] } : EMPTY_OUTBOUND_HANDOFF_SCOPE, [retainedTaskLocalId, sessionId]),
+    );
     const readCurrentSessionDraftConflict = React.useCallback(
         () => getCurrentSessionDraftSnapshot()?.conflict ?? null,
         [getCurrentSessionDraftSnapshot],
@@ -8434,7 +8444,7 @@ export function useSessionComposerController({
                 composerRef={activeComposerRef}
                 composerReferenceHost={composerDropReferenceHost}
                 composerFileScope={companionAddress ? reviewScope : null}
-                cardNotice={activeComposerRef.kind === 'session' && hasUndeliveredFirstMessage ? <UndeliveredFirstMessageNotice />
+                cardNotice={activeComposerRef.kind === 'session' && hasUndeliveredFirstMessage && !taskRetryRowVisible ? <UndeliveredFirstMessageNotice />
                     : embedded ? undefined : standstillNote ?? helpersAtLimitNote}
                 value={pendingComposerTextSource ?? composerTextStore}
                 structuredInputPersistence={inputComposerPersistence.structuredInputPersistence}
