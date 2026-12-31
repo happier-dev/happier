@@ -9522,7 +9522,7 @@ const zhHans: typeof en = {
     privateEndpointsCidrs: '允许的网段 (CIDR)',
     privateEndpointsPorts: '允许的端口',
     privateEndpointsSave: '保存网络策略',
-    privateEndpointsInvalid: '请至少填写一个主机名或网段，以及 1 到 65535 之间的端口。',
+    privateEndpointsInvalid: '请至少填写一个主机名、一个网段和一个 1 到 65535 之间的端口。',
     privateEndpointsUnreadable: '该 Home 保存了此Home版本无法读取的网络策略。托管登录仍仅使用公共端点。',
 
     policyReadOnly: '只有 Home 所有者可以更改。',

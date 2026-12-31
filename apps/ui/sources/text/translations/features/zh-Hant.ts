@@ -9543,7 +9543,7 @@ const zhHant: typeof en = {
     privateEndpointsCidrs: '允許的網段 (CIDR)',
     privateEndpointsPorts: '允許的連接埠',
     privateEndpointsSave: '儲存網路政策',
-    privateEndpointsInvalid: '請至少填寫一個主機名稱或網段，以及 1 到 65535 之間的連接埠。',
+    privateEndpointsInvalid: '請至少填寫一個主機名稱、一個網段和一個 1 到 65535 之間的連接埠。',
     privateEndpointsUnreadable: '此 Home 儲存了這個Home版本無法讀取的網路政策。受管登入仍只使用公開端點。',
 
     policyReadOnly: '只有 Home 擁有者可以變更。',

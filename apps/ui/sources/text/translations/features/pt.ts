@@ -9619,7 +9619,7 @@ const pt: typeof en = {
     privateEndpointsCidrs: 'Redes permitidas (CIDR)',
     privateEndpointsPorts: 'Portas permitidas',
     privateEndpointsSave: 'Guardar política de rede',
-    privateEndpointsInvalid: 'Indica pelo menos um anfitrião ou rede, e uma porta entre 1 e 65535.',
+    privateEndpointsInvalid: 'Indica pelo menos um anfitrião, uma rede e uma porta entre 1 e 65535.',
     privateEndpointsUnreadable: 'Este Home guarda uma política de rede que esta versão do Home não consegue ler. O início de sessão gerido continua só em pontos públicos.',
 
     policyReadOnly: 'Só um proprietário do Home pode alterar isto.',

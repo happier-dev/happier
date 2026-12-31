@@ -9662,7 +9662,7 @@ const ru: typeof en = {
     privateEndpointsCidrs: 'Разрешённые сети (CIDR)',
     privateEndpointsPorts: 'Разрешённые порты',
     privateEndpointsSave: 'Сохранить сетевую политику',
-    privateEndpointsInvalid: 'Укажите хотя бы один хост или сеть и порт от 1 до 65535.',
+    privateEndpointsInvalid: 'Укажите хотя бы один хост, одну сеть и один порт от 1 до 65535.',
     privateEndpointsUnreadable: 'Этот Home хранит сетевую политику, которую эта версия Home не может прочитать. Управляемый вход остаётся на публичных точках.',
 
     policyReadOnly: 'Изменить это может только владелец Home.',

@@ -9633,7 +9633,7 @@ const it: typeof en = {
     privateEndpointsCidrs: 'Reti consentite (CIDR)',
     privateEndpointsPorts: 'Porte consentite',
     privateEndpointsSave: 'Salva criterio di rete',
-    privateEndpointsInvalid: 'Indica almeno un nome host o una rete e una porta tra 1 e 65535.',
+    privateEndpointsInvalid: 'Indica almeno un nome host, una rete e una porta tra 1 e 65535.',
     privateEndpointsUnreadable: 'Questo Home conserva un criterio di rete che questa versione dell’Home non sa leggere. L’accesso gestito resta sugli endpoint pubblici.',
 
     policyReadOnly: 'Solo un proprietario dell’Home può modificarlo.',

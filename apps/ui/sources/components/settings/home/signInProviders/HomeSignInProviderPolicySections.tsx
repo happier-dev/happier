@@ -79,7 +79,7 @@ function identityNetworkPolicyFromDraft(draft: IdentityNetworkDraft): HomeIdenti
     const hostnames = [...new Set(readLines(draft.hostnames))];
     const cidrs = [...new Set(readLines(draft.cidrs))];
     const ports = [...new Set(readLines(draft.ports).map((port) => Number(port)))];
-    if (hostnames.length === 0 && cidrs.length === 0) return null;
+    if (hostnames.length === 0 || cidrs.length === 0) return null;
     if (ports.length === 0) return null;
     if (ports.some((port) => !Number.isInteger(port) || port < 1 || port > 65535)) return null;
     return { v: 1, mode: 'private_allowlist', hostnames, cidrs, ports };

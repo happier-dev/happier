@@ -9634,7 +9634,7 @@ const de: typeof en = {
     privateEndpointsCidrs: 'Erlaubte Netzwerke (CIDR)',
     privateEndpointsPorts: 'Erlaubte Ports',
     privateEndpointsSave: 'Netzwerkrichtlinie speichern',
-    privateEndpointsInvalid: 'Gib mindestens einen Hostnamen oder ein Netzwerk und einen Port zwischen 1 und 65535 an.',
+    privateEndpointsInvalid: 'Gib mindestens einen Hostnamen, ein Netzwerk und einen Port zwischen 1 und 65535 an.',
     privateEndpointsUnreadable: 'Dieses Home speichert eine Netzwerkrichtlinie, die diese Homeversion nicht lesen kann. Die verwaltete Anmeldung bleibt auf öffentlichen Endpunkten.',
 
     policyReadOnly: 'Nur ein Home-Eigentümer kann das ändern.',

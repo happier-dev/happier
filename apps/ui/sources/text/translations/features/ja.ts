@@ -9582,7 +9582,7 @@ const ja: typeof en = {
     privateEndpointsCidrs: '許可するネットワーク (CIDR)',
     privateEndpointsPorts: '許可するポート',
     privateEndpointsSave: 'ネットワークポリシーを保存',
-    privateEndpointsInvalid: 'ホスト名かネットワークを 1 つ以上と、1〜65535 のポートを指定してください。',
+    privateEndpointsInvalid: 'ホスト名、ネットワーク、1〜65535 のポートをそれぞれ 1 つ以上指定してください。',
     privateEndpointsUnreadable: 'この Home には、このHomeバージョンでは読めないネットワークポリシーが保存されています。管理されたサインインは公開エンドポイントのみを使います。',
 
     policyReadOnly: 'これを変更できるのは Home のオーナーだけです。',

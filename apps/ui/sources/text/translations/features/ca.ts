@@ -9625,7 +9625,7 @@ const ca: typeof en = {
     privateEndpointsCidrs: 'Xarxes permeses (CIDR)',
     privateEndpointsPorts: 'Ports permesos',
     privateEndpointsSave: 'Desa la política de xarxa',
-    privateEndpointsInvalid: 'Indica com a mínim un amfitrió o xarxa, i un port entre 1 i 65535.',
+    privateEndpointsInvalid: 'Indica com a mínim un amfitrió, una xarxa i un port entre 1 i 65535.',
     privateEndpointsUnreadable: 'Aquest Home desa una política de xarxa que aquesta versió del Home no pot llegir. L’inici de sessió gestionat es queda només amb punts públics.',
 
     policyReadOnly: 'Només un propietari del Home ho pot canviar.',

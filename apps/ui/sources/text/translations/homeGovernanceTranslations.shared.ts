@@ -306,7 +306,7 @@ export const en = {
     privateEndpointsCidrs: 'Allowed networks (CIDR)',
     privateEndpointsPorts: 'Allowed ports',
     privateEndpointsSave: 'Save network policy',
-    privateEndpointsInvalid: 'List at least one hostname or network, and one port between 1 and 65535.',
+    privateEndpointsInvalid: 'List at least one hostname, one network and one port between 1 and 65535.',
     privateEndpointsUnreadable: 'This Home stores a network policy this Home version cannot read. Managed sign-in stays on public endpoints only.',
 
     policyReadOnly: 'Only a Home owner can change these.',

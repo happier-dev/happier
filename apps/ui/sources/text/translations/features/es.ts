@@ -9520,7 +9520,7 @@ const es: typeof en = {
     privateEndpointsCidrs: 'Redes permitidas (CIDR)',
     privateEndpointsPorts: 'Puertos permitidos',
     privateEndpointsSave: 'Guardar política de red',
-    privateEndpointsInvalid: 'Indica al menos un nombre de host o red, y un puerto entre 1 y 65535.',
+    privateEndpointsInvalid: 'Indica al menos un nombre de host, una red y un puerto entre 1 y 65535.',
     privateEndpointsUnreadable: 'Este Home guarda una política de red que esta versión del Home no puede leer. El inicio de sesión gestionado sigue usando solo puntos públicos.',
 
     policyReadOnly: 'Solo un propietario del Home puede cambiar esto.',

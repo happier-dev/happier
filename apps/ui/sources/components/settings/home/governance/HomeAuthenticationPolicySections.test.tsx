@@ -650,9 +650,16 @@ describe('HomeAuthenticationPolicySections', () => {
 
         const screen = await renderScreen(<HomePrivateEndpointsSection context={context} ceilingFixed={null} />);
         await screen.pressByTestIdAsync('home-policy-identity-network-mode:private_allowlist');
-        screen.changeTextByTestId('home-policy-identity-network-hostnames', 'idp.corp.example\n');
-        screen.changeTextByTestId('home-policy-identity-network-cidrs', '10.0.0.0/8');
         screen.changeTextByTestId('home-policy-identity-network-ports', '443\n8443');
+        // The Home checks the name and the address it leads to, so either one alone is incomplete.
+        for (const [hostnames, cidrs] of [['idp.corp.example', ''], ['', '10.0.0.0/8']] as const) {
+            screen.changeTextByTestId('home-policy-identity-network-hostnames', hostnames);
+            screen.changeTextByTestId('home-policy-identity-network-cidrs', cidrs);
+            await screen.pressByTestIdAsync('home-policy-identity-network-save');
+            expect(screen.getTextContent()).toContain('homeGovernance.privateEndpointsInvalid');
+            expect(harness.requestsFor('/v1/home/policy/set')).toHaveLength(0);
+        }
+        screen.changeTextByTestId('home-policy-identity-network-hostnames', 'idp.corp.example\n');
         await screen.pressByTestIdAsync('home-policy-identity-network-save');
 
         await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/home/policy/set')).toHaveLength(1));

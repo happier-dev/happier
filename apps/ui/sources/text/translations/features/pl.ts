@@ -9653,7 +9653,7 @@ const pl: typeof en = {
     privateEndpointsCidrs: 'Dozwolone sieci (CIDR)',
     privateEndpointsPorts: 'Dozwolone porty',
     privateEndpointsSave: 'Zapisz zasady sieci',
-    privateEndpointsInvalid: 'Podaj co najmniej jedną nazwę hosta lub sieć oraz port od 1 do 65535.',
+    privateEndpointsInvalid: 'Podaj co najmniej jedną nazwę hosta, jedną sieć i jeden port od 1 do 65535.',
     privateEndpointsUnreadable: 'Ten Home przechowuje zasady sieci, których ta wersja Home nie potrafi odczytać. Zarządzane logowanie pozostaje na publicznych punktach.',
 
     policyReadOnly: 'Tylko właściciel Home może to zmienić.',

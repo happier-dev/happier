@@ -9658,7 +9658,7 @@ const fr: typeof en = {
     privateEndpointsCidrs: 'Réseaux autorisés (CIDR)',
     privateEndpointsPorts: 'Ports autorisés',
     privateEndpointsSave: 'Enregistrer la politique réseau',
-    privateEndpointsInvalid: 'Indique au moins un nom d’hôte ou un réseau, et un port entre 1 et 65535.',
+    privateEndpointsInvalid: 'Indique au moins un nom d’hôte, un réseau et un port entre 1 et 65535.',
     privateEndpointsUnreadable: 'Ce Home enregistre une politique réseau que cette version du Home ne peut pas lire. La connexion gérée reste sur des points publics.',
 
     policyReadOnly: 'Seul un propriétaire du Home peut modifier ceci.',
