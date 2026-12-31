@@ -49,7 +49,7 @@ import {
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SessionGoalGetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { isWorkflowHostAdmittedChildActionIdV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ExternalActionTargetV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAccountEncryptionIdentity, readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -258,6 +258,7 @@ export type UiWorkflowAction = WorkflowActionExecute
 
 /** The exact live App invocation of a mounted Social schedule, including its private Cloud handoff. */
 export type MountedWorkflowSchedule = Readonly<{
+    actionId: typeof WORKFLOW_TRIGGER_ADD_ACTION_ID | typeof WORKFLOW_TRIGGER_UPDATE_ACTION_ID;
     signal: AbortSignal;
     prepareSchedule?: NonNullable<WorkflowActionExecuteArgs['context']['cloudSocialPost']>['prepareSchedule'];
 }>;
@@ -1287,7 +1288,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         return context.serverId === account.serverId ? context : { ...context, serverId: account.serverId };
     };
     const mountedScheduleFor = (args: WorkflowActionExecuteArgs) =>
-        args.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && params.mountedWorkflowSchedule?.signal === args.context.signal
+        params.mountedWorkflowSchedule?.actionId === args.actionId && params.mountedWorkflowSchedule.signal === args.context.signal
             ? params.mountedWorkflowSchedule : undefined;
     const resolveExecutionPlacement = (args: WorkflowActionExecuteArgs) => {
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';

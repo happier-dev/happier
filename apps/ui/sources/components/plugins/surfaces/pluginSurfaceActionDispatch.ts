@@ -9,7 +9,8 @@ import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewL
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { isDiscussionPostActionIdV1, isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { isMountedScheduleChange } from '@happier-dev/protocol/actions/specs/workflows';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -2312,7 +2313,8 @@ async function executeClientContributedAction(
                         const mountedArtifactWrite = activeOwnMountedUi
                             && (action === ARTIFACT_CREATE_ACTION_ID_V1
                                 || (action === ARTIFACT_UPDATE_ACTION_ID_V1 && !isArtifactHeaderOnlyUpdateV1(value)));
-                        const mountedSocialSchedule = socialSchedulePress && action === WORKFLOW_TRIGGER_ADD_ACTION_ID;
+                        const mountedSocialSchedule = socialSchedulePress && (action === WORKFLOW_TRIGGER_ADD_ACTION_ID
+                            || (action === WORKFLOW_TRIGGER_UPDATE_ACTION_ID && isMountedScheduleChange(value)));
                         const mountedWriteApprovalIsCurrent = mountedArtifactWrite || mountedSocialSchedule ? isCurrentChild : undefined;
                         let nestedInput: DispatchPluginSurfaceActionInput = {
                             actionRequestId: hostAction?.context?.actionRequestId ?? randomUUID(),
@@ -2937,7 +2939,8 @@ async function executeHostAction(
     const pressedOnOwnPage = caller !== null && isPressOnOwnComputersPage(input, binding.context);
     const spec = getActionSpec(actionId);
     const mountedDirect = spec.approvalPolicy?.mountedHostedUiDirect;
-    if (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && input.hostAction?.context?.mountedWriteApprovalIsCurrent?.()) {
+    if ((actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)
+        && input.hostAction?.context?.mountedWriteApprovalIsCurrent?.()) {
         context = { ...context, mountedHostedUiEffect: true };
     }
     // The Machine gives a pressed Action's own host effects the same answer.

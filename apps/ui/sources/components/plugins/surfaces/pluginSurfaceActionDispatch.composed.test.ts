@@ -4235,14 +4235,16 @@ describe('Board task controls through the contributed Action front door', () => 
         }
     });
 
-    it.each([
-        { name: 'default settings', ask: false },
-        { name: 'saved Ask', ask: true },
-    ] as const)('executes a pressed Social Cancel workflow trigger update ($name)', async ({ ask }) => {
+    it.each(['default settings', 'saved Ask', 'Agent', 'changes approval policy'] as const)(
+        'executes Social Cancel through the Account Action front door (%s)', async mode => {
+        const ask = mode === 'saved Ask';
+        const agent = mode === 'Agent';
         const [{ PLUGIN_MANIFEST }, { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE }, { socialAccountActions },
             { installPortableAccountPluginReleaseForTest }, { scopedHomeActionExecutor }, { WORKFLOW_TRIGGER_UPDATE_ACTION_ID },
             { isPluginActionApprovalRequestCreated }, { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary },
-            { answerExternalActionAccountForHome }] = await Promise.all([
+            { answerExternalActionAccountForHome }, { executeExternalAction },
+            { scheduledWorkflow }, { WorkflowDefinitionV1Schema }, { AutomationStoredWorkflowDefinitionV2Schema },
+            externalActionApi, { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 }] = await Promise.all([
             import('../../../../../../packages/plugins/social/src/manifest'),
             import('@happier-dev/plugins-social/action-ids'),
             import('../../../../../../packages/plugins/social/src/socialAccountActions'),
@@ -4252,6 +4254,12 @@ describe('Board task controls through the contributed Action front door', () => 
             import('@happier-dev/plugin-sdk/actions'),
             import('@/dev/testkit/harness/workflowAutomationHttpBoundary'),
             import('@/dev/testkit/harness/externalActionAccountHttpBoundary'),
+            import('../../../../../cli/src/daemon/externalActions/executeExternalAction'),
+            import('../../../../../../packages/plugins/social/src/scheduleAuthoring'),
+            import('@happier-dev/protocol/workflows/workflowV1'),
+            import('@happier-dev/protocol/automations/automationWorkflowRecipeV2'),
+            import('@happier-dev/protocol/actions/externalActionApi'),
+            import('@happier-dev/protocol/actions/externalActionExecutionAuthorization'),
         ]);
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -4263,9 +4271,21 @@ describe('Board task controls through the contributed Action front door', () => 
         const automationId = 'social-cancel-automation';
         const triggerId = 'social-cancel-trigger';
         const machineId = 'machine-1';
-        let receivedUpdate: unknown;
         const automations = createWorkflowAutomationHttpBoundary();
-        automations.rows.set(automationId, createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, triggerId }));
+        const timer = createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, triggerId,
+            definition: WorkflowDefinitionV1Schema.parse(scheduledWorkflow('contributedAccount')) });
+        const recipe = timer.executionRecipe;
+        if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the saved Social timer recipe');
+        automations.rows.set(automationId, { ...timer,
+            executionRecipe: { ...recipe, workflow: { t: 'plain', v: AutomationStoredWorkflowDefinitionV2Schema.parse({
+                ...AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v),
+                inputs: { scheduledPostId: 'social-post',
+                    contributedAccount: { service: { pluginId: 'fixture.publisher', localId: 'publish' }, accountId: 'publisher' } },
+            }) } },
+            triggers: timer.triggers.map(trigger => trigger.kind !== 'schedule' ? trigger : {
+                ...trigger, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 },
+            }),
+        });
         for (const route of ['/v3/automations', '/v3/automations/query']) {
             homes.answer(serverId, `POST ${route}`, { select: async (_raw, http) => {
                 const response = await automations.handle(new URL(http.url), http.init);
@@ -4273,11 +4293,62 @@ describe('Board task controls through the contributed Action front door', () => 
                 return { status: response.status, body: await response.json() };
             } });
         }
+        const computerApproval = createDeferred<void>();
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            actionAutomations: createActionAutomationPortV1({ accountId,
+                seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+            approvalsCreate: async ({ request }) => {
+                expect(request.actionId).toBe(WORKFLOW_TRIGGER_UPDATE_ACTION_ID);
+                computerApproval.resolve();
+                return { artifactId: 'computer-cancel-approval' };
+            },
+            workflowAction: async () => { throw new Error('Unapproved schedule change reached persistence'); },
+        }));
         const machine = await answerExternalActionAccountForHome(homes, serverId, {
             actionId: WORKFLOW_TRIGGER_UPDATE_ACTION_ID, machineId, installationId: 'cancel-installation', tokenEpoch: 0,
-            execute(input) {
-                receivedUpdate = input;
-                return { set: { automationId, revision: 2, enabled: false, health: 'available', triggers: [] } };
+            failure: value => {
+                const parsed = ActionExecuteFailureSchema.safeParse(value);
+                return parsed.success ? parsed.data : null;
+            },
+            async execute(_input, received) {
+                const authorization = received.authorization;
+                expect(received.invocation.mountedHostedUiAction).toBeUndefined();
+                const resolveTarget = async () => received.target;
+                const result = await executeExternalAction({
+                    receivingCustody: testAccountActionCustody, actionId: WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
+                    envelope: received.envelope,
+                    principal: { accountId, authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'present_user' },
+                    currentMachineId: machineId, currentAccountId: accountId, currentServerId: serverId,
+                    currentInstallationId: authorization.binding.installationId,
+                    externalActionMachineRequestPrivateKey: machine.installationPrivateKey,
+                    executionAuthorization: authorization,
+                    ...(received.signal ? { signal: received.signal } : {}),
+                    verifyExecutionAuthorization: async ({ authorization, effectActionId, target, signal }) => {
+                        const { binding, token } = authorization;
+                        const path = externalActionApi.bindExternalActionExecutionAuthorizationVerifyHttpPathV1(binding.actionId);
+                        const body = { v: 1 as const, binding };
+                        const signature = signExternalActionMachineRequestV1({
+                            authorizationToken: token, effectActionId, target,
+                            installationId: binding.installationId, requestId: binding.requestId,
+                            method: 'POST', path, body, privateKey: machine.installationPrivateKey,
+                        });
+                        const response = await machine.handle(new URL(path, 'https://social-cancel.test'), {
+                            method: 'POST', body: JSON.stringify(body), signal,
+                            headers: {
+                                [externalActionApi.EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: token,
+                                [externalActionApi.EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+                                [externalActionApi.EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                                [externalActionApi.EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signature,
+                            },
+                        });
+                        return response?.ok === true;
+                    },
+                    executor, resolveTarget,
+                    prepareRequesterAccountContext: async () => ({ authorization, executor, resolveTarget,
+                        invocation: received.invocation, resolveEncryption: async () => null, dispose: async () => {} }),
+                });
+                if (result.kind !== 'response' || !('execution' in result.response)) throw new Error(JSON.stringify(result));
+                return result.response.execution.ok ? result.response.execution.result : result.response.execution;
             },
         });
         await publishManageMachine(lifetime.scope, machineId, { activeAt: Date.now(),
@@ -4292,7 +4363,10 @@ describe('Board task controls through the contributed Action front door', () => 
         const action = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.scheduledCancel };
         const cancel: PluginAccountActionHandler = async (_input, context) => {
             const result = await context.services.actions.execute(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, {
-                automationId, triggerId, expectedRevision: 1, patch: { enabled: false },
+                automationId, ...(mode === 'changes approval policy' ? { triggerId } : {}),
+                expectedRevision: 1, patch: { enabled: false,
+                    ...(mode === 'changes approval policy' ? { actionApproval: 'automatic' } : {}),
+                },
             }, { signal: context.signal });
             if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
             return { scheduledPostId: 'social-post', cancelled: true };
@@ -4310,11 +4384,12 @@ describe('Board task controls through the contributed Action front door', () => 
             destination: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_POSTS_PAGE }, container: 'appPage' }, target: { kind: 'app' } });
         const accountContext = { serverId, expectedAccountId: accountId, authority: 'present_user' as const,
             surface: 'ui' as const, actionCaller: { kind: 'host' as const } };
+        const hostAction = { execute: scopedHomeActionExecutor(lifetime.scope, {}), context: accountContext };
         const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
             callerBinding: { pluginId: SOCIAL_PLUGIN_ID, contributionLocalId: SOCIAL_POSTS_PAGE,
                 occurrenceId: declaration.occurrenceId, pluginVersion: PLUGIN_MANIFEST.version },
             callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
-            hostAction: { execute: scopedHomeActionExecutor(lifetime.scope, {}), context: accountContext },
+            hostAction,
         });
         const previous = getStorage().getState();
         if (ask) await homes.requireUiApproval(serverId, WORKFLOW_TRIGGER_UPDATE_ACTION_ID);
@@ -4329,22 +4404,33 @@ describe('Board task controls through the contributed Action front door', () => 
         accountBrowserRelay.enabled = true;
         nestedActionConfirmation.onShow = approve => approve();
         try {
-            const carrier = await physicalHostApiCarrier('react-native', host, lifetime.isCurrent, 'plain', requestSurface, true, surface);
+            const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, true, surface);
             try {
                 const caller = new AbortController();
-                const pending = settleComposed(carrier.api.executeAction(action, { scheduledPostId: 'social-post' }, { signal: caller.signal }));
-                if (!ask) {
-                    const outcome = await pending;
-                    expect(outcome).toMatchObject({ settled: 'fulfilled', result: { cancelled: true } });
-                    expect(receivedUpdate).toEqual({ automationId, triggerId, expectedRevision: 1, patch: { enabled: false } });
-                    expect(artifacts.list()).toHaveLength(0);
-                } else {
-                    const approvalId = await approval.promise;
-                    expect(receivedUpdate).toBeUndefined();
-                    expect(artifacts.list()).toHaveLength(1);
-                    caller.abort();
+                const input = { scheduledPostId: 'social-post' };
+                const pending = settleComposed(agent
+                    ? dispatchPluginSurfaceAction({ action, input, invocationSurface: 'agent', signal: caller.signal,
+                        actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
+                        hostAction: { ...hostAction, context: { ...accountContext, surface: 'agent', authority: 'account_automation' } },
+                    }).then(result => {
+                        if (!result.ok) throw new PluginError({ code: result.code });
+                        return result.result;
+                    })
+                    : carrier.api.executeAction(action, input, { signal: caller.signal }));
+                const outcome = await Promise.race([
+                    pending,
+                    approval.promise.then(() => ({ settled: 'app-asked' })),
+                    computerApproval.promise.then(() => ({ settled: 'computer-asked' })),
+                ]).finally(() => caller.abort());
+                const schedule = automations.rows.get(automationId);
+                if (mode !== 'default settings') {
+                    expect(outcome).toEqual({ settled: 'app-asked' });
                     expect(await pending).toMatchObject({ settled: 'rejected' });
-                    expect(receivedUpdate).toBeUndefined();
+                    expect(schedule?.enabled).toBe(true);
+                } else {
+                    expect(outcome).toMatchObject({ settled: 'fulfilled', result: { cancelled: true } });
+                    expect(schedule?.enabled).toBe(false);
+                    expect(artifacts.list()).toHaveLength(0);
                 }
             } finally { await carrier.dispose(); }
         } finally {
