@@ -2243,7 +2243,7 @@ if (isSdkStreamJson) {
           });
           parentUuid = uuid;
         };
-        append('user', { role: 'user', content: prompt });
+        append('user', { role: 'user', content: prompt }, { origin: { kind: 'human' } });
         const refusal = prompt === 'test exhausted credits'
           ? { error: 'billing_error', text: 'Credit balance is too low', status: 400 }
           : prompt === 'test dated usage limit'

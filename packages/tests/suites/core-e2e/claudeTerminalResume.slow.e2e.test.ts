@@ -26,6 +26,7 @@ import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFa
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
+import { callSessionRpc } from '../../../../apps/cli/src/session/transport/rpc/sessionRpc';
 import { readTestHomeServerIdentityId } from '../../src/testkit/cliAuth';
 import { fetchChanges, fetchCursor } from '../../src/testkit/changes';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
@@ -151,6 +152,13 @@ async function startClaudeTerminal(testName: string, groupId?: string) {
     const { ownerMetadata } = await openSession();
     return !!resolveVendorResumeIdFromSessionMetadata('claude', ownerMetadata);
   }, { timeoutMs: 30_000, context: 'native transcript proves resumability in the Home session' });
+  const restoreTerminal = async () => {
+    const { crypto } = await openSession();
+    if (crypto?.mode !== 'e2ee') throw new Error('Expected the Claude session to be encrypted');
+    return await runWithServerHttpBaseUrl(home.baseUrl, () => callSessionRpc({
+      token: home.token, sessionId, method: 'switch', request: { to: 'local', includeRefusal: true }, ctx: crypto.ctx,
+    }));
+  };
   const readTranscript = async () => {
     const { crypto } = await openSession();
     if (!crypto) throw new Error('Expected to open the Claude session transcript');
@@ -159,7 +167,7 @@ async function startClaudeTerminal(testName: string, groupId?: string) {
   };
 
   return {
-    initial, sessionId, enqueue, readPending, readSession, readTranscript, waitForResumeIdentity, startTerminal,
+    initial, sessionId, enqueue, readPending, readSession, readTranscript, waitForResumeIdentity, startTerminal, restoreTerminal,
     readPool: () => fetchQualifiedConnectedAccountGroup(pool),
     openSession,
     readPoolRecovery: () => readRuntimeAuthRecoveryIntent({
@@ -213,20 +221,47 @@ async function startClaudeTerminal(testName: string, groupId?: string) {
 }
 
 it('answers Home input after leaving and resuming a native Claude terminal', async () => {
-  const { initial, sessionId, enqueue, readPending, readTranscript, waitForResumeIdentity, startTerminal } =
+  const { initial, sessionId, enqueue, readPending, readTranscript, waitForResumeIdentity, startTerminal, restoreTerminal } =
     await startClaudeTerminal('resume-native-turn');
   const warmup = 'a completed native terminal prompt';
   initial.terminal.write(warmup + '\r');
   await waitFor(() => initial.hasOutput(fakeClaudeEchoResponseText(warmup)), { timeoutMs: 20_000, context: 'native terminal answers the first prompt' });
   await waitForResumeIdentity();
+  const waitForAnswer = (text: string) => waitFor(async () =>
+    (await readTranscript()).some(row => row.includes(fakeClaudeEchoResponseText(text))), {
+    timeoutMs: 20_000, context: 'Home receives the Claude answer to: ' + text,
+  });
+  const userRows = async (text: string) => (await readTranscript()).filter(row => {
+    const message = row ? JSON.parse(row) : null;
+    return message?.role === 'user' && message.content?.text === text;
+  });
+  await waitForAnswer(warmup);
+  expect(await userRows(warmup)).toHaveLength(1);
   await initial.leave();
-  await startTerminal('resumed', ['resume', sessionId]);
+  const resumed = await startTerminal('resumed', ['resume', sessionId]);
   const prompt = 'a Home prompt after native resume';
   await enqueue(prompt);
-  await waitFor(async () => (await readTranscript()).some(row => row.includes(fakeClaudeEchoResponseText(prompt))), {
-    timeoutMs: 20_000, context: 'Claude answers the queued Home prompt after native resume',
-  });
+  await waitForAnswer(prompt);
   expect(await readPending()).toEqual([]);
+  expect(await userRows(warmup)).toHaveLength(1);
+  expect(await userRows(prompt)).toHaveLength(1);
+
+  let returnedOutput = '';
+  const returned = resumed.terminal.onData(chunk => { returnedOutput += chunk; });
+  try {
+    expect(await restoreTerminal()).toBe(true);
+    await waitFor(() => returnedOutput.includes('Try "refactor <filepath>"'), {
+      timeoutMs: 30_000, context: 'Claude opens the native composer again',
+    });
+  } finally {
+    returned.dispose();
+  }
+  const typedAfterReturn = 'typed after taking back the native terminal';
+  resumed.terminal.write(typedAfterReturn + '\r');
+  await waitForAnswer(typedAfterReturn);
+  expect(await userRows(typedAfterReturn)).toHaveLength(1);
+  expect(await userRows(warmup)).toHaveLength(1);
+  expect(await userRows(prompt)).toHaveLength(1);
 });
 
 it('answers Home input when another pool is created with the same Claude account', async () => {
