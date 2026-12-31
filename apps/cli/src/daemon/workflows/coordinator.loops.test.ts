@@ -726,7 +726,7 @@ describe('workflow loop outcomes', () => {
       id: cardCondition.id, result: expect.objectContaining({ status: 'met', detail: 'Card checkout succeeded' }),
     }));
     expect(projected.best).toBeDefined();
-    expect(projected.keptVersion).toEqual({ status: 'kept', revision: candidateRevision });
+    expect(projected.keptVersion).toEqual({ status: 'kept', confirmationStatus: 'held', revision: candidateRevision });
     expect(projected.confirmation).toMatchObject({ status: 'held' });
   });
 
@@ -788,7 +788,7 @@ describe('workflow loop outcomes', () => {
     });
     expect(checked).toHaveLength(2);
     expect(projected.best).toEqual(projected.attempts[1]?.readings[0]?.source.invocation);
-    expect(projected.keptVersion).toEqual({ status: 'kept', revision: candidateRevision });
+    expect(projected.keptVersion).toEqual({ status: 'kept', confirmationStatus: 'did_not_hold', revision: candidateRevision });
     expect(projected.confirmation).toMatchObject({ status: 'did_not_hold', chosen: { reading: { value: 1.8 } },
       reading: { reading: { value: 1.6 } }, result: { comparison: { candidates: [{ absolute: {
         conditions: expect.arrayContaining([expect.objectContaining({ conditionId: cardCondition.id,
