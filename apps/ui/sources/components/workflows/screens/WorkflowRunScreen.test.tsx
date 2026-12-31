@@ -7705,6 +7705,47 @@ describe('WorkflowRunScreen', () => {
         });
     });
 
+    it('shows the saved delegation refusal when its interrupted Run cannot read live recovery', async () => {
+        Object.assign(platformViewport, { width: 390, height: 900 });
+        const run = createWorkflowRunSummaryFixture({
+            id: '11111111-1111-4111-8111-111111111111', state: 'interrupted', revision: 1,
+            machineId: 'machine-1', errorCode: 'execution_run_target_unavailable',
+        });
+        const failed = createWorkflowInvocationIndexFixture({
+            runId: run.id, lifecycle: 'failed', parentRecordId: 'root',
+        });
+        const opened = {
+            index: failed, parentRevision: run.revision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: failed.attempt,
+                logicalInvocationRecordId: failed.id, invocationPath: { blockId: 'analyze', scope: [] },
+                reason: { code: 'execution_run_target_unavailable', message: 'Automatic Session resume refused' },
+                result: { delegates: [], perEngineOutcome: [{
+                    key: 'delegated-agent', outcome: 'launch_failed', errorCode: 'execution_run_target_unavailable',
+                    details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, reason: 'session_resume_failed' },
+                }] },
+            }),
+        };
+        detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: {} });
+        detailActions.getRun.mockResolvedValue({
+            run, definition: DEFINITION, authoredDefinition: DEFINITION, acceptedContext: ACCEPTED_CONTEXT,
+            callerAccess: { canEdit: true }, checkpoint: null,
+        });
+        detailActions.listInvocations.mockImplementation(async (input: Readonly<{ includeContent?: boolean }>) => ({
+            ...invocationPage([failed]), ...(input.includeContent ? { invocationDetails: [opened] } : {}),
+        }));
+        detailActions.getInvocation.mockRejectedValue(new Error('Machine recovery read unavailable'));
+        const screen = await renderScreen(createRunScreenElement());
+
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('workflow-run-failure-reason')?.props.children)
+                .toBe(t('session.inactiveNotResumableNoticeTitle'));
+        });
+        expect(readContentProps()?.failurePresentation?.recovery.failureCause)
+            .toMatchObject({ kind: 'reported_failure', code: 'execution_run_target_unavailable' });
+        await screen.unmount();
+    });
+
     it('shows the exact interrupted recovery choices without opening a step', async () => {
         Object.assign(platformViewport, { width: 390, height: 900 });
         const run = createWorkflowRunSummaryFixture({

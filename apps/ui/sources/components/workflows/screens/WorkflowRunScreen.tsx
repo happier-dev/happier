@@ -1023,13 +1023,21 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     }
                     // One demanded exact failure, including the same recovery availability the
                     // inspector reads. Index-only discovery cannot explain an off-page failure.
+                    const machineContext = !detail?.callerAccess.historyOnly && observedRunState === 'interrupted' && observedMachineId
+                        ? { externalActionTarget: { kind: 'machine' as const, machineId: observedMachineId } }
+                        : undefined;
                     const { invocation: opened } = await workflowRunDetailActions.getInvocation(
                         { runId, invocationId: first.id },
                         controller.signal,
-                        !detail?.callerAccess.historyOnly && observedRunState === 'interrupted' && observedMachineId
-                            ? { externalActionTarget: { kind: 'machine', machineId: observedMachineId } }
-                            : undefined,
-                    );
+                        machineContext,
+                    ).catch(error => {
+                        controller.signal.throwIfAborted();
+                        // A failed live recovery read does not erase the failure saved by Home.
+                        const saved = fromHistory ?? retainedFacts?.[first.id]?.opened;
+                        if (!machineContext || !saved?.progress.reason || saved.parentRevision !== observedState.revision
+                            || saved.index.contentRevision !== first.contentRevision) throw error;
+                        return { invocation: { index: saved.index, parentRevision: saved.parentRevision, progress: saved.progress } };
+                    });
                     if (opened.index.runId !== runId || opened.index.id !== first.id
                         || opened.parentRevision < pageParentRevision || isWorkflowInvocationFactOlder(opened.index, first)) {
                         throw new WorkflowActionError({ message: 'Failure detail does not match its invocation', rawCode: 'content_unavailable' });
