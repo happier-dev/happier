@@ -1327,6 +1327,30 @@ describe('daemon live extension bridge wiring (composed)', () => {
         expect(JSON.stringify(context)).not.toContain('CAPTURE_SECRET');
       }
 
+      clientRpcCalls.length = 0;
+      const empty = { mode: 'tab', destination: 'side_chat', payload: { selection: '  ', ignored: 'unrecognized' } };
+      expect.soft(await actions.execute('browser.bridge.captureToTarget', empty, scope))
+        .toMatchObject({ ok: false, errorCode: 'capture_page_unavailable' });
+      expect.soft(await extensionBridge.handleCaptureSubmit({ kind: 'capture_submit', ...empty, newSideChat: true }))
+        .toMatchObject({ captured: false, errorCode: 'capture_page_unavailable' });
+      expect.soft(clientRpcCalls.filter(call => ['session.draft.append', 'session.authoring.open'].includes(call.params.actionId)))
+        .toHaveLength(0);
+
+      for (const { capture, item } of [
+        { capture: { url: 'https://app.example.com/review', payload: {} },
+          item: { kind: 'browserPageReference', url: 'https://app.example.com/review' } },
+        { capture: { payload: { selection: 'Selected words' } },
+          item: { kind: 'browserTextSelection', text: 'Selected words' } },
+      ]) {
+        clientRpcCalls.length = 0;
+        expect(await actions.execute('browser.bridge.captureToTarget', { ...empty, ...capture }, scope))
+          .toMatchObject({ status: 'captured' });
+        const draft = clientRpcCalls.find(call => call.params.actionId === 'session.draft.append')?.params.input as
+          { browserContext: unknown } | undefined;
+        expect(BrowserCaptureComposerContextV1Schema.parse(draft?.browserContext).contexts)
+          .toContainEqual(expect.objectContaining(item));
+      }
+
       // 4. When no Side Chat is open or client is disconnected, fail closed without dumping into stageTranscriptMessage
       sideChats = [];
       const noOpenSideChat = await extensionBridge.handleCaptureSubmit({

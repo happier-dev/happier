@@ -370,6 +370,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
 
   const extensionBridgeCaptureSink: CreateExtensionBridgeActionHandlerInput['onCaptureAccepted'] =
     async (capture, scope) => {
+      const browserContext = captureBrowserContext(capture);
       if (params.onExtensionBridgeCapture) {
         if (capture.sessionId) await requireExtensionCaptureTarget(capture.sessionId, scope);
         await params.onExtensionBridgeCapture(capture, scope);
@@ -377,7 +378,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       }
       if (capture.destination === 'side_chat' && capture.newSideChat === true && !capture.sessionId?.trim()
         && !params.deliverExtensionBridgeSideChatCapture) {
-        const result = await openSideChatForCapture({ browserContext: captureBrowserContext(capture) });
+        const result = await openSideChatForCapture({ browserContext });
         if (result === 'applied') return;
         if (result !== 'unmounted') return result;
         // A known missing Side Chat host leaves the capture unconsumed. Use the ordinary Session route.
@@ -391,7 +392,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         const openSessionId = explicitSessionId ? undefined : await resolveOpenSideChatSessionId();
         if (openSessionId) {
           await requireExtensionCaptureTarget(openSessionId, scope);
-          return deliverCaptureToSessionDraft(openSessionId, captureBrowserContext(capture), 'Side Chat');
+          return deliverCaptureToSessionDraft(openSessionId, browserContext, 'Side Chat');
         }
 
         const target: { sessionId: string; clientId?: string } | undefined = explicitSessionId ? { sessionId: explicitSessionId } : await resolveActiveCaptureTarget(scope?.signal);
@@ -401,7 +402,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         if (!explicitSessionId) await requireExtensionCaptureTarget(target.sessionId, scope);
         const result = await openSideChatForCapture(target);
         if (result !== 'applied' && result !== 'unmounted') return result;
-        return deliverCaptureToSessionDraft(target.sessionId, captureBrowserContext(capture), 'Side Chat', target.clientId);
+        return deliverCaptureToSessionDraft(target.sessionId, browserContext, 'Side Chat', target.clientId);
       }
 
       const explicitSessionId = capture.sessionId?.trim();
@@ -415,7 +416,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         await params.deliverExtensionBridgeSessionComposerCapture({ sessionId: targetSessionId, capture });
         return;
       }
-      return deliverCaptureToSessionDraft(targetSessionId, captureBrowserContext(capture), 'Active session', target?.clientId);
+      return deliverCaptureToSessionDraft(targetSessionId, browserContext, 'Active session', target?.clientId);
     };
   const extensionBridgeActionHandler = params.extensionBridge
     ? createExtensionBridgeActionHandler({
