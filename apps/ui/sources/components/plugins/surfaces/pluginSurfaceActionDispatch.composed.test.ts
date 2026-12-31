@@ -19142,6 +19142,14 @@ describe('an Action that the pressed plugin Action starts', () => {
         { from: 'a host control', savedAsk: false, asks: false },
         { from: 'a confirmed host control', savedAsk: false, asks: false },
         { from: 'a second Account Action after the plugin page press', savedAsk: false, asks: true },
+        // The second Action had a question of its own, which the press answered.
+        { from: 'an answered second Action of the same plugin', savedAsk: false, asks: false },
+        { from: 'an answered second Action of the same plugin', savedAsk: true, asks: true },
+        { from: 'an answered second Action of the same plugin, itself on Ask', savedAsk: true, asks: true },
+        // Anybody may call this one, so it isn't a step of the Action that was answered.
+        { from: 'an answered second Action of the same plugin, before a public Action', savedAsk: false, asks: true },
+        { from: 'an answered second Action of another plugin', savedAsk: false, asks: true },
+        { from: 'a second Action of the same plugin that needed no answer', savedAsk: false, asks: true },
         { from: 'the plugin page', savedAsk: true, asks: true },
         { from: 'the plugin page on another person\'s computer', savedAsk: false, asks: true },
         { from: 'an Agent', savedAsk: false, asks: true },
@@ -19154,19 +19162,21 @@ describe('an Action that the pressed plugin Action starts', () => {
         const account = await captureLazyActionAccountContext(rpcHomes.get('server-client-action')!.id);
         onTestFinished(() => account.dispose());
         const accountLifetime = account.accountLifetime;
-        const start = { pluginId: CALLER_PLUGIN_ID, localId: 'start-entry' };
+        const child = { pluginId: 'acme.entry-followup', localId: 'follow-up' };
+        const throughSecondAction = from.includes('second');
+        const start = { pluginId: from.includes('of the same plugin') ? child.pluginId : CALLER_PLUGIN_ID, localId: 'start-entry' };
         clientActionSchemasByQualifiedId.set(buildQualifiedPluginContributionKey(start), { inputSchema: { type: 'object' } });
         onTestFinished(() => { clientActionSchemasByQualifiedId.delete(buildQualifiedPluginContributionKey(start)); });
         const storage = getStorage();
         const previous = storage.getState();
         if (savedAsk) storage.setState(state => ({ ...state, settings: { ...state.settings,
             actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
-                [`${CALLER_PLUGIN_ID}/actions/start-entry`]: { approvalRequiredSurfaces: ['ui'] } } }) } }));
+                [from.endsWith('itself on Ask') ? `${child.pluginId}/actions/${child.localId}` : `${start.pluginId}/actions/start-entry`]:
+                    { approvalRequiredSurfaces: ['ui'] } } }) } }));
         // As Triage declares both: the person's own press runs, everyone else is asked.
         const declared = { dangerLevel: 'writesLocal' as const, confirmationWhen: { presentUserUi: false } };
-        const throughSecondAction = from === 'a second Account Action after the plugin page press';
-        const child = { pluginId: 'acme.entry-followup', localId: 'follow-up' };
-        const second = throughSecondAction ? createClientActionActivation({ ...child, accountPlacement: true, invokingUi: true,
+        const second = throughSecondAction ? createClientActionActivation({ ...child,
+            ...(from.startsWith('an answered') ? declared : {}), accountPlacement: true, invokingUi: true,
             accountLifetime, surfaces: ['plugin'], accountHandler: async (_input, context) =>
                 context.services.actions.execute(start, {}) }) : null;
         const run = createClientActionActivation({ ...declared, accountPlacement: true, invokingUi: true, accountLifetime,
@@ -19175,7 +19185,8 @@ describe('an Action that the pressed plugin Action starts', () => {
         const projection = second ? { ...run.projection, actionsById: { ...run.projection.actionsById, ...second.projection.actionsById } }
             : run.projection;
         const machineAction = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(start), ...declared,
-            scopes: ['global'], surfaces: ['ui', 'agent', 'plugin'], confirmation: { title: 'Start a session on this entry?' } });
+            scopes: ['global'], surfaces: throughSecondAction && !from.endsWith('public Action') ? ['plugin'] : ['ui', 'agent', 'plugin'],
+            confirmation: { title: 'Start a session on this entry?' } });
         const sent = vi.fn<PluginSurfaceContributedActionTransport>(async () => ({
             supported: true, result: { ok: true, result: { started: true } } }));
         let asked = 0;

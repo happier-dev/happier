@@ -18,6 +18,7 @@ import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActi
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, createPluginActionInvocation, createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, type PluginActionCurrentIntentRequest, type PluginActionCurrentIntentResult } from '@happier-dev/protocol/plugins/actions/invocation';
 import { DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { pluginActionIsInternalStep } from '@happier-dev/protocol/plugins/actions/internalStep';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/invocation';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -2228,6 +2229,13 @@ async function executeClientContributedAction(
                 // Actions called in turn can credit this press only when completing a Task.
                 const childPersonPress = ownUiPress || pressedOnOwnPage ? true
                     : input[startedByPersonPress] ? 'taskAttribution' : undefined;
+                // Where the person pressed, this Action has a question and the press is its answer. That
+                // answer covers this plugin's own internal step too; a saved Ask on either of them still asks.
+                const asksWherePressed = (authority: ActionRequiredAuthority) => requiresContributedActionCurrentIntent(
+                    identity, originSurface, current.action, normalizedInput, invocationAuthority,
+                    input.hostAction?.context, environmentAdmission, asksPersonOnly, authority);
+                const pressAnsweredThis = childPersonPress === 'taskAttribution' && continuesPersonPress(input, current.action)
+                    && asksWherePressed('account_automation') && !asksWherePressed(declarationAuthority);
                 // The mounted gate already accepted this exact decision: the press in the plugin's own active UI,
                 // or its dialog where the declaration or a saved Ask requires one.
                 // Ordinary nested Actions still run as plugin calls.
@@ -2459,6 +2467,11 @@ async function executeClientContributedAction(
                         // The live transport reader belongs to the inherited Machine binding.
                         if (mountedMachineBinding && nestedInput.contributedAction === mountedMachineBinding) {
                             nestedInput = { ...nestedInput, isContributedActionAvailable: input.isContributedActionAvailable };
+                        }
+                        const ownStep = pressAnsweredThis && nestedIdentity?.pluginId === identity.pluginId
+                            ? resolveProjectedContributedAction(nestedInput, nestedIdentity) : null;
+                        if (ownStep && pluginActionIsInternalStep(ownStep.surfaces)) {
+                            nestedInput = { ...nestedInput, [startedByPersonPress]: true };
                         }
                         const outcome = await dispatchPluginSurfaceAction(nestedInput);
                         if (!outcome.ok) throw pluginActionDispatchFailureError(outcome, input.actionRequestId);
