@@ -74,7 +74,7 @@ export function useSideChatRecordHistory(scope: ServerAccountScope | null, recor
         // Reconcile only the pushes delivered during the in-flight response.
         let pending: Map<string, RowChange> | null = null;
         let refreshPending = false;
-        let retryRequest: { cursor?: Row; backgroundRefresh: boolean } | undefined;
+        let retryRequest: { cursor?: SessionRecordHistoryRowV1; backgroundRefresh: boolean } | undefined;
         async function read(next?: SessionRecordHistoryRowV1, backgroundRefresh = false) {
             if (pending) {
                 if (backgroundRefresh) refreshPending = true;

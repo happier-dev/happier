@@ -77,7 +77,7 @@ export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Re
                 return metadata;
             }
             if (previous?.rendererId !== rendererId && (
-                reconnectFromRenderers !== undefined ? (!previous || !reconnectFromRenderers.has(previous.rendererId)) : previous && !replacingRenderer
+                reconnectFromRenderers !== undefined ? (!previous?.rendererId || !reconnectFromRenderers.has(previous.rendererId)) : previous && !replacingRenderer
             )) {
                 result = { status: 'unavailable', reason: 'route_claim_refused' };
                 return metadata;
