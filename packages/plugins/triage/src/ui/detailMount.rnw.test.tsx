@@ -7803,6 +7803,122 @@ it.each([false, true])('accepts what came back on the Task page and says who did
     } finally { await graph.kit.dispose(); }
 });
 
+it.each(['chat-only turn', 'another Return'] as const)('S56 reviews a correction after a %s', async outcome => {
+    const graph = await graphFixture();
+    const attempt = { sessionId: 'session' };
+    const version = () => graph.rows.get('todo.old')!.version;
+    const transition = (input: object, claimant?: typeof attempt) => graph.execute('tasks.internal.transition',
+        { taskId: 'old', expectedVersion: version(), ...input }, claimant);
+    const firstReport = outcome === 'another Return' ? 'First work report' : undefined;
+    const returnTask = (report?: string) => transition({
+        state: 'ready_for_review', claim: { kind: 'result', ...(report === undefined ? {} : { report }) },
+    }, attempt);
+    const invoker = createTestkitActionInvoker();
+    const { collections } = createTestkitCorpusCollections();
+    const start = createTriageStartEntrySessionActionHandler();
+    const context = {
+        signal: new AbortController().signal,
+        services: {
+            storage: { account: { collection: ({ id }: PluginAccountCollectionDefinition) =>
+                id === CORPUS_SESSION_LINKS_COLLECTION_ID ? collections.sessionLinks
+                    : id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID ? collections.sourceInstances : collections.userMarks } },
+            actions: { execute: async (id: string, input: unknown) => id === 'tasks.internal.transition'
+                ? graph.invoke(id, input)
+                : (invoker.execute as (id: string, value: unknown) => Promise<unknown>)(id, input) },
+        },
+    } as unknown as PluginInvocationContext;
+    const open = async (id: 'old' | 'other', working = false, inList = false) => {
+        const idle = graphPiSession();
+        const page = await openGraphPage(graph, id, {
+            ...(inList ? { query: 'Existing task' } : {}),
+            readSession: async request => {
+                const session = await idle(request);
+                return working && session ? { ...session, runtime: 'working', operational: 'working', settled: false, workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' } } : session;
+            },
+            executeAction: async ({ action, input }) => {
+                if (action === 'discussion.post') return { status: 'posted' };
+                if (testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                    return PluginJsonValueV2Schema.parse(await start(TriageStartEntrySessionInputV1Schema.parse(input), context));
+                }
+                return undefined;
+            },
+        });
+        if (inList) {
+            await measureFillRegion(1200);
+            await pressGraphButton(page, 'Existing task');
+        }
+        return page;
+    };
+    const ask = async (page: PluginUiTestkit, words: string) => {
+        const expectedVersion = version() + 1;
+        await pressGraphButton(page, 'Ask for a change');
+        const field = await vi.waitFor(() => {
+            const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What should change?"]');
+            expect(field).not.toBeNull();
+            return field!;
+        });
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, words);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await pressGraphButton(page, 'Send it to Pi');
+        await vi.waitFor(() => expect(invoker.callsFor('session.message.send').at(-1)).toMatchObject({ input: { message: expect.stringContaining(words) } }));
+        expect(version()).toBe(expectedVersion);
+        expect(graph.readStored('old')).toMatchObject({ state: 'started', attemptBinding: attempt });
+    };
+    try {
+        expect(await transition({ state: 'started', claim: { kind: 'take', attemptBinding: attempt } })).toMatchObject({ status: 'applied' });
+        expect(await returnTask(firstReport)).toMatchObject({
+            status: 'applied', todo: { lastReturned: { by: attempt, version: version() } },
+        });
+        const firstReturn = version();
+        let page = await open('old');
+        await ask(page, 'Please fix the date.');
+        await leaveGraphPage(page);
+
+        page = await open('old', true, true);
+        await vi.waitFor(async () => expect((await page.queryAllByRole('button'))
+            .filter(button => button.name === 'Change status, In progress')).toHaveLength(2));
+        expect(await page.queryByRole('button', { name: 'Accept' })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Ask for a change' })).toBeUndefined();
+        await leaveGraphPage(page);
+
+        page = await open('old', false, true);
+        await vi.waitFor(async () => expect((await page.queryAllByRole('button'))
+            .filter(button => button.name === 'Change status, Ready for review')).toHaveLength(2));
+        expect(await graph.invoke('tasks.internal.read', { taskId: 'old' })).toMatchObject({ status: 'applied', todo: {
+            state: 'started', lastReturned: { by: attempt, version: firstReturn },
+        } });
+        expect(graph.readStored('old').report).toBe(firstReport);
+        await page.findByRole('button', { name: 'Accept' });
+        await seesText('Earlier result');
+        await seesText(firstReport ?? 'A result, without a report.');
+        if (outcome === 'chat-only turn') {
+            await pressGraphButton(page, 'Accept');
+            await vi.waitFor(async () => expect(await graph.invoke('tasks.internal.read', { taskId: 'old' })).toMatchObject({
+                status: 'applied', todo: { state: 'completed', lastReturned: { by: attempt, version: firstReturn } },
+            }));
+            expect(graph.readStored('old').returnAcceptances ?? []).toEqual([]);
+            return;
+        }
+        await ask(page, 'Please also add the source.');
+        await leaveGraphPage(page);
+
+        expect(await returnTask('Corrected date and source')).toMatchObject({
+            status: 'applied', todo: { lastReturned: { by: attempt, version: version() } },
+        });
+        const secondReturn = version();
+        expect(secondReturn).toBeGreaterThan(firstReturn);
+        page = await open('old', false, true);
+        await seesText('Corrected date and source');
+        expect(document.body.textContent).not.toContain('First work report');
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({
+            state: 'completed', returnAcceptances: [{ ...YES, returnVersion: secondReturn }],
+        }));
+    } finally { await graph.kit.dispose(); }
+});
+
 it('takes a yes back from the card that says it, and the Task asks for it again', async () => {
     const graph = await graphFixture();
     try {

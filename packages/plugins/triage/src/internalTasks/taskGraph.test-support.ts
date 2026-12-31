@@ -3,7 +3,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { TaskResourceDeleteRequestV1Schema, type TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
-import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { createTodoItemV1, type TodoClaimAttemptBindingV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { parseTriageRouteSubPathV1 } from '../ui/navigation/location.js';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '../actions/tasksProtocol.js';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
@@ -42,8 +42,8 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
       return { success: true, results };
     },
   };
-  const execute = (id: string, input: unknown) => executeInternalTaskAction({ actionId: InternalTaskActionIdSchema.parse(id),
-    input, scope: viewer, port, linkedEvidence, requireCurrent: () => {}, createId: () => 'new', ...(resources === undefined ? {} : { resources }) });
+  const execute = (id: string, input: unknown, claimant?: TodoClaimAttemptBindingV1) => executeInternalTaskAction({
+    actionId: InternalTaskActionIdSchema.parse(id), input, claimant, scope: viewer, port, linkedEvidence, requireCurrent: () => {}, createId: () => 'new', ...(resources === undefined ? {} : { resources }) });
   const executor = createActionExecutor({
     internalTaskAction: async ({ actionId, input }) => execute(actionId, input),
   } as ActionExecutorDeps);

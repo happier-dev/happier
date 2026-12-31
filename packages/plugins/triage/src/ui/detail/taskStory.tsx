@@ -78,7 +78,7 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   requestChangesPrompt?: string;
   children(top: TriageTaskTopV1): React.ReactElement;
 }>): React.ReactElement {
-  const ask = useAskForChange(task.askForChange, task.changeDraftKey, requestChangesPrompt);
+  const ask = useAskForChange(task.askForChange, task.changeDraftKey, task.complete?.acceptSettledWork === true, requestChangesPrompt);
   const notes = review?.notes;
   const quotes = React.useMemo(() => readDiscussionTaskBody(notes ?? '').quotes, [notes]);
   // Its Session takes the Task while the person's words are on their way: the card keeps the result until they arrived.
@@ -91,7 +91,7 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   const reopen = <TriageTaskReopen ask={ask} name={reopenFor} around={undefined} cameBack={hasResult} />;
   const card = !own ? null : kind === 'reopen' ? reopen : kind === 'quotes' ? <TriageDiscussionQuotesCard quotes={quotes} accounts={task.linkedDiscussion?.read?.quoteAuthorAccounts} narrow={narrow} />
     // Without a result to show, a yes or a message that wasn't sent still has its line.
-    : <>{ask.reopened === null ? null : reopen}{kind === 'running' && running !== undefined ? <TaskPersonTop {...running} /> : null}{ask.reopened !== null && !hasResult ? null : <TriageTaskReturned review={review} showResult={kind === 'returned'} complete={task.complete} agentName={agentName} acceptedBy={acceptedBy}
+    : <>{ask.reopened === null ? null : reopen}{kind === 'running' && running !== undefined ? <TaskPersonTop {...running} /> : null}{ask.reopened !== null && !hasResult ? null : <TriageTaskReturned review={review} showResult={kind === 'returned'} complete={task.complete} agentName={agentName} changeAgentName={reopenFor} acceptedBy={acceptedBy}
       mergeFailure={mergeFailure ?? null} ask={ask} narrow={narrow} own={{ agentMark }} />}</>;
   return children({ kind, card, ask, reopenFor });
 }
@@ -215,7 +215,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   const shownAbove = props.top.kind === 'returned';
   const storyResult = shownAbove || ask.reopening ? null : earlier !== undefined ? <TaskEarlierResult earlier={earlier} />
     : runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : null;
-  const returned = props.top.card !== null ? (props.narrow === true ? props.top.card : null) : ask.reopening ? null : <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place}
+  const returned = props.top.card !== null ? (props.narrow === true ? props.top.card : null) : ask.reopening ? null : <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} changeAgentName={props.top.reopenFor} acceptedBy={props.acceptedBy} place={job?.place}
     mergeFailure={props.mergeFailure ?? null} ask={ask} narrow={props.narrow === true} />;
   const tested = task.tested ?? null;
   const sections: Array<readonly [string, React.ReactNode]> = [

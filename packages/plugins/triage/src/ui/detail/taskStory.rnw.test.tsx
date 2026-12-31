@@ -245,7 +245,7 @@ it('offers Accept again when the last acceptance was taken back', async () => {
     const ask = useAskForChange({
       offered: true, kind: 'returned', recipient: 'agent', edition: 'third',
       send: async () => ({ kind: 'sent' }),
-    });
+    }, undefined, false);
     return <TriageTaskReturned complete={COMPLETE} place={{ waits: '1 waits for it' }}
       acceptedBy={{ you: true }} ask={ask} review={{
         state: 'ready_for_review',

@@ -143,7 +143,7 @@ export function TriageTaskCompletion({ complete, acceptance, inJob, narrow }: Re
   narrow?: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const accepts = acceptance?.pullRequest === undefined ? inJob : acceptance.asked === true;
+  const accepts = complete.acceptSettledWork === true || (acceptance?.pullRequest === undefined ? inJob : acceptance.asked === true);
   return <>
     <TriageReturnedStep narrow={narrow}>
       <Action.Control action={complete.action} controller={complete.controller} variant={accepts ? 'primary' : 'secondary'}
@@ -158,10 +158,11 @@ export function TriageTaskCompletion({ complete, acceptance, inJob, narrow }: Re
 const REPORT_LINES = 8;
 
 /** What came back to a Task on its own, as the card its page opens with (lab 11-5): the agent's words, then the step. */
-function TaskCameBackCard({ narrow, agentName, agentMark, said, mergeFailure, children, actions, form }: Readonly<{
+function TaskCameBackCard({ narrow, agentName, agentMark, earlier, said, mergeFailure, children, actions, form }: Readonly<{
   narrow: boolean;
   agentName: string | undefined;
   agentMark: React.ReactNode;
+  earlier: boolean;
   said: string;
   mergeFailure?: ReturnedTaskMergeFailure | null;
   children: React.ReactNode;
@@ -174,7 +175,8 @@ function TaskCameBackCard({ narrow, agentName, agentMark, said, mergeFailure, ch
       <Stack gap="medium" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
         <Row gap="small" align="center">
           {agentMark}
-          <Text variant="label" emphasis="semiBold" value={text('plugins.triage.tasks.handover.cameBack', 'What came back')} />
+          <Text variant="label" emphasis="semiBold" value={earlier ? text('plugins.triage.tasks.earlier.title', 'Earlier result')
+            : text('plugins.triage.tasks.handover.cameBack', 'What came back')} />
           {agentName === undefined ? null : <Text variant="meta" tone="secondary" value={text('plugins.triage.tasks.returned.from', 'from {agent}', { agent: agentName })} />}
         </Row>
         {children}
@@ -197,6 +199,8 @@ export function TriageTaskReturned(props: Readonly<{
   complete: TriageEditTaskPlacementV1['complete'];
   /** The Agent that brought it back, once its Session is read. */
   agentName?: string | undefined;
+  /** The Agent the next change will go to, if the work has changed hands. */
+  changeAgentName?: string | undefined;
   /** Who accepted the latest edition; its name while known. */
   acceptedBy?: Readonly<{ you: boolean; name?: string }> | undefined;
   /** Its place in a job: who waits for it, and the phase it is the last open Task of. */
@@ -217,13 +221,14 @@ export function TriageTaskReturned(props: Readonly<{
   const sending = ask?.sending ?? null;
   const runLink = props.review?.runLink;
   const earlierResult = props.review?.earlierResult;
-  const acceptance = props.review?.acceptance;
+  const earlier = props.review?.state === 'started' && earlierResult !== undefined;
+  const acceptance = earlier ? undefined : props.review?.acceptance;
   const report = earlierResult?.report?.trim();
   const words = !report ? null : own === undefined ? <TriageReturnedReport report={report} /> : <ReturnedReportWithHeadline report={report} />;
   const hasEditions = Boolean(earlierResult?.results?.length);
   const answered = hasEditions ? <TriageReturnedContent results={earlierResult?.results} runLink={runLink}>{words}</TriageReturnedContent>
     : runLink !== undefined ? <WorkerUpdateCard run={runLink} fallback={words} />
-      : own !== undefined ? words ?? <Text variant="reading" value={text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />
+      : own !== undefined || earlier ? words ?? <Text variant="reading" value={text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />
         : words === null ? null : <Card padding="medium">{words}</Card>;
   const changesUrl = props.showResult === false ? undefined : earlierResult?.pullRequestUrl;
   // The yes stands for the edition it was given to; one that waits for its own says so instead.
@@ -251,7 +256,12 @@ export function TriageTaskReturned(props: Readonly<{
   const merged = taskMergedSentence(text, mergeFailure);
   const steps = props.showResult === false ? [] : projectReturnedTaskWhereItStands(acceptance, { pullRequest: changesUrl !== undefined, mergeSaid: merged !== undefined });
   const standing = !triageStandsAsLine(steps) ? null : <><Divider /><TriageWhereItStandsLine steps={steps} narrow={props.narrow === true} bare /></>;
-  const result = props.showResult === false ? null : answered;
+  const result = props.showResult === false ? null : !earlier || own !== undefined ? answered : (
+    <Stack gap="small">
+      <Text variant="label" value={text('plugins.triage.tasks.earlier.title', 'Earlier result')} />
+      {answered}
+    </Stack>
+  );
   // Its own card names the Agent beside its heading.
   const returnedBy = props.agentName === undefined || own !== undefined ? undefined
     : text('plugins.triage.tasks.returned.by', '{agent} brought it back.', { agent: props.agentName });
@@ -262,7 +272,7 @@ export function TriageTaskReturned(props: Readonly<{
     if (own !== undefined && result !== null) return (
       <Stack gap="small">
         {notSent}
-        <TaskCameBackCard narrow={props.narrow === true} agentName={props.agentName} agentMark={own.agentMark} said="" form={undefined}
+        <TaskCameBackCard narrow={props.narrow === true} agentName={props.agentName} agentMark={own.agentMark} earlier={earlier} said="" form={undefined}
           actions={acceptedWords ?? pullRequestStep}>{result}{standing}</TaskCameBackCard>
       </Stack>
     );
@@ -293,7 +303,7 @@ export function TriageTaskReturned(props: Readonly<{
   const asking = ask !== undefined && (sending !== null || (ask.offered && !accepted)) ? ask : null;
   const shown = sending ?? { waits: props.place?.waits, said, mergeFailure, result: <>{result}{standing}</> };
   const form = asking?.open !== true ? undefined
-    : <TriageAskForChange ask={asking} agentName={props.agentName} narrow={props.narrow} onSend={() => { void asking.send(shown); }} />;
+    : <TriageAskForChange ask={asking} agentName={earlier ? props.changeAgentName : props.agentName} narrow={props.narrow} onSend={() => { void asking.send(shown); }} />;
   const completion = complete === null ? null : <TriageTaskCompletion complete={complete} acceptance={acceptance} inJob={props.place != null}
     narrow={asking !== null && props.narrow === true} />;
   // An accepted Task ends with its merge. Where that merge doesn't count, the person ends it.
@@ -305,6 +315,6 @@ export function TriageTaskReturned(props: Readonly<{
         </TriageReturnedStep>}
         {pullRequestStep === null ? null : <TriageReturnedStep narrow={asking !== null && props.narrow} below>{pullRequestStep}</TriageReturnedStep>}
       </>;
-  if (own !== undefined) return <TaskCameBackCard narrow={props.narrow === true} agentName={props.agentName} agentMark={own.agentMark} said={shown.said} mergeFailure={shown.mergeFailure} form={form} actions={actions}>{shown.result}</TaskCameBackCard>;
+  if (own !== undefined) return <TaskCameBackCard narrow={props.narrow === true} agentName={props.agentName} agentMark={own.agentMark} earlier={earlier} said={shown.said} mergeFailure={shown.mergeFailure} form={form} actions={actions}>{shown.result}</TaskCameBackCard>;
   return <TriageReturnedCard waits={shown.waits} said={shown.said} mergeFailure={shown.mergeFailure} form={form} actions={actions}>{shown.result}</TriageReturnedCard>;
 }

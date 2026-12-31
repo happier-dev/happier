@@ -1110,7 +1110,9 @@ export type TriageEditTaskPlacementV1 = Readonly<{
    */
   complete?: Readonly<{ label: string; action: string; controller: PluginUiActionControlController; disabled: boolean;
     /** The last press found something newer than what it said yes to. */
-    changed?: boolean }> | null;
+    changed?: boolean;
+    /** The settled correction can be accepted as it stands. */
+    acceptSettledWork?: true }> | null;
   /** A finished Happier Task's own move back to a state that waits to be begun, through the same write as the Status menu. */
   reopen?: Readonly<{ action: string; controller: PluginUiActionControlController; disabled: boolean }> | null;
   /** An open Happier Task's "Mark as done" in the menu: the Status menu's own choice. `null` while the page already offers it. */
@@ -1713,22 +1715,27 @@ export function TriageEditTaskScope(props: Readonly<{
         : text('plugins.triage.tasks.editNotes', 'Edit notes'),
   } : null;
   const acceptance = reportDetail?.acceptance;
-  const hasReviewStep = acceptance === undefined || acceptance.asked === true || acceptance.mergeOnly === true || acceptance.by !== undefined;
+  const returned = reportDetail?.earlierResult;
+  const settledAttempt = props.startedTaskReadyForReview === true && returned !== undefined
+    ? reportDetail?.claim?.attemptBinding : undefined;
+  const acceptanceVersion = acceptance?.asked === true ? acceptance.returnVersion : undefined;
+  const hasReviewStep = settledAttempt !== undefined || acceptance === undefined
+    || acceptance.asked === true || acceptance.mergeOnly === true || acceptance.by !== undefined;
   // The step follows the settled status: the choice it publishes must not unmount the control that is still preparing it.
   const completeTransition = waitsForReview(transitionRead?.state ?? snapshot.state) && hasReviewStep ? transitions.find(transition => transition.state !== undefined
     && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0) : undefined;
   let publishAccepted: (() => void) | null | undefined;
   const completion: PluginUiActionControlController | null = completeTransition === undefined ? null
-    : acceptance?.asked !== true ? workflow.control(completeTransition,
+    : settledAttempt === undefined && acceptanceVersion === undefined ? workflow.control(completeTransition,
       // Inside a job this step is an Accept too; on its own the Task is only ticked off, and its status says so.
       () => { if (props.parentNamed) publishAccepted?.(); }) : {
-      // The yes is for the edition on screen, so it names it; the same transition write carries it.
+      // Bind the yes to the Task on screen. Only an explicit Return has a new edition to accept.
       prepare: () => {
         setChangedSincePress(false);
         return write.prepare(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, {
           ...buildTriageTaskTransitionV1(address, completeTransition.id),
           ...(props.taskVersion === undefined ? {} : { expectedVersion: props.taskVersion }),
-          claim: { kind: 'accept', returnVersion: acceptance.returnVersion },
+          ...(acceptanceVersion === undefined ? {} : { claim: { kind: 'accept', returnVersion: acceptanceVersion } }),
         }, { label: completeTransition.label, state: completeTransition.state });
       },
       onSettled: (execution: PluginUiActionControlExecution) => {
@@ -1740,7 +1747,7 @@ export function TriageEditTaskScope(props: Readonly<{
         write.dismissConflict();
       },
     };
-  const isAccept = props.parentNamed === true || acceptance?.asked === true;
+  const isAccept = props.parentNamed === true || acceptanceVersion !== undefined || settledAttempt !== undefined;
   const completeController: PluginUiActionControlController | null = completion === null || !isAccept ? completion : {
     prepare: async options => {
       publishAccepted = await props.prepareAccept?.(options.signal);
@@ -1751,7 +1758,8 @@ export function TriageEditTaskScope(props: Readonly<{
   };
   const complete = completeTransition === undefined || completeController === null ? null
     : { label: presentTriageStatusWordV1(completeTransition.label, text), action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
-      controller: completeController, disabled: statusDisabled, changed: changedSincePress };
+      controller: completeController, disabled: statusDisabled, changed: changedSincePress,
+      ...(settledAttempt === undefined ? {} : { acceptSettledWork: true as const }) };
   const reopenTransition = !happierTask || (actionCategory !== 'completed' && actionCategory !== 'canceled') ? undefined
     : transitions.find(transition => transition.state !== undefined
       && triageTaskStatusCategoryV1(transition.state) === 'unstarted' && (transition.requiredFields?.length ?? 0) === 0);
@@ -1763,7 +1771,6 @@ export function TriageEditTaskScope(props: Readonly<{
   const markDone = doneTransition === undefined ? null
     : { label: text('plugins.triage.tasks.complete', 'Mark as done'), disabled: statusDisabled, action: workflow.action<string>(doneTransition) };
   const changeRequest = props.changeRequest;
-  const returned = reportDetail?.earlierResult;
   const personAssigned = (props.taskFields?.assigneeIds?.length ?? 0) > 0;
   const canAskForChange = changeRequest !== undefined && !props.disabled;
   const retry = retryPassed ? null : reopenRetry;
@@ -1775,11 +1782,12 @@ export function TriageEditTaskScope(props: Readonly<{
     && localAnswer.state.presentation === 'active';
   const edition = retryOffer ?? readTriageTaskChangeRequestOfferV1(canAskForChange,
     complete !== null || (reportDetail?.state === 'ready_for_review' && reportDetail.claim === undefined
-      && acceptance?.returnVersion === returned?.version), returned, shownVersion,
+      && acceptance?.returnVersion === returned?.version),
+    settledAttempt === undefined ? returned : { by: settledAttempt }, shownVersion,
     reportDetail?.state === 'completed' && !reopenedHere && retry === null ? changeRequest?.task : undefined,
     { person: personAssigned, ...(assignedSessionId === undefined ? {} : { sessionId: assignedSessionId }) });
   const editionKey = retryOffer !== null && retry !== null ? retry.edition : edition === null ? ''
-    : `${edition.kind}:${edition.attempt?.sessionId ?? ''}:${edition.attempt?.runId ?? ''}:${edition.kind === 'finished' ? edition.completedAt ?? '' : returned?.version ?? ''}`;
+    : `${edition.kind}:${edition.attempt?.sessionId ?? ''}:${edition.attempt?.runId ?? ''}:${edition.kind === 'finished' ? edition.completedAt ?? '' : (settledAttempt === undefined ? returned?.version : shownVersion) ?? ''}`;
   const askForChange: TriageTaskChangeRequestControlV1 = edition === null || changeRequest === undefined
     ? { offered: false, ...(canAskForChange && reportDetail !== undefined && shownVersion !== undefined ? { moved: true as const } : {}) }
     : { offered: true, kind: edition.kind, recipient: edition.recipient,
