@@ -2180,9 +2180,15 @@ it.each(['catalog Create', 'Deploy after reinstall'] as const)(
                 method: `${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`,
                 params: { requestIdentity: { actionId, requestId: retainedRequestId } },
             })));
-            if (!create) controller.abort();
+            const requests = () => homes.requestsFor(`/v1/actions/${actionId}`);
+            if (!create) {
+                // The recovery wake sends the identical request once more; a Create is never repeated.
+                await vi.waitFor(() => expect(requests()).toHaveLength(2));
+                controller.abort();
+            }
             await expect(run).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
-            expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(1);
+            expect(requests()).toHaveLength(create ? 1 : 2);
+            expect(new Set(requests().map(({ input }) => JSON.stringify(input))).size).toBe(1);
             expect(homes.artifacts(serverId).list()).toHaveLength(0);
         } finally {
             controller.abort();
@@ -2190,15 +2196,21 @@ it.each(['catalog Create', 'Deploy after reinstall'] as const)(
         }
     });
 
-it.each(['lost before Home', 'admitted before publication', 'finished offline'] as const)(
-    'recovers the exact approved Deploy POST (%s)', async scenario => {
+it.each([
+    'lost before Home', 'admitted before publication', 'finished offline',
+    'Deploy first press lost before Home', 'Deploy first press review reply lost', 'Rollback confirmed press lost',
+] as const)(
+    'recovers the exact rollout POST (%s)', async scenario => {
         const writer = requireAccount();
         const detail = createDeploymentEnvironmentDetailV1();
         const machineId = detail.environment.controllerMachineId;
-        const actionId = 'deployments.deploy';
+        const firstPress = scenario.startsWith('Deploy first press');
+        const rollback = scenario === 'Rollback confirmed press lost';
+        const actionId = rollback ? 'deployments.rollback' : 'deployments.deploy';
         const actionPath = `/v1/actions/${actionId}`;
         const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
-        const input = { serverId: writer.serverIdentityId, environmentId: detail.environment.id, targetLinkId: 'target' };
+        const input = { serverId: writer.serverIdentityId, environmentId: detail.environment.id, ...(rollback
+            ? { deploymentId: 'previous-deploy' } : { targetLinkId: 'target' }) };
         const result = DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, environmentId: detail.environment.id,
             revision: 2, deploymentId: 'retained-deploy', deploymentRevision: 2, state: 'succeeded' });
         homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: {
@@ -2206,33 +2218,41 @@ it.each(['lost before Home', 'admitted before publication', 'finished offline'] 
         } });
         const effect = vi.fn(() => result);
         let admitted: ReturnType<typeof effect> | undefined;
-        let approvedRequestId: string | undefined;
-        const reviewDigest = 'R'.repeat(43);
+        let lostRequestId: string | undefined;
+        const review = vi.fn();
+        let reviewDigest = 'R'.repeat(43);
         await answerControllerAction(actionId, machineId, (_received, transport) => {
             const publication = transport.authorization.binding.deploymentCandidatePublication;
             if (!publication) throw new Error('Expected the Home deployment candidate');
             if (publication.reviewed) {
                 expect(transport.invocation.presentUserConfirmation).toMatchObject({ actionId, reviewDigest, requestId: transport.requestId });
-                approvedRequestId = transport.requestId;
+                if (!firstPress) lostRequestId = transport.requestId;
                 admitted ??= effect();
                 return admitted;
             }
+            expect(transport.invocation.presentUserConfirmation).toBeUndefined();
+            if (firstPress) lostRequestId = transport.requestId;
+            review();
+            // The Home can replace the candidate on the repeated initial press.
+            if (review.mock.calls.length === 2) reviewDigest = 'S'.repeat(43);
             return { actionArgs: { ...input, ...content, contentArtifactId: publication.contentArtifactId },
                 preview: { summary: 'Deploy this revision' } };
         }, response => response === result ? null : { errorCode: 'action_interactive_review_required', error: 'Review required',
             effectAttempted: false, details: { review: response, reviewDigest } }, { id: detail.environment.projectSourceId, revision: 1 });
         const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
-        const approvedPosts: string[] = [];
+        const interruptedPosts: string[] = [];
         let confirmed = false;
         const releaseFetch = pushRuntimeFetchOverlay(next => async (request, init) => {
-            if (!confirmed || new URL(String(request)).pathname !== actionPath) return next(request, init);
+            if (confirmed === firstPress || new URL(String(request)).pathname !== actionPath) return next(request, init);
             expect(typeof init?.body).toBe('string');
-            approvedPosts.push(String(init?.body));
-            if (approvedPosts.length === 1) {
-                if (scenario !== 'lost before Home') await next(request, init);
+            interruptedPosts.push(String(init?.body));
+            if (interruptedPosts.length === 1) {
+                if (scenario !== 'lost before Home' && scenario !== 'Deploy first press lost before Home') {
+                    await next(request, init);
+                }
                 throw new TypeError('Failed to fetch');
             }
-            if (scenario === 'lost before Home' && approvedPosts.length === 2) {
+            if (scenario === 'lost before Home' && interruptedPosts.length === 2) {
                 await next(request, init);
                 throw new TypeError('Failed to fetch');
             }
@@ -2268,7 +2288,12 @@ it.each(['lost before Home', 'admitted before publication', 'finished offline'] 
         try {
             if (scenario !== 'admitted before publication') {
                 await vi.waitFor(() => expect(reads).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`));
-                expect(approvedPosts).toHaveLength(1);
+                expect(interruptedPosts).toHaveLength(1);
+                if (firstPress) {
+                    expect(confirm).not.toHaveBeenCalled();
+                    expect(effect).not.toHaveBeenCalled();
+                    expect(review).toHaveBeenCalledTimes(scenario === 'Deploy first press lost before Home' ? 0 : 1);
+                }
                 reconnected = true;
                 publishHomeAccountChange(serverId, undefined, { source: 'connected' });
             }
@@ -2280,16 +2305,19 @@ it.each(['lost before Home', 'admitted before publication', 'finished offline'] 
                     completion: { revision: 2, state: 'succeeded', occurredAt: 4 },
                 }] });
                 await vi.waitFor(() => expect(reads.length).toBeGreaterThan(priorReads));
-                expect(approvedPosts).toHaveLength(2);
+                expect(interruptedPosts).toHaveLength(2);
                 publishHomeAccountChange(serverId, undefined, { source: 'connected' });
             }
             await vi.waitFor(() => expect(settled).toMatchObject({ ok: true, result }));
             expect(confirm).toHaveBeenCalledTimes(1);
             expect(effect).toHaveBeenCalledTimes(1);
-            expect(approvedPosts).toHaveLength(scenario === 'finished offline' ? 1 : scenario === 'lost before Home' ? 3 : 2);
-            expect(new Set(approvedPosts).size).toBe(1);
+            expect(interruptedPosts).toHaveLength(scenario === 'finished offline' ? 1 : scenario === 'lost before Home' ? 3 : 2);
+            expect(new Set(interruptedPosts).size).toBe(1);
             expect(homes.requestsFor(mintPath)).toHaveLength(2);
-            expect(operationRequestId).toBe(approvedRequestId);
+            expect(operationRequestId).toBe(lostRequestId);
+            if (firstPress) {
+                expect(review).toHaveBeenCalledTimes(scenario === 'Deploy first press lost before Home' ? 1 : 2);
+            }
         } finally {
             controller.abort();
             await run;

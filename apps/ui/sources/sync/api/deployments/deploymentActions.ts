@@ -44,7 +44,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { admitPresentUserConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { executeOriginalAccountMachineAction, projectPortableActionHomeInput, type ResendReviewedDeploy } from '@/sync/api/externalActionAccountTransport';
+import { executeOriginalAccountMachineAction, projectPortableActionHomeInput, type ResendRolloutRequest } from '@/sync/api/externalActionAccountTransport';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
@@ -233,7 +233,7 @@ function hasAcknowledgedTeardownOutcome(details: unknown): boolean {
 export async function recoverUiDeploymentActionResult(params: Readonly<{
     account: LazyActionAccountContext; actionId: string; input: unknown; machineId: string;
     requestId: string; context: ActionExecutorContext; execution: ActionExecuteResult;
-    resendReviewedDeploy?: ResendReviewedDeploy;
+    resendRolloutRequest?: ResendRolloutRequest;
 }>): Promise<ActionExecuteResult> {
     const { account, actionId, input, machineId, requestId, context, execution } = params;
     if (execution.ok || !isDeploymentActionIdV1(actionId)) return execution;
@@ -254,7 +254,7 @@ export async function recoverUiDeploymentActionResult(params: Readonly<{
     const wireInput = isRollout ? projectPortableActionHomeInput(input, account) : input;
     const rollout = isRollout ? DeploymentActionInputSchemasV1[actionId].safeParse(wireInput) : undefined;
     const environmentId = rollout?.success ? rollout.data.environmentId : undefined;
-    const { resendReviewedDeploy } = params;
+    const { resendRolloutRequest } = params;
     let replayed: ActionExecuteResult | undefined;
     try {
         const operation = await withActionAccountRequestSignal(account, context.signal, signal => observeActionOperationByRequestId({
@@ -263,9 +263,9 @@ export async function recoverUiDeploymentActionResult(params: Readonly<{
             // A lost reply can precede publication, and a Team controller can be outside the requester's direct RPC scope.
             ...(isRollout ? { requesterScopedLookup: true } : {}),
             waitForPublication: isRollout,
-            ...(resendReviewedDeploy ? {
+            ...(resendRolloutRequest ? {
                 onRecoveryMiss: async readSignal => {
-                    const answer = await resendReviewedDeploy(readSignal);
+                    const answer = await resendRolloutRequest(readSignal);
                     if (!answer.ok && (isActionOutcomeUnknownErrorCodeV1(answer.errorCode)
                         || answer.errorCode === SERVER_UNREACHABLE_ERROR_CODE)) return 'observe';
                     replayed = answer;
@@ -381,13 +381,14 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         }) : null;
         if (needsInvocation && !invocation) return failure('admission_unavailable');
         const requestId = context.actionRequestId ?? randomUUID();
+        let resendRolloutRequest: ResendRolloutRequest | undefined;
         const result = await executeOriginalAccountMachineAction({ account, actionId, machineId,
-            requestId, input,
+            requestId, input, onLostRolloutResponse: resend => { resendRolloutRequest = resend; },
             ...(context.externalActionTarget?.kind === 'machine' ? { machineTarget: context.externalActionTarget } : {}),
             actionCaller: context.actionCaller, authority: context.authority, requesterContext,
             ...(invocation ? { invocation } : {}), signal: context.signal,
             onTransportIssued: context.onTransportIssued });
-        return recoverUiDeploymentActionResult({ account, actionId, input, machineId, requestId, context, execution: result });
+        return recoverUiDeploymentActionResult({ account, actionId, input, machineId, requestId, context, execution: result, resendRolloutRequest });
     }
     /** The person confirms where a Broker credential deploys by linking it; the link keeps their signature. */
     async function signConfirmedTarget(input: DeploymentHostedTargetLinkInputV1,

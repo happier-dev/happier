@@ -60,7 +60,7 @@ import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { manifest as railwayManifest } from '../../../../packages/plugins/deploy-railway/src/manifest';
 import { PLUGIN_MANIFEST as railwayAccountManifest } from '../../../../packages/plugins/machine-railway/src/manifest';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { manifest as vercelManifest } from '../../../../packages/plugins/deploy-vercel/src/manifest';
 import { PLUGIN_MANIFEST as vercelAccountManifest } from '../../../../packages/plugins/machine-vercel/src/manifest';
@@ -94,20 +94,27 @@ it.skipIf(process.platform !== 'linux').each([
 ] as const)('reviews %s %s with a %s-Account requester', (target, actionId, accountCase) =>
     exerciseReviewParity(target, actionId, accountCase));
 
-it.skipIf(process.platform !== 'linux')('joins the same approved POST replay during and after Own Server Deploy',
-    () => exerciseReviewParity('own-server', DEPLOYMENT_DEPLOY_ACTION_ID_V1, 'distinct', true), 120_000);
+it.skipIf(process.platform !== 'linux')('returns review on the same initial Own Server Deploy POST replay',
+    () => exerciseReviewParity('own-server', DEPLOYMENT_DEPLOY_ACTION_ID_V1, 'distinct', 'initial'), 120_000);
+
+it.skipIf(process.platform !== 'linux').each([
+    ['Deploy', DEPLOYMENT_DEPLOY_ACTION_ID_V1],
+    ['Promote', DEPLOYMENT_PROMOTE_ACTION_ID_V1],
+    ['Rollback', DEPLOYMENT_ROLLBACK_ACTION_ID_V1],
+] as const)('joins the same approved POST replay during and after Own Server %s',
+    (_label, actionId) => exerciseReviewParity('own-server', actionId, 'distinct', 'approved'), 120_000);
 
 async function exerciseReviewParity(
     target: 'own-server' | 'vercel' | 'railway',
     actionId: ActionId,
     accountCase: 'same' | 'distinct',
-    replayApprovedPost = false,
+    replayCase?: 'initial' | 'approved',
 ) {
-    const replay = replayApprovedPost ? {
+    const replay = replayCase === 'approved' ? {
         reachedTransition: Promise.withResolvers<void>(),
         releaseTransition: Promise.withResolvers<void>(),
         verified: Promise.withResolvers<void>(),
-        transitionHeld: false,
+        holdNextTransition: false,
         verifyingToken: undefined as string | undefined,
     } : undefined;
     const railway = target === 'railway';
@@ -129,9 +136,9 @@ async function exerciseReviewParity(
             app.resolveCurrentSessionMachine = async ({ accountId, sessionId }: { accountId: string; sessionId: string }) =>
                 accountId === actorAccountId && sessionId === activeSession?.id ? activeSession.machineId : null;
             app.addHook('preHandler', async request => {
-                if (replay && !replay.transitionHeld && request.method === 'POST'
+                if (replay?.holdNextTransition && request.method === 'POST'
                     && request.routeOptions.url === '/v1/deployments/environments/:environmentId/deployments/:deploymentId/transitions') {
-                    replay.transitionHeld = true;
+                    replay.holdNextTransition = false;
                     replay.reachedTransition.resolve();
                     await replay.releaseTransition.promise;
                 }
@@ -232,9 +239,13 @@ async function exerciseReviewParity(
         const granted = MachineAccessMutationResultV1Schema.parse(await grant.json());
         if (granted.kind === 'refused') throw new Error(`Machine access: ${granted.code}`);
         expect(granted.kind).toBe('saved');
-        const approvalPolicy = (railway ? ['cli'] as const : ['ui', 'agent'] as const).reduce((settings, surface) => setActionApprovalOverride({
+        let approvalPolicy = (railway ? ['cli'] as const : ['ui', 'agent'] as const).reduce((settings, surface) => setActionApprovalOverride({
             settings, actionId, surface, approvalRequired: true,
         }), normalizeActionsSettingsV1(undefined));
+        if (replay && actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
+            approvalPolicy = setActionApprovalOverride({ settings: approvalPolicy, actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+                surface: 'ui', approvalRequired: true });
+        }
         const settingsUpdate = await runWithServerHttpBaseUrl(home.baseUrl, () => updateAccountSettingsV2WithRetry({ credentials,
             mutation: { operations: [{ op: 'set', key: 'actionsSettingsV1', value: projectNativeJsonValueForTransport(approvalPolicy) }] },
         }));
@@ -317,21 +328,25 @@ async function exerciseReviewParity(
         const definition = provider ? { kind: 'repository', ref: 'f'.repeat(40),
             compose: { path: 'compose.yaml', services: ['web'], profiles: [] } }
             : { kind: 'stored', contentRevision: 1, ...compose };
-        const createdResponse = await post('/v1/deployments/environments', {
-            serverId: home.serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
-            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-            controllerMachineId: home.machineId,
-            ...await save(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DeploymentEnvironmentContentV1Schema.parse({
-                name: 'Deploy parity', retainPreviousDeployments: 1, definition, bindings: [],
-            })),
-            ...(!provider ? {
-                buildMachineId: home.machineId,
-                firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }],
-                    ...await save(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {}) },
-            } : {}),
-        });
-        const created = DeploymentEnvironmentCreateResultV1Schema.parse(await createdResponse.json());
-        if (!created.ok) throw new Error(created.error);
+        const createEnvironment = async (name: string) => {
+            const createdResponse = await post('/v1/deployments/environments', {
+                serverId: home.serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                controllerMachineId: home.machineId,
+                ...await save(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DeploymentEnvironmentContentV1Schema.parse({
+                    name, retainPreviousDeployments: 1, definition, bindings: [],
+                })),
+                ...(!provider ? {
+                    buildMachineId: home.machineId,
+                    firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }],
+                        ...await save(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {}) },
+                } : {}),
+            });
+            const created = DeploymentEnvironmentCreateResultV1Schema.parse(await createdResponse.json());
+            if (!created.ok) throw new Error(created.error);
+            return created;
+        };
+        const created = await createEnvironment('Deploy parity');
         const address = { serverId: home.serverId, environmentId: created.environmentId };
         const railwayScope = { projectId: 'railway-project', environmentId: 'railway-env', serviceId: 'railway-service' };
         const railwayVersions: Array<{ id: string; snapshotId: string; status: string; meta: { commitHash: string; reason?: string } }> = [];
@@ -522,11 +537,13 @@ async function exerciseReviewParity(
                     firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }] } };
         }
         const machine = { kind: 'machine', machineId: home.machineId } as const;
-        const pressMountedDeployment = async (requestId: string) => {
+        const pressMountedDeployment = async (
+            requestId: string, mountedActionId = actionId, mountedInput = input,
+        ) => {
             // Use the mounted press's plain Home envelope and signed requester
             // carrier. The real daemon builds the review the browser presents.
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: machine, input });
-            const mint = await post(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { v: 1, machineId: home.machineId, envelope });
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: machine, input: mountedInput });
+            const mint = await post(bindExternalActionExecutionAuthorizationHttpPathV1(mountedActionId), { v: 1, machineId: home.machineId, envelope });
             expect(mint.status).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(await mint.json());
             const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
@@ -537,16 +554,33 @@ async function exerciseReviewParity(
                 ...installationRecipientFixture(home.keys), randomBytes: nacl.randomBytes,
                 invocation: { surface: context.surface, caller: context.actionCaller, authority: context.authority },
             });
-            const response = await post(`/v1/actions/${actionId}`, { v: 1, machineId: home.machineId, envelope, executionAuthorization });
-            expect(response.status).toBe(200);
-            const openedPress = parseExternalActionResponseEnvelopeV1(await response.json());
-            if (openedPress?.requestId !== requestId || openedPress.actionId !== actionId) throw new Error('Unbound mounted press response');
-            return { envelope, authorization, context, press: openedPress.execution };
+            const send = async () => {
+                const response = await post(`/v1/actions/${mountedActionId}`, { v: 1, machineId: home.machineId, envelope, executionAuthorization });
+                const body = await response.json();
+                expect(response.status, JSON.stringify(body)).toBe(200);
+                const opened = parseExternalActionResponseEnvelopeV1(body);
+                if (opened?.requestId !== requestId || opened.actionId !== mountedActionId) throw new Error('Unbound mounted press response');
+                return opened.execution;
+            };
+            return { envelope, authorization, context, press: await send(), send };
         };
 
-        if (replay) {
-            const { envelope, authorization, context, press } = await pressMountedDeployment(randomUUID());
-            expect(press).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+        const isReview = { ok: false, errorCode: 'action_interactive_review_required' };
+        if (replayCase === 'initial') {
+            const mounted = await pressMountedDeployment(randomUUID());
+            expect(mounted.press).toMatchObject(isReview);
+            expect(await mounted.send()).toMatchObject(isReview);
+            expect(await db.deployment.count({ where: { environmentId: address.environmentId } })).toBe(0);
+            return;
+        }
+
+        const approveMountedDeployment = async (
+            mountedActionId: ActionId,
+            mountedInput: typeof input,
+            mountedPress: Awaited<ReturnType<typeof pressMountedDeployment>>,
+        ) => {
+            const { envelope, authorization, context, press } = mountedPress;
+            expect(press).toMatchObject(isReview);
             if (press.ok) throw new Error('Mounted press omitted the review');
             const { review, reviewDigest } = readRecord(press.details);
             const reviewedDeploymentInput = readRecord(review).actionArgs;
@@ -554,16 +588,16 @@ async function exerciseReviewParity(
             if (!candidate || typeof reviewDigest !== 'string') throw new Error('Mounted press omitted the reviewed candidate');
             const approvedRequestId = randomUUID();
             const approvedEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ ...envelope, requestId: approvedRequestId });
-            const approvedMint = await post(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), {
+            const approvedMint = await post(bindExternalActionExecutionAuthorizationHttpPathV1(mountedActionId), {
                 v: 1, machineId: home.machineId, envelope: approvedEnvelope,
                 deploymentReview: { candidate, originalAuthorizationToken: authorization.token },
             });
             const approvedMintBody = await approvedMint.json();
             expect(approvedMint.status, JSON.stringify(approvedMintBody)).toBe(200);
             const approvedAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(approvedMintBody);
-            const confirmed = bindPresentUserActionConfirmationV1(actionId, input, { ...context, actionRequestId: approvedRequestId },
+            const confirmed = bindPresentUserActionConfirmationV1(mountedActionId, mountedInput, { ...context, actionRequestId: approvedRequestId },
                 reviewDigest, reviewedDeploymentInput);
-            const invocation = projectExternalActionRequesterInvocationV1({ actionId, context: confirmed, target: machine,
+            const invocation = projectExternalActionRequesterInvocationV1({ actionId: mountedActionId, context: confirmed, target: machine,
                 account: { accountId: actor.id, serverId: home.serverId, serverIdentityId: home.serverId } });
             if (!invocation?.presentUserConfirmation) throw new Error('The approved request omitted its confirmation');
             const approvedPost = { v: 1, machineId: home.machineId, envelope: approvedEnvelope,
@@ -573,16 +607,55 @@ async function exerciseReviewParity(
                 }),
             };
             const sendApprovedPost = async () => {
-                const response = await post(`/v1/actions/${actionId}`, approvedPost);
+                const response = await post(`/v1/actions/${mountedActionId}`, approvedPost);
                 const body = await response.json();
                 expect(response.status, JSON.stringify(body)).toBe(200);
                 const opened = parseExternalActionResponseEnvelopeV1(body);
                 if (!opened) throw new Error('The approved POST returned an invalid response envelope');
                 return opened;
             };
-            const receipts = () => db.deployment.findMany({ where: { environmentId: address.environmentId },
-                select: { id: true, requestKey: true, state: true } });
+            return { approvedRequestId, approvedAuthorization, sendApprovedPost };
+        };
 
+        if (replay) {
+            let rolloutInput = input;
+            let rolloutAddress = address;
+            if (actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
+                const deploy = async (requestKey: string) => {
+                    const deployInput = { ...input, requestKey };
+                    const mountedPress = await pressMountedDeployment(randomUUID(), DEPLOYMENT_DEPLOY_ACTION_ID_V1, deployInput);
+                    const { sendApprovedPost } = await approveMountedDeployment(DEPLOYMENT_DEPLOY_ACTION_ID_V1, deployInput, mountedPress);
+                    const { execution } = await sendApprovedPost();
+                    expect(execution).toMatchObject({ ok: true, result: { ok: true, state: 'succeeded' } });
+                    if (!execution.ok) throw new Error('Prerequisite Deploy did not succeed');
+                    const { deploymentId } = readRecord(execution.result);
+                    if (typeof deploymentId !== 'string') throw new Error('Prerequisite Deploy did not return its receipt');
+                    return deploymentId;
+                };
+                const originalDeploymentId = await deploy(randomUUID());
+                if (actionId === DEPLOYMENT_PROMOTE_ACTION_ID_V1) {
+                    const destination = await createEnvironment('Promote destination');
+                    rolloutAddress = { ...address, environmentId: destination.environmentId };
+                    rolloutInput = { ...rolloutAddress, sourceEnvironmentId: address.environmentId,
+                        sourceDeploymentId: originalDeploymentId, artifact: 'image', requestKey: randomUUID() };
+                } else {
+                    await deploy(randomUUID());
+                    rolloutInput = { ...address, deploymentId: originalDeploymentId, requestKey: randomUUID() };
+                }
+            }
+
+            const receipts = () => db.deployment.findMany({ where: { environmentId: rolloutAddress.environmentId },
+                orderBy: { id: 'asc' }, select: { id: true, requestKey: true, state: true } });
+            const previous = await receipts();
+            const mountedPress = await pressMountedDeployment(randomUUID(), actionId, rolloutInput);
+            let approvalPress = mountedPress;
+            if (actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
+                expect(mountedPress.press).toMatchObject(isReview);
+                approvalPress = { ...mountedPress, press: await mountedPress.send() };
+                expect(await receipts()).toEqual(previous);
+            }
+            const { approvedRequestId, approvedAuthorization, sendApprovedPost } = await approveMountedDeployment(actionId, rolloutInput, approvalPress);
+            replay.holdNextTransition = true;
             const first = sendApprovedPost();
             let receiptId: string;
             let during: ReturnType<typeof sendApprovedPost>;
@@ -591,8 +664,10 @@ async function exerciseReviewParity(
                     throw new Error(`The first approved POST returned before the receipt transition: ${JSON.stringify(result)}`);
                 })]);
                 const running = await receipts();
-                expect(running).toEqual([{ id: expect.any(String), requestKey: input.requestKey, state: 'queued' }]);
-                receiptId = running[0].id;
+                const added = running.filter(receipt => !previous.some(previousReceipt => previousReceipt.id === receipt.id));
+                expect(running).toEqual(expect.arrayContaining(previous));
+                expect(added).toEqual([{ id: expect.any(String), requestKey: rolloutInput.requestKey, state: 'queued' }]);
+                receiptId = added[0].id;
 
                 // Verify the second request at the daemon's signed Home boundary while the first is still held.
                 replay.verifyingToken = approvedAuthorization.token;
@@ -607,10 +682,13 @@ async function exerciseReviewParity(
 
             const [settled, concurrentReplay] = await Promise.all([first, during]);
             expect(settled).toMatchObject({ requestId: approvedRequestId, actionId,
-                execution: { ok: true, result: { ok: true, environmentId: address.environmentId, deploymentId: receiptId, state: 'succeeded' } } });
+                execution: { ok: true, result: { ok: true, environmentId: rolloutAddress.environmentId, deploymentId: receiptId, state: 'succeeded' } } });
             expect(concurrentReplay).toEqual(settled);
             expect(await sendApprovedPost()).toEqual(settled);
-            expect(await receipts()).toEqual([{ id: receiptId, requestKey: input.requestKey, state: 'succeeded' }]);
+            const final = await receipts();
+            expect(final).toHaveLength(previous.length + 1);
+            expect(final).toEqual(expect.arrayContaining([...previous,
+                { id: receiptId, requestKey: rolloutInput.requestKey, state: 'succeeded' }]));
             return;
         }
 
