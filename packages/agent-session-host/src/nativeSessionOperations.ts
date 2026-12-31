@@ -542,11 +542,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (!source) return admitted;
         const {
             discussionAddressing: _discussionAddressing, requestLocalId: _requestLocalId,
-            followsSessionPolicy: _followsSessionPolicy, ...turn
+            followsSessionPolicy: _followsSessionPolicy, workStartPreferencesV1: _workStartPreferencesV1,
+            workStartPlanModeUpdatedAt: _workStartPlanModeUpdatedAt, ...turn
         } = admitted;
         return Object.freeze({
             ...turn,
             sourceInputId: source.inputId,
+            ...(source.workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt: source.workStartPlanModeUpdatedAt } : {}),
+            ...(source.workStartPreferencesV1 ? { workStartPreferencesV1: source.workStartPreferencesV1 } : {}),
             ...(source.requestLocalId ? { requestLocalId: source.requestLocalId } : {}),
             ...(source.discussionAddressing ? { discussionAddressing: source.discussionAddressing } : {}),
             ...(source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {}),

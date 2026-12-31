@@ -1,3 +1,5 @@
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { readWorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter, quietClaimedFollowReport, type Metadata, type PermissionMode, type UserMessage } from '@/api/types';
 import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -318,6 +320,10 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     // The queue consumes the canonical envelope Message admission persisted.
     // It must not rerun ingress local-path trust; alias-only legacy metadata is
     // the sole path that still reaches the compatibility reader below.
+    const workStartPreferencesV1 = receipt.success ? readWorkStartPreferencesV1(message.meta) : undefined;
+    const planMetadata = workStartPreferencesV1?.bigWork === 'show_plan_first' ? session.getMetadataSnapshot?.() : null;
+    const workStartPlanModeUpdatedAt = workStartPreferencesV1?.bigWork === 'show_plan_first'
+      ? (planMetadata ? readAcpSessionModeIntentFromMetadata(planMetadata)?.updatedAt : undefined) ?? 0 : undefined;
     const admittedStructuredInput = readAdmittedHappierStructuredInputV1FromMeta(message.meta);
     const actionRequestAttributionV1 = message.actionRequestAttributionV1
       ? materializeActionRequestAttributionV1(message.actionRequestAttributionV1) : undefined;
@@ -490,6 +496,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         ? { modelSelection }
         : {}),
       ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+      ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}),
+      ...(workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt } : {}),
       ...(inputContextBlock ? { inputContextBlock } : {}),
       ...(inputProvenance ? { inputProvenance } : {}),
       ...(returnedAnswer ? { returnedAnswer } : {}),
@@ -527,6 +535,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         ? { sessionMedia: admittedSessionMedia.media }
         : {}),
       ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+      ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}),
+      ...(workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt } : {}),
       ...(inputContextBlock ? { inputContextBlock } : {}),
       ...(inputProvenance ? { inputProvenance } : {}),
       ...(reviewInput ? { reviewInput } : {}),
@@ -576,7 +586,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           mode: queueMode,
           // Protected originals can be independently withdrawn after queueing.
           // Keep their native dispatch and rejection settlement independent too.
-          isolate: Boolean(causalPermissionAuthority),
+          isolate: Boolean(causalPermissionAuthority || workStartPreferencesV1?.bigWork || workStartPreferencesV1?.saveAsTasks),
         });
       }
       if (opts.inFlightSteer?.isTurnInFlight()) notifyPromptQueuedDuringTurnBestEffort();
@@ -944,6 +954,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
                 ? { [nativePendingVerifiedPresentWriter]: queuedPrompt[nativePendingVerifiedPresentWriter] } : {}),
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+              ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}),
+              ...(workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt } : {}),
               ...(preparedDispatch.structuredInput ? { structuredInput: preparedDispatch.structuredInput } : {}),
             });
             void preparedDispatch.retainComposition({ deliveryKind: 'steer', observedAtMs: Date.now(), turnId: null });

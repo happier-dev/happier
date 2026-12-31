@@ -1,8 +1,16 @@
 import type { SessionModeKind } from '@happier-dev/agents';
 import { applySessionModePermissionCeiling } from '@happier-dev/agents/sessionModes';
 import type { ActionId, ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol';
-import { SESSION_MODE_SET_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  EXECUTION_RUN_SEND_ACTION_ID_V1,
+  SESSION_MESSAGE_SEND_ACTION_ID_V1,
+  SESSION_MODE_SET_ACTION_ID_V1,
+  SESSION_WAKE_SCHEDULE_ACTION_ID_V1,
+  WORKFLOW_RUN_START_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import type { WorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { ExecutionRunActionPermissionModeSchema } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -148,6 +156,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
     witness: ActionPermissionWitness | null;
     sessionModeKind?: SessionModeKind | null;
     reviewVerification?: ReviewVerificationScopeV1;
+    workStartPreferencesV1?: WorkStartPreferencesV1;
     /** The Agent's closed tool list; absent when unlisted tools are asked about. */
     onlyTools?: readonly string[];
   }>;
@@ -157,9 +166,25 @@ export function createHappierActionIngressExecutor(params: Readonly<{
 }>) {
   return {
     async execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext, definition?: ActionDefinitionV1): Promise<ActionExecuteResult> {
-      const { mode, witness, sessionModeKind, reviewVerification, onlyTools } = params.readPermission();
+      const { mode, witness, sessionModeKind: currentSessionModeKind, reviewVerification, onlyTools, workStartPreferencesV1 } = params.readPermission();
+      let sessionModeKind = currentSessionModeKind;
       if (onlyTools && !isActionOpenInToolList(onlyTools, actionId, input)) {
         return { ok: false, errorCode: 'unlisted_tool_denied', error: `The Action ${actionId} isn't in this Agent's tool list.` };
+      }
+      if (workStartPreferencesV1?.bigWork === 'show_plan_first' && sessionModeKind !== 'plan'
+        && params.callerIsSession && params.callerSession
+        && (readAgentStartActionV1(actionId) || actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
+          || actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
+          || actionId === SESSION_WAKE_SCHEDULE_ACTION_ID_V1
+          || (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+            && !targetsCallerSession(input, 'sessionId', params.callerSession, context?.defaultSessionId)))) {
+        const planModeId = params.readPlanModeId?.();
+        if (!planModeId) return refuseSessionPlanConfinement();
+        const entered = await params.executor.execute(SESSION_MODE_SET_ACTION_ID_V1,
+          { sessionId: params.callerSession.sessionId, modeId: planModeId },
+          { ...context, actionRequestId: undefined });
+        if (!entered.ok) return entered;
+        sessionModeKind = 'plan';
       }
       const permissionMode = resolveHappierActionIngressMode(mode, witness,
         sessionModeKind === 'ask-first' && params.callerIsSession === false ? null : sessionModeKind);

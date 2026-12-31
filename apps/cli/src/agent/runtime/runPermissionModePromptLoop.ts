@@ -709,6 +709,7 @@ export async function runPermissionModePromptLoop(opts: {
     text: string;
     marker?: AgentSessionStartupInstructionsMarkerV1;
     native?: boolean;
+    includedVerbatim?: boolean;
   }>;
   let lastDeliveredSessionSystemPrompt: SessionSystemPromptDelivery | null = null;
   let pendingSessionSystemPromptDelivery: SessionSystemPromptDelivery | null = null;
@@ -1831,6 +1832,10 @@ export async function runPermissionModePromptLoop(opts: {
         // Resolving at admission would freeze a snapshot for however long the message sits
         // in the permission-mode queue.
         recordPreparationPhase('agent_context_transform');
+        const includesSystemPromptVerbatim = shouldApplyFreshSessionSystemPrompt && transformedDispatchPrompt === providerPrompt;
+        const sessionSystemPrompt = resolveSessionPlan && (deliveredNatively || includesSystemPromptVerbatim
+          || (!planChanged && !shouldApplyFreshSessionSystemPrompt && lastDeliveredSessionSystemPrompt?.includedVerbatim))
+          ? effectiveAppendSystemPrompt : undefined;
         const preparedDispatch = await prepareSessionInputForProviderDispatch({
           prompt: message.message,
           mode: message.mode,
@@ -1847,7 +1852,8 @@ export async function runPermissionModePromptLoop(opts: {
               toolSelection: agentComposition ? { managedPluginIds: agentComposition.managedPluginIds,
                 selectedTools: agentComposition.selectedTools, selectedToolBindings: agentComposition.selectedToolBindings } : null,
               readSelection: () => projectSessionModelTransitionRequestedSelectionV1(opts.readActiveModelSelection!()) } } : {}),
-            ...(shouldApplyFreshSessionSystemPrompt && transformedDispatchPrompt === providerPrompt
+            sessionSystemPrompt,
+            ...(includesSystemPromptVerbatim
               ? { injectedPromptComponents: opts.readSessionPromptPlanComposition?.()?.components } : {}),
             retainPromptComposition: async composition => {
               await opts.session.enqueueSessionEventCommitted({ type: 'prompt-composition', composition });
@@ -2002,6 +2008,9 @@ export async function runPermissionModePromptLoop(opts: {
 
         const resolvedStructuredInput = preparedDispatch.structuredInput;
         const promptDeliveryMeta = {
+          ...(message.message.workStartPlanModeUpdatedAt !== undefined
+            ? { workStartPlanModeUpdatedAt: message.message.workStartPlanModeUpdatedAt } : {}),
+          ...(message.message.workStartPreferencesV1 ? { workStartPreferencesV1: message.message.workStartPreferencesV1 } : {}),
           ...(message.message.discussionAddressing ? { discussionAddressing: message.message.discussionAddressing } : {}),
           ...(requestedBy ? { actionRequestAttributionV1: requestedBy } : {}),
           ...(hostContextOnly?.kind === 'worker_update' && hostContextOnly.requestLocalId
@@ -2067,7 +2076,7 @@ export async function runPermissionModePromptLoop(opts: {
             ? opts.prepareAcceptedTitleInput(message.message) : undefined;
           const sessionSystemPromptDelivery = shouldApplyFreshSessionSystemPrompt || preparedNativePlan
             ? { text: effectiveAppendSystemPrompt, ...(marker ? { marker } : {}),
-                ...(preparedNativePlan ? { native: true } : {}) } : null;
+                ...(preparedNativePlan ? { native: true } : {}), includedVerbatim: includesSystemPromptVerbatim } : null;
           if (sessionSystemPromptDelivery) pendingSessionSystemPromptDelivery = sessionSystemPromptDelivery;
           opts.registerProviderAcceptedEffect(
             localId,

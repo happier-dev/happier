@@ -1,4 +1,5 @@
 import type { Message } from '@happier-dev/session-core/messages';
+import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { WorkflowStepExecutionSelectionSchema, type WorkflowDefinitionV1, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { expect, vi } from 'vitest';
@@ -532,7 +533,7 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
             /** `file` goes to the Session first and the message names it, as when the person attaches one. */
             async submitSessionMessage(sessionId: string, text: string, file?: Readonly<{ name: string; bytes: Uint8Array<ArrayBuffer> }>,
                 recipient?: import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientV1,
-                metaOverrides?: Record<string, unknown>) {
+                metaOverrides?: Record<string, unknown>, projectDefaults?: ManagedSessionDefaultsContext) {
                 const [{ submitAppSessionComposerMessage }, { createSyncBackedSubmitPort },
                     { captureActiveServerAccountScopeLifetime }, { getPermissionModeOverrideForSpawn }] = await Promise.all([
                     import('@/components/sessions/transcript/source/appSessionTranscriptActions'),
@@ -570,6 +571,7 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     resumeCapabilityOptions: { accountSettings: settings },
                     permissionOverride: getPermissionModeOverrideForSpawn(session),
                     callerSurface: 'session_composer',
+                    ...(projectDefaults ? { workStartProjectDefaults: { context: projectDefaults, scope: accountLifetime.scope } } : {}),
                     ...(recipient ? { recipient } : {}),
                     ...attachment,
                     ...(metaOverrides ? { metaOverrides: { ...attachment.metaOverrides, ...metaOverrides } } : {}),

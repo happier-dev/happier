@@ -1866,21 +1866,25 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
                       })
                     : [];
                   const structuredInput = initialInput.structuredInput;
-                  if (!structuredInput && authoredComposerAttachments.length === 0) {
+                  const workStartPreferencesV1 = initialInput.workStartPreferencesV1;
+                  if (!structuredInput && authoredComposerAttachments.length === 0 && !workStartPreferencesV1) {
                     return admission;
                   }
                   return {
                     ...admission,
                     meta: {
-                      [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {
-                        ...(structuredInput ?? { v: 1 }),
-                        ...(authoredComposerAttachments.length > 0
-                          ? { composerAttachments: [
-                              ...(structuredInput?.composerAttachments ?? []),
-                              ...authoredComposerAttachments,
-                            ] }
-                          : {}),
-                      },
+                      ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}),
+                      ...(structuredInput || authoredComposerAttachments.length > 0 ? {
+                        [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {
+                          ...(structuredInput ?? { v: 1 }),
+                          ...(authoredComposerAttachments.length > 0
+                            ? { composerAttachments: [
+                                ...(structuredInput?.composerAttachments ?? []),
+                                ...authoredComposerAttachments,
+                              ] }
+                            : {}),
+                        },
+                      } : {}),
                     },
                   };
                 },

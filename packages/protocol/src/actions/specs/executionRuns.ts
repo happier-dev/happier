@@ -42,6 +42,7 @@ import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '../../inputs/inputType
 
 import { readCrewRunRowSelectorV1 } from '../agentStartActions.js';
 import { CrewRowV1Schema } from '../../sessions/crews/crewArtifactV1.js';
+import { TaskResourceAddressV1Schema } from '../../todos/taskResourceAddressV1.js';
 
 export const BackendTargetKeyInputSchema = lazyZodSchema(() => z.union([BackendTargetKeySchema, BackendTargetKeyV2Schema]));
 
@@ -109,6 +110,7 @@ export const PlanStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObj
 export const DelegateStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
   display: ExecutionRunStartRequestBaseSchema.shape.display,
   workspaceChoice: z.optional(SharedRunWorktreePlacementV1Schema),
+  taskId: z.optional(TaskResourceAddressV1Schema.shape.taskId),
   crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
   backendTargetKeys: z.optional(IntentStartCommonSchema.shape.backendTargetKeys),
   permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),

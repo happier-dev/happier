@@ -13,6 +13,8 @@ import type { RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 
 export type NativeInputCorrelation = Readonly<{
     discussionAddressing?: DiscussionAddressingV1;
+    workStartPlanModeUpdatedAt?: number;
+    workStartPreferencesV1?: AgentInvocationTurnAdmissionWitness['workStartPreferencesV1'];
     actionRequestAttributionV1?: ActionRequestAttributionV1;
     requestLocalId?: string;
     sealedGitIdentityV1?: string;
@@ -117,6 +119,8 @@ export function createNativeAgentTurnAdmissionWitness(
     }
     return Object.freeze({
         inputId: correlation.inputId,
+        ...(correlation.workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt: correlation.workStartPlanModeUpdatedAt } : {}),
+        ...(correlation.workStartPreferencesV1 ? { workStartPreferencesV1: correlation.workStartPreferencesV1 } : {}),
         ...(correlation.requestLocalId ? { requestLocalId: correlation.requestLocalId } : {}),
         ...(correlation.discussionAddressing ? { discussionAddressing: Object.freeze({ ...correlation.discussionAddressing }) } : {}),
         ...(correlation.actionRequestAttributionV1 ? {
@@ -172,6 +176,8 @@ export function resolveNativeInputCorrelation(
     }
     return Object.freeze({
         inputId,
+        ...(meta?.workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt: meta.workStartPlanModeUpdatedAt } : {}),
+        ...(meta?.workStartPreferencesV1 ? { workStartPreferencesV1: meta.workStartPreferencesV1 } : {}),
         ...(meta?.requestLocalId ? { requestLocalId: meta.requestLocalId } : {}),
         ...(discussionAddressing ? { discussionAddressing: Object.freeze({ ...discussionAddressing }) } : {}),
         ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),

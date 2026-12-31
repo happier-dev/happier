@@ -1102,7 +1102,10 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Optional delivery leaf used by a surface that needs specialized ingress semantics. */
   sessionSendMessage?: (args: Parameters<SessionMessageDelivery>[0], delivery?: SessionMessageDelivery) => ReturnType<SessionMessageDelivery>;
   /** Session authoring borrows the Account settings already captured for Action admission. */
-  sessionMessageAuthoringInput?: (settings?: ActionAdmissionSettings['settings']) => unknown;
+  sessionMessageAuthoringInput?: (settings?: ActionAdmissionSettings['settings'], admission?: Readonly<{
+    scope: LazyActionAccountContext['accountLifetime']['scope'];
+    rawSettings?: Readonly<Record<string, unknown>>;
+  }>) => unknown;
   /** When an inviter asks an already bound Crew member, only resume a failed startup. */
   recoverFailedSessionStart?: true | 'discussion_launch_unavailable';
   /** Captured host constraint on the resolved recipient, evaluated once before delivery. */
@@ -8524,7 +8527,7 @@ export async function withDefaultActionExecuteContext<TResult>(
   opts: DefaultActionExecutorOptions,
   context: DefaultActionExecuteContext,
   work: (executor: ReturnType<typeof buildDefaultActionExecutor>, account: LazyActionAccountContext,
-    settings: ActionAdmissionSettings['settings']) => Promise<TResult>,
+    settings: ActionAdmissionSettings['settings'], rawSettingsBaseline: ActionAdmissionSettings['rawSettingsBaseline']) => Promise<TResult>,
   executedActionId?: ActionId,
   followReadInputs?: SessionFollowReadInputs,
 ): Promise<TResult> {
@@ -8554,7 +8557,7 @@ export async function withDefaultActionExecuteContext<TResult>(
           ? opts?.listedProjectSourceRequirements : undefined,
         ...(context.voiceSpeechSource ? { voiceSpeechSource: context.voiceSpeechSource } : {}),
         ...(listContributedActionDefinitions ? { listContributedActionDefinitions } : {}),
-        ...(context.openRoute ? { openRoute: context.openRoute } : {}) }, { account, ...admission }, followReadInputs), account, admission.settings);
+        ...(context.openRoute ? { openRoute: context.openRoute } : {}) }, { account, ...admission }, followReadInputs), account, admission.settings, admission.rawSettingsBaseline);
       const effectClass = executedActionId ? getActionSpec(executedActionId).sideEffectClass : undefined;
       // Return an effect's actual disposition to its captured invoker. Retirement
       // suppresses Account projection publication, but cannot rewrite an acknowledgement.
@@ -8985,9 +8988,10 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     const setupFailure = readManagedOneOffSetupInputFailure(actionId, input);
     if (setupFailure) return setupFailure;
     const authorInput = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageAuthoringInput : undefined;
-    const prepareAuthoredInput = (settings?: ActionAdmissionSettings['settings']) => {
+    const prepareAuthoredInput = (settings?: ActionAdmissionSettings['settings'],
+      admission?: Parameters<NonNullable<DefaultActionExecutorOptions['sessionMessageAuthoringInput']>>[1]) => {
       if (!authorInput) return { ok: true as const, input };
-      const value = authorInput(settings);
+      const value = authorInput(settings, admission);
       if (!confirmInFlow || opts?.sessionMessageComposerSubmission?.homePictureSubmission) return { ok: true as const, input: value };
       const parsed = getActionSpec(actionId).inputSchema.safeParse(value);
       return parsed.success ? { ok: true as const, input: parsed.data }
@@ -9027,9 +9031,11 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     try {
       const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(executorOpts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource,
         managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, hostedDeploymentBrokerEntry, workflowTriggerArmingPreset, newWorkflowTriggerId, registryListRead,
-        archiveInput: input, invocation: { actionId, input, context }, serverId }, async (executor, account, settings) => {
+        archiveInput: input, invocation: { actionId, input, context }, serverId }, async (executor, account, settings, rawSettingsBaseline) => {
         if (authorInput) {
-          const prepared = prepareAuthoredInput(settings);
+          const prepared = prepareAuthoredInput(settings, {
+            scope: account.accountLifetime.scope, rawSettings: rawSettingsBaseline?.raw,
+          });
           if (!prepared.ok) return prepared;
           input = prepared.input;
         }

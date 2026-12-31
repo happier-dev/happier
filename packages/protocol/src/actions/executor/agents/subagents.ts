@@ -177,6 +177,8 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
               const targetSelection = connectedSelections.selections.get(startKey)!;
               const connectedServices = targetSelection.bindings;
               const connectedServicesDefaultServiceIds = targetSelection.defaultServiceIds;
+              const actionRequestId = executionRunDispatchOpts?.actionRequestId;
+              const attachedTaskStart = intent === 'delegate' && ctx.workStartPreferencesV1?.saveAsTasks === 'always';
               return startExecutionRunWithSelection(
                 sessionId,
                 {
@@ -243,7 +245,10 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                         ...(backendTargetKey === undefined ? {} : { backendTargetKey }) } }
                     : {}),
                 },
-                { ...executionRunDispatchOpts, ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}) }, ctx,
+                { ...executionRunDispatchOpts,
+                  ...(attachedTaskStart && index > 0 && actionRequestId
+                    ? { actionRequestId: JSON.stringify([actionRequestId, index]) } : {}),
+                  ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}) }, ctx,
               );
           };
           let producerStart: ReturnType<typeof startOne> | undefined;

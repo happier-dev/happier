@@ -1,0 +1,90 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import {
+  ActionApprovalRequestCreatedResultSchema,
+  createActionExecuteFailureError,
+  type ActionExecuteResult,
+} from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+  INTERNAL_TASK_CREATE_ACTION_ID_V1,
+  INTERNAL_TASK_READ_ACTION_ID_V1,
+  INTERNAL_TASK_TRANSITION_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import {
+  InternalTaskCreateOutputSchema, InternalTaskReadOutputSchema, InternalTaskTransitionOutputSchema,
+} from '@happier-dev/protocol/actions/internalTaskActions';
+
+import type { ExecutionRunRpcHandlerContext } from './registerExecutionRunRpcHandlers';
+
+function refuse(errorCode: string, details?: unknown): never {
+  throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, details });
+}
+
+function taskActionOutput(output: ActionExecuteResult): unknown {
+  if (!output.ok) throw createActionExecuteFailureError(output);
+  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(output.result);
+  if (approval.success) refuse('approval_required', approval.data);
+  return output.result;
+}
+
+export async function saveAndTakeDelegatedRunTask(input: Readonly<{
+  resolveExecutor: ExecutionRunRpcHandlerContext['resolveOwnAccountActionExecutor'];
+  context: ActionExecutorContext;
+  runId: string;
+  sessionId: string;
+  taskId?: string;
+  title?: string;
+  instructions?: string;
+}>): Promise<() => Promise<void>> {
+  const { context, runId, sessionId } = input;
+  const executor = await input.resolveExecutor?.(context.signal);
+  if (!executor) refuse('requester_account_context_unavailable');
+
+  const attempt = { sessionId, runId };
+  let taskId = input.taskId;
+  if (taskId === undefined) {
+    const title = input.title?.trim() || input.instructions?.trim();
+    if (!title) refuse('invalid_input');
+
+    const saved = InternalTaskCreateOutputSchema.parse(taskActionOutput(await executor.execute(
+      INTERNAL_TASK_CREATE_ACTION_ID_V1,
+      { plan: { source: { kind: 'session_work', id: runId }, sessionId, tasks: [
+        { id: runId, title, details: input.instructions },
+      ] } },
+      { ...context, actionRequestId: JSON.stringify([runId, INTERNAL_TASK_CREATE_ACTION_ID_V1]) },
+    )));
+    if (saved.status !== 'plan_applied') refuse('reason' in saved ? saved.reason : 'task_save_unavailable');
+    taskId = saved.tasks.find(({ planTaskId }) => planTaskId === runId)?.taskId;
+    if (taskId === undefined) refuse('task_save_unavailable');
+  }
+
+  const existing = InternalTaskReadOutputSchema.parse(taskActionOutput(await executor.execute(
+    INTERNAL_TASK_READ_ACTION_ID_V1,
+    { taskId },
+    { ...context, actionRequestId: JSON.stringify([runId, INTERNAL_TASK_READ_ACTION_ID_V1]) },
+  )));
+  if (existing.status !== 'applied') refuse('reason' in existing ? existing.reason : 'task_save_unavailable');
+  if (existing.todo.version === undefined) refuse('task_version_unavailable');
+  const previousAttempt = existing.todo.attemptBinding;
+  if (input.taskId !== undefined && existing.todo.savedLeadSessionId !== sessionId) refuse('task_claim_lost');
+  const replaceAttempt = previousAttempt?.sessionId === sessionId && previousAttempt.runId === undefined
+    ? previousAttempt : undefined;
+  const taken = InternalTaskTransitionOutputSchema.parse(taskActionOutput(await executor.execute(
+    INTERNAL_TASK_TRANSITION_ACTION_ID_V1,
+    { taskId, scope: existing.scope, expectedVersion: existing.todo.version,
+      state: 'started', claim: { kind: 'take', attemptBinding: attempt, takeKey: runId,
+        ...(replaceAttempt === undefined ? {} : { replaceAttempt }) } },
+    { ...context, actionRequestId: JSON.stringify([runId, INTERNAL_TASK_TRANSITION_ACTION_ID_V1]) },
+  )));
+  if (taken.status !== 'applied') refuse('reason' in taken ? taken.reason : 'task_take_unavailable');
+  if (!taken.claimOwnedByCall) refuse('task_claim_lost');
+
+  return async () => {
+    const released = InternalTaskTransitionOutputSchema.parse(taskActionOutput(await executor.execute(
+      INTERNAL_TASK_TRANSITION_ACTION_ID_V1,
+      { taskId, scope: taken.scope, expectedVersion: taken.todo.version,
+        state: 'unstarted', claim: { kind: 'release', attemptBinding: attempt } },
+      { ...context, signal: undefined, actionRequestId: JSON.stringify([runId, INTERNAL_TASK_TRANSITION_ACTION_ID_V1, 'release']) },
+    )));
+    if (released.status !== 'applied') refuse('reason' in released ? released.reason : 'task_claim_lost');
+  };
+}

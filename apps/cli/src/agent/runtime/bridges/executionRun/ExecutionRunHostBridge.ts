@@ -5162,6 +5162,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const started = await startExecutionRun({
         admitStart: admitStart ? runId => admitStart(runId, preparedParams) : undefined,
         onUncreatedRunStartEnded: settleWorker,
+        saveAndTakeTask: startCaller?.saveAndTakeTask,
         runtimeAccountId: this.runtimeAccountId,
         readDetachedTranscriptPublisher: this.readDetachedTranscriptPublisher.bind(this),
         requestedByOwner: requestedBy === 'account_owner',

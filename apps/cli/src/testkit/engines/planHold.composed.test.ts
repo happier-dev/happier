@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
-import { accountSettingsParse, API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { accountSettingsParse, API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, FeaturesResponseSchema, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol';
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
@@ -438,7 +438,10 @@ describe('encrypted Session Plan continuation on Home', () => {
     });
     try {
       const isOwner = requester === 'owner';
-      const localId = isOwner ? await stored.enqueueOwnerInput(text) : await stored.enqueueSharedInput(text);
+      const preferences = { workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first' } };
+      const localId = isOwner
+        ? await stored.enqueueOwnerInput(text, undefined, preferences)
+        : await stored.enqueueSharedInput(text);
       const admittedAccount = SessionInputAdmissionReceiptV1Schema.parse(
         (await stored.readPending()).find(row => row.localId === localId)?.inputAdmissionReceipt,
       ).actorAccountId;
@@ -447,9 +450,20 @@ describe('encrypted Session Plan continuation on Home', () => {
       const reconciled = vi.spyOn(stored.client, 'reconcileSessionInputForProviderDispatch');
       const conversation = await openSession(engine, null, undefined, undefined, stored);
       const client = conversation.readSessionClient();
-      const runtime = createHappierMcpServer(client, {
-        accountSettings: accountSettingsParse({}), credentials: stored.credentials,
-      });
+      const accountSettings = accountSettingsParse({});
+      const runtime = createHappierMcpServer(client, { accountSettings, credentials: stored.credentials });
+      const call = (actionId: string, input: unknown) =>
+        runtime.executeTool({ toolName: 'action_execute', args: { actionId, input } });
+      const helper = { initialInput: { text: 'Verify the implementation' } };
+      const helperId = randomUUID();
+      const daemon = isOwner ? await createSessionDaemonAuthorityFixture({
+        sessionId: client.sessionId,
+        agentStartPolicy: projectRequesterAgentStartPolicyV1(accountSettings),
+        execute: async operation => {
+          expect(operation.actionId).toBe('session.spawn_new');
+          return { ok: true, result: { sessionId: helperId } };
+        },
+      }) : undefined;
       try {
         const first = await vi.waitFor(async () => {
           expect(engine.vendor.prompts).toHaveLength(1);
@@ -465,13 +479,16 @@ describe('encrypted Session Plan continuation on Home', () => {
           return witness;
         }, { timeout: 5_000 });
         expect(reconciled.mock.calls.map(([input]) => input.localId)).toEqual([localId]);
-        const entered = await runtime.executeTool({
-          toolName: 'action_execute', args: { actionId: 'session.mode.set', input: { modeId: 'plan' } },
-        });
         if (isOwner) {
-          expect(entered, JSON.stringify(entered)).toMatchObject({ ok: true });
+          expect(first).toMatchObject(preferences);
+          expect(await call('session.spawn_new', helper)).toMatchObject({
+            ok: false, errorCode: 'permission_exceeds_ceiling', error: expect.stringContaining('wait for the person'),
+          });
+          expect(daemon?.actionRequestCount).toBe(0);
         } else {
-          expect(entered).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+          expect(await call('session.mode.set', { modeId: 'plan' })).toMatchObject({
+            ok: false, errorCode: 'permission_denied',
+          });
           // Exercise the native host handoff with this editor's active turn. The Action
           // remains owner-only, as asserted above.
           const completeSwitch = await client.applySessionPlanConfinement?.('plan');
@@ -489,6 +506,19 @@ describe('encrypted Session Plan continuation on Home', () => {
           actionRequestAttributionV1: first?.actionRequestAttributionV1,
         });
         await engine.vendor.say('Here is the confined plan for the request');
+        if (isOwner) {
+          await vi.waitFor(async () => {
+            const transcript = await stored.readTranscript();
+            expect(transcript.some(row => JSON.stringify(stored.openTranscriptContent(row.content)).includes('Here is the confined plan'))).toBe(true);
+          });
+          // These engines apply the chosen Build mode on the next provider input.
+          // The person can release the held Happier work while this Plan turn is still active.
+          await conversation.chooseMode('');
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBeNull();
+          expect(conversation.readActiveTurnAdmissionWitness()).toMatchObject(preferences);
+          expect(await call('session.spawn_new', helper)).toMatchObject({ ok: true, result: { sessionId: helperId } });
+          expect(daemon?.actionRequestCount).toBe(1);
+        }
         await engine.vendor.finishTurn();
         await vi.waitFor(async () => {
           const projection = await stored.client.readSessionTurnsProjection();
@@ -499,11 +529,19 @@ describe('encrypted Session Plan continuation on Home', () => {
           expect(transcript.some(row => JSON.stringify(stored.openTranscriptContent(row.content)).includes('Here is the confined plan'))).toBe(true);
         }, { timeout: 5_000 });
 
-        await conversation.chooseMode('');
-        const nextId = await stored.enqueueOwnerInput('Start implementing the plan');
-        await vi.waitFor(() => expect(reconciled.mock.calls.map(([input]) => input.localId)).toEqual([localId, nextId]));
+        if (!isOwner) await conversation.chooseMode('');
+        const start = 'Start implementing the plan';
+        const nextId = await stored.enqueueOwnerInput(start, undefined, isOwner ? preferences : undefined);
+        await vi.waitFor(() => {
+          expect(reconciled.mock.calls.map(([input]) => input.localId)).toEqual([localId, nextId]);
+          expect(engine.vendor.prompts[2]).toMatchObject({
+            text: expect.stringContaining(start), readOnlyWorkspace: false,
+          });
+        });
+        await engine.vendor.finishTurn();
       } finally {
         await runtime.mcp.close();
+        await daemon?.close();
         await conversation.dispose();
         reconciled.mockRestore();
       }
@@ -518,6 +556,126 @@ describe('limited API token input to a held Session', () => {
 
   beforeAll(async () => { home = await createProtectedFirstInputHomeHarness(); });
   afterAll(async () => { await home?.close(); });
+
+  it('releases plan-first work through later helper starts and a restarted publisher until the next person request',
+    () => withClaudeEngine(async engine => {
+      const text = 'Implement the new invoice export and delegate its verification.';
+      const stored = await home.createSession(text, {
+        enqueueImmediately: false, enqueueViaAccountHttp: true,
+        metadata: { path: engine.cwd, flavor: engine.agentId },
+      });
+      const preferences = { workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first' } };
+      const accountSettings = accountSettingsParse({});
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: stored.accountId })).toString('base64url')}.signature`, encryption: null };
+      const daemon = await createSessionDaemonAuthorityFixture({
+        sessionId: stored.sessionId,
+        agentStartPolicy: projectRequesterAgentStartPolicyV1(accountSettings),
+        execute: async operation => {
+          expect(operation.actionId).toBe('session.spawn_new');
+          return { ok: true, result: { sessionId: randomUUID() } };
+        },
+      });
+      try {
+        await stored.enqueueOwnerInput(text, undefined, preferences);
+        let conversation = await openSession(engine, null, undefined, undefined, stored);
+        let client = conversation.readSessionClient();
+        let runtime = createHappierMcpServer(client, { accountSettings, credentials });
+        const call = (actionId: string, input: unknown) =>
+          runtime.executeTool({ toolName: 'action_execute', args: { actionId, input } });
+        const spawn = (prompt: string) => call('session.spawn_new', { initialInput: { text: prompt } });
+        const held = { ok: false, errorCode: 'permission_exceeds_ceiling', error: expect.stringContaining('wait for the person') };
+        const finishTurn = async () => {
+          await engine.vendor.finishTurn();
+          await vi.waitFor(() => expect(conversation.readActiveTurnAdmissionWitness()).toBeNull());
+        };
+        try {
+          const schedule = vi.fn(async () => ({ wakeId: 'approved-wake', scheduledAt: '2027-01-02T03:04:05.000Z' }));
+          client.sessionWakeControl = schedule;
+          await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+          expect(engine.vendor.prompts[0]?.readOnlyWorkspace).not.toBe(true);
+          expect(engine.vendor.prompts[0]?.text).toContain('For big work, enter Plan mode');
+          for (const [actionId, input] of [
+            ['execution.run.start', {
+              intent: 'task', instructions: 'Verify the invoice export',
+              backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+              retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            }],
+            ['session.message.send', { sessionId: 'independent-session', message: 'Verify the invoice export' }],
+            ['session.wake.schedule', { inMinutes: 5 }],
+          ] as const) {
+            expect.soft(await call(actionId, input), actionId).toMatchObject(held);
+          }
+          expect(daemon.actionRequestCount).toBe(0);
+          expect(schedule).not.toHaveBeenCalled();
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBe('plan');
+
+          const exit = engine.vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Delegate the export tests' } });
+          void exit.catch(() => undefined);
+          const { id, requirementId } = await vi.waitFor(() => {
+            for (const [id, { nativeChoices }] of Object.entries(conversation.pendingAsks)) {
+              if (nativeChoices?.choices.some(choice => choice.id === 'allow')) {
+                return { id, requirementId: nativeChoices.requirementId };
+              }
+            }
+            throw new Error('The App does not offer Start');
+          });
+          // The authenticated Home socket stamps the owner context at this RPC boundary.
+          expect(await stored.client.rpcHandlerManager.handleRequest({
+            method: `${stored.sessionId}:session.permission.respond`,
+            params: { id, nativeChoice: { requirementId, choiceId: 'allow' } },
+            authorization: {
+              kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_PERMISSION_RESPOND, sessionId: stored.sessionId,
+              actor: { kind: 'accountUser', accountId: stored.accountId, relationship: 'owner' },
+            },
+          })).toBeUndefined();
+          await expect(exit).resolves.toBe('allowed from now on');
+          await vi.waitFor(() => expect(conversation.readMetadata()).toMatchObject({ sessionModeOverrideV1: { modeId: null } }));
+          const acceptedTurn = conversation.readActiveTurnAdmissionWitness();
+          expect(acceptedTurn).toMatchObject(preferences);
+          expect(await spawn('Verify the invoice export')).toMatchObject({ ok: true, result: { sessionId: expect.any(String) } });
+          expect(await spawn('Review the export documentation')).toMatchObject({ ok: true, result: { sessionId: expect.any(String) } });
+          expect(await call('session.wake.schedule', { inMinutes: 5 })).toMatchObject({ ok: true });
+          expect(schedule).toHaveBeenCalledTimes(1);
+          expect(conversation.readActiveTurnAdmissionWitness()?.turnId).toBe(acceptedTurn?.turnId);
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBeNull();
+          await finishTurn();
+
+          await stored.enqueueOwnerAutomationInput('The verification is back. Check its findings.');
+          await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+          expect(await spawn('Check the verification findings')).toMatchObject({ ok: true });
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBeNull();
+          await finishTurn();
+
+          await runtime.mcp.close();
+          await conversation.dispose();
+          await stored.restartPublisher({ retireBeforeDispatch: true });
+          await stored.client.refreshSessionSnapshotFromServerRequired({ reason: 'primaryTurnRuntimeState', afterCurrentRead: true });
+          const persisted = stored.client.getMetadataSnapshot();
+          expect(persisted).toMatchObject({ sessionModeOverrideV1: { modeId: null } });
+          conversation = await openSession(engine, null, persisted ?? undefined, undefined, stored);
+          client = conversation.readSessionClient();
+          runtime = createHappierMcpServer(client, { accountSettings, credentials });
+
+          await stored.enqueueOwnerAutomationInput('Continue checking the approved export.');
+          await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(3));
+          expect(await spawn('Check the last export example')).toMatchObject({ ok: true });
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBeNull();
+          await finishTurn();
+
+          await stored.enqueueOwnerInput('Implement and verify the new billing export.', undefined, preferences);
+          await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(4));
+          expect(await spawn('Verify the billing export')).toMatchObject(held);
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBe('plan');
+          expect(daemon.actionRequestCount).toBe(4);
+        } finally {
+          await runtime.mcp.close();
+          await conversation.dispose();
+        }
+      } finally {
+        await daemon.close();
+        await stored.close();
+      }
+    }), 30_000);
 
   it.each<{ agent: string; withEngine: WithSimulatedEngine }>([
     { agent: 'Codex', withEngine: withCodexEngine },

@@ -1,3 +1,8 @@
+import { readWorkStartPreferencesV1, resolveWorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
+import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readRetainedAccountSettingsRaw } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import { markManagedSessionDefaultsUnavailable, readManagedSessionDefaultsContext, readSessionManagedDefaultsTeamSelection } from '@/sync/ops/teams/managedSessionDefaults';
 import { createFrontDoorActionExecute, requireActionSuccess } from './frontDoorRuntimeActionExecutor';
 import { completeActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -113,6 +118,27 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
     return result;
 }
 
+/** The admission consumes the Account and scoped rows already observed by their owners. */
+function readAuthoredWorkStartPreferences(
+    options: SubmitSessionUserMessageOptions,
+    scope: ServerAccountScope,
+    rawSettings?: Readonly<Record<string, unknown>>,
+) {
+    const project = options.workStartProjectDefaults;
+    const projectContext = project && areServerAccountScopesEqual(project.scope, scope) ? project.context : undefined;
+    const { teamId } = readSessionManagedDefaultsTeamSelection(options.session.access);
+    const raw = rawSettings ?? readRetainedAccountSettingsRaw(scope);
+    const read = readManagedSessionDefaultsContext({
+        serverId: scope.serverId, memberAccountId: scope.accountId, teamId,
+        memberDefaults: raw === undefined ? undefined : { settings: projectStoredAccountLeveledSettingsV1(raw) },
+        ...(projectContext ? { context: projectContext } : {}),
+    });
+    if (read.status === 'unavailable' && read.reason === 'invalid_scope') return undefined;
+    const context = !projectContext && (project || options.session.projectKey)
+        ? markManagedSessionDefaultsUnavailable(read.context, 'project') : read.context;
+    return resolveWorkStartPreferencesV1({ context });
+}
+
 /** Composer and option-chip Send share Action admission; the incumbent submit owner keeps delivery and draft custody. */
 async function sendUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
     const embedded = isEmbedWindowContext();
@@ -140,17 +166,24 @@ async function sendUiSessionMessage(port: SessionSubmitPort, options: SubmitSess
     }
     const surface = options.actionContext?.surface ?? (options.hostAdmissionOrigin === 'voice' ? 'voice' : 'ui');
     let submitted: SubmitSessionUserMessageResult | undefined;
+    // Free-form message metadata is separate from the Account's admission-time decision.
+    const { workStartPreferencesV1: _callerWorkStartPreferences, ...callerMeta } = options.metaOverrides ?? {};
+    const metaOverrides = options.metaOverrides === undefined ? undefined : callerMeta;
     const execute = createFrontDoorActionExecute(undefined, {
         ...(options.homePictureSubmission?.drafts.length ? { sessionMessageComposerSubmission: {
             sourceComposerRef: { kind: 'session' as const, sessionId: options.sessionId },
             isCurrent: () => options.accountLifetime?.isCurrent() === true,
             homePictureSubmission: options.homePictureSubmission,
         } } : {}),
-        sessionMessageAuthoringInput: settings => {
+        sessionMessageAuthoringInput: (settings, admission) => {
+            const accountSettings = settings ?? options.resumeCapabilityOptions.accountSettings;
+            const workStartPreferences = !embedded && !options.recipient && !options.hostAdmissionOrigin && admission
+                ? readAuthoredWorkStartPreferences(options, admission.scope, admission.rawSettings) : undefined;
             const record = buildOutgoingUserTextRecord({ text: options.text, displayText: options.displayText,
                 session: options.session, permissionMode: options.session.permissionMode ?? 'default',
                 modelMode: options.session.modelMode, agentId: readSessionPresentationAgentId(options.session),
-                settings: settings ?? options.resumeCapabilityOptions.accountSettings ?? {}, metaOverrides: options.metaOverrides,
+                settings: accountSettings ?? {},
+                metaOverrides: workStartPreferences ? { ...metaOverrides, workStartPreferencesV1: workStartPreferences } : metaOverrides,
                 allowedModels: options.allowedModels, allowedPermissionModes: options.allowedPermissionModes,
                 inheritSessionExecutionOptions: options.inheritSessionExecutionOptions,
                 ...(options.hostAdmissionOrigin ? { hostAdmissionOrigin: options.hostAdmissionOrigin } : {}) });
@@ -175,10 +208,13 @@ async function sendUiSessionMessage(port: SessionSubmitPort, options: SubmitSess
             const submitPort = delivery ? createHomeDeliverySubmitPort(port, args, delivery, refusal => {
                 startRefusal = refusal;
             }) : port;
+            const admittedWorkStartPreferences = readWorkStartPreferencesV1(args.messageMeta);
             submitted = await submitSessionUserMessage(submitPort, { ...options, actionContext: context,
-                metaOverrides: permissionModeOverride
-                    ? { ...options.metaOverrides, permissionMode: permissionModeOverride }
-                    : options.metaOverrides,
+                metaOverrides: {
+                    ...metaOverrides,
+                    ...(permissionModeOverride ? { permissionMode: permissionModeOverride } : {}),
+                    ...(admittedWorkStartPreferences ? { workStartPreferencesV1: admittedWorkStartPreferences } : {}),
+                },
             });
             if (submitted.type === 'wake_failed' && startRefusal) {
                 submitted = {

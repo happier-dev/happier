@@ -5,6 +5,7 @@ import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigu
 import * as zMini from '../../zodRuntimePolicy.js';
 import { HomePictureUploadIdsV1Schema } from '../messages/homePictureUploadIdsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { WorkStartPreferencesV1Schema } from '../workStartPreferencesV1.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionSpawnEnvironmentVariablesV2Schema, SessionSpawnNewSelectionV2BaseSchema } from './sessionSpawnNewSelectionV2.js';
@@ -56,13 +57,13 @@ export { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '.
 
 /**
  * One Message-owned input admitted before the new Session runtime may start.
- * The creation key owns retry identity, so this shape carries content only;
- * callers cannot establish a second Message idempotency owner.
+ * The creation key owns retry identity for the content and its captured job preferences.
  */
 export const SessionSpawnNewInitialInputV1Schema: z.ZodMiniObject<{
     text: z.ZodMiniOptional<z.ZodMiniString<string>>;
     attachments: zMini.ZodMiniOptional<typeof PluginSessionInputAttachmentsV1Schema>;
     structuredInput: zMini.ZodMiniOptional<typeof RawIngressStructuredInputV1Schema>;
+    workStartPreferencesV1: zMini.ZodMiniOptional<typeof WorkStartPreferencesV1Schema>;
     reviewComments: z.ZodMiniOptional<z.ZodMiniObject<{
         comments: z.ZodMiniArray<typeof ReviewCommentDraftMessageV1Schema>;
         displayText: z.ZodMiniString<string>;
@@ -72,6 +73,7 @@ export const SessionSpawnNewInitialInputV1Schema: z.ZodMiniObject<{
   attachments: zMini.optional(PluginSessionInputAttachmentsV1Schema),
   /** Composer references and semantic attachments before a Session exists. */
   structuredInput: zMini.optional(RawIngressStructuredInputV1Schema),
+  workStartPreferencesV1: z.optional(WorkStartPreferencesV1Schema),
   /** Session-independent drafts; spawn settlement adds the new Session ID. */
   reviewComments: z.optional(z.strictObject({
     comments: z.array(ReviewCommentDraftMessageV1Schema),

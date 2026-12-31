@@ -1,3 +1,4 @@
+import type { WorkStartPreferencesV1 } from '../../sessions/workStartPreferencesV1.js';
 import type { SideChatCurrentUiRouteV1 } from '../../plugins/ui/currentUiContextRoute.js';
 import type {
   AccountSignInsListInputSchema, AccountSignInsListOutputSchema,
@@ -1448,6 +1449,8 @@ export type ActionExecutorContext = Readonly<{
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   /** Host-stamped exact input/turn cause, distinct from process ownership and never authority. */
   actionRequestAttributionV1?: ActionRequestAttributionV1;
+  /** Job choices captured by the host from the accepted input of this turn. */
+  workStartPreferencesV1?: WorkStartPreferencesV1;
   /** Exact renderer captured at Session admission, private to the current-UI continuation. */
   sideChatUiRouteV1?: SideChatCurrentUiRouteV1;
 

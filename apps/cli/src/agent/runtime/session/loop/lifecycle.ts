@@ -1733,6 +1733,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             text: 'Continue the previous request in Plan mode. Show the plan and wait for the person before implementing it.',
             localId: `${planContinuationInputIdPrefix}${randomUUID()}`,
             nobodyTyped: true,
+            ...(witness?.workStartPlanModeUpdatedAt !== undefined
+              ? { workStartPlanModeUpdatedAt: witness.workStartPlanModeUpdatedAt } : {}),
+            ...(witness?.workStartPreferencesV1 ? { workStartPreferencesV1: witness.workStartPreferencesV1 } : {}),
             ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
           }, {

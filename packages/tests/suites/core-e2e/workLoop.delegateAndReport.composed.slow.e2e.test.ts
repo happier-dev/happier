@@ -2,16 +2,22 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFailed } from 'vitest';
+import { connectUiPersonActionClient, connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
 
+import { AccountKvMutationRequestSchema } from '@happier-dev/protocol/account/accountJsonKv';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -22,6 +28,8 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { readRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { TaskPlanBatchRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TEAM_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -45,16 +53,30 @@ const journeyTimeoutMs = 480_000;
 const quietIntervalMinutes = 1;
 const quietIntervalMs = quietIntervalMinutes * 60_000;
 
-it('organises two helpers from ordinary Send and reopens their combined answer', {
+it('organises two helpers from ordinary Send and takes each saved Task before provider input with Always', {
   timeout: journeyTimeoutMs + 2 * quietIntervalMs,
 }, async () => {
   let checkpoint = 'start the disposable SQLite Home';
   onTestFailed(() => { console.info(`Ordinary Send checkpoint: ${checkpoint}`); });
   const testDir = run.testDir('work-loop-ordinary-send');
   const home = await startProjectDaemonFixture({
-    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', advertiseRequestObservationEndpoint: true,
+    personActionClient: { connectUiPersonActionClient, connectUiSignedInActionClient },
+    requestObservation: {
+      captureRequestBody: request => request.method === 'POST'
+        && (request.path === '/v1/kv' || request.path === '/v1/tasks/batch'),
+    },
   });
   try {
+    const requestProxy = home.requestProxy;
+    if (!requestProxy) throw new Error('Home requests were not observed');
+    const countAppSettingsReads = () => requestProxy.count(request => {
+      if (request.method !== 'GET' || request.path !== '/v2/account/settings') return false;
+      // Daemon bootstrap and Session Host skill preparation can overlap the App's Send.
+      const origin = readRequestOrigin(request.headers[REQUEST_ORIGIN_HEADER]);
+      return origin?.process !== 'daemon' && origin?.process !== 'session-host';
+    });
+    checkpoint = 'pair the Account and its Daemon';
     const account = await home.createAccount('ordinary-send-lead');
     const releaseQuestions = join(testDir, 'release-offer-workers');
     const native = await createIsolatedFakeClaudeControlShim({
@@ -78,6 +100,10 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
       repository: { nameWithOwner: 'example/campaign-offer', cloneUrl }, protocol: 'https',
     };
     const source = await account.withPersonActionClient(async execute => {
+      for (const actionId of [INTERNAL_TASK_CREATE_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1]) {
+        const policy = await executeAction(execute, 'actions.policy.set', { actionId, audience: 'agent', mode: 'allowed' });
+        expect(policy).toMatchObject({ actionId, mode: 'allowed' });
+      }
       const { id: teamId } = TeamSummaryV1Schema.parse(await executeAction(execute, TEAM_CREATE_ACTION_ID_V1, {
         v: 1, name: 'Campaign shop', requestKey: randomUUID(), initialOwnerAccountId: accountId,
       }));
@@ -132,6 +158,8 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
         if (!response.ok) throw new Error(`Reopening the conversation failed: ${response.errorCode}`);
         return SessionTranscriptGetSemanticSuccessSchema.parse(response.result).items;
       };
+    let sourceRevision = source.revision;
+    let defaultsRevision: number | 'absent' = 'absent';
     for (const season of ['spring', 'autumn']) {
       const answer = await account.withPersonActionClient(async (execute, compose) => {
         const messages = transcript(execute);
@@ -141,8 +169,8 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
           return response.result;
         };
         const listRuns = async () => ExecutionRunListResponseSchema.parse(await act('execution.run.list', { sessionId })).runs;
-        const send = async (message: string) => {
-          expect(await compose(sessionId, message)).toMatchObject({ type: 'success' });
+        const send = async (message: string, projectDefaults?: Parameters<typeof compose>[5]) => {
+          expect(await compose(sessionId, message, undefined, undefined, undefined, projectDefaults)).toMatchObject({ type: 'success' });
         };
         const waitForAnswer = async (text: string) => {
           await waitFor(async () => (await messages()).some(item => item.role === 'assistant' && item.text === text),
@@ -166,7 +194,20 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
         const previousRunIds = new Set((await listRuns()).map(run => run.runId));
         const currentRuns = async () => (await listRuns()).filter(run => !previousRunIds.has(run.runId));
         const request = `Prepare the ${season} offer. Check the sale page and recommend pictures for the campaign.`;
-        await send(request);
+        const saveAsTasks = season === 'spring' ? 'always' : 'when_it_helps';
+        const written = ProjectSourcesUpdateOutputV1Schema.parse(await act(PROJECT_SOURCE_UPDATE_ACTION_ID_V1, {
+          serverId, sourceId: linkedSource.sourceId, expectedRevision: sourceRevision, patch: {
+            sessionDefaults: { expectedRevision: defaultsRevision, defaults: { settings: { coordinationSaveAsTasks: saveAsTasks } } },
+          },
+        }));
+        if (!written.ok || !written.sessionDefaults) throw new Error('Project Task choice was not saved');
+        sourceRevision = written.source.revision;
+        defaultsRevision = written.sessionDefaults.revision;
+        const observed = ProjectSessionDefaultsGetOutputV1Schema.parse(await act('projects.sessionDefaults.get', projectContext));
+        expect(observed.context.projectDefaults?.settings?.coordinationSaveAsTasks).toBe(saveAsTasks);
+        const appSettingsReadsBeforeSend = countAppSettingsReads();
+        await send(request, observed.context);
+        expect(countAppSettingsReads()).toBe(appSettingsReadsBeforeSend);
         const progress = `The ${season} sale page report is in. The pictures are still in progress.`;
         const combined = `Combined ${season} answer: sale page verified; pictures ready for existing customers.`;
         await waitForAnswer(progress);
@@ -196,7 +237,64 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
         const { runId } = ExecutionRunStartResponseSchema.parse(pictures.result);
         const attached = ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { sessionId, runId }));
         expect(attached.run.status).toBe('running');
-        expect(await currentRuns()).toHaveLength(2);
+        if (season === 'spring') {
+          checkpoint = 'replay the pictures Action and verify the same Run and one Task for each helper';
+          const replay = await startResult('spring-pictures-replay');
+          expect(replay).toMatchObject({ ok: true, result: { runId } });
+          expect(await currentRuns()).toHaveLength(2);
+          checkpoint = 'match each Always Task claim with the actual helper before its first provider input';
+          const page = await startResult('spring-sale-page');
+          const completion = prepareActionCompletionV1(getActionSpec('subagents.delegate.start').completion, page);
+          const pageRunId = completion.kind === 'awaiting' ? completion.state.awaitedRuns?.[0]?.runId : undefined;
+          if (!pageRunId) throw new Error('The sale-page helper did not expose a Run');
+          const inventory = InternalTaskListOutputSchema.parse(await act('tasks.internal.list', {}));
+          if (inventory.status !== 'ok') throw new Error('Could not read the Task inventory');
+          expect(inventory.todos).toHaveLength(2);
+          const helperInputs = [
+            { runId: pageRunId, prompt: 'Check the spring offer sale page.' },
+            { runId, prompt: 'Recommend the spring offer pictures.' },
+          ];
+          for (const helper of helperInputs) {
+            await waitForFakeClaudeUserText(native.logPath, text => text.includes(helper.prompt),
+              { timeoutMs: nativeTurnWaitMs });
+            const worker = (await readLog()).find(event => event.type === 'sdk_stdin'
+              && event.invocationId !== leadTurn?.invocationId
+              && typeof event.userText === 'string' && event.userText.includes(helper.prompt));
+            const receivedAt = worker?.ts;
+            if (typeof receivedAt !== 'number') throw new Error('The helper did not receive its provider input');
+            const tasks = inventory.todos.filter(row => row.attemptBinding?.runId === helper.runId);
+            expect(tasks).toEqual([expect.objectContaining({
+              state: 'started', attemptBinding: { sessionId, runId: helper.runId },
+            })]);
+            const task = tasks[0]!;
+            const writesBeforeProvider = requestProxy.entries().filter(entry => entry.statusCode !== null
+              && entry.statusCode >= 200 && entry.statusCode < 300
+              && entry.endedAtMs !== null && entry.endedAtMs <= receivedAt);
+            const savedAt = writesBeforeProvider.findIndex(entry => {
+              if (entry.method !== 'POST' || !entry.body?.complete) return false;
+              if (entry.path === '/v1/kv') {
+                const { mutations } = AccountKvMutationRequestSchema.parse(JSON.parse(entry.body.text));
+                return mutations.some(row => row.key === `todo.${task.id}` && row.version === -1);
+              }
+              if (entry.path === '/v1/tasks/batch') {
+                const { writes } = TaskPlanBatchRequestV1Schema.parse(JSON.parse(entry.body.text));
+                return writes.some(row => row.taskId === task.id && row.expectedVersion === -1);
+              }
+              return false;
+            });
+            expect(savedAt).toBeGreaterThanOrEqual(0);
+            const tookTask = writesBeforeProvider.slice(savedAt + 1).some(entry => {
+              if (entry.method === 'PUT') return entry.path.startsWith('/v1/tasks/')
+                && entry.path.endsWith(`/${encodeURIComponent(task.id)}`);
+              if (entry.method !== 'POST' || entry.path !== '/v1/kv' || !entry.body?.complete) return false;
+              const { mutations } = AccountKvMutationRequestSchema.parse(JSON.parse(entry.body.text));
+              return mutations.some(row => row.key === `todo.${task.id}` && row.version >= 0);
+            });
+            expect(tookTask).toBe(true);
+          }
+        } else {
+          expect(await currentRuns()).toHaveLength(2);
+        }
         await writeFile(`${releaseQuestions}.${season}`, '');
 
         checkpoint = `observe both ${season} reports and the combined answer`;
@@ -212,7 +310,7 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
         expect((await leadEvents()).filter(event => event.type === 'session_mcp_action_result'
           && typeof event.requestId === 'string' && event.requestId.startsWith(`${season}-`))
           .map(event => event.requestId)).toEqual([
-          `${season}-sale-page`, `${season}-pictures`, ...(season === 'autumn' ? ['autumn-pictures-retry'] : []),
+          `${season}-sale-page`, `${season}-pictures`, season === 'spring' ? 'spring-pictures-replay' : 'autumn-pictures-retry',
         ]);
         const result = await startResult(`${season}-sale-page`);
         if (!result.ok) throw new Error(`The sale-page helper was refused: ${result.errorCode}`);

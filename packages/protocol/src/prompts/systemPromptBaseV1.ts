@@ -30,7 +30,7 @@ export {
 export const HAPPIER_WORKING_WITH_HELPERS_V1 = trimIdent(`
   ## Working with helpers
 
-  Do small or clear work yourself. For big work, say in two or three lines how you will split it, then start. If the user wants to see the plan first, start nothing until they agree.
+  Do small or clear work yourself. For big work, say in two or three lines how you will split it, then start. If the user wants to see the plan first, switch this Session to Plan with session.mode.set before you start anything. Then show the plan and wait until they start it.
 
   Bring in helpers only for parts that don't depend on each other, or that need their own context, another specialty, model or computer, or an independent check. Use your own subagents or a Happier Run for bounded help, a Session for work that goes on, and a Workflow for many similar items; action_spec_search finds the Happier ones. After starting them, end your turn: their results and questions wake you, so don't poll. Then give one combined answer and say what failed.
 `);

@@ -4,9 +4,29 @@ import { prepareSessionEventMessageViaPort } from '@/api/session/client/transcri
 import { openSessionMessageContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { agentEventLocalIdAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { buildAppendSystemPromptBaseV1 } from '@happier-dev/protocol/prompts/buildAppendSystemPromptBaseV1';
 import { createPromptCompositionScope } from '@/agent/prompting/promptComposition';
 
 describe('host dispatch composition evidence', () => {
+  it.each([
+    { name: 'the shared helper block', settings: {}, metadata: undefined, hasGuidance: true },
+    { name: 'Happier tools off', settings: {}, metadata: { mcpSelectionV1: { happierToolsEnabled: false } }, hasGuidance: false },
+  ])('states the Plan-first choice with $name', async ({ settings, metadata, hasGuidance }) => {
+    const text = 'Plan the next release and delegate the checks.';
+    const sessionSystemPrompt = buildAppendSystemPromptBaseV1({ settings, sessionMetadata: metadata });
+    const prepared = await prepareSessionInputForProviderDispatch({
+      prompt: { text, workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first' } },
+      transformedUserText: text, providerNativeCommand: false, signal: new AbortController().signal,
+      localId: null, services: { sessionSystemPrompt },
+    });
+    const prompt = prepared.renderPrompt();
+    if (hasGuidance) {
+      expect(prompt).toContain('For big work, the user wants to see the plan first. Do small work yourself as usual.');
+      expect(prompt).not.toContain('enter Plan mode before you start');
+    } else {
+      expect(prompt).toContain('enter Plan mode before you start');
+    }
+  });
   it('matches identical dispatched requests only inside the same private host scope, preserving model identity separately', async () => {
     const scope = createPromptCompositionScope();
     const prepare = async (text: string, modelId: string, startup = 'startup policy', requestScope = scope) => {

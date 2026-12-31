@@ -606,6 +606,7 @@ describe('execution run start transcript custody', () => {
   });
 
   it('keeps a lazy retained run recoverable when post-handle initial admission is outcome-unknown', async () => {
+    const releaseTaskTake = vi.fn(async () => {});
     let releaseResumeSupport!: () => void;
     const resumeSupport = new Promise<void>((resolve) => {
       releaseResumeSupport = resolve;
@@ -665,6 +666,7 @@ describe('execution run start transcript custody', () => {
         finishRun: async () => {},
         executeBoundedRun: async () => { throw new Error('retained run must not execute bounded work'); },
         send: async () => ({ ok: true }),
+        saveAndTakeTask: async () => releaseTaskTake,
         enqueueRetainedRunInitialInput,
         attachRetainedRunSessionInput,
         voiceAgentManager,
@@ -702,6 +704,7 @@ describe('execution run start transcript custody', () => {
         },
       });
       expect(controllers.has(started.runId)).toBe(true);
+      expect(releaseTaskTake).not.toHaveBeenCalled();
     } finally {
       releaseResumeSupport();
       for (const controller of controllers.values()) {

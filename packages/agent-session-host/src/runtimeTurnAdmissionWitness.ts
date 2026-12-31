@@ -25,6 +25,9 @@ export type RuntimeTurnAdmissionInput =
     sourceInputId?: string | null;
     requestLocalId?: string;
     nativeRealtimeAdmission?: NativeRealtimeInputAdmissionV1;
+    /** Latest Session mode choice when the host accepted this input. */
+    workStartPlanModeUpdatedAt?: number;
+    workStartPreferencesV1?: import('@happier-dev/protocol/sessions/workStartPreferencesV1').WorkStartPreferencesV1;
     discussionAddressing?: DiscussionAddressingV1;
     userMessageSeq: number | null;
     userMessageSeqs: readonly number[];

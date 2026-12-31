@@ -86,6 +86,7 @@ import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/se
 import type { ComposerSnapshotV1} from '@happier-dev/protocol/plugins/ui/composer';
 import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { SessionSpawnNewInitialInputV1, SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { resolveWorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import { SESSION_CONTENT_ROOT_UPGRADE_COMMAND, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionAgentUpdateNoticeV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { awaitManualSessionSpawnOperation, readManualSessionSpawnOperation } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
@@ -3207,8 +3208,16 @@ export function useCreateNewSession(params: Readonly<{
                 // Retry sends what this attempt sent, unless the person chose something else with it.
                 const submittedStart = opts?.useOwnAccountForPurpose || opts?.managedMachineSetupRecovery || startFreshUnderNewAccount
                     ? undefined : retryableLaunchAttempt?.submittedStart;
-                const { initialInput: _deferredInitialInput, ...emptyStart } = boundSpawnInput;
-                const spawnInput = submittedStart ?? { ...(beforeFirstMessage ? emptyStart : boundSpawnInput),
+                const { initialInput, ...emptyStart } = boundSpawnInput;
+                const workStartPreferences = !submittedStart && !beforeFirstMessage && initialInput && current.managedDefaultsContext
+                    ? resolveWorkStartPreferencesV1({ context: current.managedDefaultsContext })
+                    : undefined;
+                const spawnInput = submittedStart ?? {
+                    ...emptyStart,
+                    ...(!beforeFirstMessage && initialInput ? { initialInput: {
+                        ...initialInput,
+                        ...(workStartPreferences ? { workStartPreferencesV1: workStartPreferences } : {}),
+                    } } : {}),
                     ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}),
                     ...(opts?.useOwnAccountForPurpose ? { useOwnAccountForPurpose: opts.useOwnAccountForPurpose } : {}) };
                 authoredFirstInput = spawnInput.initialInput;

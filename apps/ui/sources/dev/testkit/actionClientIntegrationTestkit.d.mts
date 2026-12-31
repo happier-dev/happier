@@ -1,3 +1,4 @@
+import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import type { AuthCredentials } from '../../auth/storage/authCredentials.js';
@@ -312,7 +313,7 @@ export function connectUiActionClient(params: Readonly<{
     }>;
     submitSessionMessage(sessionId: string, text: string, file?: Readonly<{ name: string; bytes: Uint8Array<ArrayBuffer> }>,
         recipient?: import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientV1,
-        metaOverrides?: Record<string, unknown>):
+        metaOverrides?: Record<string, unknown>, projectDefaults?: ManagedSessionDefaultsContext):
         Promise<import('../../sync/domains/session/input/types.js').SubmitSessionUserMessageResult>;
     openSession(sessionId: string): Promise<Readonly<{ text(): string; close(): void; issue(): unknown; readAgain(): Promise<void>; readOlder(): Promise<void>;
         status(): Promise<Readonly<{ state: string; stop: boolean; active: boolean; presence: unknown; latestTurnStatus: unknown; followEnded: string | null }>>;

@@ -111,6 +111,8 @@ export function projectNativePendingPresentWriter(input: Readonly<{
 }
 
 export type RuntimeTurnPromptMeta = Readonly<{
+  workStartPlanModeUpdatedAt?: number;
+  workStartPreferencesV1?: AgentInvocationTurnAdmissionWitness['workStartPreferencesV1'];
   discussionAddressing?: import('@happier-dev/protocol/discussions/participants').DiscussionAddressingV1;
   /** Exact host-admitted request cause; never Agent-authored send options. */
   actionRequestAttributionV1?: ActionRequestAttributionV1;

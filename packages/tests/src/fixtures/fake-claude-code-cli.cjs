@@ -645,12 +645,17 @@ async function runSdkStreamUntilEof() {
         : { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
       const instructions = `Recommend the ${season} offer pictures.`
         + (winterQuiet ? ' Return winter-pictures.md.' : '');
-      const pictures = await executeRecordedSessionAction({
+      const picturesRequest = {
         requestId: retry ? 'autumn-pictures-retry' : `${season}-pictures`, actionId: 'execution.run.start',
+        ...(season === 'spring' ? { actionRequestId: randomUUID() } : {}),
         input: { backendTarget: target, intent: 'delegate', instructions,
           permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
           notifyParentOnCompletion: true },
-      }, { native: true });
+      };
+      const pictures = await executeRecordedSessionAction(picturesRequest, { native: true });
+      if (pictures.ok && season === 'spring') {
+        await executeRecordedSessionAction({ ...picturesRequest, requestId: 'spring-pictures-replay' }, { native: true });
+      }
       reply = pictures.ok ? 'The helpers are working.'
         : `The ${season} pictures could not start (${pictures.errorCode}). The sale page check continued.`;
     } else if (prompt.includes('What is two plus two?')) {

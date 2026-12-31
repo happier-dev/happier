@@ -1,3 +1,5 @@
+import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -122,6 +124,11 @@ export type SubmitSessionUserMessageOptions = Readonly<{
     text: string;
     displayText?: string;
     metaOverrides?: Record<string, unknown>;
+    /** The presented Session's existing Project defaults observation. */
+    workStartProjectDefaults?: Readonly<{
+        scope: ServerAccountScope | null;
+        context: ManagedSessionDefaultsContext | null;
+    }>;
     configuredMode: MessageSendMode;
     busySteerSendPolicy?: BusySteerSendPolicy;
     /** How ordinary input may resume an inactive/offline runtime. */

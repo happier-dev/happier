@@ -40,6 +40,8 @@ export type HostContextOnlyInput = (
 ) & Readonly<{ commitHostEvent: (workerEvents?: readonly Readonly<{ localId: string; update: WorkerUpdateV1 }>[]) => Promise<void> }>;
 
 export type PermissionModeQueuedPromptMode = Readonly<{
+  workStartPlanModeUpdatedAt?: number;
+  workStartPreferencesV1?: import('@happier-dev/protocol/sessions/workStartPreferencesV1').WorkStartPreferencesV1;
   discussionAddressing?: DiscussionAddressingV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   callerInputConstraints?: CallerInputConstraintsV1;
@@ -63,6 +65,8 @@ export type PermissionModeQueuedPrompt = Readonly<{
   /** Validated descriptive note backed by the original informational admission receipt. */
   fileReviewNote?: FileReviewNoteV1;
   fileReviewNoteContext?: readonly Readonly<{ note: FileReviewNoteV1; localId: string | null; userMessageSeq: number | null }>[];
+  workStartPlanModeUpdatedAt?: number;
+  workStartPreferencesV1?: import('@happier-dev/protocol/sessions/workStartPreferencesV1').WorkStartPreferencesV1;
   discussionAddressing?: DiscussionAddressingV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   /** The sender's Git name, sealed for the daemon that admits this turn (`sessionGitIdentityV1.ts`). */
@@ -178,6 +182,8 @@ export function combinePermissionModeQueuedPrompts(
   const claimedOriginals = prompts.flatMap(prompt => prompt[claimedPendingInputOriginal] ?? []);
   const maxUserMessageSeq = userMessageSeqs.length === 0 ? null : Math.max(...userMessageSeqs);
   return {
+    ...(first?.workStartPreferencesV1 ? { workStartPreferencesV1: first.workStartPreferencesV1 } : {}),
+    ...(first?.workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt: first.workStartPlanModeUpdatedAt } : {}),
     ...(first?.discussionAddressing ? { discussionAddressing: first.discussionAddressing } : {}),
     text: prompts.map((prompt) => prompt.text).join('\n'),
     ...(claimedOriginals.length ? { [claimedPendingInputOriginal]: claimedOriginals } : {}),

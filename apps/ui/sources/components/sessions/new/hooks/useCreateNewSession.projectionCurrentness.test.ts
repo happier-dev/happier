@@ -626,6 +626,30 @@ describe('shared guest Send through the screen action caller', () => {
 });
 
 describe('useCreateNewSession (projection currentness admission)', () => {
+    it('sends the job preferences with a new Machine Session’s first message', async () => {
+        const text = 'Plan the migration before delegating';
+        const hook = await mount(await readCurrentProjection(), {
+            promptStore: createNewSessionPromptStore(text),
+            selectedMachine: createMachineFixture({
+                id: 'm1', storageMode: 'plain',
+            }),
+            managedDefaultsContext: {
+                memberDefaults: { settings: { coordinationBigWork: 'show_plan_first' } },
+                teamDefaults: { team: { fixedSettings: { coordinationSaveAsTasks: 'only_when_i_ask' } }, groups: {} },
+            },
+        });
+        try {
+            spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            await act(async () => { await startCreation(hook, {}); });
+            expect(spawnRequests).toHaveLength(1);
+            expect(spawnRequests[0]?.initialInput).toMatchObject({
+                text, workStartPreferencesV1: {
+                    v: 1, bigWork: 'show_plan_first', saveAsTasks: 'only_when_i_ask', fixedSaveAsTasks: true,
+                },
+            });
+        } finally { await hook.unmount(); }
+    });
+
     it.each([
         { mode: 'Task before caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'caption' },
         { mode: 'Task with unsupported structured input and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'structured' },

@@ -276,6 +276,8 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.actionRequestAttributionV1
             ? { actionRequestAttributionV1: localActionContext.actionRequestAttributionV1 }
             : {}),
+        ...(localActionContext?.workStartPreferencesV1
+            ? { workStartPreferencesV1: localActionContext.workStartPreferencesV1 } : {}),
         ...(localActionContext?.admittedSessionRunStarter ? { admittedSessionRunStarter: localActionContext.admittedSessionRunStarter } : {}),
         ...(localActionContext?.admittedRestrictedSessionRunStart
             ? { admittedRestrictedSessionRunStart: localActionContext.admittedRestrictedSessionRunStart } : {}),

@@ -523,6 +523,8 @@ function createHappierMcpToolRuntime(
       && Object.prototype.hasOwnProperty.call(actionOptions, 'causalPermissionAuthority'),
     );
     const actionRequestAttributionV1 = actionOptions?.runtimeAccountContext?.actionRequestAttributionV1;
+    const preferences = actionOptions?.runtimeAccountContext?.workStartPreferencesV1;
+    const trackRun = preferences?.saveAsTasks === 'always';
     const executionRunLaunchOrigin = actionOptions?.executionRunLaunchOrigin;
     return await runForBoundSession(
       sessionId,
@@ -531,12 +533,17 @@ function createHappierMcpToolRuntime(
         hasCausalPermissionAuthority || actionOptions?.workDepth !== undefined
           || actionOptions?.workspaceWrites !== undefined || actionOptions?.startedCrewRow !== undefined
           || actionRequestAttributionV1 !== undefined || executionRunLaunchOrigin !== undefined
-          || actionOptions?.admittedRestrictedSessionRunStart !== undefined
+          || actionOptions?.admittedRestrictedSessionRunStart !== undefined || trackRun
           ? {
               surface: toolSurface,
               callerPermissionMode: resolveAgentCallerPermissionMode(),
               causalPermissionAuthority: actionOptions?.causalPermissionAuthority ?? null,
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+              ...(trackRun ? {
+                workStartPreferencesV1: preferences,
+                actionRequestId: actionOptions?.actionRequestId,
+                actionCaller: actionOptions?.actionCaller,
+              } : {}),
               ...(executionRunLaunchOrigin ? { executionRunLaunchOrigin } : {}),
               ...(actionOptions?.agentStartContext ? { agentStartContext: actionOptions.agentStartContext } : {}),
               ...(actionOptions?.admittedRestrictedSessionRunStart ? {
@@ -1076,6 +1083,8 @@ function createHappierMcpToolRuntime(
       const actionContext: ActionExecutorContext = {
         ...context,
         sourceSessionEncryptionMode: client.getStoredContentEncryptionContext?.()?.mode ?? 'unknown',
+        workStartPreferencesV1: toolSurface === 'agent' && !client.getAgentStartRunCaller
+          ? witness?.workStartPreferencesV1 : undefined,
         ...(actionInvocation ? { surface: toolSurface, authority: actionInvocation.authority, actionCaller: actionInvocation.caller } : {}),
         ...(witness?.nativeRealtimeAdmission ? {
           nativeRealtimeInput: true as const,
@@ -1127,6 +1136,10 @@ function createHappierMcpToolRuntime(
     readPermission: () => {
       const metadata = client.getMetadataSnapshot?.() ?? null;
       const caller = client.getAgentStartRunCaller?.();
+      const admittedTurn = client.getActiveTurnAdmissionWitness?.();
+      const preferences = admittedTurn?.workStartPreferencesV1;
+      const modeIntent = preferences?.bigWork === 'show_plan_first' && metadata ? readAcpSessionModeIntentFromMetadata(metadata) : null;
+      const planReleased = modeIntent?.modeId === null && modeIntent.updatedAt > (admittedTurn?.workStartPlanModeUpdatedAt ?? 0);
       const onlyTools = (caller && 'hostSessionId' in caller ? caller.limits?.onlyTools : undefined)
         ?? (metadata?.unlistedTools === 'deny' ? metadata.allowedTools ?? [] : undefined);
       return {
@@ -1136,9 +1149,8 @@ function createHappierMcpToolRuntime(
           const agent = scopedPluginRuntimeRegistryLease?.registry.contributes.agentDefinitionsById.get(agentId);
           return agent ? agent.richDefinition?.definition.sessionModeDescriptor ?? null : undefined;
         }),
-        witness: (client.getActiveTurnAdmissionWitness
-          ? client.getActiveTurnAdmissionWitness()
-          : client.getActiveTurnPermissionWitness?.()) ?? null,
+        witness: (client.getActiveTurnAdmissionWitness ? admittedTurn : client.getActiveTurnPermissionWitness?.()) ?? null,
+        ...(preferences && !planReleased ? { workStartPreferencesV1: preferences } : {}),
       };
     },
   }) : turnExecutor;

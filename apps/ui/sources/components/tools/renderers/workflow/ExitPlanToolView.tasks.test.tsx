@@ -258,7 +258,12 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
     homes.answer(serverId, 'GET /v1/kv', { select: answerKv });
     homes.answer(serverId, 'GET /v1/tasks', { status: 404,
         body: { statusCode: 404, error: 'Not Found', message: 'Route GET:/v1/tasks not found' } });
-    homes.answer(serverId, 'POST /v1/kv', { select: answerKv });
+    let refuseTaskWrites = false;
+    homes.answer(serverId, 'POST /v1/kv', {
+        select: (body, request) => refuseTaskWrites
+            ? { status: 503, body: { error: 'unavailable' } }
+            : answerKv(body, request),
+    });
     const readTasks = () => [...rows.values()].filter(row => row.key !== 'todo.index').map(row => ({
         ...TodoItemV1StoredSchema.parse(JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v), version: row.version,
     }));
@@ -507,6 +512,7 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
         takeForAutomation, pending, publishApproved, deliveries, arrivalReads, storeReferences, refuseReferences: (refuse: boolean) => { refuseReferences = refuse ? 'forbidden' : false; },
         conflictOnReferences: () => { refuseReferences = 'conflict'; },
         onKvReply: (hook: () => Promise<void>) => { beforeKvReply = hook; },
+        refuseTaskWrites: (refuse: boolean) => { refuseTaskWrites = refuse; },
         refuseNextRunDelivery: () => {
             beforeRunDelivery = async () => { beforeRunDelivery = undefined; return { status: 403, body: { error: 'forbidden' } }; };
         },
@@ -720,6 +726,46 @@ it.each([false, true])('leaves the request open after a refused Task save (offer
     const start = screen.findByTestId(button);
     expect(start?.props.disabled).toBe(true);
     expect(screen.findByTestId('plan-task-save-check')).toBeTruthy();
+});
+
+it('keeps Run work waiting after each failed save and Takes the Task before delivering Start', async () => {
+    const piece = tasks[0]!;
+    const plan = await renderPlan({ graph: [piece], runTasks: [piece] });
+    const { screen } = plan;
+    const start = 'plan-card-start';
+    const checkSave = 'plan-task-save-check';
+
+    plan.refuseTaskWrites(true);
+    for (const attempt of [1, 2]) {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(start)?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(start);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(checkSave)).toBeTruthy());
+        expect(taskWrites()).toHaveLength(attempt);
+        expect(plan.readTasks()).toEqual([]);
+        expect(plan.deliveries()).toEqual([]);
+        await screen.pressByTestIdAsync(checkSave);
+    }
+
+    plan.refuseTaskWrites(false);
+    let tasksAtDelivery: ReturnType<typeof plan.readTasks> | undefined;
+    plan.onDelivery(async () => { tasksAtDelivery = plan.readTasks(); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId(start)?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync(start);
+    await waitForHomeGovernance(() => {
+        expect(plan.pending.enqueued.size, JSON.stringify({
+            view: collectHostText(screen.tree),
+            requests: homes.requests.slice(-12).map(row => [row.method, row.path]),
+            writes: taskWrites().length,
+            tasks: plan.readTasks().map(row => ({ title: row.title, state: row.state, attemptBinding: row.attemptBinding })),
+        })).toBe(1);
+    });
+
+    expect(tasksAtDelivery).toEqual([expect.objectContaining({
+        title: piece.title,
+        state: 'started',
+        attemptBinding: { sessionId: 'lead-session' },
+    })]);
+    expect(plan.readTasks()).toEqual(tasksAtDelivery);
 });
 
 it('keeps an offered plan with a malformed Task graph open and says so', async () => {

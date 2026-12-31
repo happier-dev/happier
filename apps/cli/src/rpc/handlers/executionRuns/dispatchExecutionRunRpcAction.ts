@@ -69,6 +69,7 @@ import { AGENT_START_REFUSAL_CODES_V1 } from '@happier-dev/protocol/account/sett
 import { WorkflowTargetUnavailableReasonV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { TaskResourceAddressV1Schema } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 
 import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
@@ -122,6 +123,7 @@ import { createRequesterSettingsUnavailableError } from '@/settings/secrets/save
 import { buildActionExecutorContextForRpc, type RpcActionExecutor, type RpcActionExecutorContext } from '../_actionDispatchAdapter';
 import { admitSharedSessionRunSelection } from './admitSharedSessionRunSelection';
 import type { ExecutionRunStartCaller } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
+import { saveAndTakeDelegatedRunTask } from './saveAndTakeDelegatedRunTask';
 import type { ExecutionRunRpcHandlerContext } from './registerExecutionRunRpcHandlers';
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 
@@ -879,6 +881,17 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
       const turnRequester = typeof requestedBy === 'object' ? requestedBy.requester : undefined;
       const hostHomeId = params.context.readHomeServerIdentityId?.() ?? params.context.serverId;
+      const trackDelegate = parsed.data.intent === 'delegate' && sessionId !== null
+        && caller?.workStartPreferencesV1?.saveAsTasks === 'always' && typeof requestedBy === 'object'
+        && !!turnRequester && !requestedBy.fromAnotherPerson
+        && turnRequester.accountId === params.context.runtimeAccountId && turnRequester.serverId === hostHomeId;
+      const taskStartRequestId = trackDelegate && actionOptions?.actionRequestId
+        ? JSON.stringify(['attached-delegate', sessionId, actionOptions.actionRequestId]) : undefined;
+      const rawTaskId = trackDelegate ? readRecord(parsed.data.intentInput).taskId : undefined;
+      const taskId = rawTaskId === undefined ? undefined : TaskResourceAddressV1Schema.shape.taskId.safeParse(rawTaskId);
+      if (trackDelegate && (!taskStartRequestId || (caller?.surface !== 'agent' && caller?.surface !== 'mcp') || taskId?.success === false)) {
+        return beforeStart(invalidParams());
+      }
       const requesterBinding = openedRequester?.authorization.binding;
       const requesterUnidentified = typeof requestedBy === 'object' && requestedBy.fromAnotherPerson === true;
       const usesRequesterCustody = !restrictedStart && usesAttachedAgentDefault && (requesterBinding !== undefined
@@ -1035,7 +1048,31 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         requester: { serverId: homeIdentity, accountId: starterAccount },
         persona: { serverId: homeIdentity, sessionId }, origin: null,
       } : undefined;
-      const startCaller = usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined;
+      const originalStartCaller = usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined;
+      const saveAndTakeTask = taskStartRequestId && sessionId && typeof requestedBy === 'object' && turnRequester
+        && (caller?.surface === 'agent' || caller?.surface === 'mcp')
+        ? (runId: string) => saveAndTakeDelegatedRunTask({
+            resolveExecutor: params.context.resolveOwnAccountActionExecutor,
+            context: {
+              surface: caller.surface,
+              authority: caller.authority,
+              actionCaller: caller.actionCaller ?? agentStart?.caller,
+              actionRequestAttributionV1: requestedBy,
+              approvalProfileId: actionOptions?.approvalProfileId,
+              approvalProfileTeamOrGroupDerived: actionOptions?.approvalProfileTeamOrGroupDerived,
+              ...(actionOptions?.causalPermissionAuthority ? { causalPermissionAuthority: actionOptions.causalPermissionAuthority } : {}),
+              defaultSessionId: sessionId,
+              runtimeAccountId: turnRequester.accountId,
+              serverId: params.context.serverId,
+              serverIdentityId: turnRequester.serverId,
+              signal: actionOptions?.signal,
+            },
+            runId, sessionId,
+            taskId: taskId?.data,
+            title: runStartRequest.display?.title,
+            instructions: runStartRequest.instructions,
+          }) : undefined;
+      const startCaller = saveAndTakeTask ? { ...originalStartCaller, saveAndTakeTask } : originalStartCaller;
       const crewRow = actionOptions?.startedCrewRow;
       const crewPresetId = parsed.data.launchProfileId;
       const crewStarts = sessionId && crewRow && crewPresetId
@@ -1183,6 +1220,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ? { actionRequestId: admittedRunRequestId,
               ...((workflowStep || prepareSharedWorkspace) && typeof fanoutIndex === 'number' ? { fanoutIndex } : {}) }
           : {}),
+        ...(taskStartRequestId ? { actionRequestId: taskStartRequestId } : {}),
         ...(permissionRequestStore
           ? { getPermissionRequestStore: () => permissionRequestStore }
           : {}),

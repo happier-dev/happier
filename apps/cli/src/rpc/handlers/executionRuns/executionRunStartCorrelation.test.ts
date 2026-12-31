@@ -1,12 +1,13 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import axios from 'axios';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -19,6 +20,7 @@ import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executio
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
+import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { reloadConfiguration } from '@/configuration';
 import { createCapabilitiesService } from '@/capabilities/service';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
@@ -361,6 +363,168 @@ describe('execution.run.start correlation freedom', () => {
       expect(current()).toEqual(named('waiting'));
     } finally {
       endTurn();
+      await manager.dispose();
+    }
+  });
+
+  it.each([
+    'save retry', 'released replay', 'completed replay', 'definite refusal', 'release failed', 'saved plan',
+  ] as const)('settles an Always Delegate Start and its Task: %s', async scenario => {
+    const sessionId = 'session-owner';
+    const scope = { serverId: 'home', accountId: 'owner' };
+    const instructions = 'Inspect the change.';
+    const rows = new Map<string, { key: string; value: unknown; version: number }>();
+    let refuseSave = scenario === 'save retry';
+    let refusedReleases = 0;
+    let refusedSaves = 0;
+    const port: AccountJsonKvCollectionPort = {
+      read: async key => rows.get(key) ?? { value: null, version: -1 },
+      list: async prefix => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async mutations => {
+        if (refuseSave) {
+          refusedSaves += 1;
+          throw new Error('Account storage unavailable');
+        }
+        if (scenario === 'release failed' && mutations.some(mutation => mutation.key.startsWith('todo.')
+          && (mutation.value as { state?: string })?.state === 'unstarted' && mutation.version > 0)) {
+          refusedReleases += 1;
+          throw Object.assign(new Error('Task release unavailable'), { code: 'task_release_unavailable' });
+        }
+        const errors = mutations.flatMap(mutation => {
+          const previous = rows.get(mutation.key) ?? { key: mutation.key, value: null, version: -1 };
+          return mutation.version !== previous.version ? [previous] : [];
+        });
+        if (errors.length) return { success: false, errors };
+        const results = mutations.map(mutation => {
+          const row = { ...mutation, version: mutation.version + 1 };
+          rows.set(row.key, row);
+          return { key: row.key, version: row.version };
+        });
+        return { success: true, results };
+      },
+    };
+    const listTasks = () => executeInternalTaskAction({ actionId: 'tasks.internal.list', input: {}, scope, port,
+      requireCurrent() {}, createId: () => 'unused' });
+    const providerInputs: { tasks: Awaited<ReturnType<typeof listTasks>>; prompt: string }[] = [];
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => createTestExecutionRunHostRuntime({
+      onSendPrompt: async (_runtimeId, prompt) => { providerInputs.push({ tasks: await listTasks(), prompt }); },
+    }));
+    const ownAccount = createActionExecutor({
+      readActionsSettings: () => normalizeActionsSettingsV1({
+        v: 1, actions: {}, approvalWaivedSurfaces: { 'tasks.internal.create': ['agent'], 'tasks.internal.transition': ['agent'] },
+      }),
+      sessionList: async () => ({ sessions: [] }),
+      sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
+      internalTaskAction: async ({ actionId, input, claimant }) => executeInternalTaskAction({
+        actionId, input, claimant, scope, port, requireCurrent() {}, createId: () => 'unused',
+      }),
+    });
+    const budgetRegistry = new ExecutionBudgetRegistry();
+    if (scenario === 'definite refusal' || scenario === 'release failed') {
+      // Inject an owner failure at the last pre-registration operation.
+      vi.spyOn(budgetRegistry, 'tryAcquireExecutionRun').mockImplementation(() => {
+        throw Object.assign(new Error('Run start refused'), { code: 'execution_run_not_allowed' });
+      });
+    }
+    const manager = new ExecutionRunHostBridge({
+      parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {}, getNowMs: () => 1_700_000_000_000,
+      resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      budgetRegistry,
+    });
+    const executor = createExecutionRunRpcActionExecutor({
+      manager,
+      context: { sessionId, cwd: process.cwd(), serverId: scope.serverId, runtimeAccountId: scope.accountId,
+        resolveOwnAccountActionExecutor: async () => ownAccount },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const caller = {
+      surface: 'agent', authority: 'account_automation', bypassApprovals: true,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      agentStartContext: {
+        caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine_1', directory: process.cwd() },
+        roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'yolo',
+      },
+      defaultSessionId: sessionId, actionRequestId: 'delegate-request',
+      actionRequestAttributionV1: { requestRef: 'lead-input', requester: scope, persona: { serverId: scope.serverId, sessionId }, origin: null },
+      workStartPreferencesV1: { v: 1, saveAsTasks: 'always' },
+    } as const;
+    const start = (taskId?: string) => executor.execute('execution.run.start', {
+      sessionId, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions,
+      ...(taskId === undefined ? {} : { intentInput: { taskId } }),
+      modelSelection: null,
+      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    }, caller);
+    const changeTask = (input: unknown, runId?: string) => executeInternalTaskAction({
+      actionId: 'tasks.internal.transition', input, claimant: { sessionId, runId }, scope, port, requireCurrent() {}, createId: () => 'unused',
+    });
+    try {
+      if (scenario === 'save retry') {
+        const failedStarts = [await start(), await start()];
+        expect(refusedSaves, JSON.stringify(failedStarts)).toBe(2);
+        expect(manager.listPublic()).toEqual([]);
+        expect(providerInputs).toEqual([]);
+        expect(failedStarts).toMatchObject([{ ok: false }, { ok: false }]);
+        await expect(listTasks()).resolves.toMatchObject({ status: 'ok', todos: [] });
+        refuseSave = false;
+      }
+      let planTaskId: string | undefined;
+      if (scenario === 'saved plan') {
+        const saved = await executeInternalTaskAction({ actionId: 'tasks.internal.create',
+          input: { plan: { source: { kind: 'native_exit_plan', id: 'adopted-plan' }, sessionId,
+            tasks: [{ id: 'inspect', title: instructions }] } },
+          scope, port, requireCurrent() {}, createId: () => 'unused' });
+        if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+        planTaskId = saved.tasks[0]!.taskId;
+        await expect(changeTask({ taskId: planTaskId, scope, expectedVersion: 0, state: 'started',
+          claim: { kind: 'take', attemptBinding: { sessionId }, takeKey: 'plan-start' } }))
+          .resolves.toMatchObject({ status: 'applied', todo: { attemptBinding: { sessionId } } });
+      }
+      const result = await start(planTaskId);
+      if (scenario === 'definite refusal' || scenario === 'release failed') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed',
+          details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+        expect(refusedReleases).toBe(scenario === 'release failed' ? 1 : 0);
+        expect(manager.listPublic()).toEqual([]);
+        expect(providerInputs).toEqual([]);
+        const inventory = await listTasks();
+        expect(inventory).toMatchObject({
+          status: 'ok', todos: [scenario === 'definite refusal'
+            ? { state: 'unstarted' }
+            : { state: 'started', attemptBinding: { sessionId, runId: expect.any(String) } }],
+        });
+        if (scenario === 'definite refusal' && inventory.status === 'ok') {
+          expect(inventory.todos[0]).not.toHaveProperty('attemptBinding');
+        }
+        return;
+      }
+
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+      const [run] = manager.listPublic();
+      expect(run).toBeDefined();
+      const attemptBinding = { sessionId, runId: run!.runId };
+      await vi.waitFor(() => expect(providerInputs[0]).toMatchObject({
+        prompt: expect.stringContaining(instructions),
+        tasks: { status: 'ok', todos: [{
+          state: 'started', attemptBinding, ...(planTaskId === undefined ? {} : { id: planTaskId }),
+        }] },
+      }));
+      if (scenario === 'released replay' || scenario === 'completed replay') {
+        const before = await listTasks();
+        if (before.status !== 'ok') throw new Error(JSON.stringify(before));
+        const [todo] = before.todos;
+        const released = scenario === 'released replay';
+        await expect(changeTask({ taskId: todo!.id, scope, expectedVersion: todo!.version,
+          state: released ? 'unstarted' : 'completed',
+          claim: released ? { kind: 'release', attemptBinding } : { kind: 'result' },
+        }, run!.runId)).resolves.toMatchObject({ status: 'applied' });
+      }
+      const beforeReplay = await listTasks();
+      await expect(start(planTaskId)).resolves.toMatchObject({ ok: true, result: { runId: run!.runId } });
+      await expect(listTasks()).resolves.toEqual(beforeReplay);
+      expect(manager.listPublic()).toHaveLength(1);
+    } finally {
       await manager.dispose();
     }
   });

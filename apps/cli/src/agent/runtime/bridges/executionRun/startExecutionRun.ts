@@ -383,6 +383,8 @@ type StartExecutionRunArgs = Readonly<{
   /** Current daemon admission, evaluated in the Run's actual host process. */
   admitStart?: (runId: string) => Promise<ExternalActionExecutionAuthorizationV1 | void>;
   onUncreatedRunStartEnded?: (runId: string) => void;
+  /** Save a required Task and bind it to this attempt before opening the Run. */
+  saveAndTakeTask?: (runId: string) => Promise<void | (() => Promise<void>)>;
   /** Restore a request-bound identity before its existing-Run lookup. */
   recoverRetainedRun?: (runId: string) => Promise<void>;
   createRuntime: (opts: {
@@ -1065,13 +1067,6 @@ async function startAdmittedExecutionRunInWorkspace(
       return projectExistingExecutionRunStartResult(existing);
     }
   }
-  if (args.params.intent === 'scm_commit_message') {
-    args.budgetRegistry?.tryAcquireOneShotTask(runId, 'scm_commit_message', args.params.requesterWorkAttributionV1);
-  } else if (task !== undefined) {
-    args.budgetRegistry?.tryAcquireOneShotTask(runId, 'background_task', args.params.requesterWorkAttributionV1);
-  } else {
-    args.budgetRegistry?.tryAcquireExecutionRun(runId, args.params.intent, args.params.requesterWorkAttributionV1);
-  }
 
   const pendingBackend: { runtime: ExecutionRunHostRuntime | null } = { runtime: null };
   let registeredController: ExecutionRunController | null = null;
@@ -1091,7 +1086,24 @@ async function startAdmittedExecutionRunInWorkspace(
     })
     : undefined;
 
+  let releaseTake: void | (() => Promise<void>) = undefined;
+  if (args.saveAndTakeTask) {
+    releaseTake = await args.saveAndTakeTask(runId);
+    // The Account mutation yielded. A matching request may now own this Run.
+    const existing = args.runs.get(runId);
+    if (existing) {
+      await args.params.projectLaunchContext?.disposeNativeOperation?.().catch(() => {});
+      return projectExistingExecutionRunStartResult(existing);
+    }
+  }
   try {
+    if (args.params.intent === 'scm_commit_message') {
+      args.budgetRegistry?.tryAcquireOneShotTask(runId, 'scm_commit_message', args.params.requesterWorkAttributionV1);
+    } else if (task !== undefined) {
+      args.budgetRegistry?.tryAcquireOneShotTask(runId, 'background_task', args.params.requesterWorkAttributionV1);
+    } else {
+      args.budgetRegistry?.tryAcquireExecutionRun(runId, args.params.intent, args.params.requesterWorkAttributionV1);
+    }
     args.runs.set(runId, {
       runId,
       ...(args.params.guestWorkKey ? { guestWorkKey: args.params.guestWorkKey } : {}),
@@ -2107,6 +2119,15 @@ async function startAdmittedExecutionRunInWorkspace(
 
     return startResult;
   } catch (e: any) {
+    if (!args.runs.has(runId)) {
+      args.budgetRegistry?.releaseExecutionRun(runId);
+      try {
+        await releaseTake?.();
+      } catch {
+        logger.warnLocalFile('[EXECUTION RUN] Task release failed after Start refusal', { runId });
+      }
+      throw e;
+    }
     if (registeredController?.cancelled) {
       await settleExecutionRunController({
         runId,

@@ -30,6 +30,8 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { resetAccountSettingsRawSnapshotsForTests, retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import { applyHomeSessionDefaultsFailure, applyHomeSessionDefaultsProjection, retireHomeSessionDefaultsSnapshot } from '@/sync/store/home/governance/homeSessionDefaultsSnapshots';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -114,6 +116,7 @@ afterEach(async () => {
     connection = undefined;
     await homes.reset();
     resetSessionDraftRepositoryForTests();
+    resetAccountSettingsRawSnapshotsForTests();
     retirePresentationNotice('composer-submission-cleanup');
     writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target()), []);
     storage.setState(originalState, true);
@@ -164,10 +167,14 @@ describe('submitSessionDraft', () => {
         { name: 'starting', wakeState: 'starting', state: 'starting', policy: 'online_only', route: 'wakes' },
         { name: 'asleep', wakeState: 'asleep', state: 'asleep', policy: 'online_only', route: 'wakes' },
         { name: 'asleep and messages are only queued', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues' },
+        { name: 'asleep with saved work choices', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'available' },
+        { name: 'asleep with an unobserved Project choice', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'project_unobserved' },
+        { name: 'asleep after Home choices were refused', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'home_refused' },
         { name: 'asleep and messages may not start it', wakeState: null, state: 'asleep', policy: 'online_only', route: 'action' },
         { name: 'paused by its provider unnoticed, and only an own device can start it', wakeState: null, state: null, policy: 'online_only', route: 'wakes', startsHere: true },
         { name: 'paused by its provider unnoticed, and messages are only queued', wakeState: null, state: null, policy: 'manual', route: 'queues', startsHere: true },
     ] as const)('takes an ordinary Send while its managed computer is $name', async ({ wakeState, state, policy, route, ...computer }) => {
+        const workChoices = 'workChoices' in computer ? computer.workChoices : undefined;
         const features = createRootLayoutFeaturesResponse({ capabilities: {
             serverIdentity: { serverIdentityId: 'srv_capture_home' },
         } });
@@ -193,18 +200,24 @@ describe('submitSessionDraft', () => {
             started.push({ body, afterMessage: pending.enqueued.size === 1 });
             return { status: 409, body: { error: 'intent_conflict' } };
         } });
+        const operationProtocolCapabilities = { sessionInputAdmission: { protocolVersions: [1, 2] } } as const;
         const machine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'alice', machine: {
             active: false, presenceProtocolVersion: 1, managedMachineRef: ref, managedInputRuntime: runtime,
+            ...(workChoices
+                ? { operationProtocolCapabilities, operationProtocolCapabilitiesRevision: 1 } : {}),
         } });
         // The Machine's input runtime reaches Sync through the store's own apply path, which also feeds the
         // per-Home records the Send Action's Machine resolver reads (a bare setState left stale records).
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
         const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'alice', machine }), active: false, activeAt: 1,
             presenceProtocolVersion: 1, managedMachineRef: ref, managedInputRuntime: runtime };
-        if (startsHere) {
+        if (startsHere || workChoices) {
             homes.answer(serverId, '/v1/machines', { body: [row] });
             homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: row } });
         }
+        if (workChoices) homes.answer(serverId, 'POST /v1/machines/read-batch', { body: {
+            results: [{ machineId: row.id, status: 'found', machine: row }],
+        } });
         const session = installSessionActionFixture({ homes, storage, serverId, session: {
             id: sessionId, active: false, pendingVersion: 2,
             metadata: { machineId: machine.id, path: '/repo', host: 'devbox', flavor: 'claude', claudeSessionId: 'retained-session' },
@@ -226,10 +239,24 @@ describe('submitSessionDraft', () => {
         const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
         const text = 'One Send while the computer is away';
         const localId = 'managed-starting-input';
-        const result = await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
-            session, sessionId, serverId, text, localId, configuredMode: 'agent_queue',
+        const accountScope = { serverId, accountId: 'alice' };
+        const send = (id: string) => submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
+            session, sessionId, serverId, text, localId: id, configuredMode: 'agent_queue',
             sessionInactiveResumePolicy: policy, resumeCapabilityOptions: {},
+            ...(workChoices === 'project_unobserved' ? { workStartProjectDefaults: { scope: accountScope, context: null } } : {}),
         });
+        const settingsReadsBeforeSend = homes.requestsFor('/v2/account/settings').length;
+        if (workChoices) {
+            applyHomeSessionDefaultsProjection(accountScope, { homeDefaults: { settings: { coordinationSaveAsTasks: 'always' } } }, true);
+            onTestFinished(() => retireHomeSessionDefaultsSnapshot(accountScope));
+            retainAccountSettingsRawSnapshot(accountScope, 1, {
+                coordinationBigWork: 'show_plan_first',
+            });
+        }
+        if (workChoices === 'home_refused') {
+            applyHomeSessionDefaultsFailure(accountScope, { kind: 'forbidden', retryable: false, code: 'home_governance_forbidden' });
+        }
+        const result = await send(localId);
         if (route === 'action') {
             expect(homes.requestsFor('/v1/actions/session.message.send').length).toBeGreaterThan(0);
             expect(pending.enqueued.size).toBe(0);
@@ -240,6 +267,31 @@ describe('submitSessionDraft', () => {
         expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
         expect(started).toEqual(startsHere && route === 'wakes' ? [{ afterMessage: true,
             body: expect.objectContaining({ input: { ...ref, when: 'now', intent: 'start', expectedRevision: 3 } }) }] : []);
+        if (workChoices === 'project_unobserved' || workChoices === 'home_refused') {
+            const preferences = workChoices === 'project_unobserved' ? {
+                v: 1, unappliedBigWork: { status: 'unavailable', source: 'project' },
+                unappliedSaveAsTasks: { status: 'unavailable', source: 'project' },
+            } : {
+                v: 1, bigWork: 'show_plan_first', unappliedSaveAsTasks: { status: 'unavailable', source: 'home' },
+            };
+            expect(homes.requestsFor('/v2/account/settings')).toHaveLength(settingsReadsBeforeSend);
+            const pendingInput = pending.enqueued.get(localId);
+            expect(pendingInput).toMatchObject({ content: { t: 'plain', v: { content: { text } } } });
+            expect(pendingInput?.content.t === 'plain' ? pendingInput.content.v.meta?.workStartPreferencesV1 : undefined)
+                .toEqual(preferences);
+        }
+        if (workChoices === 'available') {
+            retainAccountSettingsRawSnapshot(accountScope, 2, {});
+            applyHomeSessionDefaultsProjection(accountScope, { homeDefaults: null }, true);
+            const nextLocalId = 'next-managed-input';
+            expect(await send(nextLocalId)).toMatchObject({ type: 'success', persistence: 'pending', localId: nextLocalId });
+            expect(homes.requestsFor('/v2/account/settings')).toHaveLength(settingsReadsBeforeSend);
+            expect(pending.enqueued.get(localId)).toMatchObject({ content: { t: 'plain', v: {
+                content: { text }, meta: { workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first', saveAsTasks: 'always' } },
+            } } });
+            expect(pending.enqueued.get(nextLocalId)).toMatchObject({ content: { t: 'plain', v: { content: { text } } } });
+            expect(pending.enqueued.get(nextLocalId)).not.toHaveProperty('content.v.meta.workStartPreferencesV1');
+        }
     });
 
     it.each(['composer', 'composer-direct', 'composer-held', 'composer-direct-held', 'composer-settings', 'composer-team-asleep', 'composer-team-predecessor', 'sync', 'sync-direct', 'voice', 'draft', 'public'] as const)('keeps %s Send on the Home Action delivery owner', async entry => {

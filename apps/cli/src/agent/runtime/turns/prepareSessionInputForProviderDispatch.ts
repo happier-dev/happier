@@ -5,6 +5,7 @@ import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonV
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, type RunnerDaemonPluginServicesPreparationCauseV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { HAPPIER_WORKING_WITH_HELPERS_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -131,6 +132,8 @@ export type SessionInputDispatchServices = Readonly<{
   resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];
   resolveComposerAttachmentForDispatch?: ComposerAttachmentDispatchResolver;
   readAutomaticFixRounds?: () => Promise<AutomaticFixRoundsDecision>;
+  /** The current system prompt, when its delivery is witnessed by the caller. */
+  sessionSystemPrompt?: string;
   /** Only exact host-plan fragments actually injected into this dispatch. */
   injectedPromptComponents?: readonly UsagePromptCompositionComponent[];
   retainPromptComposition?: (composition: UsagePromptComposition) => Promise<void>;
@@ -221,6 +224,7 @@ export type SessionInputProviderPromptInput = Readonly<{
   transformedUserText: string;
   providerNativeCommand: boolean;
   resolvedContext: StructuredInputProviderDispatchContext;
+  sessionSystemPrompt?: string;
   inertHappierText?: (text: string) => string;
 }>;
 
@@ -257,7 +261,24 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
   const skillInstructions = context.indexedSkillInstructions?.length
     ? ['The user selected these Happier skill instructions for this request.', ...context.indexedSkillInstructions].join('\n\n')
     : '';
-  return [[rendered, input.inertHappierText?.(skillInstructions) ?? skillInstructions, reviewNoteText]
+  const preferences = input.prompt.workStartPreferencesV1;
+  const bigWork = preferences?.bigWork === 'show_plan_first'
+    ? input.sessionSystemPrompt?.includes(HAPPIER_WORKING_WITH_HELPERS_V1)
+      ? 'For big work, the user wants to see the plan first. Do small work yourself as usual.'
+      : 'For big work, enter Plan mode before you start. Show the plan and wait for the person to start it. Do small work yourself as usual.'
+    : '';
+  const saveAsTasks = preferences?.saveAsTasks === 'only_when_i_ask'
+    ? 'Offer or save Tasks only when the person asks.'
+    : preferences?.saveAsTasks === 'always'
+      ? 'When delegating a saved plan step, pass its existing Task ID as taskId to subagents.delegate.start.'
+      : '';
+  const workStart = input.providerNativeCommand || (!bigWork && !saveAsTasks) ? ''
+    : ['Work-start choices for this request:', bigWork, saveAsTasks,
+      'Follow an explicit choice in this request wherever the corresponding setting is not fixed.',
+      ...(preferences?.fixedBigWork ? ['Big work is fixed.'] : []),
+      ...(preferences?.fixedSaveAsTasks ? ['Save as tasks is fixed.'] : []),
+    ].filter(Boolean).join(' ');
+  return [[rendered, input.inertHappierText?.(skillInstructions) ?? skillInstructions, reviewNoteText, workStart]
     .filter(Boolean).join('\n\n'), ...runFollowNotices].filter(Boolean).join('\n');
 }
 
@@ -280,6 +301,7 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
   const context = input.resolvedContext ?? await resolveSessionInputForProviderDispatch(input);
   const renderBasePrompt = (optionalContext: Parameters<typeof renderSessionInputProviderPrompt>[1] = {}) =>
     renderSessionInputProviderPrompt({ ...input, resolvedContext: context,
+      sessionSystemPrompt: services?.sessionSystemPrompt,
       ...(services?.inertHappierText ? { inertHappierText: services.inertHappierText } : {}) }, optionalContext);
   const requiredPrompt = renderBasePrompt();
   finalPrompt = requiredPrompt;
