@@ -130,6 +130,24 @@ test('never undoes a landed line: a conflicting file is kept, refused, and lands
   a.land(['file.txt']);
 });
 
+test('a held file that its author made equal to v0.3 again follows v0.3 and takes patches', t => {
+  const { a, b, landed } = setup(t, { 'file.txt': numbered, 'other.txt': 'other\n' });
+  a.write('file.txt', numbered.replace('line 5\n', 'line 5 from a\n'));
+  const theirs = numbered.replace('line 5\n', 'line 5 from b\n');
+  b.write('file.txt', theirs);
+  b.land(['file.txt']);
+  a.write('other.txt', 'other changed\n');
+  a.land(['other.txt']);
+  a.write('file.txt', theirs);
+  const patched = theirs.replace('line 5 from b\n', 'line 5 patched\n');
+  a.write('file.txt', patched);
+  a.git('diff', '--output=../next.patch', '--', 'file.txt');
+  a.write('file.txt', theirs);
+  a.land([], { patchFile: join(a.root, '../next.patch') });
+  assert.equal(landed('file.txt'), patched);
+  assert.equal(a.read('file.txt'), patched);
+});
+
 test('a clash in a file that only a script writes takes the landed version, a file people edit keeps the draft', t => {
   const made = 'apps/cli/assets/bundled-plugin-manifests/example.json';
   const edited = 'packages/protocol/package.json';

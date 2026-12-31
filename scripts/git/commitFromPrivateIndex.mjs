@@ -273,14 +273,19 @@ function setHold(repo, name, from, to) {
   writeFileSync(`${file}.new`, JSON.stringify({ path: name, from, to }) + '\n');
   renameSync(`${file}.new`, file);
 }
-/** The held files that only a script writes. */
-function heldMadeFiles(repo) {
+function heldFiles(repo) {
   const dir = join(repo.common, 'p03-checkout-holds');
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter(file => !file.endsWith('.new'))
-    .map(file => JSON.parse(readFileSync(join(dir, file), 'utf8')).path).filter(madeByScript);
+  return readdirSync(dir).filter(file => !file.endsWith('.new')).map(file => JSON.parse(readFileSync(join(dir, file), 'utf8')).path);
 }
 const clearHold = (repo, name) => rmSync(holdFile(repo, name), { force: true });
+/** A held file that is v0.3's again holds nobody's work, however it got there. */
+function clearSettledHolds(repo) {
+  for (const [name, version] of versions(repo, 'HEAD', heldFiles(repo))) {
+    const file = join(repo.root, name);
+    if (inside(repo, name) && statOf(file) && !statOf(file).isDirectory() && isVersion(repo, file, name, version)) clearHold(repo, name);
+  }
+}
 
 // An editor can save a file at any moment. So a file is never written over: the present one is moved
 // aside, and what was really moved decides. Everything lies in .git/p03-swap: "new" has the next
@@ -392,7 +397,7 @@ function advance(repo, to, scratch, merged = new Map(), from = repo.rev('HEAD'))
   const { git } = repo;
   const all = from === to ? [] : changes(repo, from, to);
   const moving = new Set(all.map(row => row.name));
-  const left = heldMadeFiles(repo).filter(name => !moving.has(name));
+  const left = heldFiles(repo).filter(madeByScript).filter(name => !moving.has(name));
   if (left.length) all.push(...[...versions(repo, to, left)].map(([name, landed]) => ({ name, from: landed, to: landed })));
   if (!all.length && from === to) return;
   const held = [];
@@ -619,7 +624,7 @@ function withLock(repo, run, alone = true) {
       const lock = spawnSync('flock', ['3'], { stdio: ['ignore', 'ignore', 'inherit', fd] });
       if (lock.status !== 0) throw new Error('Could not lock the checkout for landing');
     }
-    if (alone && repo.follows) recoverSwap(repo);
+    if (alone && repo.follows) { recoverSwap(repo); clearSettledHolds(repo); }
     return run(scratch);
   } finally {
     closeSync(fd);
