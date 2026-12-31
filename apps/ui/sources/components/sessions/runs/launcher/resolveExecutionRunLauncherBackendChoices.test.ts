@@ -12,6 +12,8 @@ import { resolveExecutionRunLauncherBackendChoices, resolveInitialExecutionRunBa
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import { readBundledAgentPresentation } from '@happier-dev/agents/presentation';
+import { readReviewLauncherReviewerReason } from './reviewLauncherReviewerPresentation';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 const record = AcpCatalogRecordV1Schema.parse({
     v: 1,
@@ -271,6 +273,23 @@ describe('resolveExecutionRunLauncherBackendChoices', () => {
             platform: { supported: true },
             install: { available: true, mode: 'vendor_recipe', sizeBytes: null, guideUrl: null, requiresVendorConsent: false },
             dependencies: [], job: null, stale: false, ...overrides,
+        });
+
+        it('shows missing Machine sign-in only when a Review would use it and discovery supplied no readiness', () => {
+            const capabilities = { structuredNarration: false };
+            const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: [],
+                reviewEngines: [{ engineId: 'claude', label: 'Claude', enabled: true, capabilities }],
+                machineAgents: [machineAgent({ state: 'needsSignIn', signIn: { status: 'signedOut', via: null,
+                    nativeLogin: 'terminal', connectedServices: [] } })],
+            });
+            const choice = choices[0]!;
+            const reviewer = { kind: 'engine' as const, engineId: 'claude' };
+            expect(readReviewLauncherReviewerReason(reviewer, choice)).toBe('t:machineAgents.needsSignIn');
+            expect(readReviewLauncherReviewerReason({ ...reviewer, modelSelection: {
+                agentTargetKey: choice.targetKey,
+                providerConnectionId: ProviderConnectionIdSchema.parse('6a37defb-c9fd-46bd-8b59-5a341cf630a9'),
+                modelId: 'claude-sonnet',
+            } }, choice)).toBeUndefined();
         });
 
         it('reads not-ready Agents by the shared picker rule: placed and opening setup, never a fresh choice', () => {

@@ -149,13 +149,15 @@ export function resolveExecutionRunLauncherBackendChoices(params: ResolveBackend
             const agentId = canonicalTarget.kind === 'agent'
                 ? resolveBundledAgentIdFromContributionIdentity(canonicalTarget.identity) ?? buildQualifiedPluginContributionKey(canonicalTarget.identity)
                 : params.mergedBackendProjectionById?.[backendId]?.agentId ?? backendId;
-            // Setup supplies the shared picker action. The daemon Review inventory owns availability.
-            const setup = item.enabled || item.unavailableCode === REVIEW_ENGINE_SCOPE_UNSUPPORTED ? undefined : resolveMachineAgentSetupRow(
-                findMachineAgentForBackendTargetKey(params.machineAgents ?? [], targetKey),
-            );
+            const machineAgent = findMachineAgentForBackendTargetKey(params.machineAgents ?? [], targetKey);
+            // Restricted discovery can omit native sign-in readiness. The picker has the requester's Machine Agent view.
+            const reviewInventoryItem = !params.bringsOwnAgents && item.readiness === undefined && machineAgent?.state === 'needsSignIn'
+                ? { ...item, readiness: machineAgent.state } : item;
+            const setup = item.enabled || item.unavailableCode === REVIEW_ENGINE_SCOPE_UNSUPPORTED
+                ? undefined : resolveMachineAgentSetupRow(machineAgent);
             return {
                 reviewEngineId: item.engineId,
-                reviewInventoryItem: item,
+                reviewInventoryItem,
                 ...(item.runnerAgents ? { reviewRunnerChoices: item.runnerAgents.map(runner => {
                     const runnerAgentId = resolveBundledAgentIdFromContributionIdentity(runner.agentTarget.identity)
                         ?? buildQualifiedPluginContributionKey(runner.agentTarget.identity);
