@@ -11757,7 +11757,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.merge.row.checks'
     | 'plugins.triage.surface.merge.row.checks.allPassed.one'
     | 'plugins.triage.surface.merge.row.checks.allPassed.other'
+    | 'plugins.triage.surface.merge.row.checks.failedName'
     | 'plugins.triage.surface.merge.row.checks.failedNames'
+    | 'plugins.triage.surface.merge.row.checks.othersPassed.one'
+    | 'plugins.triage.surface.merge.row.checks.othersPassed.other'
     | 'plugins.triage.surface.merge.row.checks.passedOf'
     | 'plugins.triage.surface.merge.row.checks.running.one'
     | 'plugins.triage.surface.merge.row.checks.running.other'
@@ -11773,15 +11776,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.merge.row.review.approvedBy'
     | 'plugins.triage.surface.merge.row.review.changes'
     | 'plugins.triage.surface.merge.row.review.changesBy'
+    | 'plugins.triage.surface.merge.row.review.notNeeded'
     | 'plugins.triage.surface.merge.row.review.unknown'
     | 'plugins.triage.surface.merge.row.review.waiting'
     | 'plugins.triage.surface.merge.row.reviewRequired'
     | 'plugins.triage.surface.merge.row.upToDate'
-    | 'plugins.triage.surface.merge.row.upToDate.detail'
     | 'plugins.triage.surface.merge.sourceFallback'
     | 'plugins.triage.surface.merge.sub.behind'
-    | 'plugins.triage.surface.merge.sub.blocked.one'
-    | 'plugins.triage.surface.merge.sub.blocked.other'
     | 'plugins.triage.surface.merge.sub.checking'
     | 'plugins.triage.surface.merge.sub.conflicts'
     | 'plugins.triage.surface.merge.sub.draft'
@@ -24523,7 +24524,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.merge.row.checks",
   "plugins.triage.surface.merge.row.checks.allPassed.one",
   "plugins.triage.surface.merge.row.checks.allPassed.other",
+  "plugins.triage.surface.merge.row.checks.failedName",
   "plugins.triage.surface.merge.row.checks.failedNames",
+  "plugins.triage.surface.merge.row.checks.othersPassed.one",
+  "plugins.triage.surface.merge.row.checks.othersPassed.other",
   "plugins.triage.surface.merge.row.checks.passedOf",
   "plugins.triage.surface.merge.row.checks.running.one",
   "plugins.triage.surface.merge.row.checks.running.other",
@@ -24539,15 +24543,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.merge.row.review.approvedBy",
   "plugins.triage.surface.merge.row.review.changes",
   "plugins.triage.surface.merge.row.review.changesBy",
+  "plugins.triage.surface.merge.row.review.notNeeded",
   "plugins.triage.surface.merge.row.review.unknown",
   "plugins.triage.surface.merge.row.review.waiting",
   "plugins.triage.surface.merge.row.reviewRequired",
   "plugins.triage.surface.merge.row.upToDate",
-  "plugins.triage.surface.merge.row.upToDate.detail",
   "plugins.triage.surface.merge.sourceFallback",
   "plugins.triage.surface.merge.sub.behind",
-  "plugins.triage.surface.merge.sub.blocked.one",
-  "plugins.triage.surface.merge.sub.blocked.other",
   "plugins.triage.surface.merge.sub.checking",
   "plugins.triage.surface.merge.sub.conflicts",
   "plugins.triage.surface.merge.sub.draft",

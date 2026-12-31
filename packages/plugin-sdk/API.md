@@ -588,6 +588,7 @@
 | `./actions` | `CopiedStockMediaActionResultById` | type | any |
 | `./actions` | `CrewsActionInputById` | type | any |
 | `./actions` | `CrewsActionResultById` | type | any |
+| `./actions` | `DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1` | value | any |
 | `./actions` | `DESIGN_BUILD_SAVE_ACTION_REF_V1` | value | any |
 | `./actions` | `DESIGN_REPO_LIST_LOCAL_IDS_V1` | value | any |
 | `./actions` | `DaemonAdminActionInputById` | type | any |
@@ -1044,6 +1045,7 @@
 | `./actions` | `seedInputByFieldHints` | value | any |
 | `./actions` | `waitForMachineSetupOperationV1` | value | any |
 | `./actions` | `writeInputPath` | value | any |
+| `./actions/design-build-identity` | `DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1` | value | any |
 | `./actions/design-build-identity` | `DESIGN_BUILD_SAVE_ACTION_REF_V1` | value | any |
 | `./actions/design-build-identity` | `DESIGN_REPO_LIST_LOCAL_IDS_V1` | value | any |
 | `./actions/external-action-limits` | `EXTERNAL_ACTION_ACTION_ID_MAX_LENGTH` | value | any |
