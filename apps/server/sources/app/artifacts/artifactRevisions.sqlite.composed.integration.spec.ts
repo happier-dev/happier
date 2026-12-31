@@ -81,7 +81,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                     expectedOwnerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
                 } })).statusCode).toBe(200);
                 expect((await app.inject({ method: 'POST', url, headers: headers(owner.id), payload: {
-                    body: await seal({ body: 'New edition' }), expectedBodyVersion: 1,
+                    body: await seal({ body: 'New edition' }), expectedBodyVersion: 1, expectedHeaderVersion: 1,
                 } })).statusCode).toBe(200);
             }
             const exact = (accountId: string) => app.inject({ url, headers: headers(accountId) });
@@ -1558,7 +1558,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             };
             const save = async (accountId: string, expectedBodyVersion: number, text: string) => {
                 const saved = await app.inject({ method: 'POST', url, headers: headers(accountId),
-                    payload: { expectedBodyVersion, body: storedBody(text) } });
+                    payload: { expectedBodyVersion, expectedHeaderVersion: 1, body: storedBody(text) } });
                 expect(saved.statusCode, saved.body).toBe(200);
                 expect(saved.json()).toMatchObject({ bodyVersion: expectedBodyVersion + 1 });
             };
@@ -1851,7 +1851,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                 expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
             } })).statusCode).toBe(200);
             expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}`, headers: headers(owner.id),
-                payload: { body: privacyKit.encodeBase64(replacement), expectedBodyVersion: 1 } })).statusCode).toBe(200);
+                payload: { body: privacyKit.encodeBase64(replacement), expectedBodyVersion: 1, expectedHeaderVersion: 1 } })).statusCode).toBe(200);
             await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: editor.id, accessLevel: "edit", createdByAccountId: owner.id } });
             expect((await app.inject({ method: "GET", url: `/v1/artifacts/${id}/revisions`, headers: headers(editor.id) })).statusCode).toBe(503);
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}/revisions/1/restore`, headers: headers(editor.id),
