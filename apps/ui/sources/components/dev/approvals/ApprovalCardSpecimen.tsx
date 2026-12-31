@@ -43,7 +43,7 @@ const noop = () => {};
 
 export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'channelAnswer', 'channelAnswerNotSent', 'designPictures', 'designPicturesCounted', 'designPicturesMany', 'delivery', 'leftBehind', 'leftBehindTray', 'leftBehindWaiting', 'deletedComputer', 'startingComputer', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'questionDeclined', 'questionAnswered', 'device',
   'workflowReason', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonViewer',
-  'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
+  'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'delegate', 'projectProfileClear', 'projectProfileClearSettled',
   'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
   'homeDefaultsLeftOut', 'homeDefaultsCleared', 'teamDefaultsLeftOut', 'teamDefaultsCleared', 'groupDefaultsLeftOut',
   'homeDefaultsLeftOutSettled', 'teamDefaultsLeftOutSettled'] as const;
@@ -256,12 +256,18 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
       directory: { kind: 'path', path: '/workspace/project' }, title: 'Release notes check',
       approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID,
     } },
+    // An Agent hands a task to another Agent: which Agent, under which rules, before Details is opened.
+    delegate: { actionId: 'subagents.delegate.start', actionArgs: {
+      sessionId: SESSION_ID, backendTargetKeys: ['agent:happier.agent.claude/claude'], permissionMode: 'read_only', runClass: 'bounded',
+      ioMode: 'request_response', retentionPolicy: 'ephemeral', approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID,
+      instructions: 'Read the release notes and list every claim the changelog does not support.',
+    } },
   } as const;
   if (scene in fieldScenes) {
     const fields = fieldScenes[scene as keyof typeof fieldScenes];
     return { ...base, ...fields, summary: buildApprovalPreviewSummary(getActionSpec(fields.actionId), fields.actionArgs), status: 'open',
       // An agent Session's request carries the Machine it runs on, as the real producer records it.
-      executionOriginV1: { ...origin(fields.actionId), ...(scene === 'spawnHere' || scene === 'spawnNoAgent' ? {
+      executionOriginV1: { ...origin(fields.actionId), ...(scene === 'spawnHere' || scene === 'spawnNoAgent' || scene === 'delegate' ? {
         machineId: SCRIPT_MACHINE.id,
         // A replayed request also names the Home by its portable identity, so this device can route the decision there.
         ...(getServerProfileById(scope.serverId)?.serverIdentityId ? { serverIdentityId: getServerProfileById(scope.serverId)!.serverIdentityId } : {}),
@@ -485,7 +491,7 @@ export function ApprovalCardSpecimen(
   const { height: windowHeight } = useWindowDimensions();
   const source = useSpecimenTranscriptSource(props.scene === 'question' ? QUESTION_AGENT_STATE : null);
   React.useEffect(() => {
-    if (!['projectCommand', 'spawnHere', 'spawnNoAgent'].includes(props.scene) && !readPolicyDefaultsScene(props.scene, scope.serverId)) return;
+    if (!['projectCommand', 'spawnHere', 'spawnNoAgent', 'delegate'].includes(props.scene) && !readPolicyDefaultsScene(props.scene, scope.serverId)) return;
     const machines = Object.values(storage.getState().machines);
     void publishMachineInventoryForTest(scope, [...machines.filter(machine => machine.id !== SCRIPT_MACHINE.id), SCRIPT_MACHINE]);
   }, [props.scene, scope]);

@@ -6,10 +6,11 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { t } from '@/text';
 
 import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
+import { builtInApprovalProfileTitle } from './builtInApprovalProfileTitle';
 import { readActionApprovalReview } from './actionApprovalReview';
 import { describeApprovalActionFields } from './approvalFieldValues';
 import { isSessionStartForOwnAnswer, readApprovalRequestViewerDecision } from './approvalRequesterLabels';
@@ -51,6 +52,41 @@ describe('a Session start waiting for its answer', () => {
         const label = t('actionFamilies.connected_services_configuration');
         expect(await readStart({ v: 2, bindingsByServiceId: {} })).toContain(label);
         expect(await readStart(undefined)).not.toContain(label);
+    });
+});
+
+describe('an Agent start waiting for its answer', () => {
+    const profileId = 'builtin:external_restricted';
+    const common = { instructions: firstMessage, permissionMode: 'default', approvalProfileId: profileId,
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' };
+    const starts = [
+        ['a Workflow step', 'execution.run.start', { ...common, sessionId: null, intent: 'agent', cwd: '/repo', tellLeadWhenQuietAfterMs: 600_000,
+            display: { title: 'Release check', participantLabel: 'Checker' },
+            backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
+        ['a hand-off', 'subagents.delegate.start', { ...common, backendTargetKeys: ['agent:happier.agent.codex/codex'] }],
+    ] as const;
+
+    it.each(starts)('reads %s as the Agent, computer, permission, approval rules and task, with the host’s own values under Technical details', async (_name, startId, actionArgs) => {
+        const request = { actionId: startId, actionArgs, preview: null, status: 'open' as const,
+            executionOriginV1: { serverId: 'home', target: { kind: 'machine' as const, machineId: 'machine-7' } } };
+        const presentation = describeApprovalActionFields(request);
+        const page = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home" request={request} presentation={presentation} />);
+        const text = page.getTextContent();
+        for (const fact of [t('newSession.startAs.agent'), 'Codex', t('actionPresentation.fieldLabels.Computer'), builtInApprovalProfileTitle(profileId)!,
+            t('agentInput.permissionMode.default'), firstMessage]) expect(text).toContain(fact);
+        for (const raw of ['happier.agent.codex', 'resumable', 'long_lived', 'request_response', '600000', profileId, '(json)']) expect(text).not.toContain(raw);
+        // The task can run long, so nothing a person decides waits unseen beneath it.
+        expect(text.indexOf(firstMessage)).toBeGreaterThan(text.indexOf(builtInApprovalProfileTitle(profileId)!));
+        await expandDisclosureAsync(page.findAllByTestId('approvals.technical-details'));
+        for (const raw of ['resumable', 'long_lived', 'request_response', profileId, 'machine-7', ...('display' in actionArgs ? [actionArgs.display.participantLabel] : [])]) {
+            expect(page.getTextContent()).toContain(raw);
+        }
+        await page.unmount();
+        // The card in the transcript says who would start and under which rules before anything is unfolded.
+        const card = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home" request={request} presentation={presentation} />);
+        expect(card.getTextContent()).toContain('Codex');
+        expect(card.getTextContent()).toContain(builtInApprovalProfileTitle(profileId)!);
+        await card.unmount();
     });
 });
 

@@ -57,6 +57,7 @@ import { readRecord, readNonEmptyString } from '../../../inputs/inputRecords.js'
 import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } from '../../executor/sessionScope.js';
 import { redactObservationInputPaths } from '../observationRedaction.js';
 import { readApprovalModelReference } from '../../actionApprovalValueReferences.js';
+import { readAgentStartApprovalProfileReference } from '../agentStartApproval.js';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '../../../machines/managed/actionIdsV1.js';
 
 /** Raw launch environment and private account selections never enter shared Action history. */
@@ -798,10 +799,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
           const placement = SessionPresetPlacementV1Schema.safeParse(value);
           return placement.success ? { kind: 'machinePreset', id: placement.data.presetId, homeId: placement.data.homeId, makesMachine: true } : undefined;
         }
-        if (path === 'approvalProfileId' && (value === null || typeof value === 'string')) {
-          return { kind: 'approvalProfile', id: value };
-        }
-        if (path !== 'modelSelection') return;
+        if (path !== 'modelSelection') return readAgentStartApprovalProfileReference(path, value);
         const model = readApprovalModelReference(value);
         if (model?.kind !== 'agentModel') return model;
         const args = readRecord(input);

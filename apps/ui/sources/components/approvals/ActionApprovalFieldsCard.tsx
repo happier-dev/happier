@@ -104,6 +104,7 @@ import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 function isStandingRow(row: ApprovalFieldRow): boolean {
     return row.lead === true || row.kind === 'value' && row.reference?.kind === 'machinePreset' && row.reference.makesMachine === true
         || row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || row.path === 'agentTarget'
+        || row.path === 'backendTarget' || row.path === 'backendTargetKeys'
         || row.path === 'enrollmentIdentity.adminAccessAtCreation' || row.path === 'presetAdminAccess'
         || row.path === 'adminAccess.mode' || row.path === 'expectedAdminAccess.mode' || isPermissionRow(row) || isApprovalPageAccessRow(row);
 }
@@ -718,8 +719,8 @@ function collectApprovalTechnicalLines(rows: readonly ApprovalFieldRow[]): reado
             if (entry.value === null) { trail.push(readApprovalFieldLabel(localizeBuiltinInputFieldTitle(entry.label))); return; }
             // Versions and empty values do not identify the effect. Exact ids behind resolved
             // names do, so the disclosure retains only those references.
-            // A member the request leaves out has no value to show.
-            if (entry.reference && entry.value !== '' || entry.technical && entry.label !== 'V'
+            // A member the request leaves out has no value to show. A row kept aside whole keeps its members here too.
+            if (entry.reference && entry.value !== '' || (entry.technical || row.technical) && entry.label !== 'V'
                 && !['', '{}', '[]', 'null'].includes(entry.value)) {
                 lines.push({ key: `${row.path}:${index}`, label: [title, ...trail, readApprovalFieldLabel(localizeBuiltinInputFieldTitle(entry.label))].join(' › '), value: entry.value });
             }

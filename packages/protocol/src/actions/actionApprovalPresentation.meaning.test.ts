@@ -64,6 +64,51 @@ describe('Action arguments read by meaning', () => {
     }
   });
 
+  const customAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'fixed-relay' };
+
+  it('asks about an Agent start with its Agent, model, permission, approval rules, folder and task, and keeps how the Run is hosted aside', () => {
+    const { rows, unrepresentable } = describeApprovalActionFields({ actionId: 'execution.run.start', actionArgs: {
+      sessionId: null, intent: 'agent', backendTarget: customAgent, modelId: 'relay-large', cwd: '/repo', instructions: 'Check the links',
+      permissionMode: 'default', approvalProfileId: 'builtin:external_restricted', display: { title: 'Link check' },
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', tellLeadWhenQuietAfterMs: 600_000,
+    } });
+    expect(unrepresentable).toBeNull();
+    expect(visible(rows)).toMatchObject([
+      { path: 'backendTarget', reference: { kind: 'agent', id: 'fixed-relay' } },
+      { path: 'instructions', value: 'Check the links' },
+      { path: 'permissionMode', value: 'default' },
+      { path: 'modelId', reference: { kind: 'agentModel', id: 'relay-large' } },
+      { path: 'approvalProfileId', reference: { kind: 'approvalProfile', id: 'builtin:external_restricted' } },
+      { path: 'cwd', value: '/repo' },
+    ]);
+    // Nothing is dropped: the exact values wait in Technical details.
+    const technical = Object.fromEntries(rows.flatMap(row => row.kind === 'value' && row.technical ? [[row.path, row.value]] : []));
+    expect(technical).toMatchObject({ intent: 'agent', retentionPolicy: 'resumable', runClass: 'long_lived',
+      ioMode: 'request_response', tellLeadWhenQuietAfterMs: '600000' });
+    expect(rows.find(row => row.path === 'display')).toMatchObject({ technical: true, entries: [{ value: 'Link check' }] });
+  });
+
+  it('keeps a purpose other than ordinary work in view', () => {
+    const { rows } = describeApprovalActionFields({ actionId: 'execution.run.start', actionArgs: { intent: 'review', backendTarget: customAgent,
+      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } });
+    expect(visible(rows).map(row => row.path)).toContain('intent');
+  });
+
+  it('reads a handed-off task by the same names', () => {
+    const { rows } = describeApprovalActionFields({ actionId: 'subagents.delegate.start', actionArgs: { launchProfileId: 'preset-1',
+      backendTargetKeys: ['agent:happier.agent.codex/codex'], modelId: 'gpt-6-luna', instructions: 'Check the links', permissionMode: 'read_only',
+      approvalProfileId: null, retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } });
+    expect(visible(rows)).toMatchObject([
+      { path: 'launchProfileId', reference: { kind: 'launchProfile', id: 'preset-1' } },
+      { path: 'backendTargetKeys', reference: { kind: 'agent', id: 'codex' } },
+      { path: 'instructions' }, { path: 'permissionMode' },
+      { path: 'modelId', reference: { kind: 'agentModel', id: 'gpt-6-luna', agentTargetKey: 'agent:happier.agent.codex/codex' } },
+      { path: 'approvalProfileId', reference: { kind: 'approvalProfile', id: null } },
+    ]);
+    // One Agent is one fact, not a list of one.
+    expect(rows.find(row => row.path === 'backendTargetKeys')).not.toHaveProperty('entries');
+  });
+
   const createSession = describeApprovalActionFields({
     actionId: 'session.spawn_new',
     actionArgs: {

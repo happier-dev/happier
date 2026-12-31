@@ -2026,7 +2026,7 @@ export function describeApprovalActionFields(input: Readonly<{
       ? readApprovalKindValue(values[0]) : null;
     // A list whose every value the Action can name reads as those names, like one value does.
     const list: readonly unknown[] | null = values.length === 1 && Array.isArray(values[0]) && values[0].length > 0 ? values[0] : null;
-    const namedList = list?.every(value => referenceForField?.(field.path, value, presentationInput) !== undefined) ? list : null;
+    const namedList = !reference && list?.every(value => referenceForField?.(field.path, value, presentationInput) !== undefined) ? list : null;
     // A typed reference already reads by its name; entries are for values nothing else can read.
     let entries = review?.homeSettingMapInputPaths?.includes(field.path) && isRecord(values[0])
       ? describeHomeSettingsApprovalEntries(values[0])

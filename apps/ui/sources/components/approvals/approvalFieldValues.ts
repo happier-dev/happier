@@ -58,6 +58,7 @@ import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { describePermissionChoice, getPermissionModeOptionsForAgentType, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
 import { localizeBuiltinInputFieldTitle, readBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
+import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 import { localServiceShareDurationLabel } from '@/sync/domains/local/services/publicPreview/presentation';
 
 /** The argument a request keeps its permission mode in, whichever Action carries it. */
@@ -84,6 +85,10 @@ export function formatFieldChoice(key: string, value: unknown, actionId?: string
     if (key === 'requestedActionId') {
         const action = typeof value === 'string' ? findActionSpec(value) : null;
         return action ? { label: resolveActionTitle(action.id, action) } : null;
+    }
+    if (key === 'intent' && actionId === 'execution.run.start' && typeof value === 'string') {
+        const label = resolveExecutionRunTitle({ intent: value }, 'summary', value);
+        return label === value ? null : { label };
     }
     if (key === 'manualModelPolicy') {
         if (value === 'allowed') return { label: t('settingsActions.modes.allowed') };

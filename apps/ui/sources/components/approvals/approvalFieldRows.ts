@@ -533,12 +533,28 @@ function nameSharedFolderPlace(presentation: ApprovalFieldsPresentation, request
     }) };
 }
 
+/**
+ * A Run's request names no computer, because it starts where the request was made. It is said beside the folder, as a
+ * new Session says it, and the task stays last because it can run long.
+ */
+function placeRunStart(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
+    if (!request || readAgentStartActionV1(request.actionId)?.kind !== 'execution_run') return presentation;
+    const origin = request.executionOriginV1;
+    const machineId = origin?.target?.kind === 'machine' ? origin.target.machineId : origin?.machineId;
+    const computer: ApprovalFieldRow[] = machineId ? [{ kind: 'value', path: 'executionOriginV1.machineId',
+        title: t('actionPresentation.fieldLabels.Computer'), value: machineId, reference: { kind: 'machine', id: machineId } }] : [];
+    const { rows } = presentation;
+    const isFolder = (row: ApprovalFieldRow) => row.path === 'cwd';
+    const isTask = (row: ApprovalFieldRow) => row.path === 'instructions';
+    return { ...presentation, rows: [...rows.filter(row => !isFolder(row) && !isTask(row)), ...computer, ...rows.filter(isFolder), ...rows.filter(isTask)] };
+}
+
 /** The facts a person judges: what the reader already knows and what no person reads waits in Technical details. */
 export function presentRequestFields(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined,
     serverId: string | null | undefined, viewer: Readonly<{ serverId: string; accountId: string }> | null, sharedDocument: DecryptedArtifact | null = null,
     itemPluginName: string | null = null): ApprovalFieldsPresentation {
     return demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(
-        nameSharedFolderPlace(nameSharedItem(nameShareAccess(nameDiscussionParticipation(nameInvitedCrewMember(sayMissingRunPermission(presentation, request), request), request), sharedDocument), itemPluginName), request), readAskingSessionId(request)), serverId, viewer));
+        nameSharedFolderPlace(nameSharedItem(nameShareAccess(nameDiscussionParticipation(nameInvitedCrewMember(placeRunStart(sayMissingRunPermission(presentation, request), request), request), request), sharedDocument), itemPluginName), request), readAskingSessionId(request)), serverId, viewer));
 }
 
 /** The stored Action carries the daemon alias and verified Home identity together; that pairing holds only on the matching Home. */

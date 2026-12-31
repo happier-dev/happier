@@ -3,6 +3,7 @@ import { containsStartThatChangesAccount, startChangesAccount } from './accountC
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
+import { RUN_START_APPROVAL_PRESENTATION } from './agentStartApproval.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from './definition.js';
 import { EXECUTION_RUN_INTENT_OPTIONS, EXECUTION_RUN_INTENT_POLICY_MATRIX } from '../../execution/runs/intentPolicyMatrix.js';
 import { type ActionInputFieldHint } from '../actionInputHints.js';
@@ -441,7 +442,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         && (readCrewRunRowSelectorV1('execution.run.start', request) !== undefined
           || request.intent === 'side_question' && readRecord(request.replay).kind === 'side_question.v1');
     },
-    approvalPresentation: { leadInputPaths: ['display.title', 'instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    approvalPresentation: { ...RUN_START_APPROVAL_PRESENTATION, leadInputPaths: ['display.title', 'instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start execution run',
     description: `Start a Run: a helper that does one bounded task and returns its result. For an ordinary task take the example, choose the Agent in backendTarget, put the task in instructions and name it in display.title in two to four words, so that people can tell helpers apart. To choose a model, configuration or account, resolve the options with draftInput.backendTargetKey set to the chosen Agent’s option.value, then pass the matching backendTarget object here. waitForCompletion:true waits for the result; waitTimeoutSeconds only ends the waiting, it never stops, retries or starts the Run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
@@ -483,12 +484,12 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         EXECUTION_RUN_SESSION_SCOPE_HINT,
         { path: 'intent', title: 'Intent', description: 'Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations. To review code use review.start instead: it keeps the findings as a Review.', widget: 'select', required: true, options: EXECUTION_RUN_INTENT_OPTIONS },
         { path: 'presetId', title: 'Preset ID', widget: 'text' },
-        { path: 'backendTarget', title: 'Backend target (json)', description: 'Required unless supplied by the Preset.', widget: 'textarea' },
+        { path: 'backendTarget', title: 'Agent target', description: 'Required unless supplied by the Preset.', widget: 'textarea' },
         { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
         { path: 'instructions', title: 'Instructions', widget: 'textarea' },
         {
           path: 'permissionMode',
-          title: 'Permission intent',
+          title: 'Permission mode',
           description: EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION,
           widget: 'select',
           options: EXECUTION_RUN_ACTION_PERMISSION_INPUTS.map((value) => ({ value, label: value })),
@@ -518,14 +519,14 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         },
         {
           path: 'configOptions',
-          title: 'Config options (e.g. reasoning effort)',
+          title: 'Configuration',
           description: 'Optional scalar overrides keyed by config-option ids, e.g. {"reasoning_effort":"high"}. Supply draftInput.modelId for model-scoped choices. Config-option choices name ids; read agents.config_options.list with modelId for their value choices. These are not stamped Session configuration fields. Merged into sessionConfigOptionOverrides at the boundary; a conflict fails with invalid_parameters.',
           widget: 'json',
           optionsSourceId: 'agents.config_options.available',
         },
         {
           path: 'connectedServices',
-          title: 'Connected services (json)',
+          title: 'Connected services',
           description: 'Optional connected-services selection for the run backend. Accepts "native", a per-service string ("<service>" for its saved Account default, "<service>:group:<id>", "<service>:<profileId>", "<service>:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.',
           widget: 'textarea',
           optionsSourceId: 'sessions.spawn.connected_services.available',

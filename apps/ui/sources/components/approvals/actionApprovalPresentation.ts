@@ -646,7 +646,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const providerSwitchTitle = typeof providerSwitch === 'boolean'
         ? t(providerSwitch ? 'settingsProvidersCollection.turnOnTitle' : 'settingsProvidersCollection.turnOffTitle') : null;
     const serviceShare = presentLocalServiceShareApproval(input);
-    const titleSource = serviceShare?.title ?? botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? providerSwitchTitle ?? readUsageRecapTitle(input) ?? readUsageCoachChangeTitle(input) ?? browserStep?.source ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
+    const titleSource = serviceShare?.title ?? botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? providerSwitchTitle ?? readUsageRecapTitle(input) ?? readUsageCoachChangeTitle(input) ?? browserStep?.source ?? (roleIdentity || !english || spec.id === 'execution.run.start' ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const scmRepository = readScmApprovalRepository(input.preview);
     const packageScript = readPackageScriptApprovalName(input.preview);
