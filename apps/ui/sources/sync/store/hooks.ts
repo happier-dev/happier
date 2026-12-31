@@ -1,3 +1,5 @@
+import { projectRetainedTaskFirstTurn } from '@/sync/ops/sessionDrafts/retainedTaskFirstTurn';
+import { clearUndeliveredFirstMessage, getSessionComposerDraftSnapshot, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { readSessionArchivePending, readSessionArchiveOperationsForServers, projectSessionArchiveRow, projectSessionArchiveRowsByServerId } from '../domains/session/listing/sessionArchiveState';
 import { projectSessionOpenApprovalRow, projectSessionOpenApprovalRowsByServerId, readSessionOpenApproval, readSessionOpenApprovals, readSessionsWithHeldReview, type SessionOpenApproval } from '../domains/session/listing/sessionOpenApprovalRows';
@@ -9,6 +11,7 @@ import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from 
 import { readDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
 import { areServerAccountScopesEqual } from '../domains/scope/serverAccountScope';
 import { isPendingOutboxProjectionVisible } from '../engine/pending/pendingOutboxProjectionIdentity';
+import { selectCanonicalOutboundHandoffForLocalId } from './domains/pending';
 import { readMachineField, type MachineFieldContent } from './machineFieldRead';
 import { subscribeMachineField, subscribeMachineFields, subscribeServerScopedMachineRecords, type ServerScopedMachineRecordTarget } from './machineFieldSubscription';
 import { useSetting, useLocalSetting } from './settingsReadHooks';
@@ -2892,6 +2895,31 @@ function hasTerminalPrimaryTurnStatus(status: PrimaryTurnStatusV1 | null | undef
   return status === 'completed' || status === 'cancelled' || status === 'failed';
 }
 
+function useRetainedTaskFirstTurn(sessionId: string, scope: ServerAccountScope | null) {
+  const address = React.useMemo(() => ({ kind: 'session' as const, sessionId }), [sessionId]);
+  const subscribe = React.useCallback((listener: () => void) =>
+    scope && sessionId ? subscribeSessionDraft(scope, address, listener) : () => {}, [scope, sessionId, address]);
+  const read = React.useCallback(() => {
+    const snapshot = scope && sessionId ? getSessionComposerDraftSnapshot(scope, address) : null;
+    return snapshot?.localSupplement.undeliveredFirstMessage?.taskFirstTurn ? snapshot : null;
+  }, [scope, sessionId, address]);
+  const snapshot = React.useSyncExternalStore(subscribe, read, read);
+  const localId = snapshot?.localSupplement.undeliveredFirstMessage?.localId ?? null;
+  const custodyScope = React.useMemo<StorageSubscriptionScope>(
+    () => localId ? { sessionMessages: [sessionId], sessionPending: [sessionId] } : EMPTY_STORAGE_SCOPE,
+    [localId, sessionId],
+  );
+  const acceptedLocalId = useStorage(React.useCallback((state: StorageState) => (
+    localId && scope && selectCanonicalOutboundHandoffForLocalId(state, sessionId, localId, scope) !== 'absent'
+      ? localId : null
+  ), [localId, scope, sessionId]), custodyScope);
+  React.useEffect(() => {
+    if (scope && acceptedLocalId) clearUndeliveredFirstMessage({ scope, sessionId, acceptedLocalId });
+  }, [scope, sessionId, acceptedLocalId]);
+  return React.useMemo(() => scope && !acceptedLocalId ? projectRetainedTaskFirstTurn(snapshot, scope) : null,
+    [acceptedLocalId, snapshot, scope]);
+}
+
 export function useSessionPendingMessages(
   sessionId: string,
   recipient?: PendingMessage['recipient'],
@@ -2912,7 +2940,12 @@ export function useSessionPendingMessages(
   ), scope);
   const isLoaded = useStorage((state) => state.sessionPending[normalizedSessionId]?.isLoaded ?? false, scope);
   const readState = useStorage((state) => state.sessionPending[normalizedSessionId]?.readState, scope);
-  return React.useMemo(() => ({ messages, discarded, isLoaded, readState }), [messages, discarded, isLoaded, readState]);
+  const retainedFirstTurn = useRetainedTaskFirstTurn(normalizedSessionId, recipient ? null : accountScope ?? null);
+  return React.useMemo(() => ({
+    messages: retainedFirstTurn && !messages.some(message => message.localId === retainedFirstTurn.localId)
+      ? [...messages, retainedFirstTurn] : messages,
+    discarded, isLoaded, readState,
+  }), [messages, retainedFirstTurn, discarded, isLoaded, readState]);
 }
 
 export function useSessionStatusPendingFacts(sessionId: string, session: Session | null, enabled: boolean) {

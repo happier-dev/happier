@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createTriageEntrySessionStartController, type TriageStartHostV1, type TriageEntrySessionStartRequestV1 } from './entrySessionStartController.js';
-import { TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
+import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
 import { TriageRunConfiguredActionInputV1Schema } from '../actions/configuredActionRunProtocol.js';
 import { applyTriageActionLaunchModeV1, TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
@@ -9,6 +9,8 @@ import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 } from '../internalTasks/configu
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
 
 import { TESTKIT_SPAWN_REQUEST } from './testkit/entrySessionTestkit.test-support.js';
+import { TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1 } from './actionResolution.js';
+import { TRIAGE_PROJECTS_LIST_ACTION_ID_V1 } from './projectCandidates.js';
 
 const request: TriageEntrySessionStartRequestV1 = {
     action: TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'fix')!,
@@ -75,6 +77,89 @@ describe('Session start host-control preparation', () => {
                 expectedVersion: 4, ...('replaceAttempt' in scenario ? { replaceAttempt: scenario.replaceAttempt } : {}),
             } : undefined);
             expect(seed?.attachments).toHaveLength(1);
+        } finally { owner.dispose(); }
+    });
+
+    const taskDefaultInstruction = 'Fais-le et montre-moi le résultat.';
+
+    it.each([
+        { name: 'stock Task Fix', entry: taskEntry, prompt: undefined, taskComposer: 'instructions' },
+        { name: 'edited Task Fix', entry: taskEntry, prompt: 'Fix this. Check the cache first.', taskComposer: undefined, edited: true },
+        { name: 'issue Fix', entry: { ...request, entryRef: testkitEntryRef({ kindId: 'issue' }) }, prompt: 'Fix this.', taskComposer: undefined },
+        { name: 'pull request Fix', entry: request, prompt: 'Fix this.', taskComposer: undefined },
+    ] as const)('opens named $name without a Project with the right draft input', async (scenario) => {
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const owner = createTriageEntrySessionStartController({
+            openNewSession, version: () => ({ methods: ['openNewSession'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            const action = applyTriageActionLaunchModeV1(scenario.entry.action, 'start')!;
+            if (action.target.kind !== 'agent') throw new Error('Expected a configured Agent action');
+            owner.getSnapshot().start({
+                ...scenario.entry,
+                action: 'edited' in scenario ? {
+                    ...action, target: { ...action.target, seededFallbackInstruction: scenario.prompt },
+                } : action,
+                fixButton: true,
+                resolvedAgentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
+                resolvedReferences: { status: 'resolved' },
+                taskDefaultInstruction,
+            });
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            const seed = openNewSession.mock.calls[0]?.[0];
+            expect(seed?.prompt).toBe(scenario.prompt);
+            expect(seed?.taskComposer).toBe(scenario.taskComposer);
+            expect(seed?.agentTarget).toEqual(TESTKIT_SPAWN_REQUEST.agentTarget);
+        } finally { owner.dispose(); }
+    });
+
+    it.each([
+        { name: 'stock Task Fix', entry: taskEntry, text: taskDefaultInstruction },
+        { name: 'edited Task Fix', entry: taskEntry, text: 'Fix this. Check the cache first.', edited: true },
+        { name: 'issue Fix', entry: { ...request, entryRef: testkitEntryRef({ kindId: 'issue' }) }, text: 'Fix this.' },
+        { name: 'pull request Fix', entry: request, text: 'Fix this.' },
+    ] as const)('sends the right first message for named $name with a Project', async (scenario) => {
+        const openNewSession = vi.fn();
+        const profile = { id: 'existing-checkout', name: 'Existing checkout', checkout: 'reuse_workspace' };
+        const project = {
+            projectKey: { id: 'workspace_1' },
+            ...TESTKIT_SPAWN_REQUEST.executionTarget,
+            rootPath: '/test/workspace',
+            label: 'example/repository',
+            reachable: true,
+            forge: { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' },
+        } as const;
+        const inputs: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const executeAction: TriageStartHostV1['executeAction'] = async (action, input) => {
+            if (action === TRIAGE_PROJECTS_LIST_ACTION_ID_V1) return { items: [project], truncated: false };
+            if (action === TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1) return { items: [profile], coverage: 'complete' };
+            if (typeof action === 'string' || action.localId !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                throw new Error('Unexpected host action');
+            }
+            inputs.push(TriageStartEntrySessionInputV1Schema.parse(input));
+            return { v: 1, type: 'opened', disposition: 'created', sessionId: 'new-session', delivery: 'accepted' };
+        };
+        const owner = createTriageEntrySessionStartController({ executeAction, openNewSession } as TriageStartHostV1);
+        try {
+            const action = applyTriageActionLaunchModeV1({ ...scenario.entry.action, profileId: profile.id }, 'start')!;
+            if (action.target.kind !== 'agent') throw new Error('Expected a configured Agent action');
+            owner.getSnapshot().start({
+                ...scenario.entry,
+                action: 'edited' in scenario ? {
+                    ...action, target: { ...action.target, seededFallbackInstruction: scenario.text },
+                } : action,
+                fixButton: true,
+                resolvedAgentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
+                resolvedReferences: undefined,
+                taskDefaultInstruction,
+                repository: project.forge,
+            });
+            expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', result: { type: 'opened' } });
+            expect(inputs).toMatchObject([{
+                destination: { kind: 'new', materialization: { directory: project.rootPath } },
+                delivery: { text: scenario.text },
+            }]);
+            expect(openNewSession).not.toHaveBeenCalled();
         } finally { owner.dispose(); }
     });
 

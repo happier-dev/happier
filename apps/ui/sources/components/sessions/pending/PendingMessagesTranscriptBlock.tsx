@@ -33,6 +33,7 @@ import { derivePendingMessagesRuntimePresentation, getPendingMaterializingKey, g
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { executePendingRecovery as runPendingRecovery, type PendingRecoveryActionId } from './executePendingRecovery';
 import { resendNewSessionFirstTurn } from './resendNewSessionFirstTurn';
+import { clearUndeliveredFirstMessage, getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { Modal } from '@/modal';
 import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
 import { isTranscriptRowBodyTap } from '@/components/sessions/transcript/messageActions/transcriptRowTouchReveal';
@@ -643,7 +644,16 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const handleRemoveDelivery = React.useCallback(async (message: PendingMessage, primaryModifier = false) => {
         // Only this notice goes away: nothing is queued at the Home, and the Session's draft keeps the text.
         if (isRetryableNewSessionFirstTurn(message)) {
-            if (!isAnotherAccountsUnsentMessage(message, accountActorViewerScope)) storage.getState().removePendingMessage(props.sessionId, message.id);
+            if (accountActorViewerScope && !isAnotherAccountsUnsentMessage(message, accountActorViewerScope)) {
+                const address = { kind: 'session' as const, sessionId: props.sessionId };
+                const marker = getSessionComposerDraftSnapshot(accountActorViewerScope, address)?.localSupplement.undeliveredFirstMessage;
+                if (marker?.taskFirstTurn && marker.localId === message.localId) {
+                    if (marker.taskFirstTurn.take) return;
+                    clearUndeliveredFirstMessage({ scope: accountActorViewerScope, sessionId: props.sessionId,
+                        dismissedLocalId: message.localId });
+                }
+                storage.getState().removePendingMessage(props.sessionId, message.id);
+            }
             return;
         }
         await handleRemove(message, primaryModifier);
@@ -967,6 +977,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     ? null : resolvePendingMessageEditMode(message, accountActorViewerScope, session);
                 // The way forward (Steer, Deliver and resume, Send now) leads, right after Copy; Remove stays last.
                 const forwardAt = items.length;
+                const marker = retryableFirstTurn && accountActorViewerScope
+                    ? getSessionComposerDraftSnapshot(accountActorViewerScope, { kind: 'session', sessionId: props.sessionId })
+                        ?.localSupplement.undeliveredFirstMessage : undefined;
+                const hasUnconfirmedTake = marker?.localId === message.localId && Boolean(marker?.taskFirstTurn?.take);
 	            if (launchFailedDraftId) {
 	                items.push({ id: 'openDraft', testID: `pendingMessages.menu.openDraft:${message.id}`, title: t('session.pendingMessages.actions.openDraft'), icon: 'pencil' });
 	            } else if (isCancellationState) {
@@ -976,7 +990,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         : 'session.pendingMessages.actions.retryDelivery'), icon: 'arrow-clockwise',
                         disabled: deliveryActionBusy || (retryableFirstTurn && !accountActorViewerScope),
                         ...(retryableFirstTurn ? { menuOnly: true } : {}) });
-	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
+	                if (!hasUnconfirmedTake) items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
 	            } else if (hasDurableOutboxOperation) {
 	                items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });
 	            } else if (isServerDeliveryInProgress) {

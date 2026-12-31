@@ -68,6 +68,7 @@ export function preserveCreatedSessionDraftAfterUnacceptedFirstTurn(params: Read
     draftText: string;
     composer?: SessionComposerDraftSnapshot['composer'];
     messageLocalId?: string;
+    taskFirstTurn?: Parameters<typeof retainUndeliveredFirstMessage>[0]['taskFirstTurn'];
     attachmentDrafts?: readonly AttachmentDraft[];
     mentions?: ExistingSessionDraftPatch['mentions'];
     attachments?: ExistingSessionDraftPatch['attachments'];
@@ -85,7 +86,7 @@ export function preserveCreatedSessionDraftAfterUnacceptedFirstTurn(params: Read
     if (!params.scope || (!draftText && !params.attachmentDrafts?.length && !attachments?.length && !params.reviewComments?.length)) return false;
     if (params.messageLocalId) {
         return retainUndeliveredFirstMessage({ scope: params.scope, sessionId: params.sessionId, text: draftText,
-            mentions, attachments, reviewComments: params.reviewComments,
+            mentions, attachments, reviewComments: params.reviewComments, taskFirstTurn: params.taskFirstTurn,
             localId: params.messageLocalId, attachmentSourceIds: (params.attachmentDrafts ?? []).map(readAttachmentDraftSourceId) });
     }
     writeExistingSessionDraft({

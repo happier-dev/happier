@@ -9,6 +9,8 @@ import type { BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/
 import { buildSessionInputForgeEvidenceAttachmentValuesV1, SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 }
     from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import { internalTaskAddressFromRefV1, TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
@@ -20,7 +22,8 @@ import { admitComposerDraftItems, type AdmittedComposerDraftItems, type Composer
 import { writeNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from './attachments/newSessionDraftAttachmentFlowId';
 import { includeSkillInNewSessionDraft } from './newSessionDraftSkill';
-import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { readNewSessionDraftFromRepository, readNewSessionDraftProjectionFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { listNewSessionDraftProjections } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 /**
  * The Session-owned settlement behind the semantic `openNewSession` method.
@@ -91,6 +94,24 @@ function readIsCurrent(isCurrent: () => boolean): boolean {
     }
 }
 
+function readNativeTaskDraftAddress(action: PluginUiNewSessionSeedV1['postCreateAction'], accountId: string) {
+    if (action?.action.pluginId !== TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1) return null;
+    const ref = TriageEntryRefV1Schema.safeParse(action.input.entryRef);
+    return ref.success ? internalTaskAddressFromRefV1(ref.data, accountId) : null;
+}
+
+function findLatestTaskDraftId(scope: ServerAccountScope, task: NonNullable<ReturnType<typeof readNativeTaskDraftAddress>>): string | undefined {
+    return listNewSessionDraftProjections(scope).find(({ draftId, localSupplement }) => {
+        if (!localSupplement.newSessionLocalState?.postCreateAction) return false;
+        const draft = readNewSessionDraftProjectionFromRepository({ scope, draftId, listedOnly: true })?.draft;
+        // The link intent retains the original Task even if the person adds other Task chips.
+        const postCreateAction = draft?.postCreateAction;
+        if (!postCreateAction || !('intent' in postCreateAction)) return false;
+        const candidate = readNativeTaskDraftAddress(postCreateAction.intent, scope.accountId);
+        return candidate?.ownerAccountId === task.ownerAccountId && candidate.taskId === task.taskId;
+    })?.draftId;
+}
+
 export function seedAndOpenNewSession(params: Readonly<{
     seed: unknown;
     /**
@@ -157,10 +178,16 @@ export function seedAndOpenNewSession(params: Readonly<{
     const media = !params.media ? null : 'status' in params.media ? params.media : admitComposerDraftItems(params.media);
     if (media?.status === 'invalidOperation') return { kind: 'invalid', reason: 'seed_invalid' };
 
-    const draftId = params.reuseDraftId ?? (params.createDraftId ?? randomUUID)();
-    const { worktree } = checkoutSettlement;
+    const task = params.reuseDraftId === undefined && pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+        && seed.taskComposer !== undefined && seed.prompt === undefined
+        ? readNativeTaskDraftAddress(postCreateAction, params.scope.accountId)
+        : null;
+    const taskDraftId = task ? findLatestTaskDraftId(params.scope, task) : undefined;
+    const draftId = params.reuseDraftId ?? taskDraftId ?? (params.createDraftId ?? randomUUID)();
     const openDraft = (): SessionNewSessionSeedOutcome => {
-        const placement = seed.placement;
+        const { worktree, placement } = taskDraftId === undefined
+            ? { worktree: checkoutSettlement.worktree, placement: seed.placement }
+            : {};
         try {
             params.navigateToNewSession({
                 dataId: null,
@@ -179,7 +206,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         }
         return { kind: 'opened', dataId: null, draftId };
     };
-    if (params.reuseDraftId && readNewSessionDraftFromRepository({ scope: params.scope, draftId })) return openDraft();
+    if (taskDraftId !== undefined || (params.reuseDraftId && readNewSessionDraftFromRepository({ scope: params.scope, draftId }))) return openDraft();
 
     // Only the mounted composer can resolve attachment contribution authority,
     // generation, presentation and the host-minted instance id. Their author

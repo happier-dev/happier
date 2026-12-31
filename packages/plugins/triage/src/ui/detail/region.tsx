@@ -731,11 +731,13 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     const startRequest = {
       // The person stays on the issue they took on: its page shows the work, and Open Session leads there.
       ...(createdStart === undefined && !takesIssue ? {} : { finalOpen: 'suppressed' as const }),
-      ...(isInternalTaskReferenceV1(request.entryRef) ? { pageOwned: true as const }
-        : workflowSubject === 'issue' || workflowSubject === 'errorIssue' ? { pageOwned: readTriageActionFieldHeadV1({
-          action, entryRef: request.entryRef, workflowSubject, presentation: props.presentation,
-          item: props.snapshot?.designation ?? props.presentation.label,
-        }, text) } : {}),
+      ...(isInternalTaskReferenceV1(request.entryRef) ? {
+        pageOwned: true as const,
+        taskDefaultInstruction: text('happier.plugin-ui.newSession.taskInstructionsDefault') || undefined,
+      } : workflowSubject === 'issue' || workflowSubject === 'errorIssue' ? { pageOwned: readTriageActionFieldHeadV1({
+        action, entryRef: request.entryRef, workflowSubject, presentation: props.presentation,
+        item: props.snapshot?.designation ?? props.presentation.label,
+      }, text) } : {}),
       ...(taskVersion === undefined ? {} : { taskVersion }),
       ...(request.fixButton === undefined ? {} : { fixButton: true as const }),
       ...(namedAgent === undefined ? {} : { resolvedAgentTarget: namedAgent }),

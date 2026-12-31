@@ -2,6 +2,8 @@ import type { Message } from "@happier-dev/session-core/messages";
 import { isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-core/messages";
 import type { DiscardedPendingMessage, PendingMessage } from '../../domains/state/storageTypes';
 import { shouldPreservePendingProjectionAfterCommittedUserLocalId } from '../../domains/pending/pendingTranscriptProjection';
+import { isPendingOutboxProjectionVisible } from '../../engine/pending/pendingOutboxProjectionIdentity';
+import type { ArmedAgentContinuationInputCustody } from '../../domains/session/input/continueSessionWithArmedAgent';
 import { isPendingMessageForRecipient } from '../../domains/pending/pendingMessageRecipient';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '../../domains/scope/serverAccountScope';
 
@@ -139,6 +141,27 @@ function hasCommittedUserLocalId<S extends PendingDomainDependencies>(
         if (isCommittedUserMessageForLocalId(messagesById[id], localId) !== null) return true;
     }
     return false;
+}
+
+/** The transcript wins while the same admitted input is still visible in Pending. */
+export function selectCanonicalOutboundHandoffForLocalId(
+    state: PendingDomainState,
+    sessionId: string,
+    localId: string | null,
+    scope?: ServerAccountScope,
+): ArmedAgentContinuationInputCustody {
+    if (!localId) return 'absent';
+    if (hasCommittedUserLocalId(state, sessionId, localId)) return 'delivered';
+
+    const pending = state.sessionPending?.[sessionId];
+    const isAdmitted = (message: PendingMessage) =>
+        message.source === 'server_pending' && message.localId === localId
+        && (scope === undefined || (
+            isPendingMessageForRecipient(message, undefined) && isPendingOutboxProjectionVisible(message, scope)
+        ));
+    if (pending?.messages.some(isAdmitted)) return 'queued';
+    // A discarded row proves admission and carries no remaining work.
+    return pending?.discarded.some(isAdmitted) ? 'delivered' : 'absent';
 }
 
 function withSessionPendingBucket(

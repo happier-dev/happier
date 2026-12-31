@@ -4,6 +4,8 @@ import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/pro
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildExistingSessionMessageActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { buildOutgoingUserTextRecord, withoutComputerHeldModelNote } from '@/sync/domains/messages/outgoingUserMessage';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { HappyError } from '@/utils/errors/errors';
@@ -77,6 +79,31 @@ function readSendReceipt(result: ActionExecuteResult) {
 
 /** Every message the person sends from the App. What reached a helper stands as a line in its lead's chat too. */
 export async function submitUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
+    if (options.accountLifetime?.isCurrent() && options.localId && !options.recipient && !options.hostAdmissionOrigin) {
+        const { scope } = options.accountLifetime;
+        const draft = getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: options.sessionId });
+        if (draft?.localSupplement.undeliveredFirstMessage?.localId === options.localId) {
+            const { finishRetainedTaskTake, readRetainedTaskFirstTurn } = await import('@/sync/ops/sessionDrafts/retainedTaskFirstTurn');
+            const retained = readRetainedTaskFirstTurn(draft);
+            if (retained) {
+                const { take, structuredInput } = retained.taskFirstTurn;
+                const failure = take && await finishRetainedTaskTake({
+                    scope, sessionId: options.sessionId, take,
+                    executor: { execute: createFrontDoorActionExecute() }, signal: options.actionContext?.signal,
+                });
+                if (failure) return {
+                    type: 'rejected', persistence: 'none', wake: { attempted: false, state: 'not_needed' },
+                    errorCode: failure.errorCode, errorMessage: failure.error,
+                    ...('failureCause' in failure ? { failureCause: failure.failureCause } : {}),
+                    ...('requestId' in failure ? { requestId: failure.requestId } : {}),
+                    ...('details' in failure ? { details: failure.details } : {}),
+                };
+                const { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: _composerInput, ...metaOverrides } = options.metaOverrides ?? {};
+                options = { ...options, metaOverrides: structuredInput === undefined ? metaOverrides
+                    : { ...metaOverrides, [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } };
+            }
+        }
+    }
     const result = await sendUiSessionMessage(port, options);
     // A message for one of its Runs, or one the App sends by itself, is none the person wrote to this helper.
     if (result.type !== 'send_failed' && result.type !== 'wake_failed' && result.type !== 'rejected'

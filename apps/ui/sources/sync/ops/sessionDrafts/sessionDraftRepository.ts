@@ -1,3 +1,5 @@
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { z } from 'zod/mini';
@@ -198,10 +200,20 @@ const submittedComposerDraftSchema = z.strictObject({
 });
 type SubmittedComposerDraft = z.infer<typeof submittedComposerDraftSchema>;
 
+const retainedTaskFirstTurnSchema = z.object({
+    structuredInput: z.optional(RawIngressStructuredInputV1Schema),
+    take: z.optional(z.object({
+        binding: ActionInvokeInputSchema,
+        requestId: z.string().check(z.minLength(1)),
+        machineId: z.optional(z.string()),
+    })),
+});
+
 type UndeliveredFirstMessage = Readonly<{
     localId: string;
     currentness: SessionDraftCurrentness;
     attachmentSourceIds: readonly string[];
+    taskFirstTurn?: z.infer<typeof retainedTaskFirstTurnSchema>;
 }>;
 
 const botTemplateTryDraftSchema = z.object({
@@ -1247,7 +1259,11 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         const currentness = readCapturedDraftCurrentness(firstMessage.currentness, expectedAddress);
         const attachmentSourceIds = z.array(z.string()).safeParse(firstMessage.attachmentSourceIds);
         if (localId.success && currentness && attachmentSourceIds.success) {
-            normalized.undeliveredFirstMessage = { localId: localId.data, currentness, attachmentSourceIds: attachmentSourceIds.data };
+            const taskFirstTurn = retainedTaskFirstTurnSchema.safeParse(firstMessage.taskFirstTurn);
+            normalized.undeliveredFirstMessage = {
+                localId: localId.data, currentness, attachmentSourceIds: attachmentSourceIds.data,
+                ...(taskFirstTurn.success ? { taskFirstTurn: taskFirstTurn.data } : {}),
+            };
         }
     }
     const messagingAttempt = candidate.sessionMessagingMutationAttempt;
@@ -2548,6 +2564,7 @@ export class SessionDraftRepository {
         reviewComments?: readonly ReviewCommentDraftMessageV1[];
         localId: string;
         attachmentSourceIds: readonly string[];
+        taskFirstTurn?: UndeliveredFirstMessage['taskFirstTurn'];
     }>): boolean {
         const address = { kind: 'session' as const, sessionId: params.sessionId };
         return this.withAtomicScopeMutation(params.scope, () => {
@@ -2569,6 +2586,7 @@ export class SessionDraftRepository {
             this.writeReplica(params.scope, { ...replica, localSupplement: { ...replica.localSupplement, undeliveredFirstMessage: {
                 localId: params.localId,
                 attachmentSourceIds: [...params.attachmentSourceIds],
+                ...(params.taskFirstTurn ? { taskFirstTurn: params.taskFirstTurn } : {}),
                 currentness: this.captureSessionDraftCurrentness({ scope: params.scope, address }),
             } } });
             return true;
@@ -2595,24 +2613,35 @@ export class SessionDraftRepository {
         sessionId: string;
         acceptedLocalId?: string;
         emptied?: Readonly<{ text: string; hasFiles: boolean }>;
+        dismissedLocalId?: string;
     }>): void {
         const address = { kind: 'session' as const, sessionId: params.sessionId };
         const replica = this.readReplica(params.scope, address);
-        if (!replica?.localSupplement.undeliveredFirstMessage) return;
+        const marker = replica?.localSupplement.undeliveredFirstMessage;
+        if (!replica || !marker) return;
+        const acceptedTaskFirstTurn = marker.taskFirstTurn !== undefined && params.acceptedLocalId === marker.localId;
         if (params.acceptedLocalId) {
             const retry = replica.localSupplement.sessionMessagingMutationAttempt;
-            if (params.acceptedLocalId !== replica.localSupplement.undeliveredFirstMessage.localId
+            if (params.acceptedLocalId !== marker.localId
                 && !(retry?.localId === params.acceptedLocalId && retry.intent.kind === 'send' && retry.intent.target === params.sessionId)) return;
+        } else if (params.dismissedLocalId) {
+            const { taskFirstTurn, ...firstTurn } = marker;
+            if (params.dismissedLocalId === firstTurn.localId && taskFirstTurn && !taskFirstTurn.take) {
+                this.writeReplica(params.scope, { ...replica, localSupplement: {
+                    ...replica.localSupplement, undeliveredFirstMessage: firstTurn,
+                } });
+            }
+            return;
         } else {
             const document = replica.localRawDocument;
             const attachments = document && getField(document, { kind: 'composer', field: 'attachments' })?.value;
             if (!params.emptied || params.emptied.text.trim() || params.emptied.hasFiles || replica.localSupplement.submittedComposers
                 || (Array.isArray(attachments) && attachments.length) || readFirstTurnReviewComments(document).length) return;
         }
-        this.withAtomicScopeMutation(params.scope, () => {
+        const clearedFields = this.withAtomicScopeMutation(params.scope, () => {
             const retry = replica.localSupplement.sessionMessagingMutationAttempt;
             const captured = retry?.localId === params.acceptedLocalId ? retry?.currentness
-                : replica.localSupplement.undeliveredFirstMessage?.currentness;
+                : marker.currentness;
             const field = replica.localRawDocument && getField(replica.localRawDocument, FIRST_TURN_REVIEW_COMMENTS_PATH);
             if (field && field.mutationId === captured?.mutationIds[pathKey(FIRST_TURN_REVIEW_COMMENTS_PATH)]) {
                 const remaining = readFirstTurnReviewComments(replica.localRawDocument).filter(comment => comment.includeInPrompt === false);
@@ -2620,10 +2649,18 @@ export class SessionDraftRepository {
                     value: remaining.length ? StrictJsonValueSchema.parse(remaining) : undefined }], 'userEdit');
             }
             const current = this.readReplica(params.scope, address);
-            if (!current) return;
+            if (!current) return false;
             const { undeliveredFirstMessage: _cleared, ...localSupplement } = current.localSupplement;
             this.writeReplica(params.scope, { ...current, localSupplement });
+            return acceptedTaskFirstTurn && this.clearSessionDraftCurrentnessLocal({
+                scope: params.scope,
+                address,
+                currentness: marker.currentness,
+                fieldIds: ['composer.text', 'composer.mentions', 'composer.attachments'],
+            });
         });
+        if (clearedFields) fireAndForget(this.flushSessionDraft({ scope: params.scope, address }),
+            { tag: 'sessionDraftRepository.clearAcceptedFirstMessage' });
     }
 
     readSessionMessagingDraftMutationAttempt(params: Readonly<{

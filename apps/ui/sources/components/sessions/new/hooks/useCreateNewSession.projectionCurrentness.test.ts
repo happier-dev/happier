@@ -629,8 +629,18 @@ describe('useCreateNewSession (projection currentness admission)', () => {
     it.each([
         { mode: 'Task before caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'caption' },
         { mode: 'Task with unsupported structured input and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'structured' },
+        { mode: 'Task accepted first message after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-committed' },
+        { mode: 'Task accepted first message after reload with edited words', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-committed-edited' },
+        { mode: 'Task accepted first message in the pending queue after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-queued' },
+        { mode: 'Task Send again after reload when the message arrived', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-arrived' },
+        { mode: 'Task Send again after reload when the message did not arrive', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-missing' },
+        { mode: 'Task Send again after reload when the first Take did not arrive', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take' },
         { mode: 'Task text after reopening a lost Send reply', prompt: 'Describe the picture', retry: false, taskScenario: 'text-reopen' },
         { mode: 'Task before a first message sent once through overlapping retries', prompt: 'Start on this Task', retry: false, taskScenario: 'text-reopen-overlap' },
+        { mode: 'Task refusal followed by reopening its picture draft', prompt: 'Describe the picture', retry: false, taskScenario: 'refused-reopen' },
+        { mode: 'Task refusal when archive fails', prompt: 'Describe the picture', retry: false, taskScenario: 'archive-failed' },
+        { mode: 'Task refusal on a rejoined Session', prompt: 'Describe the picture', retry: false, taskScenario: 'rejoined' },
+        { mode: 'Task with an unknown first message outcome', prompt: 'Describe the picture', retry: false, taskScenario: 'send-unknown' },
         { mode: 'Task before picture only', prompt: '', retry: false, taskScenario: 'picture-only' },
         { mode: 'Task refusal keeps caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'refused' },
         { mode: 'Task gives back after picture Send rejection', prompt: 'Describe the picture', retry: false, taskScenario: 'send-refused' },
@@ -652,8 +662,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         startRefusal, retryUploadRefused, unresolvedStart, taskScenario }) => {
         const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
         const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
-        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
-        const { clearNewSessionAttachmentDrafts } = await import('../attachments/newSessionAttachmentDraftStore');
+        const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } =
+            await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { clearNewSessionAttachmentDrafts, newSessionAttachmentDraftKey } = await import('../attachments/newSessionAttachmentDraftStore');
+        const { resolveNewSessionDraftAttachmentFlowId } = await import('../attachments/newSessionDraftAttachmentFlowId');
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
         const { SessionSpawnNewHomeActionInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
         const { HOME_PICTURE_UPLOAD_IDS_META_KEY } = await import('@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1');
@@ -669,7 +681,12 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { loadAttachmentDraftsForKey, retainAttachmentDraftsForKey } =
             await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
         const { deleteSessionDraft, getSessionComposerDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-        const sessionId = 'created-session';
+        const takeWasUnconfirmed = taskScenario === 'reload-take';
+        const sessionReload = taskScenario?.startsWith('reload-') === true;
+        const homeHasCommitted = taskScenario === 'reload-committed' || taskScenario === 'reload-committed-edited';
+        const homeHasQueued = taskScenario === 'reload-queued';
+        const editedPrompt = taskScenario === 'reload-committed-edited' ? 'Keep these new words for later.' : null;
+        const sessionId = sessionReload ? `created-session-${taskScenario}` : 'created-session';
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
         const address = { kind: 'session' as const, sessionId };
         const attachmentScope = resolveSessionAttachmentDraftScope({ ...scope, sessionId });
@@ -682,23 +699,41 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const takeRequestIds: string[] = [];
         let takeWrites = 0;
         let releasedTaskVersion: number | undefined;
+        const messageRefused = taskScenario === 'send-refused' || taskScenario === 'refused-reopen'
+            || taskScenario === 'archive-failed' || taskScenario === 'rejoined';
+        const shouldArchive = (messageRefused && taskScenario !== 'rejoined') || taskScenario === 'upload-retry';
+        const archives: string[] = [];
+        const replacementSessionId = 'replacement-session';
+        let createdSessionId = sessionId;
         let uploadRefused = taskScenario === 'upload-retry';
         let loseTakeReply = taskScenario === 'lost-reply';
-        const retries: Array<Readonly<{ localId: string; homePictureUploadIds: readonly string[] }>> = [];
+        const retries: Array<Readonly<{ sessionId: string; localId: string; homePictureUploadIds: readonly string[] }>> = [];
         const pendingText = new Map<string, unknown>();
         const sendRequests: string[] = [];
         const lostSend = createDeferred<void>();
+        let loseTakeBeforeWrite = takeWasUnconfirmed;
+        const taskId = sessionReload ? `task-${taskScenario}` : 'task-1';
+        const taskKey = `todo.${taskId}`;
         const overlappingTextRetries = taskScenario === 'text-reopen-overlap';
-        const textOnly = taskScenario === 'text-reopen' || overlappingTextRetries;
+        const textOnly = taskScenario === 'text-reopen' || overlappingTextRetries || sessionReload;
         const retryUploads: unknown[] = [];
         const retiredUploads: string[] = [];
         let created = false;
         let initialLocalId: string | undefined;
         let initialReceiptReads = 0;
+        let homeReopened = false;
+        const readHomeFirstMessage = () => [...pendingText].map(([localId, content]) => ({
+            localId, content, createdAt: 1, updatedAt: 1,
+        }));
         homePictureHttp = async (url, init) => {
-            if (url.pathname === `/v2/sessions/${sessionId}` && created) {
+            if (url.pathname === `/v2/sessions/${sessionId}/archive` && init?.method === 'POST') {
+                archives.push(sessionId);
+                if (taskScenario === 'archive-failed') return Response.json({ code: 'session_inaccessible', error: 'Forbidden' }, { status: 403 });
+                return Response.json({ success: true, archivedAt: 123 });
+            }
+            if (created && url.pathname === `/v2/sessions/${createdSessionId}`) {
                 const session = createPlainSessionByIdResponseFixture(createSessionFixture({
-                    id: sessionId, serverId: runtime.serverId, ownerAccountId: scope.accountId,
+                    id: createdSessionId, serverId: runtime.serverId, ownerAccountId: scope.accountId,
                     metadata: { path: '', host: '', flavor: 'cursor',
                         runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
                     },
@@ -708,7 +743,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (textOnly && url.pathname === `/v2/sessions/${sessionId}/pending` && init?.method === 'POST') {
                 const { localId, content, requestedAction } = JSON.parse(String(init.body));
                 sendRequests.push(localId);
-                const didWrite = !pendingText.has(localId);
+                const didWrite = !pendingText.has(localId) && !(taskScenario === 'reload-missing' && sendRequests.length === 1);
                 if (didWrite) {
                     if (overlappingTextRetries) expect(taskEvents).toEqual(['create', 'take']);
                     pendingText.set(localId, content);
@@ -719,8 +754,18 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 }
                 return Response.json({ terminal: true, didWrite, requestedAction, message: { id: localId, localId, seq: 1 } });
             }
+            if (sessionReload && url.pathname === `/v1/sessions/${sessionId}/messages`) {
+                const messages = homeReopened && homeHasCommitted ? readHomeFirstMessage().map(message => ({
+                    ...message, id: 'committed-first-message', seq: 1, messageRole: 'user', sidechainId: null,
+                })) : [];
+                return Response.json({ messages, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+            }
             if ((initialConflict || unresolvedStart || textOnly) && url.pathname === `/v2/sessions/${sessionId}/pending`) {
-                return Response.json({ pending: [], discarded: [], pendingVersion: 0 });
+                const pending = homeReopened && homeHasQueued ? readHomeFirstMessage().map(message => ({
+                    ...message, status: 'queued', deliveryStatus: { status: 'queued' }, position: 0,
+                    discardedAt: null, discardedReason: null, authorAccountId: scope.accountId,
+                })) : [];
+                return Response.json({ pending, discarded: [], pendingVersion: pending.length });
             }
             const sent = retries[0];
             const conflictingLocalId = initialConflict ? initialLocalId : conflict ? sent?.localId : undefined;
@@ -762,8 +807,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 retries.push(sent);
                 taskEvents.push('send');
                 const { localId } = sent;
-                const result = taskScenario === 'send-refused' && retries.length === 1
+                if (sessionReload) {
+                    sendRequests.push(localId);
+                    expect(takeWrites).toBe(1);
+                    expect(request.input).toMatchObject({ message: prompt });
+                    if (!pendingText.has(localId)) pendingText.set(localId, request.input);
+                }
+                const result = messageRefused && retries.length === 1
                     ? { status: 'rejected', code: 'session_input_storage_unavailable' }
+                    : taskScenario === 'send-unknown' ? { status: 'outcomeUnknown', localId, code: 'outcome_unknown' }
                     : taskScenario ? { status: 'accepted', localId }
                     : conflict || initialConflict
                     ? { status: 'rejected', code: 'session_input_idempotency_conflict' }
@@ -778,6 +830,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 const start = SessionSpawnNewHomeActionInputV2Schema.parse(request.input);
                 received.push(start);
                 taskEvents.push('create');
+                if (created && shouldArchive) createdSessionId = replacementSessionId;
                 created = true;
                 if ((initialConflict || unresolvedStart) && start.creationKey) initialLocalId = buildSessionSpawnInitialInputLocalIdV1({
                     sessionCreationTag: deriveSessionCreationTagV1({
@@ -785,8 +838,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     }),
                 });
                 return Response.json({ v: 1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: request.requestId,
-                    execution: { ok: true, result: { type: 'success', disposition: 'created',
-                        sessionId, executionTarget: { kind: 'home', homeId: runtime.serverIdentityId },
+                    execution: { ok: true, result: { type: 'success', disposition: taskScenario === 'rejoined' ? 'rejoined' : 'created',
+                        sessionId: createdSessionId, executionTarget: { kind: 'home', homeId: runtime.serverIdentityId },
                         organizationPlacement: { sectionId: null, tagIds: [] },
                         initialInput: taskScenario ? { status: 'notRequested' } : initialConflict || unresolvedStart ? { status: 'outcomeUnknown', localId: initialLocalId, code: 'outcome_unknown' }
                             : retry ? { status: 'rejected', code: 'session_input_storage_unavailable' }
@@ -798,23 +851,56 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         if (!cursor) throw new Error('Expected the bundled Cursor declaration');
         const target = { kind: 'agent', identity: cursor.identity } as const;
         function Notice() {
-            const { messages, discarded } = useSessionPendingMessages(sessionId);
+            const { messages, discarded } = useSessionPendingMessages(sessionId, undefined, scope);
             return React.createElement(PendingMessagesTranscriptBlock, { sessionId, serverId: runtime.serverId,
                 pendingMessages: messages, discardedMessages: discarded });
         }
         const promptStore = createNewSessionPromptStore(prompt);
         const draftId = globalThis.crypto.randomUUID();
+        const flowId = resolveNewSessionDraftAttachmentFlowId(draftId);
+        const sourceAddress = { kind: 'newSession' as const, draftId };
+        const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
+        const { requestTriageNewSessionAuthoringV1 } =
+            await import('../../../../../../../packages/plugins/triage/src/sessions/newSessionAuthoring');
+        const { TESTKIT_LINK_DISPLAY } =
+            await import('../../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support');
+        const { buildTriageEntryAttachmentDraftV1 } =
+            await import('../../../../../../../packages/plugins/triage/src/composer/mutationPlan');
+        const { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/triage-protocol/v1');
+        async function openTaskDraft(entryId: string, expectedVersion: number, mode: 'instructions' | 'question', newDraftId?: string) {
+            const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, scope.accountId) };
+            const sourceInstance = { source: entryRef.source, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 };
+            const attachment = buildTriageEntryAttachmentDraftV1({ entryRef, sourceInstance, presentation: { label: 'The Task' } });
+            if (!attachment) throw new Error('Expected the native Task attachment');
+            let openedId: string | undefined;
+            expect(await requestTriageNewSessionAuthoringV1({
+                version: () => ({ methods: ['openNewSession'] }),
+                openNewSession: async seed => {
+                    expect(seedAndOpenNewSession({
+                        scope, seed, pluginId: 'happier.triage', isCurrent: () => true,
+                        ...(newDraftId === undefined ? {} : { createDraftId: () => newDraftId }),
+                        navigateToNewSession: opened => { openedId = opened.draftId; },
+                    }).kind).toBe('opened');
+                },
+                selectActionInput: async () => { throw new Error('No preparation is requested'); },
+            }, {
+                entries: [], attachments: [attachment], linkEntry: { entryRef, sourceInstance, display: TESTKIT_LINK_DISPLAY },
+                take: { expectedVersion, ...(newDraftId === undefined ? {} : { replaceAttempt: { sessionId: 'earlier-session' } }) },
+                taskComposer: mode, promptText: null, profileId: null, agentTarget: target, permissionMode: 'default',
+                checkoutIntent: 'none', placement: null,
+            })).toEqual({ status: 'seeded' });
+            if (!openedId) throw new Error('Task draft did not open');
+            return openedId;
+        }
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
             input: prompt, selectedMachineId: null, selectedPath: '', agentType: 'cursor', agentTarget: target,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
         } });
+        let composerAttachmentEntriesById: import('@/sync/domains/plugins/ui/projection').PluginUiProjectionModel['composerAttachmentsById'] = {};
         if (taskScenario) {
-            const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
-            const { requestTriageNewSessionAuthoringV1 } =
-                await import('../../../../../../../packages/plugins/triage/src/sessions/newSessionAuthoring');
-            const { TESTKIT_LINK_DISPLAY } =
-                await import('../../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support');
-            expect(await requestTriageNewSessionAuthoringV1({
+            if (taskScenario === 'refused-reopen' || sessionReload) {
+                expect(await openTaskDraft(taskId, 4, 'instructions', draftId)).toBe(draftId);
+            } else expect(await requestTriageNewSessionAuthoringV1({
                 version: () => ({ methods: ['openNewSession'] }),
                 openNewSession: async seed => {
                     expect(seedAndOpenNewSession({
@@ -834,7 +920,6 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 promptText: 'Original Task instructions', profileId: null, agentTarget: target,
                 checkoutIntent: 'none', placement: null,
             })).toEqual({ status: 'seeded' });
-            const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toMatchObject({
                 pluginId: 'happier.triage', intent: { beforeFirstMessage: true },
             });
@@ -844,6 +929,24 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
             const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
             const { TRIAGE_PLUGIN } = await import('../../../../../../../packages/plugins/triage/src/definition');
+            if (sessionReload) {
+                const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
+                const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+                const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+                const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1: identity } =
+                    await import('../../../../../../../packages/plugins/triage/src/composer/attachmentValue');
+                const definition = PluginManifestV2Schema.parse(TRIAGE_PLUGIN.manifest).contributes.composerAttachments
+                    ?.find(declaration => declaration.id === identity.localId);
+                if (!definition) throw new Error('Expected the authored Triage composer attachment definition');
+                const id = `${identity.pluginId}/${identity.localId}`;
+                composerAttachmentEntriesById = normalizePluginUiProjection(PluginProjectionV2Schema.parse({
+                    v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, actionsById: {},
+                    resourcesById: {}, settingsById: {}, diagnostics: [],
+                    familiesById: { composerAttachments: { family: 'composerAttachments', entriesById: {
+                        [id]: { id, pluginId: identity.pluginId, identity, occurrenceId: 'triage-generation-1', definition },
+                    } } },
+                })).composerAttachmentsById;
+            }
             const { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 } =
                 await import('../../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
             const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
@@ -851,11 +954,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             const accountLifetime = captureActiveServerAccountScopeLifetime();
             if (!accountLifetime) throw new Error('Expected the active composer Account');
             const rows = new Map<string, { key: string; version: number; value: unknown }>([
-                ['todo.task-1', { key: 'todo.task-1', version: 4, value: {
-                    id: 'task-1', title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
+                [taskKey, { key: taskKey, version: 4, value: {
+                    id: taskId, title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
                     attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' },
                 } }],
-                ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: ['task-1'], completedOrder: [] } }],
+                ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: [taskId], completedOrder: [] } }],
             ]);
             const port = {
                 read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
@@ -866,15 +969,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     if (errors.length) return { success: false as const, errors };
                     const results = updates.map(row => ({ ...row, version: row.version + 1 }));
                     for (const row of results) rows.set(row.key, row);
-                    const task = results.find(row => row.key === 'todo.task-1');
-                    if (task && (taskScenario === 'send-refused' || taskScenario === 'upload-retry')
+                    const task = results.find(row => row.key === taskKey);
+                    if (task && (messageRefused || taskScenario === 'upload-retry')
                         && !Object.hasOwn(task.value as object, 'attemptBinding')) {
                         releasedTaskVersion = task.version;
                         taskEvents.push('release');
                     } else if (task) {
                         takeWrites++;
                         taskEvents.push('take');
-                        expect(task.value).toMatchObject({ attemptBinding: { sessionId } });
+                        expect(task.value).toMatchObject({ attemptBinding: { sessionId: createdSessionId } });
                     }
                     return { success: true as const, results };
                 },
@@ -889,6 +992,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                             }
                             return api.actions.register(id, async (value, context) => {
                                 if (context.requestId) takeRequestIds.push(context.requestId);
+                                if (loseTakeBeforeWrite) {
+                                    loseTakeBeforeWrite = false;
+                                    throw new PluginError({ code: 'outcome_unknown' });
+                                }
                                 const execute = new Proxy(context.services.actions.execute, {
                                     apply(target, receiver, args: unknown[]) {
                                         const [actionId, input] = args;
@@ -930,17 +1037,21 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const structuredInput = { v: 1 as const, mentions: [
             { kind: 'happier.session' as const, ref: 'session:source', token: '@source' },
         ] };
-        const composer = await renderHook(() => {
+        const mountComposer = (composerDraftId: string, promptStore: ReturnType<typeof createNewSessionPromptStore>,
+            creationHook: typeof creation, showSeedAttachments = false) => renderHook(() => {
+            const draft = showSeedAttachments ? readNewSessionDraftFromRepository({ scope, draftId: composerDraftId }) : null;
             const document = useNewSessionComposerDocument({
-                draftId, draftScope: scope, promptStore, scopeKey: draftId,
-                persistedAttachments: [], composerAttachmentEntriesById: {},
+                draftId: composerDraftId, draftScope: scope, promptStore, scopeKey: composerDraftId,
+                persistedAttachments: draft?.composerAttachments ?? [],
+                persistedAttachmentSeeds: draft?.composerAttachmentSeeds,
+                composerAttachmentEntriesById,
                 canSubmitRef: React.useRef(true), isSubmitting: false,
             });
             const controller = useNewSessionAttachmentsController({
-                flowId: draftId, composerDocument: document,
+                flowId: resolveNewSessionDraftAttachmentFlowId(composerDraftId), composerDocument: document,
                 isCreating: false, promptStore, selectedProfileId: null, selectedMachineId: null,
                 targetServerId: runtime.serverId, hostedByHome: true, homePictureLimits: resolveAgentUiBehavior('cursor')?.cloud?.inputPictures,
-                handleCreateSession: opts => creation.getCurrent().handleCreateSession({
+                handleCreateSession: opts => creationHook.getCurrent().handleCreateSession({
                     ...opts,
                     ...(taskScenario === 'structured' ? { initialInputStructuredInput: structuredInput } : {}),
                     ...(taskScenario === 'caption' ? { initialInputReviewComments: reviewComments } : {}),
@@ -948,13 +1059,112 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             });
             return { document, controller };
         }, { wrapper: runtime.Wrapper });
+        const composer = await mountComposer(draftId, promptStore, creation, sessionReload);
         let originalUnmounted = false;
+        const cleanUpDrafts = async () => {
+            await deleteSessionDraft({ scope, address });
+            await deleteSessionDraft({ scope, address: sourceAddress });
+        };
+        let testFailure: unknown;
         try {
+            if (sessionReload) {
+                const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } =
+                    await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                const taskChip = expect.objectContaining({ presentation: expect.objectContaining({ label: 'The Task' }) });
+                await vi.waitFor(() => expect(composer.getCurrent().document.captureSubmissionSnapshot()?.attachments)
+                    .toEqual([taskChip]));
+                await act(async () => { composer.getCurrent().controller.handleSend(); });
+                if (!takeWasUnconfirmed) {
+                    await vi.waitFor(() => expect(sendRequests).toHaveLength(1));
+                    lostSend.resolve();
+                }
+                await vi.waitFor(() => expect(creation.params.setIsCreating).toHaveBeenLastCalledWith(false));
+                expect(takeWrites).toBe(takeWasUnconfirmed ? 0 : 1);
+                expect(pendingText.size).toBe(takeWasUnconfirmed || taskScenario === 'reload-missing' ? 0 : 1);
+                const { retryActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+                await retryActiveServerConnection();
+
+                if (editedPrompt) writeExistingSessionDraft({ scope, sessionId, patch: { text: editedPrompt } });
+                await flushSessionDraftLocally({ scope, address });
+                await composer.unmount();
+                await creation.unmount();
+                originalUnmounted = true;
+                storage.setState({ sessionPending: {}, sessionMessages: {} });
+                resetSessionDraftRepositoryForTests();
+                await reloadSessionDraftFromLocalPersistence({ scope, address });
+
+                const notice = await renderScreen(React.createElement(Notice), {
+                    wrapper: runtime.Wrapper,
+                    createNodeMock: () => Object.assign(new EventTarget(), {
+                        getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 100 }),
+                        scrollTop: 0,
+                        scrollLeft: 0,
+                    }),
+                });
+                try {
+                    const retainedLocalId = getSessionComposerDraftSnapshot(scope, address)?.localSupplement.undeliveredFirstMessage?.localId;
+                    const localId = sendRequests[0] ?? retainedLocalId;
+                    expect(localId).toBeDefined();
+                    expect(retainedLocalId).toBe(localId);
+                    const retryId = `pendingMessages.retrySend:${localId}`;
+                    if (homeHasCommitted || homeHasQueued) {
+                        expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text?.value).toBe(editedPrompt ?? prompt);
+                        if (!editedPrompt) expect(notice.findByTestId(retryId)).toBeTruthy();
+                        const { sync } = await import('@/sync/sync');
+                        homeReopened = true;
+                        await act(async () => {
+                            if (homeHasCommitted) {
+                                const { serverFetch } = await import('@/sync/http/client');
+                                const { fetchAndApplyMessages } = await import('@/sync/engine/sessions/syncSessions');
+                                await fetchAndApplyMessages({
+                                    sessionId, sessionEncryptionMode: 'plain', getSessionEncryption: () => null,
+                                    request: path => serverFetch(path, { method: 'GET' }),
+                                    sessionReceivedMessages: new Map(),
+                                    applyMessages: storage.getState().applyMessages,
+                                    markMessagesLoaded: storage.getState().applyMessagesLoaded,
+                                    log: { log: () => {} },
+                                });
+                            } else {
+                                await sync.fetchPendingMessages(sessionId, scope);
+                            }
+                        });
+                        if (homeHasCommitted) {
+                            expect(Object.values(storage.getState().sessionMessages[sessionId]?.messagesById ?? {}))
+                                .toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'user-text', localId, text: prompt })]));
+                        } else {
+                            expect(storage.getState().sessionPending[sessionId]?.messages)
+                                .toEqual(expect.arrayContaining([expect.objectContaining({ source: 'server_pending', localId, text: prompt })]));
+                        }
+                        expect(notice.findByTestId(retryId)).toBeNull();
+                        const settled = getSessionComposerDraftSnapshot(scope, address);
+                        expect(settled?.composer.text?.value ?? '').toBe(editedPrompt ?? '');
+                        expect(settled?.localSupplement.undeliveredFirstMessage).toBeUndefined();
+                        expect(sendRequests).toEqual([localId]);
+                        expect(takeRequestIds).toHaveLength(1);
+                        expect(takeWrites).toBe(1);
+                        return;
+                    }
+                    await vi.waitFor(() => expect(notice.findByTestId(retryId)).toBeTruthy());
+                    expect(getSessionComposerDraftSnapshot(scope, address)?.composer).toMatchObject({
+                        text: { value: prompt },
+                        attachments: { value: [taskChip] },
+                    });
+                    await notice.pressByTestIdAsync(retryId);
+                    await vi.waitFor(() => expect(notice.findByTestId(retryId)).toBeNull());
+                    expect(sendRequests).toEqual(takeWasUnconfirmed ? [localId] : [localId, localId]);
+                    expect([...pendingText.keys()]).toEqual([localId]);
+                    expect(takeWrites).toBe(1);
+                    expect(takeRequestIds).toHaveLength(takeWasUnconfirmed ? 2 : 1);
+                    expect(new Set(takeRequestIds).size).toBe(1);
+                    expect(received).toHaveLength(1);
+                } finally {
+                    await notice.unmount();
+                }
+                return;
+            }
             if (textOnly) {
-                const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
                 const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence } =
                     await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-                const sourceAddress = { kind: 'newSession' as const, draftId };
                 await act(async () => { creation.getCurrent().handleCreateSession(); });
                 await vi.waitFor(() => expect(pendingText.size).toBe(1));
                 await flushSessionDraftLocally({ scope, address: sourceAddress });
@@ -1006,7 +1216,6 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await act(async () => { composer.getCurrent().controller.handleSend(); });
             if (taskScenario) {
                 const { Modal } = await import('@/modal');
-                const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
                 if (taskScenario === 'structured') {
                     await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.lastCall?.join(' ') ?? '').toContain('unsupported_operation'));
                     expect(received).toEqual([]);
@@ -1056,14 +1265,30 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     }
                     await act(async () => { composer.getCurrent().controller.handleSend(); });
                 }
-                if (taskScenario === 'send-refused' || taskScenario === 'upload-retry') {
+                if (taskScenario === 'send-unknown') {
                     await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
-                    const issuedSend = taskScenario === 'send-refused' ? ['send'] : [];
+                    await vi.waitFor(() => expect(creation.params.setIsCreating).toHaveBeenLastCalledWith(false));
+                    expect(taskEvents).toEqual(['create', 'take', 'upload', 'send']);
+                    expect(archives).toEqual([]);
+                    return;
+                }
+                if (messageRefused || taskScenario === 'upload-retry') {
+                    await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
+                    await vi.waitFor(() => expect(creation.params.setIsCreating).toHaveBeenLastCalledWith(false));
+                    const issuedSend = messageRefused ? ['send'] : [];
                     expect(taskEvents).toEqual(['create', 'take', 'upload', ...issuedSend, 'release']);
                     expect(releasedTaskVersion).toBe(6);
                     expect(Modal.alert).toHaveBeenLastCalledWith('newSession.initialInputRejectedTitle',
-                        taskScenario === 'send-refused' ? 'session.pendingMessages.admissionRejected.storageUnavailable'
+                        messageRefused ? 'session.pendingMessages.admissionRejected.storageUnavailable'
                             : 'attachments.alerts.homePictureUploadUnavailable');
+                    if (taskScenario !== 'refused-reopen') expect(archives).toEqual(shouldArchive ? [sessionId] : []);
+                    if (taskScenario === 'archive-failed') {
+                        const { readPresentationNotices, retirePresentationNotice } =
+                            await import('@/components/sessions/presentation/presentationNotices');
+                        const notice = readPresentationNotices().find(notice => notice.key === `task-start-archive:${scope.serverId}:${sessionId}`);
+                        expect(notice).toMatchObject({ severity: 'warning', message: 'sessionInfo.failedToArchiveSession' });
+                        if (notice) retirePresentationNotice(notice.key);
+                    }
                     const retainedDraft = readNewSessionDraftFromRepository({ scope, draftId });
                     expect(retainedDraft?.input).toContain(prompt);
                     expect(retainedDraft?.postCreateAction).toMatchObject({ intent: { input: { take: { expectedVersion: 6 } } } });
@@ -1073,12 +1298,67 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     expect(storage.getState().sessionPending[sessionId]?.messages
                         .find(message => message.localId === localId)).toBeUndefined();
                     expect(creation.params.router.replace).not.toHaveBeenCalled();
+                    expect(composer.getCurrent().controller.agentInputAttachments).toEqual([expect.objectContaining({ label: 'first.png' })]);
+                    if (taskScenario === 'archive-failed' || taskScenario === 'rejoined') return;
+                    expect(readPictureNames()).toEqual([]);
+                    await vi.waitFor(() => expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value ?? '').toBe(''));
+                    if (taskScenario === 'refused-reopen') {
+                        const { flushSessionDraftLocally, resetSessionDraftRepositoryForTests, listNewSessionDraftProjections,
+                            prepareLocalSessionDraftScope } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                        const { flushAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+                        await flushSessionDraftLocally({ scope, address: sourceAddress });
+                        await flushSessionDraftLocally({ scope, address });
+                        await flushAttachmentDraftsForKey(newSessionAttachmentDraftKey(flowId, scope));
+                        await flushAttachmentDraftsForKey(attachmentKey);
+                        await composer.unmount();
+                        await creation.unmount();
+                        originalUnmounted = true;
+                        resetSessionDraftRepositoryForTests();
+                        await prepareLocalSessionDraftScope(scope);
+                        const reopenedId = await openTaskDraft('task-1', 6, 'instructions');
+                        try {
+                            expect(reopenedId).toBe(draftId);
+                            expect(listNewSessionDraftProjections(scope).map(draft => draft.draftId)).toEqual([draftId]);
+                            expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                                input: sourceDocument?.text, agentTarget: target, composerAttachmentSeeds: retainedDraft?.composerAttachmentSeeds,
+                            });
+                            const reopened = await mountComposer(reopenedId, createNewSessionPromptStore(
+                                readNewSessionDraftFromRepository({ scope, draftId })?.input ?? '',
+                            ), creation, true);
+                            try {
+                                await vi.waitFor(() => expect(reopened.getCurrent().controller.agentInputAttachments)
+                                    .toEqual([expect.objectContaining({ label: 'first.png' })]));
+                                expect(reopened.getCurrent().document.readCurrentDocumentSnapshot()).toMatchObject({
+                                    text: sourceDocument?.text, references: sourceDocument?.references,
+                                    attachments: [expect.objectContaining({ presentation: expect.objectContaining({ label: 'The Task' }) })],
+                                });
+                            } finally {
+                                await reopened.unmount();
+                            }
+                            const otherId = await openTaskDraft('task-2', 4, 'question');
+                            try {
+                                expect(otherId).not.toBe(draftId);
+                                expect(readNewSessionDraftFromRepository({ scope, draftId: otherId })?.input).toBe('');
+                                expect(listNewSessionDraftProjections(scope).map(draft => draft.draftId).sort()).toEqual([draftId, otherId].sort());
+                            } finally {
+                                await deleteSessionDraft({ scope, address: { kind: 'newSession', draftId: otherId } });
+                            }
+                            expect(archives).toEqual([sessionId]);
+                            expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value ?? '').toBe('');
+                            expect(readPictureNames()).toEqual([]);
+                        } finally {
+                            if (reopenedId !== draftId) await deleteSessionDraft({ scope, address: { kind: 'newSession', draftId: reopenedId } });
+                        }
+                        return;
+                    }
                     uploadRefused = false;
-                    await vi.waitFor(() => expect(creation.params.setIsCreating).toHaveBeenLastCalledWith(false));
                     await act(async () => { composer.getCurrent().controller.handleSend(); });
                     await vi.waitFor(() => expect(retries).toHaveLength(issuedSend.length + 1));
                     expect(taskEvents).toEqual(['create', 'take', 'upload', ...issuedSend, 'release', 'create', 'take', 'upload', 'send']);
                     expect(takeWrites).toBe(2);
+                    expect(retries.at(-1)).toMatchObject({ sessionId: replacementSessionId, message: prompt });
+                    expect(retries.at(-1)?.localId).not.toBe(localId);
+                    expect(archives).toEqual([sessionId]);
                     expect(received[1]).toMatchObject({ creationKey: expect.any(String) });
                     expect(SessionSpawnNewHomeActionInputV2Schema.parse(received[1]).creationKey).not.toBe(start.creationKey);
                     await vi.waitFor(() => expect(composer.getCurrent().controller.agentInputAttachments).toEqual([]));
@@ -1204,6 +1484,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             }
             await vi.waitFor(() => expect(composer.getCurrent().controller.agentInputAttachments).toEqual([]));
             expect(spawnRequests).toEqual([]);
+        } catch (error) {
+            testFailure = error;
+            throw error;
         } finally {
             lostSend.resolve();
             if (!originalUnmounted) {
@@ -1212,9 +1495,13 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             }
             clearSessionAttachmentDrafts(attachmentScope);
             releaseAttachments();
-            await deleteSessionDraft({ scope, address });
-            clearNewSessionAttachmentDrafts(draftId, scope);
-            await deleteSessionDraft({ scope, address: { kind: 'newSession', draftId } });
+            clearNewSessionAttachmentDrafts(flowId, scope);
+            try {
+                await cleanUpDrafts();
+            } catch (cleanupError) {
+                if (testFailure) throw new AggregateError([testFailure, cleanupError], 'Launch assertion and draft cleanup failed');
+                throw cleanupError;
+            }
         }
     });
 

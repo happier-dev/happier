@@ -165,6 +165,8 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     orchestrationPrompt?: string;
     /** The words the editable request opens with, in place of the action's own prompt (a handed-over Task, Investigate). */
     openingText?: string;
+    /** The App’s localized Task instructions for an immediate start. */
+    taskDefaultInstruction?: string;
     requestedTask?: TriageSessionHandoffInputV1['task'];
     investigationDefaults?: import('@happier-dev/triage-protocol/v1').TriageInvestigationDefaultsV1;
     forgeEvidence?: SessionInputForgeEvidenceV1;
@@ -1110,7 +1112,13 @@ export function createTriageEntrySessionStartController(
                     authoredPrompt,
                     request.requestedTask === undefined ? undefined : { task: request.requestedTask, context: 'entry' },
                 );
-                const deliveryText = promptText === null || promptText.trim() === '' ? undefined : promptText;
+                const taskIntent = request.comparisonDestination === undefined && isInternalTaskReferenceV1(request.entryRef)
+                    ? readTriageActionIntentV1(action) : undefined;
+                const usesStockFixInstruction = usesTriageDefaultFixInstructionV1(action)
+                    && authoredPrompt === null && (request.requestedTask === undefined || request.requestedTask === 'fix');
+                const useTaskDefault = taskIntent === 'fix' && usesStockFixInstruction;
+                const firstMessage = useTaskDefault ? request.taskDefaultInstruction ?? promptText : promptText;
+                const deliveryText = firstMessage === null || firstMessage.trim() === '' ? undefined : firstMessage;
                 if (action.target.kind === 'reviewStart') {
                     if (action.workspaceMode !== 'pull_request' || request.reviewWorkspace === undefined) {
                         setPhase(unavailable('preparedWorkspaceUnsupported'));
@@ -1213,15 +1221,13 @@ export function createTriageEntrySessionStartController(
                     placementForDraft = executionPlacement, agentForDraft = explicitAgent, takeForDraft = composerTake ?? take,
                 ) => {
                     setPhase(CHOOSING);
-                    const taskIntent = composes && isInternalTaskReferenceV1(request.entryRef)
-                        ? readTriageActionIntentV1(action) : undefined;
-                    const taskComposer = taskIntent === 'fix' ? 'instructions' : taskIntent === 'ask' ? 'question' : undefined;
+                    const composerIntent = composes || useTaskDefault ? taskIntent : undefined;
+                    const taskComposer = composerIntent === 'fix' ? 'instructions' : composerIntent === 'ask' ? 'question' : undefined;
                     // The page's own field asks what should be done, so the shipped instruction doesn't answer it beforehand.
                     const asksInPlace = composes && typeof request.pageOwned === 'object';
-                    const useTaskDefault = (taskComposer === 'instructions' || asksInPlace) && usesTriageDefaultFixInstructionV1(action)
-                        && authoredPrompt === null && (request.requestedTask === undefined || request.requestedTask === 'fix');
+                    const omitShippedInstruction = useTaskDefault || (asksInPlace && usesStockFixInstruction);
                     const seeded = await requestTriageNewSessionAuthoringV1(host, {
-                        entries: [request], linkEntry: request, promptText: useTaskDefault ? null : promptText,
+                        entries: [request], linkEntry: request, promptText: omitShippedInstruction ? null : promptText,
                         taskComposer: taskComposer ?? (asksInPlace ? 'question' : undefined), pageOwned: request.pageOwned, profileId: action.profileId,
                         ...(takeForDraft === undefined ? {} : { take: takeForDraft }),
                         actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
