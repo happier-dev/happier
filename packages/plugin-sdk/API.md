@@ -597,6 +597,8 @@
 | `./actions` | `DeploymentSuggestionsActionResultById` | type | any |
 | `./actions` | `DeploymentsActionInputById` | type | any |
 | `./actions` | `DeploymentsActionResultById` | type | any |
+| `./actions` | `DesignBuildChangeV1` | type | any |
+| `./actions` | `DesignBuildChangeV1Schema` | value | any |
 | `./actions` | `DesignBuildDecisionsV1` | type | any |
 | `./actions` | `DesignBuildDecisionsV1Schema` | value | any |
 | `./actions` | `DesignBuildFailedLookV1` | type | any |
@@ -3343,6 +3345,7 @@
 | `./protocol` | `ReviewAttentionV1ProtocolSchema` | value | any |
 | `./protocol` | `ReviewRoundBindingV1` | type | any |
 | `./protocol` | `ReviewRoundBindingV1ProtocolSchema` | value | any |
+| `./protocol` | `RoleWorkspaceWritesV1Schema` | value | any |
 | `./protocol` | `SESSION_PRESET_BODY_VERSION` | value | any |
 | `./protocol` | `SETTINGS_GET_ACTION_ID_V1` | value | any |
 | `./protocol` | `ScmHostingProjectReadinessSourceFactV1ProtocolSchema` | value | any |
@@ -3456,6 +3459,7 @@
 | `./protocol` | `growthRowSchema` | value | any |
 | `./protocol` | `hasCompleteTodoMembershipV1` | value | any |
 | `./protocol` | `hasTodoEarlierWorkV1` | value | any |
+| `./protocol` | `internalTaskAddressFromRefV1` | value | any |
 | `./protocol` | `internalTaskLocalRefV1` | value | any |
 | `./protocol` | `internalTaskOwnerAccountIdV1` | value | any |
 | `./protocol` | `isDiscussionTaskChangeRequestV1` | value | any |
@@ -3467,6 +3471,7 @@
 | `./protocol` | `isReadyDeploymentPreviewDomainV1` | value | any |
 | `./protocol` | `isStrictPluginJsonValue` | value | any |
 | `./protocol` | `makeTodoGiveBackTakeKeyV1` | value | any |
+| `./protocol` | `parsePluginUiOpenResourceRequestV1` | value | any |
 | `./protocol` | `parseSavedSecretRefV1` | value | any |
 | `./protocol` | `pluginJsonValuesEqual` | value | any |
 | `./protocol` | `previousGrowthGscWindow` | value | any |
@@ -4311,6 +4316,8 @@
 | `./sessions` | `SessionSendResult` | type | daemon |
 | `./sessions` | `SessionServerStartSpawnDraftV1` | type | daemon |
 | `./sessions` | `SessionServerStartSpawnDraftV1Schema` | value | daemon |
+| `./sessions` | `SessionSpawnManagerV1` | type | daemon |
+| `./sessions` | `SessionSpawnManagerV1Schema` | value | daemon |
 | `./sessions` | `SessionSpawnNewInputV2` | type | daemon |
 | `./sessions` | `SessionSpawnNewInputV2Schema` | value | daemon |
 | `./sessions` | `SessionStateCapabilitiesV1` | type | daemon |

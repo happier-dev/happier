@@ -20021,6 +20021,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `keys` (json): Installed item keys
 - `environments` (json): App environments — Use the exact app environment demands from the installed catalog when kind is app.
 - `source` (json): Source
+- `copies` (json): Copies
 
 ## `relay.access.configure`
 
@@ -22007,6 +22008,29 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `acceptedHookTreeOid` (text): Accepted hook tree oid
 - `workspace` (json): Workspace
 
+## `scm.commit.createForFiles`
+
+**Commit files to the current branch** — Write the reviewed file contents and commit exactly those files to the current branch.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+**Input guidance**
+
+- `cwd` (text): Repository directory
+- `baseCommit` (text): Base commit
+- `baseBranch` (text): Base branch
+- `title` (text): Commit message
+- `files` (json): Files
+- `gitIdentity` (json): Git identity
+- `gitIdentityOfTurn` (json): Git identity of turn
+- `backendPreference` (json): Backend preference
+- `outcomeVersion` (number): Outcome version
+- `workspace` (json): Workspace
+
 ## `scm.commit.resolveOutcome`
 
 **Resolve commit outcome** — Inspect a known candidate commit and its expected target history without publishing or retrying it.
@@ -22767,6 +22791,30 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `outcomeVersion` (number): Outcome version
 - `includeTemplate` (boolean): Include template
 
+## `scm.pullRequest.openForFiles`
+
+**Open pull request for files** — Commit the supplied files on a new branch and open a pull request. Use a partial result to continue.
+
+- Safety: `danger`; side effect: `external`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+**Input guidance**
+
+- `cwd` (text): Repository directory
+- `baseCommit` (text): Base commit
+- `baseBranch` (text): Base branch
+- `branchName` (text): New branch
+- `title` (text): Commit or pull request title
+- `files` (json): Files to commit
+- `continuation` (json): Previous partial result
+- `gitIdentity` (json): Git identity
+- `gitIdentityOfTurn` (json): Git identity of turn
+- `backendPreference` (json): Backend preference
+- `outcomeVersion` (number): Outcome version
+
 ## `scm.pullRequest.openOrReuse`
 
 **Open or reuse pull request** — Create a pull request or return an existing one for the current branch.
@@ -23090,6 +23138,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `displayName` (text, required): Workspace label
 - `sourceTip` (json, required): Provider-authorized source tip
 - `verification` (json): Already-prepared path verification
+- `targetRepository` (json): Target repository
 - `connectedAccount` (json): Connected account
 
 ## `scm.stash.apply`

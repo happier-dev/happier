@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_191c2f0f15b6a34c, ActionDtoShape_1bdf5932940101e7, ActionDtoShape_35743730220635d7, ActionDtoShape_39d847c282097a8d, ActionDtoShape_4d97fb0e08e97cd0, ActionDtoShape_4e78689ee1858106, ActionDtoShape_7930eda6d372ec93, ActionDtoShape_8d1c121da3206070, ActionDtoShape_956e37634772c321, ActionDtoShape_ad6acb768f10d308, ActionDtoShape_ada9ab3417586a3d, ActionDtoShape_af55101c431f3f28, ActionDtoShape_bb0dd605b5bf816a, ActionDtoShape_c6a76991aba03a2c, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d3a9e5be87e2748b, ActionDtoShape_e1a64bfcfe1c5e36, ActionDtoShape_f48b204ec242a286 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_037a863a4c2ea1f9, ActionDtoShape_191c2f0f15b6a34c, ActionDtoShape_1bdf5932940101e7, ActionDtoShape_25b6fa54b467fc61, ActionDtoShape_35743730220635d7, ActionDtoShape_39d847c282097a8d, ActionDtoShape_49531d7a13e3a6bb, ActionDtoShape_4d97fb0e08e97cd0, ActionDtoShape_4e78689ee1858106, ActionDtoShape_70e574538ae9bf9e, ActionDtoShape_7930eda6d372ec93, ActionDtoShape_8d1c121da3206070, ActionDtoShape_956e37634772c321, ActionDtoShape_ad6acb768f10d308, ActionDtoShape_ada9ab3417586a3d, ActionDtoShape_af55101c431f3f28, ActionDtoShape_bb0dd605b5bf816a, ActionDtoShape_c6a76991aba03a2c, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d3a9e5be87e2748b, ActionDtoShape_e1a64bfcfe1c5e36, ActionDtoShape_f48b204ec242a286 } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type ScmPullRequestActionInputById = {
@@ -34,6 +34,28 @@ export type ScmPullRequestActionInputById = {
             sessionId: string;
         };
         sessionId?: SessionTargetV1<true> | undefined;
+    };
+    readonly "scm.pullRequest.openForFiles": {
+        cwd: string;
+        baseCommit: string;
+        baseBranch: string;
+        title: string;
+        branchName: string;
+        files: {
+            path: string;
+            content: null | string | {
+                base64: string;
+            };
+        }[];
+        gitIdentity?: ActionDtoShape_af55101c431f3f28;
+        gitIdentityOfTurn?: ActionDtoShape_191c2f0f15b6a34c;
+        backendPreference?: ActionDtoShape_35743730220635d7;
+        outcomeVersion?: 1 | undefined;
+        continuation?: undefined | {
+            worktree: ActionDtoShape_037a863a4c2ea1f9;
+            headCommit?: string | undefined;
+            writtenPaths?: string[] | undefined;
+        };
     };
     readonly "scm.pullRequest.openOrReuse": {
         [x: string]: unknown;
@@ -93,6 +115,7 @@ export type ScmPullRequestActionInputById = {
             sourceHeadSha: string;
             fetchRef: string;
         };
+        targetRepository?: ActionDtoShape_49531d7a13e3a6bb;
         connectedAccount?: undefined | {
             providerId: string;
             account: ActionDtoShape_8d1c121da3206070;
@@ -137,6 +160,13 @@ export type ScmPullRequestActionResultById = {
         workEvidenceStatus?: 'available' | 'partial' | 'unavailable' | undefined;
         freshness?: ActionDtoShape_ad6acb768f10d308;
         refreshPolicy?: 'cache-first' | 'force-refresh' | 'local-only' | 'stale-while-revalidate' | undefined;
+    } | ActionDtoShape_cc15fc287481a101;
+    readonly "scm.pullRequest.openForFiles": ActionDtoShape_25b6fa54b467fc61 | ActionDtoShape_70e574538ae9bf9e | {
+        kind: 'pullRequest';
+        pullRequest: ActionDtoShape_4d97fb0e08e97cd0;
+        headCommit: string;
+        branchName: string;
+        leftoverWorktreePath?: string | undefined;
     } | ActionDtoShape_cc15fc287481a101;
     readonly "scm.pullRequest.openOrReuse": ActionDtoShape_4e78689ee1858106 | {
         [x: string]: unknown;

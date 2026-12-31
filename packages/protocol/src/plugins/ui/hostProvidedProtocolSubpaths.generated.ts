@@ -3180,6 +3180,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/external/linkedSessionMetadata',
     '@happier-dev/protocol/sessions/external/operationActionSchemasV1',
     '@happier-dev/protocol/sessions/external/operationActionsV1',
+    '@happier-dev/protocol/sessions/external/operationMetadataKeysV1',
     '@happier-dev/protocol/sessions/external/operationV1',
     '@happier-dev/protocol/sessions/external/publicTranscriptFollowV1',
     '@happier-dev/protocol/sessions/external/rpcErrorCodes',
