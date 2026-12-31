@@ -1,5 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     projectSessionMessageCollectBirthV1, projectStoredAccountLeveledSettingsV1,
     resolveSessionBirthSettingsV1,
@@ -153,7 +153,8 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         } as const;
         const home = await readHomeGovernancePolicy().then(
             policy => ({ defaults: policy.sessionDefaults, failure: undefined }),
-            (error: unknown) => ({ defaults: undefined, failure: parseActionExecuteFailure(error) ?? defaultsUnavailable }),
+            (error: unknown) => ({ defaults: undefined,
+                failure: ActionExecuteFailureSchema.parse(parseActionExecuteFailure(error) ?? defaultsUnavailable) }),
         );
         const { accountEncryptionMode, accountSettings } = params;
         const settings = accountEncryptionMode === 'plain'
