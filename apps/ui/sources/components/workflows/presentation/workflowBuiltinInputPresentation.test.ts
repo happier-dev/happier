@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { renderHook } from '@/dev/testkit';
 import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 import type { SupportedLanguage } from '@/text/_all';
 import { workflowBuiltinTranslations } from '@/text/translations/workflowBuiltinTranslations';
@@ -66,6 +67,29 @@ describe('built-in workflow input presentation', () => {
         await preloadTranslationsForSettings('de');
         expect(readNames(localizeWorkflowBuiltinDefinition('builtin:improve-through-experiments', definition, 'de')))
             .toEqual(new Map(ids.map(id => [id, (workflowBuiltinTranslations.de.previewSteps['builtin:improve-through-experiments'] as Readonly<Record<string, string>>)[id]])));
+    });
+
+    it('names the steps of a starter an Agent handed over in German too, and leaves alone what was changed in it', async () => {
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments')!;
+        const own = JSON.parse(JSON.stringify(definition)) as typeof definition;
+        const find = (shown: typeof definition, id: string) => [...walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(shown))].find(block => block.id === id)!;
+        Object.assign(find(own, 'visitor-pr'), { name: 'Show it to Anna' });
+        const wait = find(own, 'visitor-answer-next');
+        if (wait.kind !== 'wait') throw new Error('Wait required');
+        wait.document.text = 'Ask Anna first.';
+        const { useWorkflowRunShownDefinition } = await import('./useWorkflowReferenceDefinition');
+        const { getCurrent } = await renderHook(() => useWorkflowRunShownDefinition(own, null));
+        const names: Readonly<Record<string, string>> = workflowBuiltinTranslations.de.previewSteps['builtin:improve-through-experiments'];
+        expect(find(getCurrent()!, 'visitor-answer').name).toBe(names['visitor-answer']);
+        expect(names['visitor-answer']).not.toBe(find(definition, 'visitor-answer').name);
+        expect(find(getCurrent()!, 'visitor-pr').name).toBe('Show it to Anna');
+        expect(find(getCurrent()!, 'visitor-answer-next')).toMatchObject({ name: names['visitor-answer-next'], document: { text: 'Ask Anna first.' }, choices: wait.choices });
+        const { starterOrigin: _, ...foreign } = own;
+        expect((await renderHook(() => useWorkflowRunShownDefinition(foreign, null))).getCurrent()).toBe(foreign);
     });
 
     it('says what the experiments starter waits for in every language', async () => {

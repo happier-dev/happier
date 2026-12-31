@@ -43,27 +43,38 @@ function resolveWorkflowBuiltinStepName(
     return readWorkflowTranslation(`workflows.builtins.previewSteps.${builtinId}.${block.id}`, language);
 }
 
-/** Built-in copy used by the picker, editor and launch form. Saved definitions keep their authored copy. */
+/** Built-in copy used by the picker, editor and launch form. Saved definitions keep their authored copy; `shipped` leaves alone whatever no longer reads like the built-in. */
 export function localizeWorkflowBuiltinDefinition(
     builtinId: BuiltinWorkflowIdV1,
     definition: WorkflowDefinitionV1,
     language?: SupportedLanguage,
+    shipped?: WorkflowDefinitionV1,
 ): WorkflowDefinitionV1 {
     // The catalog definition is already a document of JSON values. Only the presentation copy is edited.
     const localized = JSON.parse(JSON.stringify(definition)) as WorkflowDefinitionV1;
+    const blocks = (source: WorkflowDefinitionV1) => [...walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(source))];
+    const steps = shipped && new Map(blocks(shipped).flatMap((block) => [block, ...(block.kind === 'parallel' ? block.branches : [])]).map((step) => [step.id, step]));
     const localizeName = (step: Pick<WorkflowBlock, 'id' | 'name'>) => {
+        if (steps && steps.get(step.id)?.name !== step.name) return;
         const name = resolveWorkflowBuiltinStepName(builtinId, step, language);
         if (name !== undefined) Object.assign(step, { name });
     };
-    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(localized))) {
+    for (const block of blocks(localized)) {
         localizeName(block);
         if (block.kind === 'parallel') block.branches.forEach(localizeName);
-        if (block.kind === 'wait') localizeWorkflowBuiltinWait(builtinId, block, language);
+        if (block.kind === 'wait' && (!steps || sameWaitWords(block, steps.get(block.id)))) localizeWorkflowBuiltinWait(builtinId, block, language);
     }
     return { ...localized, inputs: localized.inputs.map(input => localizeWorkflowBuiltinInput(input, language)) };
 }
 
-function localizeWorkflowBuiltinWait(builtinId: BuiltinWorkflowIdV1, block: Extract<WorkflowBlock, { kind: 'wait' }>, language?: SupportedLanguage): void {
+type WorkflowWaitBlock = Extract<WorkflowBlock, { kind: 'wait' }>;
+
+function sameWaitWords(block: WorkflowWaitBlock, shipped: object | undefined): boolean {
+    const words = (wait: WorkflowWaitBlock) => JSON.stringify([wait.document.text, wait.choices?.map(({ id, label }) => [id, label])]);
+    return shipped !== undefined && 'kind' in shipped && shipped.kind === 'wait' && words(block) === words(shipped as WorkflowWaitBlock);
+}
+
+function localizeWorkflowBuiltinWait(builtinId: BuiltinWorkflowIdV1, block: WorkflowWaitBlock, language?: SupportedLanguage): void {
     const key = `workflows.builtins.previewWaits.${builtinId}.${block.id}`;
     const text = readWorkflowTranslation(`${key}.text`, language);
     if (text !== undefined) Object.assign(block.document, { text });

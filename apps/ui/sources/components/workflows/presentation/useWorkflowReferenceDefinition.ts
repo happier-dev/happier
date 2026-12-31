@@ -13,12 +13,18 @@ import { usePreferredLanguage } from '@/text';
 import { localizeWorkflowBuiltinDefinition } from './workflowBuiltinInputPresentation';
 import { formatWorkflowDefinitionLibraryTitle } from './workflowProblemPresentation';
 
-/** A Run's admitted definition as its page shows it: the steps of a built-in under their translated names. A new start keeps the admitted one. */
+/**
+ * A Run's admitted definition as its page shows it: the steps of a built-in under their translated names. A new start keeps the admitted one.
+ * An Agent hands over the starter's own steps instead of its address; there only what still reads as shipped is translated.
+ */
 export function useWorkflowRunShownDefinition(definition: WorkflowDefinitionV1 | null, catalogRef: string | null): WorkflowDefinitionV1 | null {
-    const builtinId = getBuiltinWorkflowCatalogV1().find((item) => item.id === catalogRef)?.id;
+    const origin = catalogRef ?? definition?.starterOrigin;
+    const builtin = origin === undefined ? undefined : getBuiltinWorkflowCatalogV1().find((item) => item.id === origin);
+    const builtinId = builtin?.id;
+    const shipped = catalogRef === null ? builtin?.definition : undefined;
     const language = usePreferredLanguage(builtinId !== undefined);
     return React.useMemo(() => definition === null || builtinId === undefined ? definition
-        : localizeWorkflowBuiltinDefinition(builtinId, definition, language), [builtinId, definition, language]);
+        : localizeWorkflowBuiltinDefinition(builtinId, definition, language, shipped), [builtinId, definition, language, shipped]);
 }
 
 /** Accessible definition content, shared by child bindings and trigger inputs. Saved/shared

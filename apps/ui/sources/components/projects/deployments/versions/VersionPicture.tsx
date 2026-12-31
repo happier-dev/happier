@@ -60,11 +60,11 @@ function sizeAbove(text: string, most: number, widthPx: number, roomPx: number):
 
 /**
  * One version as it is known: its real picture, or the text or number itself, or the name it has in the code.
- * A page nobody has photographed yet says its name.
+ * A page nobody has photographed yet says its name, also one whose name in the code is only an ID.
  * Nothing is drawn that somebody could take for a screenshot.
  */
 export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, page = false, footPx = 0, tone, testID }: Readonly<{
-    version: Pick<DeploymentVersionChoiceView, 'value'> & Partial<Pick<DeploymentVersionChoiceView, 'name' | 'original'>> & VersionPictureBinding & Readonly<{ picture: Readonly<{ uri: string }> | null }>;
+    version: Pick<DeploymentVersionChoiceView, 'value'> & Partial<Pick<DeploymentVersionChoiceView, 'name' | 'original'>> & VersionPictureBinding & Readonly<{ /** Its name in the code says nothing: its own name stands there. */ codeIsId?: boolean; picture: Readonly<{ uri: string }> | null }>;
     /** A picture in a strip of its own height; otherwise it stands in its own proportions. */
     heightPx?: number;
     /** Every version in a page's proportions, also words, where pictures lie on each other or stand in rows. */
@@ -98,8 +98,9 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
     }
     // Beside changed pages, today's page is kept without any words.
     const today = version.original && value.kind === 'text' && value.text === '';
-    const unseen = value.kind === 'page' || today, code = value.kind === 'branch', small = code || unseen;
-    const words = today ? t('visitorVersions.original') : value.kind === 'page' && version.name || versionValueWords(value);
+    const named = value.kind === 'page' || version.codeIsId === true && value.kind === 'branch';
+    const unseen = named || today, code = value.kind === 'branch' && !named, small = code || unseen;
+    const words = today ? t('visitorVersions.original') : named && version.name || versionValueWords(value);
     const free = wordSize(words, width || 320, heightPx ?? (width || 320) / (page || place ? PICTURE_RATIO : WORDS_RATIO));
     // Before its width is known nothing is drawn.
     const room = width > 0 && heightPx !== undefined && footPx > 0 ? heightPx - footPx - FOOTED_TOP_PX : null;

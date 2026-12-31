@@ -55,6 +55,7 @@ import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
 import { useDiscussionTaskSources } from '@/components/discussions/useDiscussionTaskSources';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ExperimentRunPage } from '@/components/experiments/ExperimentRunPage';
+import { ExperimentVisitorQuestionStep } from '@/components/experiments/ExperimentVisitorQuestionStep';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -126,6 +127,7 @@ import { createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowW
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { hasWorkflowInvocationRequest } from '../run/workflowPermissionRequests';
 import { useWorkflowRunPublicationRequests } from '../run/useWorkflowRunPublicationRequests';
+import { WorkflowRunPublicationRequestRow } from '../run/WorkflowRunPublicationRequestRow';
 import {
     buildWorkflowReviewedRunSeed,
     storeWorkflowReviewedRunSeed,
@@ -2802,6 +2804,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     );
     const dateOnlySelectedWait = selectedInvocation?.waitDateOnly === true;
     const canAnswerSelectedReview = canStop && selectedInvocation?.lifecycle === 'waiting_for_review' && !dateOnlySelectedWait;
+    // The choice between versions names them and shows them; as a bare result it would ask for an ID.
+    const asksVisitorChoice = visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
+        && selectedInvocation?.lifecycle === 'waiting_for_review' && selectedReviewProgress?.invocationPath.blockId === 'visitor-answer';
     const stopFromSelectedWait = canAnswerSelectedReview && selectedReviewProgress?.blockKind === 'wait' && selectedEvidenceConfirmed
         && summary?.availability.cancel && selectedInvocation
         && !isWorkflowActionApprovalInvocationV1(selectedInvocation)
@@ -3097,6 +3102,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const pausedReviewFeedback = acceptedReview?.contentIdentity === contentIdentity && acceptedReview.invocationId === selectedInvocationId
         && (summary.state === 'paused' || summary.state === 'pause_requested')
         ? <Text testID="workflow-review-settled" accessibilityLiveRegion="polite" style={styles.notice}>{t('workflows.review.acceptedPaused')}</Text> : null;
+    const renderVisitorChoice = (review: React.ReactElement) => asksVisitorChoice && accountLifetime ? <ExperimentVisitorQuestionStep key={`${contentIdentity}:${selectedInvocation.id}`}
+        run={summary} accountLifetime={accountLifetime} title={runTitle.title} definition={shownDefinition} canAnswer={canStop} fallback={review} /> : review;
     const runPage = <WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
                 occurrenceDetails={props.occurrenceDetails?.(summary, failureIsRepositoryRefusal) ?? (occurrenceTarget
@@ -3182,7 +3189,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                                 ? selectedReviewProgress.wait !== undefined
                                 : WorkflowResultContractSchema.safeParse(selectedReviewProgress.resultContract).data?.kind === 'json'
                                     && selectedReviewProgress.result !== undefined && readWorkflowPlanResult(selectedReviewProgress.result) !== null)))
-                    ? (onDiscuss, placement) => <>{pausedReviewFeedback}<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
+                    ? (onDiscuss, placement) => <>{pausedReviewFeedback}{renderVisitorChoice(<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
                         run={summary} callerAccess={{ canEdit: canEdit || canAnswerSelectedReview }} acceptedContext={visibleAcceptedContext ?? undefined} invocation={selectedInvocation}
                         definition={visibleDefinition ?? undefined}
                         progress={selectedReviewProgress} contentRevision={selectedInvocationContentRevision} buffers={reviewBuffers}
@@ -3215,7 +3222,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                                 ...(exactServerId ? { serverId: exactServerId } : {}),
                             } } as never);
                         }}
-                        onOpenRun={(id) => router.push(createWorkflowRunRoute(id, activeAccountScope?.serverId) as never)} /></>
+                        onOpenRun={(id) => router.push(createWorkflowRunRoute(id, activeAccountScope?.serverId) as never)} />)}</>
                     : pausedReviewFeedback === null ? undefined : () => pausedReviewFeedback}
                 view={view}
                 onChangeView={setView}
@@ -3382,7 +3389,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         >
             <WorkflowAccountLifetimeProvider value={accountLifetime}>{experiment === null ? runPage : <ExperimentRunPage
                 run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} definition={shownDefinition} steps={runPage} stepsUnderTitle={(lead) => React.cloneElement(runPage, { underTitle: true, lead })}
-                hold={experimentHold}
+                hold={experimentHold} questionInSteps={asksVisitorChoice}
+                approval={publicationRequests.length === 0 ? undefined : publicationRequests.map((request) => (
+                    <WorkflowRunPublicationRequestRow key={request.artifactId} {...request} testID={`experiment-approval-${request.artifactId}`}
+                        onOpen={() => { showApprovalReview({ ...request, onDismissed: () => {} }); }} />
+                ))}
                 maxTries={visibleAcceptedContext?.inputs?.mode === 'keep_trying' && Number.isInteger(maxTries) && maxTries > 0 ? maxTries : null}
                 spending={visibleUsageLabel ?? undefined}
                 inputs={visibleAcceptedContext?.inputs ?? {}} startStatus={runAgainStatus} canAnswer={canStop}

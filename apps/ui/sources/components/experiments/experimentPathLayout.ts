@@ -37,6 +37,8 @@ export type ExperimentPathLayout = Readonly<{
     /** Where its words can stand over that line: beside a step, a mark and its number. */
     targetWords: readonly (readonly [number, number])[];
     targetReached: boolean;
+    /** What visitors saw, over the step of its version. */
+    pictures: readonly Readonly<{ id: string; x: number; y: number; width: number; height: number }>[];
     /** Too many tries for words below the ground: they stay in the list and in the open try. */
     dense: boolean;
 }>;
@@ -83,6 +85,12 @@ const BELOW_TARGET_PX = 5;
 /** The words of the target stand in this line right over it. */
 export const TARGET_WORDS_PX = 26;
 
+/** What visitors saw stands on its step, in the proportions of a page; a step too narrow for it shows none. */
+const PICTURE_WIDTH_PX = 92;
+const PICTURE_MIN_WIDTH_PX = 60;
+const PICTURE_RATIO = 320 / 236;
+const PICTURE_LIFT_PX = 4;
+
 /** One that didn't hold stands where it was measured first; its words say both numbers. */
 const markValue = (item: ExperimentTry) => readExperimentNotHeld(item)?.first ?? item.value;
 const valueWidth = (text: string) => VALUE_INSETS_PX + VALUE_CHARACTER_PX * text.length;
@@ -90,7 +98,7 @@ const valueWidth = (text: string) => VALUE_INSETS_PX + VALUE_CHARACTER_PX * text
 const isBelowWords = (y: number, stepY: number) => y - VALUE_LINE_PX / 2 >= stepY + EXPERIMENT_PATH_METRICS.wordsHeight;
 const valueReach = (text: string) => EXPERIMENT_PATH_METRICS.markRadius + VALUE_GAP_PX + valueWidth(text);
 
-export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ width: number; height: number; topRoom: number; small?: boolean }>): ExperimentPathLayout | null {
+export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ width: number; height: number; topRoom: number; small?: boolean; pictureIds?: readonly string[] }>): ExperimentPathLayout | null {
     const before = view.before.value;
     if (size.width <= 0 || size.height <= 0) return null;
     if (before === null && (size.small || view.tries.length === 0 && view.current === null)) return null;
@@ -207,7 +215,14 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         from = step.x + step.width + depthX;
     }
     if (targetY !== null && from < size.width - depthX) targetLines.push([from, size.width - depthX]);
-    const targetWords: [number, number][] = [];
+    const current = view.current ? { x, width: stepWidth, y: placeOf(best) } : null;
+    const pictures = [...(unmeasured ? [unmeasured] : []), ...steps, ...(current && view.current ? [{ ...current, id: view.current.id, ownWidth: current.width }] : [])].flatMap((step) => {
+        const width = Math.min(PICTURE_WIDTH_PX, step.ownWidth - EXPERIMENT_PATH_METRICS.wordsInset - depthX);
+        const height = width / PICTURE_RATIO;
+        return size.pictureIds?.includes(step.id) !== true || width < PICTURE_MIN_WIDTH_PX ? []
+            : [{ id: step.id, x: step.x + EXPERIMENT_PATH_METRICS.wordsInset, y: step.y - PICTURE_LIFT_PX - height, width, height }];
+    });
+    let targetWords: [number, number][] = [];
     for (const [start, end] of targetLines) {
         let free = start;
         for (const { x: left, width, y, fromY, value } of posts) {
@@ -219,12 +234,20 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         }
         targetWords.push([free, end]);
     }
+    for (const picture of pictures) {
+        if (targetY === null || picture.y >= targetY || picture.y + picture.height <= targetY - TARGET_WORDS_PX) continue;
+        const step = steps.find(({ id }) => id === picture.id);
+        // Beside the picture they stand on its step or behind it, never across its edge.
+        const clear = [[0, picture.x], [picture.x + picture.width, step ? step.x + step.width : size.width], [step ? step.x + step.width + depthX : size.width, size.width]] as const;
+        targetWords = targetWords.flatMap(([start, end]) => clear.flatMap(([from, to]): [number, number][] => Math.max(start, from) < Math.min(end, to) ? [[Math.max(start, from), Math.min(end, to)]] : []));
+    }
     return {
         groundY,
         steps,
         unmeasured,
         posts,
-        current: view.current ? { x, width: stepWidth, y: placeOf(best) } : null,
+        current,
+        pictures,
         targetY,
         targetLines,
         targetWords,

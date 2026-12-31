@@ -139,6 +139,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === 0 ? `${count} ${pluralPl(count, "runda", "rundy", "rund")}, żadna nie pomogła.`
     : helped === count ? `${count} ${pluralPl(count, "runda", "rundy", "rund")}, i wszystkie pomogły.`
     : `${count} ${pluralPl(count, "runda", "rundy", "rund")}, z tego ${helped} ${pluralPl(helped, "pomogła", "pomogły", "pomogło")}.`,
+  runAgain: "Uruchom ponownie",
+  tallyOpen: ({ count }) => count === 1 ? "Jedna runda." : `${count} ${pluralPl(count, "runda", "rundy", "rund")}.`,
   tallyLeftOut: "Jedna runda, pominięta przez Ciebie.",
   round: {
     say: "Powiedz coś przed następną rundą…",

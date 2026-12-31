@@ -70,6 +70,10 @@ export function ExperimentPage(props: Readonly<{
     question?: ExperimentAnswering;
     /** The answer to the question after a round with visitors. */
     visitorQuestion?: ExperimentVisitorAnswering;
+    /** What the Run waits for the person to approve: it stands where the page says what happens now. */
+    approval?: React.ReactNode;
+    /** The question after a round is open beside the steps, with its answers. */
+    questionInSteps?: boolean;
     /** Today has no number: measure it once more, or have an agent repair the measurement. */
     onMeasureToday?: () => void;
     onRepair?: () => void;
@@ -95,7 +99,7 @@ export function ExperimentPage(props: Readonly<{
     const open = React.useCallback((id: string) => { setChosenId(id); setClosed(false); }, []);
     const ids = listExperimentOpenIds(view);
     const chosen = chosenId !== null && ids.includes(chosenId) ? chosenId : null;
-    const openId = chosen ?? (beside && !closed && view.before.value !== null ? resolveExperimentOpenId(view) : null);
+    const openId = chosen ?? (beside && !closed && (view.before.value !== null || view.visitors?.rounds.some((round) => round.shown.length > 0)) ? resolveExperimentOpenId(view) : null);
     const close = React.useCallback(() => { setChosenId(null); setClosed(true); }, []);
 
     const position = openId === null ? -1 : ids.indexOf(openId);
@@ -158,7 +162,7 @@ export function ExperimentPage(props: Readonly<{
     const ending = ended === null && more === null && !runAgain ? null : (
         <View style={grow ? [styles.controls, styles.share] : styles.controls}>
             {ended}
-            {runAgain ? <RoundButton testID="experiment-run-again" size="normal" style={grow} display="secondary" title={t('workflows.run.runAgain')} onPress={runAgain} /> : null}
+            {runAgain ? <RoundButton testID="experiment-run-again" size="normal" style={grow} display="secondary" title={t('experimentVisitors.runAgain')} onPress={runAgain} /> : null}
             {more ? <RoundButton testID="experiment-more" size="normal" style={grow} display="secondary" title={t('experiments.rounds.more', { count: more.tries })} onPress={more.onStart} /> : null}
         </View>
     );
@@ -170,7 +174,10 @@ export function ExperimentPage(props: Readonly<{
     ) : null;
     const asking = view.asksAfterId !== undefined && view.end === null && view.hold === undefined;
     // A question, and the days of a round, need the whole width of the dock.
-    const wideNow = asking || view.visitors !== undefined;
+    const wideNow = asking || props.approval !== undefined || view.visitors !== undefined;
+
+    // Its step asks beside the steps already: once is enough.
+    const askedBeside = beside && pageView === 'steps' && props.questionInSteps === true && view.end === null && view.visitors?.now?.kind === 'question' && view.hold === undefined && !props.approval;
 
     if (!beside) {
         if (openId !== null && header) {
@@ -187,7 +194,7 @@ export function ExperimentPage(props: Readonly<{
         const lead = <>
             <Headline view={view} phone />
             {props.note}
-            {asking ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} visitorQuestion={props.visitorQuestion} onTryAgain={props.onTryAgain} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
+            {asking && !props.approval ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} approval={props.approval} visitorQuestion={props.visitorQuestion} onTryAgain={props.onTryAgain} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
             <View style={styles.phoneTools}>{tabs}{controls}</View>
         </>;
         return (
@@ -216,11 +223,11 @@ export function ExperimentPage(props: Readonly<{
                     <ExperimentPath testID="experiment-path" view={view} openId={openId} onOpen={open} header={<Headline view={view} />} />
                 )}
             </View>
-            <View style={styles.dock}>
-                <View style={styles.dockLine}>
-                    <View style={styles.dockNow}><ExperimentNow view={view} beside={roomy} dock question={props.question} visitorQuestion={props.visitorQuestion} onTryAgain={props.onTryAgain} /></View>{ending}
+            <View style={[styles.dock, askedBeside && !props.onOpenSession ? styles.dockEmpty : null]}>
+                {askedBeside ? null : <View style={[styles.dockLine, view.visitors && view.end === 'failed' ? styles.dockLineTall : null]}>
+                    <View style={styles.dockNow}><ExperimentNow view={view} approval={props.approval} beside={roomy} dock question={props.question} visitorQuestion={props.visitorQuestion} onTryAgain={props.onTryAgain} /></View>{ending}
                     {view.end === null && !wideNow && props.messageField ? <View style={styles.dockField}>{props.messageField}</View> : null}
-                </View>
+                </View>}
                 {limit}
                 {view.end === null && !wideNow ? null : props.messageField}
             </View>
@@ -256,7 +263,11 @@ const styles = StyleSheet.create((theme) => ({
     body: { flex: 1, minHeight: 0, paddingHorizontal: theme.space.s32, paddingTop: theme.space.s12, gap: theme.space.s8 },
     quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     dockLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s24 },
+    /** What is online stands under the words of a failed round; its button stays beside those words. */
+    dockLineTall: { alignItems: 'flex-start' },
     dock: { gap: theme.space.s12, minHeight: 76, justifyContent: 'center', paddingVertical: theme.space.s12, paddingHorizontal: theme.space.s32, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+    /** Without a Session to write to, nothing stands here while the question is asked beside the steps. */
+    dockEmpty: { minHeight: 0, paddingVertical: 0, borderTopWidth: 0 },
     dockNow: { flex: 1, minWidth: 0 },
     dockField: { flexGrow: 0, flexShrink: 1, flexBasis: 342 },
     limit: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, marginLeft: ICON_SIZE.sm + theme.space.s12 },

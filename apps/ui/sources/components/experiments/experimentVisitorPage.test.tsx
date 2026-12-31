@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { prepareWorkflowVisitorQuestionV1 } from '@happier-dev/protocol/workflows/workflowVisitorRoundsV1';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -146,6 +146,40 @@ describe('an experiment whose visitors decide, from its window to its page', () 
         expect(describeExperimentTryHeader(view, 'before').subtitle).toContain('No measurements');
     });
 
+    it('says that a round helped or not only once it was counted and decided', () => {
+        const read = (results: Parameters<typeof readExperimentVisitorView>[1]['rounds'][number]['results'], before: number | null = null) => describeExperimentHeadline(readExperimentVisitorView({ ...BARE, before: { value: before, readings: [] } },
+            { versions: ['now', 'a', 'b'].map((id) => ({ id, name: id, value: { kind: 'text', text: id } })), rounds: [{ round: 1, bestVersionId: 'now', shown: ['a', 'b'], results }] }, EXPERIMENT_VISITOR_WORDS));
+        // Kept by a person although nobody was counted.
+        expect(read([{ versionId: 'a', outcome: 'kept' }, { versionId: 'b', outcome: 'too_few' }])).toEqual({ sentence: null, tally: 'One round.' });
+        // Both did better than before, and the person hasn’t said yet which one stays.
+        expect(read([{ versionId: 'a', value: 75, baseValue: 25, assigned: 4 }, { versionId: 'b', value: 60, baseValue: 25, assigned: 5 }], 25).tally).toBe('One round.');
+        expect(read([{ versionId: 'a', outcome: 'worse', value: 2, baseValue: 3, assigned: 1844 }], 3).tally).toBe('One round, and it didn’t help.');
+        expect(read(undefined).sentence).toBe('Measuring how it is now');
+    });
+
+    it('calls a version without a picture by its name, never by its ID, and opens a round nobody was counted in with both of them', async () => {
+        const { Dimensions } = await import('react-native');
+        const { ExperimentPage } = await import('./ExperimentPage');
+        const made = (id: string, name = id) => ({ id, name, value: { kind: 'branch' as const, name: id } });
+        const versions = [made('original'), made('73af4b01-1', 'New paper first'), made('73af4b01-2', 'A letter a month')];
+        const shown = { round: 1, bestVersionId: 'original', shown: ['73af4b01-1', '73af4b01-2'], shares: [50, 25, 25] };
+        const read = (record: Partial<Parameters<typeof readExperimentVisitorView>[1]>) => readExperimentVisitorView({ ...BARE, before: { value: null, readings: [] } }, { versions, rounds: [shown], ...record }, EXPERIMENT_VISITOR_WORDS);
+        const asked = read({ rounds: [{ ...shown, results: [{ versionId: '73af4b01-1', outcome: 'too_few' }, { versionId: '73af4b01-2', outcome: 'too_few' }] }], question: { asks: ['winner'], nextVersionIds: [], answerUntilMs: NOW + DAY } });
+        const get = Dimensions.get;
+        Dimensions.get = () => ({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        try {
+            for (const view of [read({ stage: 'visitors' }), asked]) {
+                const screen = await renderScreen(<AppPaneProvider><ExperimentPage view={view} steps={() => null} onBack={() => {}} /></AppPaneProvider>);
+                await act(async () => { for (const node of screen.findAll((entry) => typeof entry.type === 'string' && typeof entry.props.onLayout === 'function')) node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 500 } } }); });
+                for (const words of ['Before', 'New paper first', 'A letter a month']) expect(screen.getTextContent(), words).toContain(words);
+                expect(screen.findByTestId('experiment-visitor-round')).not.toBeNull();
+                expect(screen.getTextContent()).not.toMatch(/73af4b01|original/);
+            }
+        } finally {
+            Dimensions.get = get;
+        }
+    });
+
     it('keeps the version that was picked when the window gets narrow, and only for that question', async () => {
         const { Dimensions } = await import('react-native');
         const { ExperimentPage } = await import('./ExperimentPage');
@@ -174,6 +208,23 @@ describe('an experiment whose visitors decide, from its window to its page', () 
         } finally {
             Dimensions.get = get;
         }
+    });
+
+    it('ends with the number only where a round brought one, and offers a failed round again', async () => {
+        const { ExperimentPage } = await import('./ExperimentPage');
+        const versions = ['now', 'a'].map((id) => ({ id, name: `Version ${id}`, value: { kind: 'text' as const, text: id } }));
+        const ended = (end: 'failed' | 'stopped', results?: Parameters<typeof readExperimentVisitorView>[1]['rounds'][number]['results']) => readExperimentVisitorView({ ...BARE, before: { value: 3, readings: [] }, end, endReason: 'The image build failed.' },
+            { versions, rounds: [{ round: 1, bestVersionId: 'now', shown: ['a'], ...(results ? { results } : {}) }], ...(results ? { keep: { by: 'person', versionId: 'a', state: 'confirmed' } } : {}) }, EXPERIMENT_VISITOR_WORDS);
+        expect(describeExperimentHeadline(ended('stopped')).sentence).toBeNull();
+        expect(describeExperimentHeadline(ended('failed')).sentence).toBeNull();
+        const kept = ended('failed', [{ versionId: 'a', outcome: 'kept', value: 5, baseValue: 3 }]);
+        expect(describeExperimentHeadline(kept)).toEqual({ sentence: expect.stringMatching(/5.*3/), tally: 'One round, and it helped.' });
+        const again = vi.fn();
+        const screen = await renderScreen(<AppPaneProvider><ExperimentPage view={kept} steps={() => null} onBack={() => {}} onRunAgain={again} /></AppPaneProvider>);
+        expect(screen.getTextContent()).toContain('The image build failed.');
+        expect(screen.findByTestId('experiment-visitor-facts')).not.toBeNull();
+        await screen.pressByTestIdAsync('experiment-run-again');
+        expect(again).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the line of good enough in the picture while the rounds are still well below it', () => {

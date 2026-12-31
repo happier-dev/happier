@@ -69,6 +69,10 @@ export function ExperimentRunPage(props: Readonly<{
     stop?: ExperimentVisitorStop;
     /** What the Run waits for before it can go on, in the words of its own page. */
     hold?: string;
+    /** What it waits for the person to approve. */
+    approval?: React.ReactNode;
+    /** The question after a round is open beside the steps, with its answers. */
+    questionInSteps?: boolean;
 }>) {
     const { run, accountLifetime, title, definition, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
     const { view: read, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition });

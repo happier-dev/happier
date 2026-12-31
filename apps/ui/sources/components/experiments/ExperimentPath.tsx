@@ -16,11 +16,6 @@ import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, readExpe
 const MARK_RADIUS = M.markRadius;
 /** In a list a narrower step carries only its number; its name would be two letters. */
 const SMALL_NAME_MIN_PX = 96;
-/** What visitors saw stands on its step, in the proportions of a page; a step too narrow for it shows none. */
-const PICTURE_WIDTH_PX = 92;
-const PICTURE_MIN_WIDTH_PX = 60;
-const PICTURE_RATIO = 320 / 236;
-const PICTURE_LIFT_PX = 4;
 /** Above the highest step its picture needs room, unless the line of good enough stands above it. */
 const PICTURE_TOP_ROOM_PX = 84;
 /** In a lower path a picture would cover the words of that line, so the steps stand without one. */
@@ -53,9 +48,9 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
         const plain = layoutExperimentPath(view, { ...size, topRoom: M.minimumTopRoom, small });
         const { targetY = null } = plain ?? {};
         const pictureOnTop = plain !== null && pictures !== undefined && Object.keys(pictures).length > 0 && (targetY === null || plain.steps.some((step) => step.y < targetY));
-        return pictureOnTop ? layoutExperimentPath(view, { ...size, topRoom: PICTURE_TOP_ROOM_PX, small }) : plain;
+        return pictures === undefined ? plain : layoutExperimentPath(view, { ...size, topRoom: pictureOnTop ? PICTURE_TOP_ROOM_PX : M.minimumTopRoom, small, pictureIds: Object.keys(pictures) });
     }, [pictures, size, small, view]);
-    // The words stand where the line is free of steps; beside a step they would run into it.
+    // The words stand where the line is free of steps and pictures; beside a step they would run into it.
     const [targetWidth, setTargetWidth] = React.useState(0);
     const targetLeft = layout?.targetWords.find(([from, to]) => to - from >= targetWidth)?.[0] ?? 0;
     const patternId = React.useId().replace(/[^a-zA-Z0-9]/g, '');
@@ -158,15 +153,11 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                             </Text>
                         </View>
                     )}
-                    {pictures === undefined ? null : [...(place ? [place] : []), ...layout.steps, ...(layout.current && view.current ? [{ ...layout.current, id: view.current.id, ownWidth: layout.current.width }] : [])].map((step) => {
-                        const picture = pictures[step.id];
-                        const width = Math.min(PICTURE_WIDTH_PX, step.ownWidth - M.wordsInset - M.depthX);
-                        return picture === undefined || width < PICTURE_MIN_WIDTH_PX ? null : (
-                            <View key={step.id} testID={`experiment-picture-${step.id}`} pointerEvents="none" style={[styles.picture, { width, left: step.x + M.wordsInset, top: step.y - PICTURE_LIFT_PX - width / PICTURE_RATIO }]}>
-                                <VersionPicture version={picture} page />
-                            </View>
-                        );
-                    })}
+                    {pictures === undefined ? null : layout.pictures.map(({ id, x, y, width }) => (
+                        <View key={id} testID={`experiment-picture-${id}`} pointerEvents="none" style={[styles.picture, { width, left: x, top: y }]}>
+                            <VersionPicture version={pictures[id]!} page />
+                        </View>
+                    ))}
                     {layout.steps.map((step) => {
                         const item = step.item;
                         const from = item ? readExperimentTryBase(view, item) : null;

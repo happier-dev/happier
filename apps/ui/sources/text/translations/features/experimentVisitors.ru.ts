@@ -141,6 +141,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === 0 ? `${count} ${form(count, "раунд", "раунда", "раундов")}, ни один не помог.`
     : helped === count ? `${count} ${form(count, "раунд", "раунда", "раундов")}, и все помогли.`
     : `${count} ${form(count, "раунд", "раунда", "раундов")}, из них ${form(helped, "помог", "помогли", "помогли")} ${helped}.`,
+  runAgain: "Запустить снова",
+  tallyOpen: ({ count }) => count === 1 ? "Один раунд." : `${count} ${form(count, "раунд", "раунда", "раундов")}.`,
   tallyLeftOut: "Один раунд, и вы его исключили.",
   round: {
     say: "Скажите что-нибудь для следующего раунда…",

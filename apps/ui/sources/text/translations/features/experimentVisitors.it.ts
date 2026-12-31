@@ -137,6 +137,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === 0 ? `${count} turni, nessuno ha aiutato.`
     : helped === count ? `${count} turni, e tutti hanno aiutato.`
     : `${count} turni, di cui ${helped} ${helped === 1 ? "ha" : "hanno"} aiutato.`,
+  runAgain: "Esegui di nuovo",
+  tallyOpen: ({ count }) => count === 1 ? "Un turno." : `${count} turni.`,
   tallyLeftOut: "Un turno, e l’hai escluso.",
   round: {
     say: "Di’ qualcosa per il prossimo turno…",

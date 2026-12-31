@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -15,20 +16,23 @@ import { hasUnkeptBetterVersion, isExperimentStartUnmeasured, type ExperimentVie
 import type { ExperimentAnswering } from './useExperimentAnswer';
 
 /** What happens now: the running try, the question after one, the pause, or why it ended. */
-export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; dock?: boolean; question?: ExperimentAnswering; visitorQuestion?: ExperimentVisitorAnswering; onTryAgain?: () => void }>) {
+export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; dock?: boolean; question?: ExperimentAnswering; visitorQuestion?: ExperimentVisitorAnswering; onTryAgain?: () => void;
+    /** What the Run waits for the person to approve, with the way there. */
+    approval?: React.ReactNode }>) {
     const { view } = props;
     const { theme } = useUnistyles();
     const { end, visitors } = view;
     if (end === null && view.hold !== undefined) return <ExperimentNowLine testID="experiment-hold" icon={<Icon name="clock" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} title={view.hold} beside={props.beside} />;
+    // Its step is only on its way once the person said yes.
+    if (end === null && props.approval) return <HappierBodyEdgeContext.Provider value={true}><View style={styles.approval}>{props.approval}</View></HappierBodyEdgeContext.Provider>;
     if (visitors) {
         const online = visitors.now ? <ExperimentVisitorsNow now={visitors.now} beside={props.beside} dock={props.dock} answering={props.visitorQuestion} onTryAgain={props.onTryAgain} /> : null;
         if (end === 'failed') {
             return (
-                <View style={styles.visitorEnding}>
-                    <ExperimentNowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />}
-                        title={describeExperimentEnd(end, view.measure)} line={view.endReason} />
-                    {online}
-                </View>
+                <ExperimentNowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />}
+                    title={describeExperimentEnd(end, view.measure)} line={view.endReason}>
+                    {online ? <View style={styles.online}>{online}</View> : null}
+                </ExperimentNowLine>
             );
         }
         if (online || end === null) return online;
@@ -101,7 +105,8 @@ function readNext(view: ExperimentView) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-    visitorEnding: { gap: theme.space.s8 },
+    online: { marginTop: theme.space.s12 },
+    approval: { width: '100%' },
     pips: { flexDirection: 'row', gap: theme.space.s4, marginTop: theme.space.s8 },
     pipsBeside: { width: 120, marginTop: 0, alignSelf: 'center' },
     pip: { flex: 1, height: 4, borderRadius: 2, backgroundColor: theme.colors.border.default },

@@ -144,6 +144,9 @@ export const experimentVisitors = {
     : helped === 0 ? `${word(count)} rounds, none of them helped.`
     : helped === count ? `${word(count)} rounds, and all of them helped.`
     : `${word(count)} rounds, ${word(helped).toLowerCase()} of them helped.`,
+  /** Rounds nobody could count or has decided yet. */
+  runAgain: "Run again",
+  tallyOpen: ({ count }: Count): string => count === 1 ? "One round." : `${word(count)} rounds.`,
   tallyLeftOut: "One round, and you left it out.",
   round: {
     say: "Say something for the next round…",

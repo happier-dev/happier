@@ -107,6 +107,9 @@ import { ExperimentTryDetails } from '@/components/experiments/ExperimentTryDeta
 import { createWorkflowRunRoute, createWorkflowRunUpdateRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowEditorHostScreen, type WorkflowEditorSource } from './WorkflowEditorHostScreen';
 import { WorkflowEditorBody } from './WorkflowEditorBody';
+import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
+import { WorkflowInvocationReview } from '@/components/workflows/run/WorkflowInvocationReview';
+import { ExperimentVisitorQuestion } from '@/components/experiments/ExperimentVisitorQuestion';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { WorkflowRunContent } from '../run/WorkflowRunContent';
@@ -2627,6 +2630,97 @@ describe('WorkflowRunScreen', () => {
                 // A refusal is said beside the question, which can then be answered again.
                 await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-question-problem')).not.toBeNull());
             }
+        } finally {
+            answer.mockRestore();
+            await screen.unmount();
+        }
+    });
+
+    it('waits for the person on the page of the experiment, not for a step an approval still holds', async () => {
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'running', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
+        const scope = getStorage().getState().profileScope!;
+        const request = createWorkflowPublicationApprovalArtifact({ id: 'approval-switch', runId: run.id, scope });
+        approvalArtifacts.replaceStoredRow(createPlainArtifactHttpFixture(request, scope.accountId));
+        const details = [visitorRow(run.id, 'visitor-plan', 1, '1', 'completed', {}), visitorRow(run.id, 'visitor-previews', 1, '2', 'completed', { ideas: [{ versionId: 'bold' }] })];
+        const switching = visitorRow(run.id, 'visitor-switch', 1, '3', 'completed');
+        details.push({ ...switching, index: { ...switching.index, lifecycle: 'waiting_for_approval' } });
+        getStorage().setState({ isDataReady: true, artifacts: {} });
+        const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN }, invocations: details.map(({ index }) => index), invocationDetails: details });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(`experiment-approval-${request.id}`)).not.toBeNull());
+            expect(screen.getTextContent()).toContain('approvals.waitingForYou');
+            expect(screen.getTextContent()).not.toContain('experimentVisitors.now.publishing');
+            expect(screen.findByTestId(`experiment-approval-${request.id}.open`)).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('leaves the step its ordinary answer where the Run holds no question to draw', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'waiting_for_review', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
+        const details = [...shownRound(run.id),
+            visitorRow(run.id, 'visitor-answer', 1, '6', 'waiting_for_review')];
+        const [step] = DEFINITION.blocks;
+        const definition = { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, blocks: [step!, { kind: 'wait' as const, id: 'visitor-answer', name: 'Choose a version or go back',
+            document: { text: 'Choose.', references: [], attachments: [] }, result: { kind: 'json' as const, schema: { type: 'object', additionalProperties: false, required: ['choice'], properties: { choice: { type: 'string', enum: ['go_back', 'keep'] }, versionId: { type: 'string' } } } } }] };
+        const screen = await renderRunScreen({ run, definition, invocations: details.map(({ index }) => index), invocationDetails: details,
+            wrap: (page) => <AppPaneProvider><ModalProvider>{page}</ModalProvider></AppPaneProvider> });
+        try {
+            await act(async () => screen.findAllByType(SegmentedTabBar).find((tabs) => tabs.props.activeTabId === 'path')!.props.onSelectTab('steps'));
+            await vi.waitFor(() => expect(screen.findAllByType(WorkflowInvocationReview)).toHaveLength(1));
+            expect(screen.findByTestId('experiment-visitor-question-loading')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('asks once on a wide page of steps: beside them while the step of the question is open, and below them once it is closed', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'waiting_for_review', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
+        const details = [...shownRound(run.id),
+            visitorRow(run.id, 'visitor-question', 1, '5', 'completed', { question: { asks: ['winner'], favouredVersionId: 'calm', nextVersionIds: [], answerUntilMs: 9, choices: [] } }),
+            visitorRow(run.id, 'visitor-answer', 1, '6', 'waiting_for_review')];
+        const [step] = DEFINITION.blocks;
+        const definition = { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, blocks: [step!, { kind: 'wait' as const, id: 'visitor-answer', name: 'Choose a version or go back',
+            document: { text: 'Choose.', references: [], attachments: [] }, result: { kind: 'json' as const, schema: { type: 'object', additionalProperties: false, required: ['choice'], properties: { choice: { type: 'string', enum: ['go_back', 'keep'] }, versionId: { type: 'string' } } } } }] };
+        const screen = await renderRunScreen({ run, definition, invocations: details.map(({ index }) => index), invocationDetails: details,
+            wrap: (page) => <AppPaneProvider><ModalProvider>{page}</ModalProvider></AppPaneProvider> });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-keep')).not.toBeNull());
+            expect(screen.findByTestId('experiment-visitor-question-step')).toBeNull();
+            await act(async () => screen.findAllByType(SegmentedTabBar).find((tabs) => tabs.props.activeTabId === 'path')!.props.onSelectTab('steps'));
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-question-step')).not.toBeNull());
+            const questions = () => screen.findAllByType(ExperimentVisitorQuestion).length;
+            await vi.waitFor(() => expect(questions()).toBe(1));
+            await act(async () => screen.findAllByType(DetailsPaneHost).find((host) => host.props.details && host.props.onCloseDetails)!.props.onCloseDetails());
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-question-step')).toBeNull());
+            expect(questions()).toBe(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('asks for a version among the steps as on the page, with nothing to type an ID into', async () => {
+        const { WorkflowRunDetailRoute } = await import('@/app/(app)/workflows/runs/[runId]');
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'waiting_for_review', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
+        const details = [...shownRound(run.id),
+            visitorRow(run.id, 'visitor-question', 1, '5', 'completed', { question: { asks: ['winner'], favouredVersionId: 'calm', nextVersionIds: [], answerUntilMs: 9, choices: [] } }),
+            visitorRow(run.id, 'visitor-answer', 1, '6', 'waiting_for_review')];
+        const [step] = DEFINITION.blocks;
+        const definition = { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, blocks: [step!, { kind: 'wait' as const, id: 'visitor-answer', name: 'Choose a version or go back',
+            document: { text: 'Choose.', references: [], attachments: [] }, result: { kind: 'json' as const, schema: { type: 'object', additionalProperties: false, required: ['choice'], properties: { choice: { type: 'string', enum: ['go_back', 'keep'] }, versionId: { type: 'string' } } } } }] };
+        const { workflowRunDetailActions } = await import('@/sync/domains/workflows/workflowRunDetailActions');
+        const answer = vi.spyOn(workflowRunDetailActions, 'completeReview').mockRejectedValue(new WorkflowActionError({ message: 'machine_offline', rawCode: 'machine_offline' }));
+        routeState.invocationId = 'visitor-answer-row';
+        const screen = await renderRunScreen({ run, definition, invocations: details.map(({ index }) => index), invocationDetails: details,
+            wrap: () => <AppPaneProvider><ModalProvider><WorkflowRunDetailRoute /></ModalProvider></AppPaneProvider> });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-keep')?.props.disabled).toBe(false));
+            expect(screen.getTextContent()).not.toContain('go_back');
+            expect(screen.getTextContent()).not.toContain('versionId');
+            await screen.pressByTestIdAsync('experiment-visitor-keep');
+            expect(answer).toHaveBeenLastCalledWith(expect.objectContaining({ invocation: { recordId: 'visitor-answer-row' }, value: { choice: 'keep', versionId: 'calm' } }));
         } finally {
             answer.mockRestore();
             await screen.unmount();

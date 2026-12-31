@@ -15,6 +15,8 @@ export type ExperimentVisitorWords = Readonly<{
     /** "10 instead of 3 of 100, with 1,851 visitors." */
     numbers: (numbers: ExperimentVisitorNumbers) => string;
     few: (numbers: ExperimentVisitorNumbers) => string;
+    /** The version from before, which no round named. */
+    before: () => string;
     /** Why the site refused something, or can’t read its numbers. */
     refused: (code: string, place: string | undefined) => string;
 }>;
@@ -30,7 +32,9 @@ const tryId = (round: number, versionId: string) => `round:${round}:${versionId}
 
 /** An experiment with visitors, as its page draws it: only what the Run records, on top of what every experiment has. */
 export function readExperimentVisitorView(view: ExperimentView, record: ExperimentVisitorRecord, words: ExperimentVisitorWords): ExperimentView {
-    const versions = new Map(record.versions.map((version) => [version.id, version]));
+    // The rounds name what they made. What was there before them goes by its ID, so it is called what it is.
+    const unnamed = (version: ExperimentVisitorRecordVersion) => version.id === record.rounds[0]?.bestVersionId && isId(version) && version.name === version.id;
+    const versions = new Map(record.versions.map((version) => [version.id, unnamed(version) ? { ...version, name: words.before() } : version]));
     const pictures: Record<string, ExperimentVisitorVersion> = {};
     const show = (id: string, versionId: string | undefined) => {
         const version = versionId === undefined ? undefined : versions.get(versionId);
@@ -111,8 +115,11 @@ function readLimits({ limits }: ExperimentVisitorRecordResult): Pick<ExperimentT
     return mustStay.length === 0 ? {} : { mustStay };
 }
 
+/** An experiment calls what it makes in the code by its ID. */
+const isId = ({ id, value }: Pick<ExperimentVisitorRecordVersion, 'id' | 'value'>) => value.kind === 'branch' && value.name === id;
+
 function draw(version: ExperimentVisitorRecordVersion): ExperimentVisitorVersion {
-    return { id: version.id, name: version.name, value: version.value, picture: version.picture ?? null };
+    return { id: version.id, name: version.name, value: version.value, ...(isId(version) ? { codeIsId: true } : {}), picture: version.picture ?? null };
 }
 
 function readRound(view: ExperimentView, round: ExperimentVisitorRecordRound, versions: ReadonlyMap<string, ExperimentVisitorRecordVersion>): ExperimentVisitorRound | null {
@@ -132,8 +139,9 @@ function readRound(view: ExperimentView, round: ExperimentVisitorRecordRound, ve
         ...(round.made === undefined ? {} : { made: round.made, ...(round.dropped === undefined ? {} : { working: round.made - round.dropped.length }) }),
         ...(reasons.length === 0 ? {} : { dropped: reasons }),
         ...(round.ideas === undefined ? {} : { ideas: round.ideas.flatMap(({ versionId, picture = versions.get(versionId)?.picture, fate }) => {
-            const value = versions.get(versionId)?.value ?? (picture === undefined ? undefined : { kind: 'text' as const, text: '' });
-            return value === undefined ? [] : [{ id: versionId, value, picture: picture ?? null, ...(fate === undefined ? {} : { fate }) }];
+            const version = versions.get(versionId);
+            const value = version?.value ?? (picture === undefined ? undefined : { kind: 'text' as const, text: '' });
+            return value === undefined ? [] : [{ id: versionId, value, ...(version !== undefined && isId(version) ? { name: version.name, codeIsId: true } : {}), picture: picture ?? null, ...(fate === undefined ? {} : { fate }) }];
         }) }),
     };
 }

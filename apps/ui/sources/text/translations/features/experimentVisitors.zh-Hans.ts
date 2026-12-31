@@ -135,6 +135,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === 0 ? `共 ${count} 轮，没有改善。`
     : helped === count ? `共 ${count} 轮，${count === 1 ? "有改善" : "都有改善"}。`
     : `共 ${count} 轮，其中 ${helped} 轮有改善。`,
+  runAgain: "再次运行",
+  tallyOpen: ({ count }) => `共 ${count} 轮。`,
   tallyLeftOut: "共 1 轮，你已排除。",
   round: {
     say: "对下一轮说点什么…",

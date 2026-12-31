@@ -137,6 +137,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     : helped === 0 ? `${count} rodadas, nenhuma ajudou.`
     : helped === count ? `${count} rodadas, e todas ajudaram.`
     : `${count} rodadas, ${helped} delas ${helped === 1 ? "ajudou" : "ajudaram"}.`,
+  runAgain: "Executar de novo",
+  tallyOpen: ({ count }) => count === 1 ? "Uma rodada." : `${count} rodadas.`,
   tallyLeftOut: "Uma rodada, e você a excluiu.",
   round: {
     say: "Diga algo para a próxima rodada…",

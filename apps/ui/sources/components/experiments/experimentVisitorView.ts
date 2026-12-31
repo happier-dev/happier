@@ -3,7 +3,7 @@ import type { DeploymentVersionValueV1 } from '@happier-dev/protocol';
 import type { ExperimentVisitorRecord } from '@/sync/domains/workflows/experimentVisitorRecord';
 
 /** A version as visitors see it: its picture, or the value itself where there is none. */
-export type ExperimentVisitorVersion = Readonly<{ id: string; name: string; value: DeploymentVersionValueV1; picture: Readonly<{ uri: string }> | null }>;
+export type ExperimentVisitorVersion = Readonly<{ id: string; name: string; value: DeploymentVersionValueV1; /** Made by the experiment: what the code calls it is an ID. */ codeIsId?: boolean; picture: Readonly<{ uri: string }> | null }>;
 
 /** The part of a hundred visitors a version gets, what they did, and once the round was read how many came. */
 export type ExperimentVisitorShown = ExperimentVisitorVersion & Readonly<{ percent?: number; reading?: Readonly<{ value: string; visitors?: number }> }>;
@@ -20,7 +20,7 @@ export type ExperimentVisitorRound = Readonly<{
     made?: number;
     working?: number;
     /** Every idea of the round: the ones shown, the ones that lost against another, the ones that didn’t work, and without a fate the ones nobody has judged. */
-    ideas?: readonly (Pick<ExperimentVisitorVersion, 'id' | 'value' | 'picture'> & Readonly<{ fate?: 'shown' | 'lost' | 'broken' }>)[];
+    ideas?: readonly (Pick<ExperimentVisitorVersion, 'id' | 'value' | 'codeIsId' | 'picture'> & Readonly<{ name?: string; fate?: 'shown' | 'lost' | 'broken' }>)[];
     dropped?: readonly string[];
 }>;
 
