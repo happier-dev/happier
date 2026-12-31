@@ -337,10 +337,13 @@ async function stageFile(checkout: DesignRepoCheckout, write: RepoWrite, folder:
     }
 }
 
-export async function copyDesignWorkToRepo(checkout: DesignRepoCheckout, input: CopyInput) {
-    const { ref, title, work, media } = input;
+export async function copyDesignWorkToRepo(checkout: DesignRepoCheckout, input: CopyInput & Readonly<{
+    sourceSystem?: { ref: DesignRepoManifest['designSystemRef']; files: DesignRepoSaveBasis['systemFiles'] };
+}>) {
+    const { ref, title, work, media, sourceSystem } = input;
     const write = writer(checkout);
-    const [existing, designMd, tokensCss] = await checkout.readFiles([ref.path, 'DESIGN.md', 'tokens.css']);
+    const discoveryPaths = sourceSystem ? [] : ['DESIGN.md', 'tokens.css'];
+    const [existing, designMd, tokensCss] = await checkout.readFiles([ref.path, ...discoveryPaths]);
     if (existing !== undefined) conflict(DESIGN_REPO_MANIFEST);
     const folder = folderPath(ref);
     const frames = createDesignRepoFrameEntries(work.frames);
@@ -372,19 +375,18 @@ export async function copyDesignWorkToRepo(checkout: DesignRepoCheckout, input: 
     await Promise.all(stagingTasks);
     const designMdHash = designMd === undefined ? null : computeSha256HexDigest(designMd);
     const tokensCssHash = tokensCss === undefined ? null : computeSha256HexDigest(tokensCss);
-    const designSystemRef = designMdHash === null ? undefined : {
+    const designSystemRef = sourceSystem ? sourceSystem.ref : designMdHash === null ? undefined : {
         kind: 'repo' as const, designMdPath: 'DESIGN.md', ...(tokensCssHash === null ? {} : { tokensCssPath: 'tokens.css' }),
+    };
+    const systemFiles = sourceSystem ? sourceSystem.files : designMdHash === null ? undefined : {
+        'DESIGN.md': designMdHash, ...(tokensCssHash === null ? {} : { 'tokens.css': tokensCssHash }),
     };
     const manifest = { ...manifestFields(work), title, frames, assets, fontFaces, ...(designSystemRef ? { designSystemRef } : {}) };
     const operands = {
         ...Object.fromEntries(Object.entries(files).map(([file, hash]) => [folder + file, hash])),
-        'DESIGN.md': designMdHash,
-        'tokens.css': tokensCssHash,
+        ...(sourceSystem ? systemFiles : { 'DESIGN.md': designMdHash, 'tokens.css': tokensCssHash }),
     };
     const manifestHash = await write(ref.path, encodeDesignRepoManifest(manifest), null, operands);
-    const systemFiles = designMdHash === null ? undefined : {
-        'DESIGN.md': designMdHash, ...(tokensCssHash === null ? {} : { 'tokens.css': tokensCssHash }),
-    };
     return { repoSaveBasis: { manifestHash, files, ...(systemFiles ? { systemFiles } : {}) }, frameRevisions,
         workspaceFileWrite: { workspaceId: ref.workspaceId, path: ref.path, hash: manifestHash } };
 }

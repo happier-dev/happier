@@ -26,7 +26,7 @@ import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/tran
 import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
 import { EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES } from '../../../../protocol/src/actions/externalActionLimits.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
-import { copyDesignWorkToRepo } from '../actions/designRepoWork.js';
+import { copyDesignWorkToRepo, openDesignRepoWork } from '../actions/designRepoWork.js';
 import { decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
 import { exportDesignCode } from '../artifacts/designExport.js';
 import {
@@ -45,6 +45,7 @@ import { decodePublishedDesignContentV1 } from '../artifacts/publishedDesignCont
 import * as design from '../manifest.js';
 import designPreviewBrowser from '../render/designPreviewBrowser.js';
 import { compileDesignRenderSvg } from '../render/compileDesignRenderDocument.js';
+import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
@@ -4751,8 +4752,9 @@ async function prepareRepoBulk(root: HTMLElement) {
 it.each([
   { width: 1440, refuseSecond: false, scenario: 'creates one Design per row on desktop' },
   { width: 390, refuseSecond: false, scenario: 'creates one Design per row on phone' },
+  { width: 1440, refuseSecond: false, newLibraryStylesheet: true, scenario: 'uses the Bulk preview tokens for repository rows' },
   { width: 1440, refuseSecond: true, scenario: 'retries only the repository Bulk row whose write was refused' },
-])('$scenario and keeps the original files', async ({ width, refuseSecond }) => {
+])('$scenario and keeps the original files', async ({ width, refuseSecond, newLibraryStylesheet }) => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-bulk-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
@@ -4772,7 +4774,15 @@ it.each([
     return range && { ...range, bytes: Uint8Array.from(range.bytes) };
   } };
   const work = repoBulkWork();
+  if (newLibraryStylesheet) {
+    await writeFile(join(directory, 'DESIGN.md'), '# System');
+    const mode = work.themeModes[0]!;
+    mode.tokens = { ...mode.tokens, '--sc-ink': '#123456' };
+  }
   await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Pricing', work });
+  if (newLibraryStylesheet) {
+    await writeFile(join(directory, 'tokens.css'), ':root { --sc-ink: #abcdef; --sc-paper: #eeeeee; }');
+  }
   const manifestPath = join(directory, REPO.path);
   const original = await readFile(manifestPath);
   const framePath = join(dirname(manifestPath), decodeDesignRepoManifest(original).value.frames[FRAME]!.file);
@@ -4793,6 +4803,13 @@ it.each([
     account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope }) });
   expect(root.querySelector('[aria-label="Fill or Design"]'), root.querySelector('#status')?.textContent ?? '').toBeTruthy();
   await prepareRepoBulk(root);
+  let previewTokens: Record<string, string> | undefined;
+  if (newLibraryStylesheet) {
+    const preview = root.querySelector('.dcf-frb .dpc-host')?.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]');
+    previewTokens = { '--sc-ink': preview?.style.getPropertyValue('--sc-ink') ?? '',
+      '--sc-paper': preview?.style.getPropertyValue('--sc-paper') ?? '' };
+    expect(previewTokens).toEqual({ '--sc-ink': '#123456', '--sc-paper': '' });
+  }
   await act(async () => button(root, 'Create 2 designs').click());
 
   const designs = join(directory, '.happier/designs');
@@ -4814,6 +4831,16 @@ it.each([
 
   const published = await publishedDesigns();
   expect(published.map(({ manifest }) => manifest.title).sort()).toEqual(['First offer', 'Second offer']);
+  if (previewTokens) {
+    for (const { path, manifest } of published) {
+      expect.soft(manifest.designSystemRef).toEqual({ kind: 'repo', designMdPath: 'DESIGN.md' });
+      const opened = await openDesignRepoWork(checkout, { ...REPO, path });
+      const frame = Object.values(opened.work.frames)[0]!;
+      const scene = resolveDesignRenderScene(opened.work, frame, undefined, opened.repoTokenModes);
+      expect(scene.ok).toBe(true);
+      if (scene.ok) expect.soft(Object.fromEntries(Object.keys(previewTokens).map(key => [key, scene.tokens[key] ?? '']))).toEqual(previewTokens);
+    }
+  }
   if (firstPath) expect(published.find(({ manifest }) => manifest.title === 'First offer')?.path).toBe(firstPath);
   const siblings = await Promise.all(published.map(async ({ path, manifest }) =>
     (await Promise.all(Object.values(manifest.frames).map(frame => readFile(join(directory, dirname(path), frame.file), 'utf8')))).join('\n')));

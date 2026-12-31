@@ -157,7 +157,8 @@ export const designRepoActions = {
         z.union([DesignRepoSaveResultSchema, DesignRepoBulkCreatedSchema]), async (input, context) => {
             const checkout = await admitDesignRepoCheckout(context, input.ref, 'write');
             if ('bulk' in input) {
-                const { work, media, repoTokenModes } = await openDesignRepoWork(checkout, input.ref, { repoSaveBasis: input.repoSaveBasis });
+                const { work, media, repoTokenModes, designSystemRef, repoSaveBasis } =
+                    await openDesignRepoWork(checkout, input.ref, { repoSaveBasis: input.repoSaveBasis });
                 const viewportId = input.bulk.viewportId;
                 const viewports = viewportId !== undefined && !work.viewports.some(viewport => viewport.id === viewportId)
                     ? designViewports(work, repoBreakpointProjection(work, input.workReadPreferences)) : undefined;
@@ -165,6 +166,7 @@ export const designRepoActions = {
                 return createDesignBulkRows(rows, input.title, async (row, title) => {
                     const ref = { ...input.ref, path: `${DESIGN_REPO_DIRECTORY}/${globalThis.crypto.randomUUID()}/${DESIGN_REPO_MANIFEST}` };
                     const saved = await copyDesignWorkToRepo(checkout, { ref, title,
+                        sourceSystem: { ref: designSystemRef, files: repoSaveBasis.systemFiles },
                         work: editDesignWithLinkedTokens(work, repoTokenModes, () => row).work,
                         ...(row.media ? { media: { assets: [...row.media.assets.values()], fontFaces: row.media.fontFaces } } : {}) })
                         .catch((error: unknown) => {
