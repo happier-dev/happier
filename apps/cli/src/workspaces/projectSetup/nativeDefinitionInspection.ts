@@ -1,6 +1,6 @@
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { dirname, join, relative } from 'node:path';
-import type { ProjectDefinitionDetectionV1, ProjectToolchainSelectionV1, ProjectNativeRefV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { PROJECT_COMPOSE_FILE_NAMES_V1, type ProjectDefinitionDetectionV1, type ProjectToolchainSelectionV1, type ProjectNativeRefV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { isLiteralLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { collectNativePackageDirectories, isNativeDefinitionRecord, parseNativePackage } from './nativePackageScripts';
 import { readProjectDefinitionFile, type ProjectDefinitionFileRead } from './nativeDefinitionFiles';
@@ -12,7 +12,7 @@ export const NATIVE_PROJECT_DEFINITION_FILES = [
     'package.json', 'mise.toml', '.mise.toml', '.config/mise/config.toml',
     'Makefile', 'makefile', 'GNUmakefile', 'justfile', 'Justfile', '.justfile',
     'Taskfile.yml', 'Taskfile.yaml', 'Taskfile.dist.yml', 'Taskfile.dist.yaml',
-    'turbo.json', 'Dockerfile', 'compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml',
+    'turbo.json', 'Dockerfile', ...PROJECT_COMPOSE_FILE_NAMES_V1,
     'Procfile', 'devbox.json', 'devenv.nix', '.flox/env/manifest.toml', 'flake.nix',
     '.devcontainer/devcontainer.json', '.devcontainer.json',
 ] as const;
@@ -80,7 +80,7 @@ async function inspectDefinitionReads(root: string, files: readonly Readonly<{ f
             : reads.every(kind => kind === 'absent') ? 'absent' as const : 'unknown' as const;
     };
     detection.rootFiles = { dockerfile: presence(['Dockerfile']),
-        compose: presence(NATIVE_PROJECT_DEFINITION_FILES.filter(file => /^(?:docker-)?compose\.ya?ml$/.test(file))) };
+        compose: presence(PROJECT_COMPOSE_FILE_NAMES_V1) };
     const formatNames = { package_script: 'package.json', mise: 'mise.toml', make: 'Makefile', just: 'justfile', taskfile: 'Taskfile.yml', turbo: 'turbo.json', compose: 'compose.yml', procfile: 'Procfile', devbox: 'devbox.json', devenv: 'devenv.nix', flox: '.flox/env/manifest.toml', nix_flake: 'flake.nix', devcontainer: 'devcontainer.json' } as const;
     const diagnostic = (file: string, code: string) => {
         detection.coverage = 'partial';

@@ -35,6 +35,8 @@ import { inspectProjectNativeCommand, projectNativeServiceScope, resolveEnvironm
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { createProjectDotenvPreparation } from '@/workspaces/projectSetup/projectDotenv';
 import { readNativeComposeSourceBytes } from './nativeComposeSource';
+import { readProjectDefinitionFileBytes } from '@/workspaces/projectSetup/nativeDefinitionFiles';
+import { PROJECT_COMPOSE_FILE_NAMES_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { assertStoredComposeToolSupport } from '@/workspaces/projectSetup/nativeComposeSource';
 import { nativeComposeSourceVariables } from '@/workspaces/projectSetup/nativeComposeInterpolation';
 import { projectNativeComposeReview, readNativeComposeRestartPolicy, type NativeComposeRuntimeReview } from '@/workspaces/projectSetup/nativeComposeReview';
@@ -1302,6 +1304,17 @@ function nativeModel(stdout: string): Record<string, unknown> {
     return value;
 }
 
+async function resolveNativeComposeFiles(input: Readonly<Pick<NativeComposeEnvironmentProjectInput, 'source' | 'sourceKind' | 'files' | 'railpack'>>): Promise<readonly string[]> {
+    if (input.railpack || input.sourceKind !== 'repository' || input.files.length !== 1
+        || input.files[0] !== PROJECT_COMPOSE_FILE_NAMES_V1[0]) return input.files;
+    for (const file of PROJECT_COMPOSE_FILE_NAMES_V1) {
+        const read = await readProjectDefinitionFileBytes(input.source.rootPath, file);
+        if (read.kind === 'read') return [file];
+        if (read.kind === 'refused') return input.files;
+    }
+    return input.files;
+}
+
 function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInput, 'envPort'>
     & Readonly<{ envPort?: DeploymentExecEnvPortV1 }>,
     candidate?: Readonly<{ admissionProjectName: string; startFirst?: true }>): NativeComposeEnvironmentProject {
@@ -1311,7 +1324,11 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
     const adoptedOrigin = nativeOrigin && nativeOrigin.projectName === projectName && nativeOrigin.dockerEndpoint === input.expectedEngineId
         ? nativeOrigin : undefined;
     const admissionProjectName = candidate?.admissionProjectName ?? projectName;
-    const files = [...input.files];
+    let files = [...input.files];
+    let filesResolution: Promise<void> | undefined;
+    const resolveFiles = () => filesResolution ??= (async () => {
+        files = [...await resolveNativeComposeFiles(input)];
+    })();
     const profiles = [...(input.profiles ?? [])];
     const selected = [...input.services];
     const copiesPerComputer = new Map<string, DeploymentCopiesPerComputerV1>(input.copiesPerComputer?.map(({ service, copies }) => [service, copies]));
@@ -1614,6 +1631,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         runningTargets.set(model, targets);
     };
     const normalize = async (signal?: AbortSignal, definitionReview = false) => {
+        await resolveFiles();
         const toolVersion = (await run(['compose', 'version', '--short'], signal)).stdout.trim();
         if (input.railpack) {
             // The source has no Compose file. Only the existing native runtime

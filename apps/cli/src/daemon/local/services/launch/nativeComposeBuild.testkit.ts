@@ -79,6 +79,8 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
     onRailpackRuntimeConfig?(config: unknown): void;
     onRailpackPrepared?(signal: AbortSignal | undefined): void;
     sourceCompose?: Readonly<{ document: string; services: readonly string[] }>;
+    sourceComposePath?: string;
+    sourceKind?: NativeComposeEnvironmentProjectInput['sourceKind'];
     bakeFailure?: 'unsupportedPlatform' | 'execFormat' | 'buildFailed';
     bakeFailurePlatform?: string;
     failureOutput?: Readonly<{ command: 'bake' | 'compose' | 'candidate-config' | 'compose-version' | 'imagetools' | 'info'; exitCode?: number; stdout?: string; stderr?: string; imageReference?: string }>;
@@ -123,7 +125,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
             await writeFile(join(repository, 'application/package.json'), '{"scripts":{"start":"node server.cjs"}}');
             await writeFile(join(repository, 'application/railpack.json'), '{"deploy":{"variables":{"REPOSITORY_INPUT":"preserved"}}}');
         } else {
-            await writeFile(join(repository, composeFile),
+            await writeFile(join(repository, options?.sourceComposePath ?? composeFile),
                 options?.sourceCompose?.document ?? JSON.stringify(model(options?.subdirectoryCompose ? './backend' : '.')));
             await writeFile(join(contextDirectory, 'Dockerfile'), 'FROM scratch AS release\n');
         }
@@ -536,7 +538,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
         } };
         const builderKeys = await machineSecretGrantTestKeys(seed);
         const strategy = options?.railpack ? { railpack: options.railpack, railpackRuntimeVariableNames: ['RUNTIME_SECRET'] } : {};
-        const createProject = (images: readonly DeploymentImageV1[]) => createNativeComposeLifecycle({ kind: 'environmentProject', phase: 'build', executionDirectory, exec, envPort, source,
+        const createProject = (images: readonly DeploymentImageV1[]) => createNativeComposeLifecycle({ kind: 'environmentProject', phase: 'build', executionDirectory, exec, envPort, source, sourceKind: options?.sourceKind,
             ...strategy, files: [composeFile], services: options?.sourceCompose?.services ?? (options?.selectedSubset || options?.railpack ? ['web'] : ['web', 'worker']), images,
             ...(options?.publication || options?.railpack ? { imageAcquisition: createOwnServerNativeImageAcquisition({ source,
                 runtime: { exec, buildExecutionDirectory: executionDirectory, secrets: { installationXWingSeed: builderKeys.xWingSeed,

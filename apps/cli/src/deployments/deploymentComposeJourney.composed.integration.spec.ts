@@ -497,6 +497,7 @@ export async function assertP41DeploymentProducerHop(input: Readonly<{
     expectedCompose: string;
     services: readonly Extract<ProjectManagedServiceHandle, { kind: 'environment' }>[];
     nativeInvocations: readonly OwnServerDockerInvocation[];
+    expectedComposePath?: string;
 }>) {
     const { receipt } = input;
     expect(receipt.content.sourceIntent).toMatchObject({ kind: 'repository', sha: input.expectedCommit });
@@ -511,7 +512,7 @@ export async function assertP41DeploymentProducerHop(input: Readonly<{
         actionOperationId: receipt.deployment.actionOperationId, activation: 'succeeded' }));
     expect(release).not.toHaveProperty('workspace');
     expect(release).not.toHaveProperty('requester');
-    expect(await readFile(join(release.rootPath, receipt.content.sourceIntent.compose.path), 'utf8')).toBe(input.expectedCompose);
+    expect(await readFile(join(release.rootPath, input.expectedComposePath ?? receipt.content.sourceIntent.compose.path), 'utf8')).toBe(input.expectedCompose);
     for (const service of input.services) {
         expect(service.release).toBe(release);
         expect(service.deploymentId).toBe(receipt.deployment.id);
@@ -2532,8 +2533,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     ...(useDomain ? { S0_DOMAIN_URL: '${S0_DOMAIN_URL:?}' } : {}) } },
                 db: { image: images[1].registryReference },
             } });
-            await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(s0ImagesA));
-            git('add', 'compose.yaml'); git('commit', '--quiet', '-m', 'A');
+            await writeFile(join(repositoryPath, 'docker-compose.yml'), sourceCompose(s0ImagesA));
+            git('add', 'docker-compose.yml'); git('commit', '--quiet', '-m', 'A');
             const commitA = git('rev-parse', 'HEAD');
 
             // P40: personal Source [] → real Action executor → server transaction.
@@ -2948,7 +2949,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     service.kind === 'environment' && service.environmentId === immutableA.deployment.environmentId
                     && service.machineId === home.machineId);
             await assertP41DeploymentProducerHop({ receipt: immutableA, expectedCommit: commitA,
-                expectedCompose: sourceCompose(s0ImagesA), services, nativeInvocations: await s0Docker.readInvocations() });
+                expectedCompose: sourceCompose(s0ImagesA), expectedComposePath: 'docker-compose.yml',
+                services, nativeInvocations: await s0Docker.readInvocations() });
             expect(daemon.readReceivedMethods()).toContain(`${home.machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`);
             const observeP42Runtime = async (receipt: DeploymentReceiptDetailV1): Promise<P42RuntimeObservation> => {
                 const admission = p42Admissions.get(receipt.deployment.id)
@@ -3224,8 +3226,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             git('commit', '--quiet', '--allow-empty', '-m', `Squash merge: ${prTitle}`);
             const prMergeCommit = git('rev-parse', 'HEAD');
             const s0ImagesB: typeof s0ImagesA = [await s0Docker.registerImage('web', 'B', webImageData), s0ImagesA[1]];
-            await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(s0ImagesB, true));
-            git('add', 'compose.yaml'); git('commit', '--quiet', '-m', 'B');
+            await writeFile(join(repositoryPath, 'docker-compose.yml'), sourceCompose(s0ImagesB, true));
+            git('add', 'docker-compose.yml'); git('commit', '--quiet', '-m', 'B');
             const commitB = git('rev-parse', 'HEAD');
             const descriptor = githubManifest.contributes.connectedAccountDescriptors?.[0];
             const hosting = githubManifest.contributes.scmHostingProviders?.[0];
@@ -3355,8 +3357,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             const unhealthyImage = await s0Docker.registerImage('web', 'unhealthy-candidate', webImageData);
             await s0Docker.failImageHealth(unhealthyImage.configDigest);
             const unhealthyImages: typeof s0ImagesA = [unhealthyImage, s0ImagesA[1]];
-            await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(unhealthyImages));
-            git('add', 'compose.yaml'); git('commit', '--quiet', '-m', 'Unhealthy candidate');
+            await writeFile(join(repositoryPath, 'docker-compose.yml'), sourceCompose(unhealthyImages));
+            git('add', 'docker-compose.yml'); git('commit', '--quiet', '-m', 'Unhealthy candidate');
             const failedCandidate = await invoke('deployments.deploy', { serverId: home.serverId,
                 environmentId: environment.environmentId, targetLinkId: target.targetLinkId, onFailure: 'rollbackAll',
                 requestKey: 's0-deploy-unhealthy', sha: git('rev-parse', 'HEAD') });
