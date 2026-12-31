@@ -3,11 +3,14 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_
 import { readAccountResourceRecipientAdmissionsInTx, readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
+import { createHmac } from 'node:crypto';
+import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from '@/modules/serverKeyring';
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
 import * as privacyKit from "privacy-kit";
 import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { listOwedResourceRecipientsV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import type { ArtifactDesignBuildAudiencePrincipalV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 import { type TeamArtifactCreateRecipientsResponseV1, type ArtifactAccessErrorCodeV1, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantSetStorageInputV1, type ArtifactAccessGrantRemoveInputV1, type ArtifactAccessGrantsListResponseV1, type ArtifactAccessGrantMutationResponseV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactOwedRecipientCensusPageV1, type ArtifactCallerAccessV1, type ArtifactRecipientKeyEnvelopeCommitInputV1, type ArtifactRecipientKeyEnvelopeCommitResponseV1, type ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
@@ -30,7 +33,7 @@ import { resolveResourceGrantAudienceFromFacts, resolveResourceGrantTeamIdsFromF
     applyAdmittedResourceRecipientKeyEnvelopesInTx,
     mayManageResourceGrants, isResourceAccessLevelIncrease, validateResourceGrantPrincipalInTx, validateResourceGrantPrincipalsInTx,
     resolveResourceGrantMissingAudienceInTx, readResourceGrantPrincipalAudienceInTx, readResourceGrantPrincipalsAudienceInTx,
-    projectResourceGrantRecipientReadiness, readResourceGrantPrincipalContributionsInTx,
+    projectResourceGrantRecipientReadiness, readResourceGrantPrincipalContributionsInTx, resolveResourceGrantPrincipalAudiencesFromFacts,
     type ResourceStoredRecipientEnvelope, type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
@@ -55,7 +58,8 @@ import { teamOperationAuthenticationFromSessionAccess } from '@/app/session/acce
 import { readArtifactSourcePublicationReadersInTx, readDirectSourceContentReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { projectArtifactHttpAuthority } from './artifactHttpRead';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { TeamGroupLabelProjectionV1 } from '@happier-dev/protocol/teams/group';
+import type { ArtifactDesignBuildWidenedReaderV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1,
     type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -364,18 +368,14 @@ type DesignBuildAudienceContainment = Readonly<{
     artifactId: string;
     actorAccountId: string;
     admittedSourceAudiences: readonly (readonly PrincipalRefV1[])[];
-    approvedAudience?: readonly PrincipalRefV1[];
+    access: Pick<ArtifactAccess, 'owner' | 'level' | 'canManageGrants'>;
+    approvedAudience?: readonly ArtifactDesignBuildAudiencePrincipalV1[];
+    retainCurrentApproval?: true;
 }>;
 
-type DesignBuildWidenedReader = Readonly<{
-    principal: PrincipalRefV1;
-    name: string | null;
-    groupName?: TeamGroupLabelProjectionV1;
-}>;
-
-type DesignBuildAudienceResult = Readonly<{ kind: 'contained' }>
+type DesignBuildAudienceResult = Readonly<{ kind: 'contained'; retainedApproval?: readonly PrincipalRefV1[] }>
     | Readonly<{ kind: 'unavailable' }>
-    | Readonly<{ kind: 'widened'; readers: readonly DesignBuildWidenedReader[] }>;
+    | Readonly<{ kind: 'widened'; readers: readonly ArtifactDesignBuildWidenedReaderV1[] }>;
 
 export function isArtifactAudienceContainedInTx(tx: Tx, input: ReplacementAudienceContainment): Promise<boolean>;
 export function isArtifactAudienceContainedInTx(tx: Tx, input: DesignBuildAudienceContainment): Promise<DesignBuildAudienceResult>;
@@ -416,6 +416,19 @@ function artifactAudiencePrincipalKey(principal: PrincipalRefV1): string {
     }
 }
 
+const designBuildReaderKeyPurpose = 'happier.artifact-design-build.opaque-reader.v1';
+const readDesignBuildReaderKeys = createServerAuthPurposeKeyReader(designBuildReaderKeyPurpose);
+
+function opaqueDesignBuildReaderKey(artifactId: string, principalKey: string): string {
+    const secret = readDesignBuildReaderKeys()?.active ?? readLegacyServerMasterSecret(process.env);
+    if (!secret) throw new Error('Design Build opaque reader keys require a Home master secret or authentication keyring');
+    return createHmac('sha256', secret)
+        .update(designBuildReaderKeyPurpose)
+        .update('\0')
+        .update(JSON.stringify([artifactId, principalKey]))
+        .digest('hex');
+}
+
 /** A build follows durable Design access. Snapshots and retained keys acquire no new content. */
 async function readDesignBuildAudienceContainmentInTx(tx: Tx, input: DesignBuildAudienceContainment): Promise<DesignBuildAudienceResult> {
     const row = await tx.artifact.findUnique({ where: artifactAddress(input.artifactId), select: artifactAccessFactsSelect() });
@@ -435,37 +448,83 @@ async function readDesignBuildAudienceContainmentInTx(tx: Tx, input: DesignBuild
         readers.push({ kind: 'group', teamId: grant.teamGroup.teamId, groupId: grant.teamGroupId });
     }
     const sourceKeys = input.admittedSourceAudiences.map(audience => new Set(audience.map(artifactAudiencePrincipalKey)));
-    const approvedKeys = new Set(input.approvedAudience?.map(artifactAudiencePrincipalKey));
+    const approvedKeys = new Set(input.approvedAudience?.map(principal =>
+        principal.kind === 'opaque' ? `opaque:${principal.key}` : artifactAudiencePrincipalKey(principal)));
+    const hasOpaqueApproval = input.approvedAudience?.some(principal => principal.kind === 'opaque');
     const outside = new Map<string, PrincipalRefV1>();
+    const retainedApproval = input.retainCurrentApproval ? new Map<string, PrincipalRefV1>() : undefined;
     for (const reader of readers) {
         const key = artifactAudiencePrincipalKey(reader);
-        if (!approvedKeys.has(key) && !sourceKeys.every(audience => audience.has(key))) outside.set(key, reader);
+        if (sourceKeys.every(audience => audience.has(key))) continue;
+        if (approvedKeys.has(key) || (hasOpaqueApproval && approvedKeys.has(`opaque:${opaqueDesignBuildReaderKey(input.artifactId, key)}`))) {
+            retainedApproval?.set(key, reader);
+        }
+        else outside.set(key, reader);
     }
-    if (!outside.size) return { kind: 'contained' };
-    return { kind: 'widened', readers: await nameDesignBuildReadersInTx(tx, [...outside.values()], input.actorAccountId) };
+    if (!outside.size) return {
+        kind: 'contained',
+        ...(retainedApproval ? { retainedApproval: [...retainedApproval.values()] } : {}),
+    };
+    const teamIds = [...new Set(readers.flatMap(reader => reader.kind === 'account' ? [] : [reader.teamId]))];
+    return { kind: 'widened', readers: await nameDesignBuildReadersInTx(tx, [...outside.values()], {
+        actorAccountId: input.actorAccountId, teamIds, artifactId: input.artifactId,
+        mayInspect: mayInspectArtifactAudience(row.kind, input.access),
+    }) };
 }
 
-async function nameDesignBuildReadersInTx(tx: Tx, principals: readonly PrincipalRefV1[], actorAccountId: string): Promise<DesignBuildWidenedReader[]> {
-    const named = new Map<string, Omit<DesignBuildWidenedReader, 'principal'>>();
+async function nameDesignBuildReadersInTx(tx: Tx, principals: readonly PrincipalRefV1[], context: Readonly<{
+    actorAccountId: string; teamIds: readonly string[]; artifactId: string; mayInspect: boolean;
+}>): Promise<ArtifactDesignBuildWidenedReaderV1[]> {
+    const grouped = principals.filter(principal => principal.kind !== 'account');
+    const contributions = await readResourceGrantPrincipalContributionsInTx(tx, { principals: grouped });
+    const members = new Map(resolveResourceGrantPrincipalAudiencesFromFacts(contributions, grouped)
+        .map((accounts, index) => [artifactAudiencePrincipalKey(grouped[index]!), accounts] as const));
+    const visible = new Set(principals.filter(principal => context.mayInspect || (principal.kind === 'account'
+        ? principal.accountId === context.actorAccountId
+        : members.get(artifactAudiencePrincipalKey(principal))?.includes(context.actorAccountId))));
+    const memberCount = (key: string) => members.get(key)?.length ?? 0;
+    const named = new Map<string, Pick<ArtifactDesignBuildWidenedReaderV1, 'display' | 'groupName'>>();
     const chunks = (values: string[]) => portableQueryChunks({ values, bindingsPerValue: 1, fixedBindings: 0 });
-    for (const ids of chunks(principals.flatMap(p => p.kind === 'account' ? [p.accountId] : []))) {
+    for (const ids of portableQueryChunks({ values: [...visible].flatMap(p => p.kind === 'account' ? [p.accountId] : []),
+        bindingsPerValue: 2, fixedBindings: 2 })) {
+        const guests = new Set<string>();
+        for (const teamIds of portableQueryChunks({ values: [...context.teamIds], bindingsPerValue: 1, fixedBindings: ids.length + 2 })) {
+            const rows = await tx.teamMembership.findMany({ where: {
+                ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, role: 'guest', accountId: { in: [...ids] }, teamId: { in: [...teamIds] },
+            }, select: { accountId: true } });
+            for (const row of rows) guests.add(row.accountId);
+        }
         for (const row of await tx.account.findMany({ where: { id: { in: [...ids] } }, select: ACCOUNT_DISPLAY_PROFILE_SELECT })) {
-            named.set(artifactAudiencePrincipalKey({ kind: 'account', accountId: row.id }), { name: resolveAccountDisplayLabelV1(row) });
-        }
-    }
-    for (const ids of chunks(principals.flatMap(p => p.kind === 'team' ? [p.teamId] : []))) {
-        for (const row of await tx.team.findMany({ where: { id: { in: [...ids] } }, select: { id: true, name: true } })) {
-            named.set(artifactAudiencePrincipalKey({ kind: 'team', teamId: row.id }), { name: row.name });
-        }
-    }
-    for (const ids of chunks(principals.flatMap(p => p.kind === 'group' ? [p.groupId] : []))) {
-        for (const row of await tx.teamGroup.findMany({ where: { id: { in: [...ids] } }, select: { id: true, teamId: true, name: true } })) {
-            named.set(artifactAudiencePrincipalKey({ kind: 'group', teamId: row.teamId, groupId: row.id }), {
-                name: null, groupName: projectTeamGroupNameForRecipient({ serialized: row.name, recipientAccountId: actorAccountId }),
+            named.set(artifactAudiencePrincipalKey({ kind: 'account', accountId: row.id }), {
+                display: { kind: guests.has(row.id) ? 'guest' : 'person', name: resolveAccountDisplayLabelV1(row) },
             });
         }
     }
-    return principals.map(principal => ({ principal, name: null, ...named.get(artifactAudiencePrincipalKey(principal)) }));
+    for (const ids of chunks([...visible].flatMap(p => p.kind === 'team' ? [p.teamId] : []))) {
+        for (const row of await tx.team.findMany({ where: { id: { in: [...ids] } }, select: { id: true, name: true } })) {
+            const key = artifactAudiencePrincipalKey({ kind: 'team', teamId: row.id });
+            named.set(key, { display: { kind: 'team', name: row.name, memberCount: memberCount(key) } });
+        }
+    }
+    for (const ids of chunks([...visible].flatMap(p => p.kind === 'group' ? [p.groupId] : []))) {
+        for (const row of await tx.teamGroup.findMany({ where: { id: { in: [...ids] } }, select: { id: true, teamId: true, name: true } })) {
+            const key = artifactAudiencePrincipalKey({ kind: 'group', teamId: row.teamId, groupId: row.id });
+            named.set(key, {
+                display: { kind: 'group', name: null, memberCount: memberCount(key) },
+                groupName: projectTeamGroupNameForRecipient({ serialized: row.name, recipientAccountId: context.actorAccountId }),
+            });
+        }
+    }
+    return principals.map(principal => {
+        const key = artifactAudiencePrincipalKey(principal);
+        const projection = named.get(key) ?? { display: principal.kind === 'account'
+            ? { kind: 'person' as const, name: null, memberCount: 1 as const }
+            : { kind: principal.kind, name: null, memberCount: memberCount(key) } };
+        return {
+            principal: visible.has(principal) ? principal : { kind: 'opaque', key: opaqueDesignBuildReaderKey(context.artifactId, key) },
+            ...projection,
+        };
+    });
 }
 
 function resolveArtifactAudienceFromFacts(row: ArtifactAccessFacts): string[] {

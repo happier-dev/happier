@@ -235,7 +235,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         : invocationRecordId !== undefined;
       const matchesApprovedEffect = !recordsAnotherAsk
         && (recordedAsk?.success === true || sameStrictJsonValue(effect.input, approved.input));
-      const requester = matchesApprovedEffect ? readAdmittedWorkflowApprovalRequester(origin, admission) : null;
+      const requester = matchesApprovedEffect ? readAdmittedWorkflowApprovalRequester(origin, admission, input.serverId) : null;
       return { admission, invocation, execution, path: invocation.progress.invocationPath, effect: approved, requester, matchesApprovedEffect, recordsAnotherAsk };
     };
     const bindCanvasDiscussionReplay = (resolved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>) => {
@@ -296,7 +296,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           && leaf.sourceKey === '$root' && leaf.blockId === approved.path.blockId)?.actionContract?.inputSchema }));
       if (runCaller && origin.accountId && origin.machineId && origin.serverIdentityId
         && approved.admission.run.machineId === origin.machineId) {
-        onWorkflowRequesterAdmitted?.({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
+        onWorkflowRequesterAdmitted?.({ serverId: input.serverId, homeServerIdentityId: origin.serverIdentityId,
           accountId: origin.accountId, machineId: origin.machineId, runId: runCaller.runId, requestId: origin.requestId,
           principal: runCaller.authorization.principal.kind === 'host' ? 'host' : 'requester',
           ...(workflowRoleReferences ? { workflowRoleReferences } : {}) });

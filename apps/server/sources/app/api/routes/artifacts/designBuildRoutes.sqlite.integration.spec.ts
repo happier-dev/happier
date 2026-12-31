@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -15,7 +15,7 @@ import {
     computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionHttpBodyV1,
     encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1, ArtifactDesignBuildAudienceWidenedV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
@@ -54,8 +54,6 @@ it('refuses widening before writes and returns typed states when the owner saves
         header: stored({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Ledger' }),
         body: stored({ body: 'work' }), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
     })).toMatchObject({ ok: true });
-    const grant = await db.artifactGrant.create({ data: { artifactId, principalKind: 'account', accountId: reader.id,
-        accessLevel: 'view', createdByAccountId: owner.id } });
     const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
     const reference = { blobId: randomUUID(), width: 1, height: 1, mime: 'image/png', sizeBytes: bytes.length,
         sha256: createHash('sha256').update(bytes).digest('hex') };
@@ -77,10 +75,17 @@ it('refuses widening before writes and returns typed states when the owner saves
     const append = () => app.inject({ method: 'POST', url, headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload });
 
     try {
+        const preview = await app.inject({ method: 'POST', url: `${url}/admission`,
+            payload: { sessionId: session.id, requestId: metadata.requestId } });
+        expect(preview.statusCode, preview.body).toBe(200);
+        expect(preview.json()).toMatchObject({ readers: [] });
+        const grant = await db.artifactGrant.create({ data: { artifactId, principalKind: 'account', accountId: reader.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+
         const widened = await append();
         expect(widened.statusCode, widened.body).toBe(409);
-        expect(widened.json()).toMatchObject({ error: 'artifact_design_build_audience_widened',
-            readers: [{ principal: { kind: 'account', accountId: reader.id }, name: 'build-reader' }] });
+        expect(widened.json()).toMatchObject({ error: 'artifact_design_build_audience_widened', buildNumber: 1,
+            readers: [{ principal: { kind: 'account', accountId: reader.id }, display: { kind: 'person', name: 'build-reader' } }] });
         expect(await db.artifactDesignBuild.count({ where: { artifactId } })).toBe(0);
         expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(0);
 
@@ -93,6 +98,11 @@ it('refuses widening before writes and returns typed states when the owner saves
         await db.sessionGrant.create({ data: { sessionId: session.id, principalKind: 'account',
             createdByAccountId: owner.id, accountId: reader.id, accessLevel: 'edit' } });
         actionAccountId = reader.id;
+        const guestPreview = await app.inject({ method: 'POST',
+            url: `/v1/artifacts/${guestArtifactId}/design-builds/admission`,
+            payload: { sessionId: session.id, requestId: metadata.requestId } });
+        expect(guestPreview.statusCode, guestPreview.body).toBe(503);
+        expect(guestPreview.json()).toEqual({ error: 'artifact_content_unavailable' });
         const guest = await app.inject({ method: 'POST', url: `/v1/artifacts/${guestArtifactId}/design-builds`,
             headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload });
         expect(guest.statusCode, guest.body).toBe(503);
@@ -204,6 +214,102 @@ it.each(['plain', 'e2ee'] as const)('accepts a %s person upload without a Sessio
         const opened = await app.inject({ url: url + '/1' });
         expect(opened.statusCode, opened.body).toBe(200);
         expect(opened.json()).toMatchObject({ number: 1, manifest: stored });
+    } finally {
+        await app.close();
+        restoreEnvironment();
+    }
+}, 60_000);
+
+it('conceals the entire identity of uninspectable Design readers on admission and append', async () => {
+    const [owner, editor, stranger] = await Promise.all([
+        db.account.create({ data: { encryptionMode: 'plain' } }),
+        db.account.create({ data: { encryptionMode: 'plain' } }),
+        db.account.create({ data: { encryptionMode: 'plain', username: 'private-build-reader' } }),
+    ]);
+    const visibleTeam = await db.team.create({ data: { name: 'Build editors' } });
+    const foreignTeam = await db.team.create({ data: { name: 'Private build Team' } });
+    await db.teamMembership.createMany({ data: [
+        { teamId: visibleTeam.id, accountId: owner.id, role: 'owner' },
+        { teamId: visibleTeam.id, accountId: editor.id, role: 'member' },
+        { teamId: foreignTeam.id, accountId: owner.id, role: 'owner' },
+        { teamId: foreignTeam.id, accountId: stranger.id, role: 'member' },
+    ] });
+    const createSession = (accountId: string) => db.session.create({
+        data: { accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted' },
+    });
+    const [ownerSession, editorSession] = await Promise.all([createSession(owner.id), createSession(editor.id)]);
+    const artifactId = randomUUID();
+    const stored = (value: unknown) => decodeBase64(encodePlainArtifactStoredContent(value));
+    expect(await createArtifact({ artifactId, actorUserId: owner.id,
+        owner: { kind: 'team', teamId: visibleTeam.id },
+        header: stored({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Private audience' }),
+        body: stored({ body: 'work' }), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+    })).toMatchObject({ ok: true });
+    const grants = { artifactId, createdByAccountId: owner.id };
+    await db.artifactGrant.createMany({ data: [
+        { ...grants, principalKind: 'account', accountId: editor.id, accessLevel: 'edit' },
+        { ...grants, principalKind: 'account', accountId: stranger.id, accessLevel: 'view' },
+        { ...grants, principalKind: 'team', teamId: foreignTeam.id, accessLevel: 'view' },
+    ] });
+    let actingAccountId = owner.id;
+    const { app, restoreEnvironment } = createAttachmentApp(() => actingAccountId, {
+        authenticate: request => { request.authTokenLegacy = false; },
+    });
+    artifactsRoutes(app);
+    const url = `/v1/artifacts/${artifactId}/design-builds`;
+    const requestId = randomUUID();
+    const admit = (sessionId: string) => app.inject({ method: 'POST', url: `${url}/admission`, payload: { sessionId, requestId } });
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+    const blobIds = [randomUUID(), randomUUID()];
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of iterateBinaryUploadFrameV1({
+        requestId, sessionId: editorSession.id, manifest: { t: 'plain', v: {} },
+        blobs: blobIds.map(blobId => ({ blobId, upload: { t: 'plain', storedSizeBytes: bytes.length } })),
+    }, blobIds.map(() => ({ bytes, storedSizeBytes: bytes.length })))) chunks.push(chunk);
+    try {
+        const ownerAnswer = await admit(ownerSession.id);
+        expect(ownerAnswer.statusCode, ownerAnswer.body).toBe(409);
+        expect(ownerAnswer.json()).toMatchObject({ readers: expect.arrayContaining([
+            { principal: { kind: 'account', accountId: stranger.id }, display: { kind: 'person', name: stranger.username } },
+            { principal: { kind: 'team', teamId: foreignTeam.id }, display: { kind: 'team', name: foreignTeam.name, memberCount: 2 } },
+        ]) });
+        actingAccountId = editor.id;
+        const editorAnswer = await admit(editorSession.id);
+        const append = await app.inject({ method: 'POST', url,
+            headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload: Buffer.concat(chunks) });
+        for (const answer of [editorAnswer, append]) {
+            expect(answer.statusCode, answer.body).toBe(409);
+            for (const identity of [stranger.id, 'private-build-reader', foreignTeam.id, foreignTeam.name]) {
+                expect.soft(answer.body).not.toContain(identity);
+            }
+            const opaque = { kind: 'opaque', key: expect.stringMatching(/^[0-9a-f]{64}$/) };
+            expect.soft(answer.json()).toMatchObject({ readers: expect.arrayContaining([
+                { principal: opaque, display: { kind: 'person', name: null, memberCount: 1 } },
+                { principal: opaque, display: { kind: 'team', name: null, memberCount: 2 } },
+                { principal: { kind: 'team', teamId: visibleTeam.id }, display: { kind: 'team', name: visibleTeam.name, memberCount: 2 } },
+            ]) });
+        }
+        expect(append.json()).toEqual(editorAnswer.json());
+        try {
+            const previousKey = { id: 'before', secret: 'design-build-test-key-before' };
+            vi.stubEnv('HAPPIER_SERVER_AUTH_KEYRING', JSON.stringify({ active: previousKey }));
+            const before = await admit(editorSession.id);
+            vi.stubEnv('HAPPIER_SERVER_AUTH_KEYRING', JSON.stringify({
+                active: { id: 'after', secret: 'design-build-test-key-after' }, previous: [previousKey],
+            }));
+            const after = await admit(editorSession.id);
+            expect(before.statusCode, before.body).toBe(409);
+            expect(after.statusCode, after.body).toBe(409);
+            const beforeAnswer = ArtifactDesignBuildAudienceWidenedV1Schema.parse(before.json());
+            const afterAnswer = ArtifactDesignBuildAudienceWidenedV1Schema.parse(after.json());
+            const opaqueReaders = beforeAnswer.readers.filter(reader => reader.principal.kind === 'opaque');
+            expect(opaqueReaders).toHaveLength(2);
+            expect(afterAnswer.readers.filter(reader => reader.principal.kind === 'opaque').map(reader => reader.display))
+                .toEqual(opaqueReaders.map(reader => reader.display));
+            for (const { principal } of opaqueReaders) expect(afterAnswer.readers).not.toContainEqual(expect.objectContaining({ principal }));
+        } finally {
+            vi.unstubAllEnvs();
+        }
     } finally {
         await app.close();
         restoreEnvironment();

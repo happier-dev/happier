@@ -1,5 +1,6 @@
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { prismaRuntime } from '@/storage/prisma';
 import { inTx } from '@/storage/inTx';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessInTx, resolveArtifactAudienceInTx } from './artifactAccessService';
 import { captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit } from './artifactBlobService';
@@ -18,7 +19,10 @@ export async function deleteArtifactDesignBuild(input: Readonly<{
         if (!access.canDelete) return { ok: false as const, error: 'artifact_access_forbidden' as const };
         const where = { artifactId: input.artifactId, number: input.number };
         const changed = await tx.artifactDesignBuild.updateMany({ where: { ...where, deletedAt: null },
-            data: { deletedAt: new Date(), manifest: Buffer.alloc(0), decisions: null, blobIds: [], storedSizeBytes: 0n } });
+            data: {
+                deletedAt: new Date(), manifest: Buffer.alloc(0), decisions: null,
+                blobIds: [], audienceApproval: prismaRuntime.DbNull, storedSizeBytes: 0n,
+            } });
         if (changed.count === 0) {
             const tombstone = await tx.artifactDesignBuild.findUnique({
                 where: { artifactId_number: where }, select: { number: true },

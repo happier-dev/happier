@@ -1,6 +1,10 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
-import { TargetActionApprovalRequestV1Schema, StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import {
+  ARTIFACT_DESIGN_BUILD_AUDIENCE_TOO_LARGE_CODE,
+  StoredTargetActionApprovalRequestV1Schema,
+  TargetActionApprovalRequestV1Schema,
+} from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { resolvePluginLocalizedStringV2Text as resolveLocalizedConfirmationText } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { TargetActionCurrentIntentRequest, TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
@@ -84,6 +88,7 @@ function createTargetActionApprovalRequestCandidate(
     ...(action.deciderRequirement === undefined ? {} : { deciderRequirement: action.deciderRequirement }),
     ...(action.targetAsksEveryTime ? { targetAsksEveryTime: true } : {}),
     ...(action.askedForSavedData ? { askedForSavedData: true } : {}),
+    ...(action.designBuildReview ? { designBuildReview: action.designBuildReview } : {}),
     ...(requesterConfirmation === undefined ? {} : { requesterConfirmation }),
     ...(currentIntent.automaticChecks ? { automaticChecks: currentIntent.automaticChecks } : {}),
     // An Action that asks no question of its own is named by its declared title. One line: readers take a second one
@@ -96,6 +101,14 @@ function createTargetActionApprovalRequestCandidate(
   } as const;
   const parsed = TargetActionApprovalRequestV1Schema.safeParse(candidate);
   if (!parsed.success) {
+    if (parsed.error.issues.some(issue => issue.code === 'custom' && issue.params?.reason === ARTIFACT_DESIGN_BUILD_AUDIENCE_TOO_LARGE_CODE)) {
+      throw createActionExecuteFailureError({
+        ok: false,
+        errorCode: ARTIFACT_DESIGN_BUILD_AUDIENCE_TOO_LARGE_CODE,
+        error: 'Too many separate shares to ask about at once. Share the Design with a Team instead.',
+        effectAttempted: false,
+      });
+    }
     currentIntent.reportUnavailable?.('approval_subject_invalid');
     return null;
   }

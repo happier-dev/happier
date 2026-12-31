@@ -752,11 +752,13 @@ export type AdmittedWorkflowApprovalRequester = Readonly<{
 export function readAdmittedWorkflowApprovalRequester(
   origin: ApprovalExecutionOriginV1,
   admission: WorkflowActionAdmission,
+  receivingServerProfileId: string,
 ): AdmittedWorkflowApprovalRequester | null {
   const { run, accepted } = admission;
   if (origin.caller.kind !== 'workflowRun' || origin.caller.runId !== run.id || !origin.accountId || !origin.machineId
     || !origin.serverIdentityId || run.ownerAccountId !== origin.accountId || run.machineId !== origin.machineId) return null;
-  return { serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
+  // The receiving daemon stores this Run under its local profile, independently of the signed Home.
+  return { serverId: receivingServerProfileId, homeServerIdentityId: origin.serverIdentityId,
     accountId: run.ownerAccountId, machineId: run.machineId, runId: run.id, requestId: origin.requestId,
     principal: accepted.authorization.principal.kind === 'host' ? 'host' : 'requester' };
 }

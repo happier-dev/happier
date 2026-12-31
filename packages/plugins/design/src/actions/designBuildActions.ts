@@ -11,7 +11,7 @@ import { designId } from '../artifacts/designMarkup.js';
 import { readBuildObservationDispositions, readBuildRightSince, setBuildFollowup, setBuildObservationDecision,
     type BuildDecisionBasis, type DesignBuildDisposition, type LaterBuildDecisionBasis } from '../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNumberAddressV1Schema,
-    DesignBuildPickedSaveInputV1Schema, DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
+    DesignBuildPickedSaveInputV1Schema, DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema, hasDesignBuildPicturePair, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
 
 const readInput = DesignBuildNumberAddressV1Schema.extend({
     projection: z.literal('manifest').optional(),
@@ -133,7 +133,7 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
         || new Set(observations.map(observation => observation.number)).size !== observations.length) {
         fail('artifact_design_build_input_invalid');
     }
-    if (!views.some(view => view.reference && view.built)) {
+    if (!hasDesignBuildPicturePair(views)) {
         if (failedLook && failedLook.viewIds.every(id => viewIds.has(id))) {
             const [newest] = await buildHost(context).list(designArtifactRef);
             if (newest) {

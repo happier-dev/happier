@@ -5,6 +5,7 @@ import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNum
     DesignBuildSaveResultV1Schema, type DesignBuildManifestV1 } from './designBuildManifestV1.js';
 
 export { DesignBuildAddressV1Schema, DesignBuildSaveResultV1Schema };
+export { DesignBuildSaveInputV1Schema, hasDesignBuildPicturePair } from './designBuildManifestV1.js';
 
 type Ref = z.output<typeof DesignBuildAddressV1Schema>['designArtifactRef'];
 type View = DesignBuildManifestV1['views'][number];

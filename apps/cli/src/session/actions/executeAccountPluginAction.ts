@@ -200,7 +200,7 @@ function withoutOwnSessionActionRoot(context: RpcActionExecutorContext): RpcActi
 }
 
 /** Selects Account custody for both invocation and host-private declaration reads. */
-async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActionExecutionAttempt | { definition: ActionDefinitionV1 | null } | { spec: unknown }>(
+export async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActionExecutionAttempt | { definition: ActionDefinitionV1 | null } | { spec: unknown }>(
   params: AccountPluginActionRuntimeRequest,
   useRuntime: (runtime: AccountExecutionRuntime, credentials: StoredCredentials, requester?: RequesterAccountActionContext,
     context?: RpcActionExecutorContext) => T | Promise<T>,

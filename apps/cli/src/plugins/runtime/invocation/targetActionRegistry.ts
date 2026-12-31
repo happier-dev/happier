@@ -5,7 +5,10 @@ import { logger } from '@/ui/logger';
 import { readTargetActionDiagnosticConfidentiality } from './diagnostics';
 import { projectContributedActionExecuteResult } from './services/actions';
 import { createMachineProvisionersInvocationService } from './services/machineProvisioners';
-import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1, ReviewedArtifactDesignBuildAudienceV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import type { DesignBuildAudiencePreparation } from './designBuildAudience';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -80,6 +83,7 @@ import {
     type ResolvedTargetAction,
     type TargetActionCurrentIntentRequest,
     type TargetActionCurrentIntentResult,
+    type AdmittedTargetActionIntent,
 } from './actionExecutor';
 import type { TargetActionAuthorizationFacts } from '../policy/evaluate';
 import type {
@@ -113,6 +117,25 @@ import {
     createHostSessionPresentationOwner,
     type HostCurrentSessionUiServices,
 } from '@/agent/runtime/state/currentSessionUiTypes';
+
+const DESIGN_BUILD_SAVE_ID = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave });
+
+export type DesignBuildHostScope = Pick<PluginInvocationServicesSeed,
+    'audienceApproval' | 'audienceApprovalAuthorization' | 'readAdmittedBuildImage'>;
+
+type StoredDesignBuildAudience = ReturnType<typeof ReviewedArtifactDesignBuildAudienceV1Schema.parse>;
+
+/** Reads the audience carried by a prepared Build save. Raw plugin input never owns it. */
+export function readPreparedDesignBuildAudience(qualifiedActionId: string, input: unknown): boolean {
+    return qualifiedActionId === DESIGN_BUILD_SAVE_ID && input !== null && typeof input === 'object'
+        && REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1 in input
+        && readStoredDesignBuildAudience(input[REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1]) !== undefined;
+}
+
+function readStoredDesignBuildAudience(value: unknown): StoredDesignBuildAudience | undefined {
+    const parsed = ReviewedArtifactDesignBuildAudienceV1Schema.safeParse(value);
+    return parsed.success && parsed.data.principals.length > 0 ? parsed.data : undefined;
+}
 
 function isJsonArray(value: JsonValue): value is readonly JsonValue[] {
     return Array.isArray(value);
@@ -162,7 +185,8 @@ export type TargetActionInvocationRegistration = Readonly<{
     definition: TargetActionDefinition;
     inputParser?: PluginActionInputParser;
     resultParser?: PluginActionInputParser;
-    handler(input: JsonValue, context: PluginInvocationContext, admitted?: ActionExecutorContext): JsonValue | void | Promise<JsonValue | void>;
+    handler(input: JsonValue, context: PluginInvocationContext, admitted?: ActionExecutorContext,
+        designBuildScope?: DesignBuildHostScope): JsonValue | void | Promise<JsonValue | void>;
     observeRead?: PluginActionReadObserver;
 }>;
 
@@ -272,6 +296,7 @@ export type InvokeTargetActionParams = Readonly<{
         accept(subscription: Disposable): void }>;
     facts?: ContributionPolicyFacts;
     requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
+    /** The same Build effect waiting on a new ordinary question after Home's no-effect refusal. */
     /** Host-stamped durable target for exact API approval replay. */
     replayPlacement?: TargetActionApprovalReplayPlacementV1;
     /** Require consent for this admission even when the initial policy does not ask. */
@@ -411,6 +436,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
     ) => PluginActionPresentUserGatePolicy | null;
     resolveHostBinding: ResolveTargetActionHostBinding;
     createServices: CreatePluginInvocationServices;
+    prepareDesignBuildAudience?(input: JsonValue, context: ActionExecutorContext,
+        invocation: Pick<PluginInvocationContext, 'session' | 'services' | 'signal'>): Promise<DesignBuildAudiencePreparation | undefined>;
     /** Join the host's exact demand before synchronous invocation services are exposed, including warm Actions. */
     prepareInvocationServices?(input: Readonly<{ pluginId: string; localId: string }>): Promise<void>;
     beginDiagnosticScope?: BeginPluginInvocationDiagnosticScope;
@@ -639,6 +666,40 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         });
     }
 
+    function invocationServiceIdentity(
+        indexed: IndexedAction,
+        invocation: InvokeTargetActionParams,
+        correlationId: string,
+        lifetime: PluginInvocationLifetime,
+    ) {
+        const { registration } = indexed;
+        const admittedRequesterAccountId = readAdmittedActionRequesterAccountId(
+            invocation.approvalContext, invocation.externalActionContext?.externalActionExecutionAuthorization,
+        );
+        return {
+            admittedRequesterAccountId: admittedRequesterAccountId ?? null,
+            plugin: Object.freeze({ id: registration.pluginId, version: registration.pluginVersion }),
+            contribution: Object.freeze({ id: registration.localId, qualifiedId: indexed.invocation.qualifiedId }),
+            occurrenceId: registration.occurrenceId,
+            ...(registration.sourceCustody === undefined ? {} : { sourceCustody: registration.sourceCustody }),
+            correlationId,
+            ...(invocation.requestId === undefined ? {} : { requestId: invocation.requestId }),
+            surface: invocation.surface,
+            ...(invocation.caller ? { caller: invocation.caller } : {}),
+            ...(invocation.initiatingActionCaller ? { initiatingActionCaller: invocation.initiatingActionCaller } : {}),
+            ...(invocation.startedBy ? { startedBy: invocation.startedBy } : {}),
+            ...(invocation.externalActionContext ? { externalActionContext: invocation.externalActionContext } : {}),
+            ...(invocation.requesterAccount ? { requesterAccount: invocation.requesterAccount } : {}),
+            ...(invocation.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
+            ...(invocation.accountUseRefusal ? { accountUseRefusal: invocation.accountUseRefusal } : {}),
+            ...(invocation.sessionId ? { session: Object.freeze({ id: invocation.sessionId }) } : {}),
+            signal: lifetime.signal,
+            redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
+            isOccurrenceCurrent: indexed.isCurrent,
+            retainCleanup: lifetime.retainCleanup,
+        };
+    }
+
     async function invokeHandler(
         indexed: IndexedAction,
         preparedInput: Extract<ReturnType<IndexedAction['invocation']['prepare']>, { kind: 'ready' }>,
@@ -651,14 +712,14 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }>; scopedArtifactId?: string }>,
         approvedCollections?: PluginInvocationServicesSeed['approvedCollections'],
         reviewedCreate?: TargetActionFormAdmission,
+        designBuildScope?: DesignBuildHostScope,
     ): Promise<TargetActionInvocationResult> {
         const { registration } = indexed;
         const admittedContext = invocation.approvalContext;
-        const requesterAccountId = readAdmittedActionRequesterAccountId(
-            admittedContext, invocation.externalActionContext?.externalActionExecutionAuthorization,
-        );
+        const identity = invocationServiceIdentity(indexed, invocation, correlationId, lifetime);
+        const requesterAccountId = identity.admittedRequesterAccountId;
         const readCurrentPluginOccurrenceId = params.readCurrentPluginOccurrenceId;
-        const requester = requesterAccountId === undefined ? {} : { requesterAccountId };
+        const requester = requesterAccountId === null ? {} : { requesterAccountId };
         let actionHandlerInvocation: PluginActionHandlerInvocation | undefined = 'notStarted';
         const operationProgress = registration.definition.operation
             ? invocation.operationProgress
@@ -835,7 +896,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         context, reviewAdmitted: true,
                     }).parent : null);
                 const seed = Object.freeze({
-                    admittedRequesterAccountId: requesterAccountId ?? null,
+                    ...identity,
                     ...(invocation.machineConnectorSecrets ? { machineConnectorSecrets: invocation.machineConnectorSecrets } : {}),
                     ...(deploymentSource ? { deploymentSource } : {}),
                     ...(managedWorkloads ? { managedWorkloads } : {}),
@@ -855,27 +916,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(fileDownload ? { fileDownload } : {}),
                     ...(fileUpload ? { fileUpload } : {}),
                     ...(connectionSave ? { sharedSaveAdmission: connectionSave } : {}),
-                    plugin: Object.freeze({ id: registration.pluginId, version: registration.pluginVersion }),
-                    contribution: Object.freeze({ id: registration.localId, qualifiedId }),
-                    occurrenceId: registration.occurrenceId,
-                    ...(registration.sourceCustody === undefined
-                        ? {}
-                        : { sourceCustody: registration.sourceCustody }),
-                    correlationId,
-                    ...(invocation.requestId === undefined ? {} : { requestId: invocation.requestId }),
-                    surface: invocation.surface,
-                    ...(invocation.caller ? { caller: invocation.caller } : {}),
-                    ...(invocation.initiatingActionCaller ? { initiatingActionCaller: invocation.initiatingActionCaller } : {}),
-                    ...(invocation.startedBy ? { startedBy: invocation.startedBy } : {}),
-                    ...(invocation.externalActionContext
-                        ? { externalActionContext: invocation.externalActionContext }
-                        : {}),
                     ...(context ? { approvalContext: admittedReadRoot
                         ? { ...context, admittedReadOnlyContributedAction: true as const } : context } : {}),
-                    ...(invocation.requesterAccount ? { requesterAccount: invocation.requesterAccount } : {}),
                     ...(approvedCollections ? { approvedCollections } : {}),
-                    ...(invocation.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
-                    ...(invocation.accountUseRefusal ? { accountUseRefusal: invocation.accountUseRefusal } : {}),
                     actionInput: input,
                     ...(invocation.selectedActionInputCarrier
                         ? { selectedActionInputCarrier: invocation.selectedActionInputCarrier }
@@ -892,16 +935,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             ),
                         }
                         : {}),
-                    ...(invocation.sessionId ? { session: Object.freeze({ id: invocation.sessionId }) } : {}),
                     ...(messageAction ? { messageAction } : {}),
                     ...(currentSession ? { currentSession } : {}),
-                    signal: lifetime.signal,
-                    redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
-                    isOccurrenceCurrent: indexed.isCurrent,
                     ...(readCurrentPluginOccurrenceId
                         ? { readCurrentOccurrenceId: () => readCurrentPluginOccurrenceId(registration.pluginId) }
                         : {}),
-                    retainCleanup: lifetime.retainCleanup,
                     ...(invocation.readObservation ? { retireReadObservation } : {}),
                     ...(invocation.managedBootstrapCredential
                         ? { managedBootstrapCredential: invocation.managedBootstrapCredential }
@@ -1169,7 +1207,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         return null;
                     }
                     const invokeHandler = async () => await runTracedExternalActionInnerStage('contributed.handler', () =>
-                        registration.handler(effectInput, context, admittedContext), { invocationId: correlationId });
+                        designBuildScope
+                            ? registration.handler(effectInput, context, admittedContext, designBuildScope)
+                            : registration.handler(effectInput, context, admittedContext), { invocationId: correlationId });
                     return await (settleDataRemoval ? settleDataRemoval(invokeHandler) : invokeHandler());
                 } finally {
                     signal.removeEventListener(
@@ -1311,7 +1351,24 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             const qualifiedActionId = formatQualifiedPluginActionId({ pluginId: invocation.pluginId, localId: invocation.localId });
             const admittedEffect = invocation.requireCurrentIntent === true
                 && invocation.approvalContext?.actionAutomationAdmission?.actionId === qualifiedActionId;
-            let preparedInput = indexed.invocation.prepare(invocation.input, {
+            const isDesignBuildSave = qualifiedActionId === DESIGN_BUILD_SAVE_ID;
+            let storedDesignBuildAudience: StoredDesignBuildAudience | undefined;
+            let executableInput = invocation.input;
+            if (isDesignBuildSave && rawInput.success && isJsonObject(rawInput.data)
+                && REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1 in rawInput.data) {
+                const { [REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1]: carried, ...pluginInput } = rawInput.data;
+                storedDesignBuildAudience = invocation.requireCurrentIntent === true
+                    ? readStoredDesignBuildAudience(carried) : undefined;
+                if (!storedDesignBuildAudience) {
+                    await complete();
+                    return Object.freeze({ kind: 'settled' as const, result: Object.freeze({
+                        status: 'invalid' as const, code: 'plugin_action_input_schema_invalid',
+                        message: 'plugin_action_input_schema_invalid', actionHandlerInvocation: 'notStarted' as const,
+                    }) });
+                }
+                executableInput = pluginInput;
+            }
+            let preparedInput = indexed.invocation.prepare(executableInput, {
                 ...(invocation.signal ? { signal: invocation.signal } : {}),
                 ...(invocation.requireCurrentIntent === true ? { inputAlreadyNormalized: true as const } : {}),
                 ...(admittedEffect ? { admittedEffect: true as const } : {}),
@@ -1509,6 +1566,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 invocation.approvalContext);
                 return settled.automationNotices ? { ...result, automationNotices: settled.automationNotices } : result;
             };
+            let audience = storedDesignBuildAudience;
+            let designBuildPreparation: DesignBuildAudiencePreparation | undefined;
+            let reviewInput = preparedInput.input;
             const resolveCurrentAction = (): ResolvedTargetAction | null => {
                 const current = actionsByKey.get(key);
                 if (!current) return null;
@@ -1524,7 +1584,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 let approvalByActionSettings: ReturnType<NonNullable<InvokeTargetActionParams['isApprovalRequiredByActionSettings']>> | undefined;
                 try {
                     approvalByActionSettings = invocation
-                        .isApprovalRequiredByActionSettings?.(pluginActionRequiresPresentUserIntent(
+                        .isApprovalRequiredByActionSettings?.(!isDesignBuildSave && pluginActionRequiresPresentUserIntent(
                             registration.definition,
                             invocation.invocationSurface ?? invocation.surface,
                             preparedInput.input,
@@ -1534,9 +1594,14 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     // A missing settings decision cannot let automation decide the approval.
                     approvalByActionSettings = 'person';
                 }
+                if (isDesignBuildSave) {
+                    if (audience) approvalByActionSettings = 'person';
+                    else approvalByActionSettings ??= false;
+                }
                 // With an unread target rule, a yes that their own rules here already leave to the person stays theirs. Otherwise
                 // their App, which can open that rule, decides whether it asks.
-                const asksEveryTime = environmentAdmission?.targetApproval?.databaseAgentLevel === 'readWriteAsk'
+                const asksEveryTime = audience !== undefined
+                    || environmentAdmission?.targetApproval?.databaseAgentLevel === 'readWriteAsk'
                     || ownRuleUnread && approvalByActionSettings !== false && approvalByActionSettings !== 'answeredBySavedAllow'
                         && typeof approvalByActionSettings !== 'object';
                 // The data has to be asked for. The person's saved Allow may answer it, through their App.
@@ -1550,9 +1615,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(registration.definition.confirmationWhen === undefined ? {} : { confirmationWhen: registration.definition.confirmationWhen }),
                     sourceCustody: registration.sourceCustody,
                     scopes: registration.definition.scopes, surfaces: registration.definition.surfaces,
-                    ...(registration.definition.confirmation === undefined
-                        ? {}
-                        : { confirmation: registration.definition.confirmation }),
+                    ...(registration.definition.confirmation === undefined ? {} : { confirmation: registration.definition.confirmation }),
+                    ...(designBuildPreparation?.review ? { designBuildReview: designBuildPreparation.review } : {}),
                     ...(approvalByActionSettings === undefined
                         ? {}
                         : { approvalRequiredByActionSettings: approvalByActionSettings === true || approvalByActionSettings === 'person' }),
@@ -1569,7 +1633,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         requestFingerprint: fingerprintPluginHostAccessRequest(request),
                     })),
                     ...(availability ? { availability } : {}),
-                    input: preparedInput.input,
+                    input: reviewInput,
                     ...(environmentAdmission ? { environmentApprovalScope: environmentAdmission.scope } : {}),
                     ...(artifactApprovalScope ? { artifactApprovalScope } : {}),
                     ...(asksEveryTime ? { targetAsksEveryTime: true as const } : {}),
@@ -1584,6 +1648,66 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     policyFingerprint: '',
                 });
             };
+            const resolveHostBinding = async (action: ResolvedTargetAction) => await params.resolveHostBinding(action, {
+                hostAccessRequests: actionsByKey.get(key)?.registration.definition.hostAccessRequests ?? [],
+                surface: invocation.surface,
+                ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
+                signal: lifetime.signal,
+            });
+            let buildBinding: Awaited<ReturnType<typeof resolveHostBinding>> = null;
+            if (isDesignBuildSave && !storedDesignBuildAudience) {
+                const selected = resolveCurrentAction();
+                try {
+                    const prepareAudience = params.prepareDesignBuildAudience;
+                    const binding = selected && prepareAudience ? await resolveHostBinding(selected) : null;
+                    if (!binding || !prepareAudience) throw new PluginError({ code: 'artifact_design_build_unavailable' });
+                    const seed = invocationServiceIdentity(indexed, invocation, correlationId, lifetime);
+                    const approvalContext = invocation.approvalContext ?? {};
+                    const services = params.createServices({
+                        ...seed, approvalContext, actionInput: preparedInput.input,
+                    }, binding.serviceBinding);
+                    designBuildPreparation = await prepareAudience(preparedInput.input, approvalContext, {
+                        session: seed.session, services, signal: lifetime.signal,
+                    });
+                    audience = designBuildPreparation?.audience;
+                    if (audience && isJsonObject(preparedInput.input)) {
+                        reviewInput = { ...preparedInput.input, [REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1]: audience };
+                    }
+                    const amended = resolveCurrentAction();
+                    if (amended) buildBinding = { ...binding, action: { ...binding.action, ...amended, hostAccess: binding.action.hostAccess } };
+                } catch (error) {
+                    const refusal = readPluginActionError(error) ?? {
+                        code: 'artifact_design_build_unavailable', message: 'artifact_design_build_unavailable',
+                    };
+                    await complete();
+                    return Object.freeze({
+                        kind: 'settled' as const,
+                        result: projectTargetActionFailure({ status: 'failed', ...refusal, actionHandlerInvocation: 'notStarted' }),
+                    });
+                }
+            } else if (storedDesignBuildAudience && isJsonObject(preparedInput.input)) {
+                reviewInput = { ...preparedInput.input, [REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1]: storedDesignBuildAudience };
+            }
+
+            const buildScopeFor = (intent: AdmittedTargetActionIntent | undefined): DesignBuildHostScope | undefined => {
+                if (!audience) return designBuildPreparation ? {
+                    readAdmittedBuildImage: designBuildPreparation.readAdmittedBuildImage,
+                } : undefined;
+                if (!intent?.artifactId || intent.approvedBy?.accountId !== audience.requesterAccountId
+                    || !intent.decisionAuthorization) return undefined;
+                return {
+                    audienceApproval: {
+                        artifactId: intent.artifactId,
+                        requesterAccountId: audience.requesterAccountId,
+                        sessionId: audience.sessionId,
+                        designArtifactId: audience.designArtifactId,
+                        principals: audience.principals,
+                    },
+                    audienceApprovalAuthorization: intent.decisionAuthorization,
+                    ...(designBuildPreparation ? { readAdmittedBuildImage: designBuildPreparation.readAdmittedBuildImage } : {}),
+                };
+            };
+
             let reviewedCreate: TargetActionFormAdmission | undefined;
             const executor = createTargetActionExecutor({
                 rawDiagnosticConfidentiality,
@@ -1603,12 +1727,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 },
                 resolve: resolveCurrentAction,
                 resolveAuthorizationFacts: params.resolveAuthorizationFacts,
-                resolveHostBinding: async (action) => await params.resolveHostBinding(action, {
-                    hostAccessRequests: actionsByKey.get(key)?.registration.definition.hostAccessRequests ?? [],
-                    surface: invocation.surface,
-                    ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
-                    ...(invocation.signal ? { signal: invocation.signal } : {}),
-                }),
+                resolveHostBinding: async action => buildBinding ?? await resolveHostBinding(action),
                 invoke: async (action, args, serviceBinding) => {
                     const current = actionsByKey.get(key);
                     if (!current) return generationUnavailable('registration_withdrawn');
@@ -1644,6 +1763,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             'Admitted target occurrence is no longer current',
                         );
                     }
+                    const designBuildScope = isDesignBuildSave ? buildScopeFor(args.currentIntentAdmitted) : undefined;
+                    if (audience && !designBuildScope) {
+                        return { ...unavailable('plugin_action_current_intent_mismatch', 'The Build needs its requester’s approval.'),
+                            actionHandlerInvocation: 'notStarted' };
+                    }
                     const recordOperationCredentialUse = args.recordOperationCredentialUse;
                     return await invokeHandler(
                         current,
@@ -1674,6 +1798,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             ? { scopedArtifactId: artifactApprovalScope?.artifactId } : undefined),
                         approvedCollections,
                         reviewedCreate,
+                        designBuildScope,
                     );
                 },
                 ...(params.redactDiagnosticText
@@ -1688,7 +1813,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             });
             // A shared save needs consent even when the Action's own policy needs none.
             const proposesSharedSave = readReviewedSharedSaveAdmission(preparedInput.input, () => {}) !== undefined;
-            const requiresIntentRound = invocation.requireCurrentIntent === true || invocation.askedForSavedData === true
+            const requiresIntentRound = audience !== undefined || invocation.requireCurrentIntent === true || invocation.askedForSavedData === true
                 || invocation.approvalContext?.actionAutomationAdmission?.selection.before.length
                 || [...(invocation.approvalContext?.actionAutomationAdmission?.selection.before ?? []),
                     ...(invocation.approvalContext?.actionAutomationAdmission?.selection.after ?? [])]
@@ -1712,7 +1837,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 }
             };
             const prepared = await executor.prepare({
-                    pluginId: invocation.pluginId, localId: invocation.localId, input: preparedInput.input,
+                    pluginId: invocation.pluginId, localId: invocation.localId, input: reviewInput,
                     surface: invocation.surface,
                     ...(invocation.invocationSurface ? { invocationSurface: invocation.invocationSurface } : {}),
                     ...(invocation.invocationAuthority === undefined ? {} : { invocationAuthority: invocation.invocationAuthority }),

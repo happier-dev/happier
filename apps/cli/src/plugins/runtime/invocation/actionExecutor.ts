@@ -55,6 +55,7 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   answeredBySavedAllow?: ActionApprovalRoutingDecision['answeredBySavedAllow'];
   allowedInSession?: ActionApprovalRoutingDecision['allowedInSession'];
   askedForSavedData?: TargetActionApprovalRequestV1['askedForSavedData'];
+  designBuildReview?: TargetActionApprovalRequestV1['designBuildReview'];
   environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
   artifactApprovalScope?: import('@happier-dev/protocol/actions/actionSettings').ActionArtifactApprovalScopeV1;
   /** Durable source authority for replay; live admission remains occurrence-fenced. */
@@ -171,6 +172,11 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
   | Extract<import('@happier-dev/protocol/plugins/actions/invocation').PluginActionCurrentIntentResult, { code: string }>
 >;
 
+export type AdmittedTargetActionIntent = Readonly<{
+  artifactId?: string;
+  approvedBy?: Readonly<{ accountId: string }>;
+  decisionAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
+}>;
 type TargetActionHostExecutionResult = TargetActionExecutionResult & Pick<ActionExecuteResult, 'automationNotices'>
   & Pick<Extract<ActionExecuteResult, { ok: true }>, 'allowedInSession'>;
 
@@ -354,7 +360,7 @@ export function createTargetActionExecutor(deps: Readonly<{
     recordOperationCredentialUse?: (use: ActionOperationCredentialUseV1) => void;
     /** The gate admitted these exact operands as a host-reviewed child. */
     reviewedChild?: true;
-    currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }> }>;
+    currentIntentAdmitted?: AdmittedTargetActionIntent;
   }>, serviceBinding: PluginInvocationServiceBinding) => Promise<TargetActionExecutionResult>;
   /** Projects failures and, with `purpose: 'result'`, successful values. */
   redactFailureText?: (action: ResolvedTargetAction, value: string, purpose?: 'result') => string;
@@ -396,9 +402,8 @@ export function createTargetActionExecutor(deps: Readonly<{
   >> => {
       let action: ResolvedTargetAction | null = null;
       let approvalArtifactId: string | undefined;
-      let currentIntentAdmitted = false;
+      let currentIntentAdmitted: AdmittedTargetActionIntent | undefined;
       let requestedCurrentIntent = false;
-      let approvedBy: Readonly<{ accountId: string }> | undefined;
       let automationNotices: ActionExecuteResult['automationNotices'];
       let settleExecution: Extract<TargetActionCurrentIntentResult, { status: 'approved' }>['settleExecution'];
       const operationCredentialUses: ActionOperationCredentialUseV1[] = [];
@@ -541,7 +546,7 @@ export function createTargetActionExecutor(deps: Readonly<{
               requestedCurrentIntent = true;
               const automaticChecks = args.approvalContext?.actionAutomationAdmission
                 ? createApprovalAutomaticChecksV1(args.approvalContext.actionAutomationAdmission.selection,
-                  args.askedForSavedData === true || (!request.reviewedChild
+                  request.action.action.deciderRequirement === 'person' || args.askedForSavedData === true || (!request.reviewedChild
                     && pluginActionRequiresPresentUserIntent(request.action.action, invocationSurface, args.input, args.invocationAuthority)))
                 : undefined;
               const intent = await (args.requestCurrentIntent ?? deps.requestCurrentIntent)!({
@@ -561,9 +566,14 @@ export function createTargetActionExecutor(deps: Readonly<{
               automationNotices = intent.automationNotices;
               if (intent.status === 'approved' && intent.fingerprint === request.fingerprint) {
                 // Automatic checks alone never stand in for the person's approval.
-                currentIntentAdmitted = intent.personReviewed ?? isApprovalPersonReviewedV1({ automaticChecks });
+                if (intent.personReviewed ?? isApprovalPersonReviewedV1({ automaticChecks })) {
+                  currentIntentAdmitted = {
+                    ...(intent.approvedBy ? { approvedBy: intent.approvedBy } : {}),
+                    ...(intent.artifactId ? { artifactId: intent.artifactId } : {}),
+                    ...(intent.decisionAuthorization ? { decisionAuthorization: intent.decisionAuthorization } : {}),
+                  };
+                }
                 approvalArtifactId = intent.artifactId;
-                approvedBy = intent.approvedBy;
                 settleExecution = intent.settleExecution;
               }
               return intent;
@@ -613,7 +623,7 @@ export function createTargetActionExecutor(deps: Readonly<{
               ...(args.signal ? { signal: args.signal } : {}),
               ...(settleExecution ? { recordOperationCredentialUse } : {}),
               ...(admission.reviewedChild ? { reviewedChild: true as const } : {}),
-              ...(currentIntentAdmitted ? { currentIntentAdmitted: approvedBy ? { approvedBy } : {} } : {}),
+              ...(currentIntentAdmitted ? { currentIntentAdmitted } : {}),
             }, serviceBinding);
           } catch (error) {
             result = failed('plugin_action_execution_failed', error);

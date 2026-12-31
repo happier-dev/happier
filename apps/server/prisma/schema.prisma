@@ -5103,6 +5103,7 @@ model ArtifactDesignBuild {
     decisions Bytes?
     decisionVersion Int @default(0)
     blobIds Json
+    audienceApproval Json?
     storedSizeBytes BigInt
     createdAt DateTime @default(now())
     deletedAt DateTime?

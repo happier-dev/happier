@@ -1,3 +1,4 @@
+import { ArtifactDesignBuildAudienceScopeV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { drainEndedTeamBrokerScopes, recordEndedTeamBrokerScopeInTx } from '@/app/deployments/privateBroker/endTeamBrokerScope';
 import { readDeploymentEnvironmentAutomationDisableAudienceInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { listTeamIdsWithIdleComputeProvidersInTx, teamHasStandingProviderComputersInTx } from '@/app/sandboxes/homeComputeProviderStorage';
@@ -859,6 +860,7 @@ async function endEmptyTeamInTx(tx: Tx, id: string): Promise<void> {
     if ((await tx.team.deleteMany({ where: { id, ...emptyTeam } })).count !== 1) return;
     await recordEndedTeamBrokerScopeInTx(tx, id);
     await deleteProjectSourcesOfEndedTeamInTx(tx, id);
+    await eraseRetainedBuildAudienceInTx(tx, { kind: 'team', teamId: id });
     await forgetSubscriberInTx(tx, 'team', id, new Date());
 }
 
@@ -915,6 +917,55 @@ export async function finishPendingAccountErasures(): Promise<void> {
     await drainEndedTeamBrokerScopes();
     if (pending.length > 0) {
         log({ module: "account-erasure", examined: pending.length, deleted }, "Account erasure completion sweep ran");
+    }
+}
+
+async function eraseRetainedBuildAudienceInTx(
+    tx: Tx,
+    subject: { kind: 'account'; accountId: string } | { kind: 'team'; teamId: string },
+): Promise<void> {
+    const { sql, identifier, dialect } = storageSql();
+    const scope = identifier('audienceApproval');
+    const accountId = subject.kind === 'account' ? subject.accountId : null;
+    const reader = subject.kind === 'account' ? { accountId: subject.accountId } : { teamId: subject.teamId };
+    const readerPath = subject.kind === 'account' ? '$.accountId' : '$.teamId';
+    const readerId = subject.kind === 'account' ? subject.accountId : subject.teamId;
+    const storedReader = JSON.stringify({ principals: [reader] });
+    const matchesReader = dialect === 'postgres'
+        ? sql.sql`${scope} @> ${storedReader}::jsonb`
+        : dialect === 'mysql'
+            ? sql.sql`JSON_CONTAINS(${scope}, ${storedReader})`
+            : sql.sql`EXISTS (
+                SELECT 1 FROM json_each(${scope}, '$.principals') AS principal
+                WHERE json_extract(principal.value, ${readerPath}) = ${readerId}
+            )`;
+    const requester = JSON.stringify({ requesterAccountId: accountId });
+    const matchesRequester = dialect === 'postgres'
+        ? sql.sql`${scope} @> ${requester}::jsonb`
+        : dialect === 'mysql'
+            ? sql.sql`JSON_CONTAINS(${scope}, ${requester})`
+            : sql.sql`json_extract(${scope}, '$.requesterAccountId') = ${accountId}`;
+    const matches = accountId === null ? matchesReader : sql.sql`(${matchesRequester} OR ${matchesReader})`;
+    const rows = await tx.$queryRaw<{ artifactId: string; number: number }[]>(sql.sql`
+        SELECT ${identifier('artifactId')}, ${identifier('number')} FROM ${identifier('ArtifactDesignBuild')}
+        WHERE ${scope} IS NOT NULL AND ${matches}
+        ORDER BY ${identifier('artifactId')}, ${identifier('number')}
+        ${dialect === 'sqlite' ? sql.empty : sql.sql`FOR UPDATE`}
+    `);
+    for (const address of rows) {
+        const where = { artifactId_number: address };
+        const row = await tx.artifactDesignBuild.findUnique({ where, select: { audienceApproval: true } });
+        const parsed = ArtifactDesignBuildAudienceScopeV1Schema.safeParse(row?.audienceApproval);
+        if (!parsed.success) continue;
+        const scope = parsed.data;
+        const audienceApproval = scope.requesterAccountId === accountId ? getActivePrismaRuntime().DbNull
+            : {
+                ...scope,
+                principals: scope.principals.filter(principal => subject.kind === 'account'
+                    ? principal.kind !== 'account' || principal.accountId !== subject.accountId
+                    : !('teamId' in principal) || principal.teamId !== subject.teamId),
+            };
+        await tx.artifactDesignBuild.update({ where, data: { audienceApproval } });
     }
 }
 
@@ -1441,6 +1492,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             // Board items likewise keep their place in other people's Sessions.
             await publicationTx.$executeRaw(sql.sql`UPDATE ${identifier("SessionSystemRecord")} SET ${identifier("contentWriterAccountId")} = NULL
                 WHERE ${identifier("contentWriterAccountId")} = ${deletedAccountId}`);
+            await eraseRetainedBuildAudienceInTx(publicationTx, { kind: 'account', accountId: deletedAccountId });
             await deleteErasedAccountRunsInTx(publicationTx, deletedAccountId);
             const teamIds = (await publicationTx.teamMembership.findMany({ where: { accountId: deletedAccountId }, select: { teamId: true } }))
                 .map(({ teamId }) => teamId);

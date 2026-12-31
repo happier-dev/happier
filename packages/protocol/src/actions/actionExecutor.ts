@@ -145,7 +145,7 @@ import { createConfidentialApprovalContinuation } from './executor/confidentialC
 import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isWorkflowReviewSessionScopeAction } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
-export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
+export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1, bindPreparedApprovalExecutionOriginInputV1 } from './executor/approvalOrigins.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readCapturedSessionModel, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval, selectsNewSessionProject } from './executor/sessionSpawn.js';
 import { getBuiltInApprovalProfileV1, resolveProfiledActionsSettingsV1, type BoundApprovalProfileV1 } from './approvalProfiles.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';

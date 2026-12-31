@@ -1,4 +1,8 @@
 import { isRestrictedDeploymentReadCodecV1, readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
 import { MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairSetupRequestV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { buildMachineRepairSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -12,7 +16,12 @@ import { ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 } from '@happier-dev/protoc
 import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1, isReviewDocumentEditionRootActionIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACCOUNT_UPGRADE_REQUIRED_REASON, PRESET_NEEDS_MANAGING_COMPUTER_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, createAccountUpgradeRequiredFailure, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
-import { ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import {
+    ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1, ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1, ArtifactDesignBuildUploadV1Schema,
+    REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1,
+    createArtifactDesignBuildAudienceApprovalHttpProofV1, ReviewedArtifactDesignBuildAudienceV1Schema,
+    type ArtifactDesignBuildAudienceApprovalV1,
+} from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
@@ -1628,6 +1637,8 @@ export async function hasCurrentAgentSessionMessageReceiver(
         && await hasCurrentOriginalSessionActionTargetInTx(db, binding, target);
 }
 
+const designBuildSaveActionId = formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_ACTION_REF_V1);
+
 /** Issuance and currentness share FIN's assigned publisher and retained origin proof. */
 function isAdmittedWorkflowOriginAction(input: Pick<DeploymentWorkflowOriginInput, 'actionId' | 'admittedMachineRole' | 'workflowActionOrigin'>): boolean {
     return isExternalActionWorkflowActionIdV1(input.actionId) || input.admittedMachineRole === 'manage'
@@ -1638,6 +1649,19 @@ export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, inp
     continuation?: DeploymentReceiptContinuation, phase: MachineWorkflowOriginPhase = 'admission'): Promise<boolean> {
     const origin = input.workflowActionOrigin;
     if (!origin || origin.requestId !== input.requestId) return false;
+    if (input.actionId === ACTION_INVOKE_ACTION_ID_V1 && input.contributedActionId === designBuildSaveActionId) {
+        if (input.target.kind !== 'session' || origin.sessionLeaf || origin.reviewedChild
+            || origin.sessionAuthority?.runOriginSessionId !== input.target.sessionId
+            || input.publisherMachineId !== undefined && input.publisherMachineId !== input.machineId) return false;
+        // The signed contributor remains on its Run's own Session and assigned publisher.
+        return await reader.automationRun.findFirst({ where: { id: origin.runId, accountId: input.accountId,
+            originSessionId: input.target.sessionId, claimedByMachineId: input.machineId,
+            ...(input.publisherInstallationId ? { assignments: { some: { machineId: input.machineId,
+                admittedMachineInstallationId: input.publisherInstallationId } } } : {}),
+            workflowAcceptedSnapshotEnvelope: { not: null }, workflowCustodyState: 'pending',
+            state: { in: [...activeWorkflowRunStates] },
+        }, select: { id: true } }) !== null;
+    }
     const selectedDatabaseRead = isSelectedDeploymentDatabaseReadV1(input.deploymentReadAdmission);
     if (selectedDatabaseRead) {
         if (input.target.kind !== 'machine' || input.target.machineId !== input.machineId
@@ -6991,6 +7015,50 @@ function readWorkflowProjectTrustHttpPurpose(proof: ExternalActionExecutionReque
     return read.success ? { projectHomeId: read.data.project.serverId, mutation: null } : null;
 }
 
+/** Exact executing target approval, attested by its deciding person's installed host. */
+async function isApprovedDesignBuildAudience(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof, approval: ArtifactDesignBuildAudienceApprovalV1,
+    designArtifactId: string, sessionId: string): Promise<boolean> {
+    const { binding, boundMachineSigned, effectActionId, effectiveAuthority } = verified;
+    const decision = binding.approvalDecisionAdmission;
+    if (!boundMachineSigned || binding.restrictedTarget || binding.actionId !== APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+        || effectActionId !== binding.actionId || effectiveAuthority !== 'present_user'
+        || !('authentication' in binding) || binding.authentication.kind !== 'account'
+        || binding.sessionActionOrigin || binding.workflowActionOrigin || decision?.decision !== 'approve'
+        || decision.artifactId !== approval.artifactId || binding.accountId !== approval.requesterAccountId
+        || designArtifactId !== approval.designArtifactId || sessionId !== approval.sessionId
+        || !sameStrictJsonValue(proof.reviewedChild, createArtifactDesignBuildAudienceApprovalHttpProofV1(approval))) return false;
+    const artifact = await db.artifact.findFirst({ where: { id: approval.artifactId, accountId: binding.accountId,
+        ownerTeamId: null, approvalState: 'executing', approvalSessionId: sessionId, deletedAt: null },
+        select: { kind: true, account: { select: { encryptionMode: true } }, body: true, dataEncryptionKey: true } });
+    if (!artifact?.account || decodeArtifactKindV1(artifact.kind).kindHint !== APPROVAL_ARTIFACT_KINDS_V1.targetAction) return false;
+    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
+    if (mode.status !== 'ready') return false;
+    // The executing target's private body is available to Home only for a plaintext Account.
+    if (mode.mode === 'e2ee') return true;
+    const opened = openArtifactStoredContentBytes({ accountId: binding.accountId, artifactId: approval.artifactId,
+        mode: mode.mode, field: 'body', content: artifact.body, dataEncryptionKey: artifact.dataEncryptionKey });
+    if (!opened) return false;
+    const body = ArtifactBodyEnvelopeV1StoredSchema.safeParse(decodePlainArtifactStoredContent(Buffer.from(opened).toString('base64')));
+    if (!body.success || typeof body.data.body !== 'string') return false;
+    try {
+        const receipt = StoredTargetActionApprovalRequestV1Schema.safeParse(JSON.parse(body.data.body));
+        if (!receipt.success || receipt.data.qualifiedActionId !== designBuildSaveActionId || receipt.data.status !== 'executing'
+            || receipt.data.decision?.kind !== 'approve' || receipt.data.decision.authority !== 'present_user'
+            || receipt.data.decision.decidingAccountId !== approval.requesterAccountId
+            || receipt.data.executionOriginV1?.machineId !== binding.machineId
+            || (receipt.data.executionOriginV1.accountId ?? receipt.data.accountId) !== approval.requesterAccountId
+            || typeof receipt.data.input !== 'object' || receipt.data.input === null
+            || !(REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1 in receipt.data.input)) return false;
+        const reviewed = ReviewedArtifactDesignBuildAudienceV1Schema.safeParse(receipt.data.input[REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1]);
+        return reviewed.success && reviewed.data.sessionId === sessionId && reviewed.data.designArtifactId === designArtifactId
+            && reviewed.data.requesterAccountId === approval.requesterAccountId
+            && sameStrictJsonValue(reviewed.data.principals, approval.principals);
+    } catch {
+        return false;
+    }
+}
+
 /** The installed approval owner attests the sealed mutation derived from its executing Start. */
 async function isApprovedRepositoryWorkflowTrustMutation(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, mutation: ProjectWorkflowTrustMutationRequestV1): Promise<boolean> {
@@ -7459,18 +7527,28 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (proof.method.toUpperCase() === 'POST' && proof.sessionRouteTarget
         && typeof proof.routeInput === 'object' && proof.routeInput !== null && 'id' in proof.routeInput
         && typeof proof.routeInput.id === 'string'
-        && proof.path === ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', encodeURIComponent(proof.routeInput.id))) {
+        && (proof.path === ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', encodeURIComponent(proof.routeInput.id))
+            || proof.path === ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1.replace(':id', encodeURIComponent(proof.routeInput.id)))) {
         const { binding, boundMachineSigned, effectActionId } = verified;
-        const admittedSessionId = binding.sessionActionOrigin?.caller.sessionId
-            ?? (binding.target.kind === 'session' ? binding.target.sessionId : undefined);
-        if (!boundMachineSigned || binding.restrictedTarget || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1
-            || effectActionId !== binding.actionId
-            || binding.contributedActionId !== formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_ACTION_REF_V1)
-            || (admittedSessionId ? admittedSessionId !== proof.sessionRouteTarget.sessionId : verified.effectiveAuthority !== 'present_user')) {
-            return refuse('verification_purpose');
-        }
-        if (binding.designBuildArtifactId !== proof.routeInput.id) {
-            return refuse('original_target', { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+        const sessionId = proof.sessionRouteTarget.sessionId;
+        if (proof.reviewedChild) {
+            const upload = ArtifactDesignBuildUploadV1Schema.safeParse(proof.body);
+            if (proof.path !== ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', encodeURIComponent(proof.routeInput.id))
+                || !upload.success || !upload.data.audienceApproval
+                || !await isApprovedDesignBuildAudience(verified, proof, upload.data.audienceApproval, proof.routeInput.id, sessionId)) {
+                return refuse('verification_purpose');
+            }
+        } else {
+            const admittedSessionId = binding.sessionActionOrigin?.caller.sessionId
+                ?? (binding.target.kind === 'session' ? binding.target.sessionId : undefined);
+            if (!boundMachineSigned || binding.restrictedTarget || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1
+                || effectActionId !== binding.actionId || binding.contributedActionId !== designBuildSaveActionId
+                || (admittedSessionId ? admittedSessionId !== sessionId : verified.effectiveAuthority !== 'present_user')) {
+                return refuse('verification_purpose');
+            }
+            if (binding.designBuildArtifactId !== proof.routeInput.id) {
+                return refuse('original_target', { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+            }
         }
     } else if (proof.path.split('?')[0] === AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1) {
         if (proof.path !== AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 || proof.method.toUpperCase() !== 'GET'

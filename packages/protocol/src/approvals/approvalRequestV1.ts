@@ -58,7 +58,7 @@ import {
   isExternalActionDeploymentWorkflowActionIdV1,
 } from '../actions/externalActionApi.js';
 import { isExternalActionAuthorizationBoundToEnvelope } from '../actions/externalActionExecutionAuthorization.js';
-import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '../actions/actionIds.js';
 export { isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, isRequesterAppWorkflowStartV1, resolveApprovalExecutor, type ApprovalExecutor } from './resolveApprovalExecutor.js';
 export { liveCliApprovalOriginScope, readLiveCliApprovalOriginScope, LIVE_CLI_APPROVAL_DECIDE_METHOD, isLiveCliApprovalOriginMethod } from './liveCliOrigin.js';
 import { AutomationRunCauseSchema } from '../automations/automationRunCause.js';
@@ -512,10 +512,17 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
             && value.sessionInputSource.via === 'action'
           : binding.workflowActionOrigin
             ? value.authority === 'account_automation' && value.surface === 'agent'
-              && (value.caller.kind === 'host' || value.caller.kind === 'workflowRun'
-                && value.caller.runId === binding.workflowActionOrigin.runId)
-              && binding.target.kind === 'machine' && isExternalActionMachineWorkflowActionIdV1(binding.actionId)
-              && value.sessionId === undefined && value.sessionInputSource == null
+              && (binding.target.kind === 'machine' && isExternalActionMachineWorkflowActionIdV1(binding.actionId)
+                && (value.caller.kind === 'host' || value.caller.kind === 'workflowRun'
+                  && value.caller.runId === binding.workflowActionOrigin.runId)
+                && value.sessionId === undefined && value.sessionInputSource == null
+                || binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && binding.designBuildArtifactId !== undefined
+                && binding.target.kind === 'session' && value.caller.kind === 'workflowRun'
+                && value.caller.runId === binding.workflowActionOrigin.runId
+                && value.sessionId === binding.target.sessionId
+                && binding.workflowActionOrigin.sessionAuthority?.runOriginSessionId === binding.target.sessionId
+                && sameStrictJsonValue(value.caller.authorization, binding.workflowActionOrigin.sessionAuthority.authorization)
+                && (value.sessionInputSource == null || value.sessionInputSource.sourceSessionId === binding.target.sessionId))
             : ((value.surface === 'ui' || value.surface === 'cli'
                 || value.surface === 'voice' && value.authority === 'present_user' && binding.authentication.kind === 'account')
                 && value.caller.kind === 'host'

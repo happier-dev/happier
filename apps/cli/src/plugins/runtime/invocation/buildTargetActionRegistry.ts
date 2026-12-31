@@ -39,6 +39,7 @@ import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import {
     createTargetActionInvocationRegistry,
     type TargetActionDefinition,
+    type DesignBuildHostScope,
     type TargetActionInvocationRegistration,
 } from './targetActionRegistry';
 import {
@@ -180,7 +181,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     /** Authenticated scope captured by the Account runtime; absent is unavailable. */
     readAccountScope?(signal: AbortSignal): Promise<PluginAccountActionContext['accountScope']>;
     bindCanvasEditDecision?(context: ActionExecutorContext): PluginAccountActionContext['services']['decideCanvasEditProposal'];
-    bindDesignBuilds?(context: ActionExecutorContext, invocation: PluginInvocationContext): PluginAccountActionContext['services']['designBuilds'];
+    prepareDesignBuildAudience?: Parameters<typeof createTargetActionInvocationRegistry>[0]['prepareDesignBuildAudience'];
+    bindDesignBuilds?(context: ActionExecutorContext, invocation: PluginInvocationContext, hostScope?: DesignBuildHostScope): PluginAccountActionContext['services']['designBuilds'];
     /** The same runtime-owned Resource reader used by Action options discovery. */
     readRuntimeRegistry?(): (Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'readUiResource'>
         & Partial<Pick<ResolvedExecutablePluginRuntimeRegistry, 'projectManagedServices'>>) | null;
@@ -321,7 +323,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             if (occurrenceId == null || occurrenceId !== entry.occurrenceId || sourceCustody == null) {
                 throw new Error(`Target action '${entry.pluginId}/actions/${entry.registration.localId}' lacks host-stamped occurrence or source custody`);
             }
-            const invokeDefault: TargetActionInvocationRegistration['handler'] = async (input, context, admitted) => {
+            const invokeDefault: TargetActionInvocationRegistration['handler'] = async (input, context, admitted, designBuildScope) => {
                 const { authorization, bootstrap } = readPluginInvocationRequester(admitted);
                 const sent = readRequestPluginData(authorization, bootstrap)
                     .find(({ pluginId }) => pluginId === entry.pluginId);
@@ -330,7 +332,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     params.readAccountScope, actionDefinition.execution.target === 'account' && admitted
                         ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
                     actionDefinition.execution.target === 'account' && admitted
-                        ? params.bindDesignBuilds?.({ ...admitted, signal: context.signal }, context) : undefined,
+                        ? params.bindDesignBuilds?.({ ...admitted, signal: context.signal }, context, designBuildScope) : undefined,
                 );
             };
             expectedActionKeys.delete(`${entry.pluginId}\u0000${entry.registration.localId}`);
@@ -448,6 +450,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     params.readCurrentTargetedDeclarations!(seed.plugin.id, signal, resolveAccountSourceMachine) } : {}),
             }, ...args);
         },
+        ...(params.prepareDesignBuildAudience ? { prepareDesignBuildAudience: params.prepareDesignBuildAudience } : {}),
         ...(params.prepareInvocationServices ? { prepareInvocationServices: params.prepareInvocationServices } : {}),
         ...(params.beginDiagnosticScope
             ? { beginDiagnosticScope: params.beginDiagnosticScope }

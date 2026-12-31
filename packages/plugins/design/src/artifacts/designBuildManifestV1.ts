@@ -110,5 +110,9 @@ export const DesignBuildSaveInputV1Schema = saveFields.pipe(z.preprocess(
     z.union([capturedSave, DesignBuildPickedSaveInputV1Schema]),
 ));
 
+export function hasDesignBuildPicturePair(views: z.output<typeof capturedSave>['views']): boolean {
+    return views.some(view => view.reference && view.built);
+}
+
 export const DesignBuildAddressV1Schema = z.strictObject({ designArtifactRef: artifact });
 export const DesignBuildNumberAddressV1Schema = DesignBuildAddressV1Schema.extend({ number: z.int().positive() });

@@ -96,6 +96,9 @@ import {
 import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 import { awaitCliActionResult } from './awaitCliActionResult';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunEditRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
@@ -157,7 +160,7 @@ import { readWorkflowActionPolicyAdmissionContext } from '@/daemon/workflows/wor
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
 import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { readWorkflowReviewVerifierRequester } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readAdmittedActionRequesterAccountId, readWorkflowReviewVerifierRequester } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCustody';
@@ -1760,22 +1763,38 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           invocation: createOneShotPatInvocation(async () => actionFailure('approval_requester_unavailable')) };
       const binding = context.externalActionExecutionAuthorization?.binding;
       const workflowOrigin = binding?.workflowActionOrigin;
-      if (actionId === ACTION_INVOKE_ACTION_ID_V1 && params.pluginActionExecutionOwner === 'current_process'
-        && context.actionCaller?.kind === 'workflowRun' && context.actionCaller.authorization.principal.kind === 'host'
-        && (!binding || binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !workflowOrigin)
-        && isSelectedDeploymentDatabaseReadV1(projectDeploymentReadAdmissionV1(actionId, input))) {
+      const workflowPrincipal = context.actionCaller?.kind === 'workflowRun'
+        ? context.actionCaller.authorization.principal : undefined;
+      const isLocalWorkflowContribution = actionId === ACTION_INVOKE_ACTION_ID_V1
+        && params.pluginActionExecutionOwner === 'current_process'
+        && (!binding || binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !workflowOrigin);
+      const contributed = isLocalWorkflowContribution ? ActionInvokeInputSchema.safeParse(input) : undefined;
+      const savesDesignBuild = contributed?.success && contributed.data.action.pluginId === DESIGN_PLUGIN_ID
+        && contributed.data.action.localId === DESIGN_ACTION_IDS.builtSave;
+      if (isLocalWorkflowContribution && (savesDesignBuild
+        ? workflowPrincipal?.kind === 'session' && workflowPrincipal.sessionId === context.defaultSessionId
+        : workflowPrincipal?.kind === 'host' && isSelectedDeploymentDatabaseReadV1(projectDeploymentReadAdmissionV1(actionId, input)))) {
         return { context, invocation: createOneShotPatInvocation(async () => {
           const machineId = params.machineId;
           const serverIdentityId = params.serverIdentityId;
           const installationId = params.externalActionMachineInstallationId;
           const privateKey = params.externalActionMachineRequestPrivateKey;
+          const requesterAccountId = savesDesignBuild
+            ? readAdmittedActionRequesterAccountId(context) ?? context.actionRequestAttributionV1?.requester?.accountId
+            : context.runtimeAccountId;
           if (!machineId || !serverIdentityId || !installationId || !privateKey
-            || (context.runtimeAccountId && context.runtimeAccountId !== readAccountIdFromToken(credentials.token))) {
+            || (savesDesignBuild && !requesterAccountId)
+            || (requesterAccountId && requesterAccountId !== readAccountIdFromToken(credentials.token))) {
             return actionFailure('admission_unavailable');
           }
-          // Run starts retain their own root. After the coordinator commits this
-          // leaf's dispatch, Home mints the separate exact database read for its starter.
-          const target = { kind: 'machine' as const, machineId };
+          const sessionId = context.defaultSessionId;
+          const caller = context.agentStartContext?.caller;
+          if (savesDesignBuild && (!sessionId || caller?.kind !== 'originless' || caller.runOriginSessionId !== sessionId)) {
+            return actionFailure('admission_unavailable');
+          }
+          // After the coordinator commits dispatch, Home issues this leaf for the accepted Run's requester.
+          const target = savesDesignBuild && sessionId ? { kind: 'session' as const, sessionId }
+            : { kind: 'machine' as const, machineId };
           const serverId = context.serverId ?? approvalServerId;
           const serverHttpBaseUrl = resolveActionServerApiUrl();
           const { prepareInstalledWorkflowActionAuthorizationResult } = await import('@/api/installedWorkflowActionAuthorization');
@@ -1786,8 +1805,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             ...(admitted.details === undefined ? {} : { details: admitted.details }),
             ...(admitted.requestId === undefined ? {} : { requestId: admitted.requestId }),
             ...(admitted.failureCause ? { failureCause: admitted.failureCause } : {}) };
-          // The installed starter owns both the signed HTTP transport and the
-          // Account material needed to open the admitted Environment artifacts.
+          // Project the accepted requester's signed HTTP transport and Account material onto the effect.
           const accountId = admitted.authorization.binding.accountId;
           const authorization = await projectRequesterAccountActionAuthorization({ authorization: admitted.authorization,
             serverIdentityId, signal: context.signal, bootstrap: { credentials,
@@ -1796,7 +1814,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           if (!authorization) return actionFailure('requester_account_context_unavailable');
           return (await resolveExecutor(credentials)).execute(actionId, input, { ...context, serverId, serverIdentityId,
             runtimeAccountId: accountId, externalActionTarget: target,
-            externalActionExecutionAuthorization: authorization, originalActionEnvelope: admitted.envelope });
+            externalActionExecutionAuthorization: authorization, originalActionEnvelope: admitted.envelope,
+            ...(savesDesignBuild ? { signExternalActionApprovalInput: ({ actionId, input, authorization: subject,
+              target: approvalTarget, requesterConfirmation, sessionTargetsV1 }) => {
+              if (subject.token !== authorization.token || approvalTarget.kind !== 'session'
+                || approvalTarget.sessionId !== sessionId) throw new Error('approval_origin_unavailable');
+              return signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId,
+                input, target: approvalTarget, privateKey, requesterConfirmation, sessionTargetsV1 });
+            } } : {}) });
         }) };
       }
       // An approved step already carries its admitted receipt. Foreign Machine roots

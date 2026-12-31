@@ -44,6 +44,45 @@ export function bindApprovalWorkflowCallerToInputV1(
     : input;
 }
 
+type ApprovalOriginSigner = NonNullable<ActionExecutorContext['signExternalActionApprovalInput']>;
+
+function signApprovalOriginInput(signer: ApprovalOriginSigner, params: Parameters<ApprovalOriginSigner>[0] & Readonly<{
+  caller: ApprovalExecutionOriginCallerV1;
+  callerPermissionMode?: ApprovalExecutionOriginV1['callerPermissionMode'];
+  grantCallerMaterialization?: ApprovalExecutionOriginV1['pluginPermissionGrantCallerMaterializationV1'];
+  preview?: unknown;
+}>): string {
+  const { caller, callerPermissionMode, grantCallerMaterialization, preview, ...subject } = params;
+  const input = bindApprovalWorkflowCallerToInputV1(
+    bindPluginPermissionGrantCallerToApprovalInputV1(subject.input, grantCallerMaterialization),
+    subject.authorization, caller, callerPermissionMode);
+  return signer({ ...subject, input: projectNativeJsonValueForTransport(bindSessionStateFieldBasisToApprovalInputV1(
+    subject.actionId, input, preview)) });
+}
+
+/** Host preparation binds the new operands without changing the original caller or placement. */
+export function bindPreparedApprovalExecutionOriginInputV1(params: Readonly<{
+  origin: ApprovalExecutionOriginV1;
+  input: unknown;
+  requesterConfirmation?: ApprovalRequesterConfirmationV1;
+  signer?: ApprovalOriginSigner | undefined;
+}>): ApprovalExecutionOriginV1 | null {
+  const { origin, signer, requesterConfirmation } = params;
+  const authorization = origin.externalActionExecutionAuthorization;
+  if (!authorization) return origin;
+  if (!signer || !origin.target) return null;
+  try {
+    const externalActionInputSignature = signApprovalOriginInput(signer, {
+      actionId: origin.actionId, authorization, input: params.input, target: origin.target,
+      caller: origin.caller, callerPermissionMode: origin.callerPermissionMode,
+      grantCallerMaterialization: origin.pluginPermissionGrantCallerMaterializationV1,
+      ...(requesterConfirmation ? { requesterConfirmation } : {}),
+      ...(origin.sessionTargetsV1 ? { sessionTargetsV1: origin.sessionTargetsV1 } : {}),
+    });
+    return { ...origin, externalActionInputSignature };
+  } catch { return null; }
+}
+
 /** A signed reviewer may use the same Account reads as the local deciding person. */
 export function isPresentUserApprovalDecisionForOrigin(input: Readonly<{
   context: ActionExecutorContext;
@@ -294,13 +333,9 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   if (externalAuthorization) {
     if (!params.context.signExternalActionApprovalInput) return refuse('approval_input_signer');
     try {
-      const subjectInput = bindApprovalWorkflowCallerToInputV1(
-        bindPluginPermissionGrantCallerToApprovalInputV1(params.input, grantCallerMaterialization),
-        externalAuthorization, caller, callerPermissionMode ?? undefined);
-      externalActionInputSignature = params.context.signExternalActionApprovalInput({
-        actionId: params.actionId, authorization: externalAuthorization,
-        input: projectNativeJsonValueForTransport(bindSessionStateFieldBasisToApprovalInputV1(
-          params.actionId, subjectInput, params.preview)),
+      externalActionInputSignature = signApprovalOriginInput(params.context.signExternalActionApprovalInput, {
+        actionId: params.actionId, authorization: externalAuthorization, input: params.input,
+        caller, callerPermissionMode: callerPermissionMode ?? undefined, grantCallerMaterialization, preview: params.preview,
         target: contextTarget ?? externalAuthorization.binding.target,
         ...(params.requesterConfirmation ? { requesterConfirmation: params.requesterConfirmation } : {}),
         ...(params.context.sessionTargetsV1 ? { sessionTargetsV1: params.context.sessionTargetsV1 } : {}),

@@ -1,3 +1,4 @@
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readDirectModelGrantRequirementInTx } from '@/app/session/secretGrants/directModelChange';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -100,6 +101,7 @@ import { readRetainedSessionMachineBinding } from "@/app/session/messages/sessio
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, ManagedMachineActionIdV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { readWorkflowStartRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -264,8 +266,20 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
     const source = await db.machine.findFirst({ where: { id: body.machineId,
         revokedAt: null, replacedByMachineId: null }, select: { accountId: true, installationId: true, installationPublicKey: true } });
     const foreignPublisher = !body.executionAuthorization && source?.accountId !== principal.accountId;
+    let contributedActionId: ReturnType<typeof formatQualifiedPluginActionId> | undefined;
+    if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
+        try {
+            const contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope: body.envelope });
+            contributedActionId = contributedAction && formatQualifiedPluginActionId(contributedAction);
+        } catch {
+            return null;
+        }
+    }
+    const sessionDesignBuild = body.envelope.target?.kind === 'session'
+        && contributedActionId === formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_ACTION_REF_V1);
     if (!source?.installationId || !source.installationPublicKey
-        || foreignPublisher && (signInMachineId !== body.machineId || body.envelope.target?.kind !== 'machine')
+        || foreignPublisher && (signInMachineId !== body.machineId
+            || body.envelope.target?.kind !== 'machine' && !sessionDesignBuild)
         || !verifyMachineInstallationProof({ publicKey: source.installationPublicKey, proof: body.installationProof,
             payload: { version: 1, accountId: principal.accountId, machineId: body.machineId, installationId: source.installationId,
                 externalActionOrigin: { homeId, actionId, requestId: body.envelope.requestId!,
@@ -281,6 +295,7 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
     }) : null;
     const requester = workflowAdmission?.principal ?? (body.executionAuthorization ? null : principal);
     if (!requester || !await hasCurrentExternalActionWorkflowOriginInTx(db, { accountId: requester.accountId, machineId: body.machineId,
+            contributedActionId,
             serverIdentityId: homeId, authentication: principal.authentication,
             ...(workflowAdmission ? { admittedMachineRole: workflowAdmission.binding.admittedMachineRole } : {}),
             deploymentNativeAdmission: projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope: body.envelope }),

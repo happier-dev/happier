@@ -31,8 +31,18 @@ import { hasResourceAccessLevelV1, type ResourceTeamShareScopeV1 } from '@happie
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { z } from 'zod/mini';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1, iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
-import { ArtifactDesignBuildAudienceWidenedV1Schema, ArtifactDesignBuildUploadV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
-import { ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema, ArtifactDesignBuildStoredV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import {
+  ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1, ArtifactDesignBuildAdmissionResultV1Schema,
+  ArtifactDesignBuildAdmissionV1Schema, ArtifactDesignBuildAudienceWidenedV1Schema, ArtifactDesignBuildUploadV1Schema,
+  type ArtifactDesignBuildAudienceApprovalV1,
+} from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { normalizeStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import {
+  ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Schema,
+  ArtifactDesignBuildNumberResultV1Schema, ArtifactDesignBuildStoredV1Schema, openArtifactDesignBuildDecisionData,
+} from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -121,6 +131,8 @@ import type { OpenedAskArtifactV1 } from '@happier-dev/protocol/approvals/carrie
 import { computeOpenedTargetActionAskBodyDigestV1 } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SessionAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { teamGroupLabelBinding } from '@happier-dev/protocol/teams/groupLabel';
+import { openCliPrivateLabelForAccount } from '@/api/privateLabels';
 
 import { admitOwnItemPlainMode } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { appendStoredEncryptionMaterial, readAccountE2eeCustody, type Credentials, type StoredCredentials } from '@/persistence';
@@ -213,6 +225,13 @@ const retryArtifactUpdateRequest = createBackoff({
 });
 
 export type ArtifactRequestAuthorizationHeaders = (request: Readonly<{ method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; body?: unknown }>) => Promise<RequesterAccountAuthorizationHeaders>;
+
+type DesignBuildSaveInput = Parameters<NonNullable<NonNullable<PluginAccountActionContext['services']['designBuilds']>['save']>>[0];
+export type DesignBuildSaveImage = DesignBuildSaveInput['images'][number];
+export type DesignBuildAdmission = { readers: [] } | (Pick<
+  ReturnType<typeof ArtifactDesignBuildAudienceWidenedV1Schema.parse>, 'buildNumber' | 'readers'
+> & { designTitle: string | null });
+
 /** A Team-owned Artifact names its Team in `owner` and has no owner Account. Its caller access is never `owner`. */
 type ArtifactOwnerAccess = Readonly<{
   ownerAccountId?: string;
@@ -2728,38 +2747,46 @@ export function createAccountArtifactStore(params: Readonly<{
     },
     bindDesignBuilds: (options: Readonly<{
       verifyHome(serverId: string): Promise<void>;
-      readOriginalImage(image: Parameters<NonNullable<NonNullable<PluginAccountActionContext['services']['designBuilds']>['save']>>[0]['images'][number]): Promise<Uint8Array>;
+      readOriginalImage(image: DesignBuildSaveImage): Promise<Uint8Array>;
       savedBy?: ArtifactSavedByV1;
       authorityCeiling?: 'account_automation';
       signal: AbortSignal;
       authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
       mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders;
+      audienceApproval?: Readonly<{
+        scope: ArtifactDesignBuildAudienceApprovalV1;
+        authorizationHeaders: ArtifactRequestAuthorizationHeaders;
+      }>;
       sessionId?: string;
-    }>): Required<Pick<
-      NonNullable<PluginAccountActionContext['services']['designBuilds']>,
-      'save' | 'list' | 'read' | 'putDecisions' | 'delete'
-    >> => {
+    }>) => {
       const openBuildCodec = async (artifactId: string) => {
         const opened = await readOpenedKeyholdingHeader(artifactId, options);
         if (!opened) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
         return opened.codec;
       };
       const checkedData = (response: Readonly<{ status: number; data: unknown }>) => {
-        const refusal = readWriteFailure(response);
-        if (refusal) throw createActionExecuteFailureError(refusal);
+        if (response.status >= 200 && response.status < 300) return response.data;
         if (response.status === 409) {
           const widened = ArtifactDesignBuildAudienceWidenedV1Schema.safeParse(response.data);
           if (widened.success) {
-            const { error, readers } = widened.data;
-            throw createActionExecuteFailureError({ ok: false, errorCode: error, error, details: { readers } });
+            throw new PluginError({ code: widened.data.error, effectAttempted: false,
+              message: 'New readers can see these pictures. Call Save Build again with the same requestId.',
+              details: { retryWithSameRequestId: true } });
           }
         }
-        if (response.status < 200 || response.status >= 300) {
-          const code = response.data && typeof response.data === 'object' && 'error' in response.data
-            && typeof response.data.error === 'string' ? response.data.error : 'artifact_content_unavailable';
-          throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+        const signedRefusal = ExternalActionHttpErrorSchema.safeParse(response.data);
+        const refusal: ActionExecuteFailure | null = readWriteFailure(response) ?? (signedRefusal.success
+          ? projectExternalActionHttpFailureV1(signedRefusal.data) : null);
+        if (refusal) {
+          throw new PluginError({ code: refusal.errorCode, message: refusal.error,
+            effectAttempted: refusal.effectAttempted,
+            failureCause: refusal.failureCause,
+            ...(refusal.details !== undefined ? { details: normalizeStrictJsonValue(refusal.details) } : {}),
+          });
         }
-        return response.data;
+        const code = response.data && typeof response.data === 'object' && 'error' in response.data
+          && typeof response.data.error === 'string' ? response.data.error : 'artifact_content_unavailable';
+        throw new PluginError({ code });
       };
       const readBuildData = async (artifactId: string, number?: number, readOptions?: Readonly<{ includeDecisions?: boolean; includeLaterBuilds?: boolean }>) => {
         const leaf = number === undefined ? 'design-builds' : `design-builds/${number}`;
@@ -2772,10 +2799,47 @@ export function createAccountArtifactStore(params: Readonly<{
       const openBuild = (codec: Codec, build: ReturnType<typeof ArtifactDesignBuildStoredV1Schema.parse>) => ({
         number: build.number, createdAt: build.createdAt, bytes: build.bytes, manifest: openArtifactAssociatedContent(codec, build.manifest),
       });
-      return {
+      const service: Required<NonNullable<PluginAccountActionContext['services']['designBuilds']>> & Readonly<{
+        admit(input: Pick<DesignBuildSaveInput, 'design' | 'requestId' | 'sessionId'>): Promise<DesignBuildAdmission>;
+      }> = {
+        async admit({ design, requestId, sessionId }) {
+          if (sessionId !== options.sessionId) throw unavailableBinary();
+          await options.verifyHome(design.serverId);
+          const input = ArtifactDesignBuildAdmissionV1Schema.parse({ sessionId, requestId });
+          const url = `${resolveServerHttpBaseUrl()}${ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1.replace(':id', encodeURIComponent(design.artifactId))}`;
+          const config = await authorizedArtifactRequestConfig(url, 'POST', options.signal,
+            options.mutationAuthorizationHeaders ?? options.authorizationHeaders, input);
+          const response = await axios.post<unknown>(url, input, { ...config,
+            headers: { ...config.headers,
+              ...(options.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}) } });
+          if (response.status === 409) {
+            const widened = ArtifactDesignBuildAudienceWidenedV1Schema.safeParse(response.data);
+            if (widened.success) {
+              const opened = await readOpenedKeyholdingHeader(design.artifactId, options);
+              const readers = await Promise.all(widened.data.readers.map(async ({ principal, display, groupName }) => {
+                const name = principal.kind === 'group' && groupName?.kind === 'available'
+                  ? await openCliPrivateLabelForAccount({
+                    binding: teamGroupLabelBinding(principal.groupId, 'name'),
+                    label: groupName.label,
+                    readPolicy: { kind: 'team-resource' },
+                    credentials: params.credentials ?? contentCredentials,
+                  }) ?? display.name
+                  : display.name;
+                return { principal, display: { ...display, name } };
+              }));
+              options.signal.throwIfAborted();
+              const title = opened?.resource.header.title;
+              return { readers, buildNumber: widened.data.buildNumber, designTitle: typeof title === 'string' ? title : null };
+            }
+          }
+          return ArtifactDesignBuildAdmissionResultV1Schema.parse(checkedData(response));
+        },
         async save({ design, requestId, sessionId, images, manifest, reusableReferences }) {
-          const { savedBy } = options;
+          const { savedBy, audienceApproval } = options;
           if (!savedBy || sessionId !== options.sessionId) throw unavailableBinary();
+          if (audienceApproval && (audienceApproval.scope.sessionId !== sessionId
+            || audienceApproval.scope.designArtifactId !== design.artifactId
+            || audienceApproval.scope.requesterAccountId !== savedBy.accountId)) throw unavailableBinary();
           await options.verifyHome(design.serverId);
           const codec = await openBuildCodec(design.artifactId);
           const reusable = reusableReferences
@@ -2807,14 +2871,16 @@ export function createAccountArtifactStore(params: Readonly<{
             transport.push({ bytes: payload, storedSizeBytes: payload.byteLength });
           }
           options.signal.throwIfAborted();
-          const metadata = ArtifactDesignBuildUploadV1Schema.parse({ sessionId, requestId,
+          const metadata = projectNativeJsonValueForTransport(ArtifactDesignBuildUploadV1Schema.parse({ sessionId, requestId,
             manifest: sealArtifactAssociatedContent(codec, manifest(savedBy, pictures)), blobs,
-          });
+            ...(audienceApproval ? { audienceApproval: audienceApproval.scope } : {}),
+          }));
           const url = artifactContentUrl(design.artifactId, 'design-builds');
+          const mutationAuthorization = audienceApproval?.authorizationHeaders ?? options.mutationAuthorizationHeaders;
           const config = await authorizedArtifactRequestConfig(url, 'POST', options.signal,
-            options.mutationAuthorizationHeaders ?? options.authorizationHeaders, metadata);
-          const signedMetadata = options.mutationAuthorizationHeaders ? encodeExternalActionHttpBodyV1(config.headers, metadata) : null;
-          if (options.mutationAuthorizationHeaders && !signedMetadata) throw unavailableBinary();
+            mutationAuthorization ?? options.authorizationHeaders, metadata);
+          const signedMetadata = mutationAuthorization ? encodeExternalActionHttpBodyV1(config.headers, metadata) : null;
+          if (mutationAuthorization && !signedMetadata) throw unavailableBinary();
           const frame = [];
           for await (const chunk of iterateBinaryUploadFrameV1(signedMetadata ?? metadata, transport)) frame.push(chunk);
           const requestHeaders = signedMetadata
@@ -2822,7 +2888,7 @@ export function createAccountArtifactStore(params: Readonly<{
             : config.headers;
           const response = await axios.post<unknown>(url, Buffer.concat(frame), { ...config,
             headers: { ...requestHeaders, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1,
-              ...(options.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}) } });
+              ...(!audienceApproval && options.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}) } });
           return ArtifactDesignBuildNumberResultV1Schema.parse(checkedData(response));
         },
         async list(design) {
@@ -2867,6 +2933,7 @@ export function createAccountArtifactStore(params: Readonly<{
           return ArtifactDesignBuildNumberResultV1Schema.parse(checkedData(await axios.delete<unknown>(url, config)));
         },
       };
+      return service;
     },
     /** Qualified host APIs admit their own identity; reuse the Account codec, not ordinary Artifact visibility. */
     prepareStoredEnvelope: async (content: Readonly<{

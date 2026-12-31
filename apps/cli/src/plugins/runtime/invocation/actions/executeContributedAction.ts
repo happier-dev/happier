@@ -8,7 +8,7 @@ import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { describeAccountPluginCensusFailure, ORGANIZATION_BLOCKED_PLUGIN_MESSAGE } from '@/plugins/projection/registry/builtIn/enablement';
 import { readPluginName } from '@/plugins/projection/registry/builtIn/locators';
 import type { ActionExecutorContext, ActionId, QualifiedPluginActionId } from '@happier-dev/protocol/actions';
-import { buildApprovalExecutionOriginV1, isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1, type HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { bindPreparedApprovalExecutionOriginInputV1, buildApprovalExecutionOriginV1, isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1, type HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { actionInputIssueFailure, projectActionInputIssues } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { randomUUID } from 'node:crypto';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -144,9 +144,10 @@ type CurrentTargetExecutionOrigin = Readonly<
   | { status: 'aborted' | 'unavailable' }
 >;
 
+type ResolvedTargetApprovalPlacement = NonNullable<Awaited<ReturnType<NonNullable<
+  ResolvedExecutablePluginRuntimeRegistry['resolveCurrentPluginApprovalReplayPlacement']>>>>;
 type CurrentTargetApprovalReplayPlacement = Readonly<
-  | { status: 'resolved'; placement: NonNullable<Awaited<ReturnType<NonNullable<
-      ResolvedExecutablePluginRuntimeRegistry['resolveCurrentPluginApprovalReplayPlacement']>>>> }
+  | { status: 'resolved'; placement: ResolvedTargetApprovalPlacement }
   | { status: 'aborted' | 'unavailable' }
 >;
 
@@ -209,14 +210,27 @@ async function resolveCurrentTargetExecutionOrigin(
   }
 }
 
+/** A portable Account handler can retain review at the installation in its original signed invocation. */
+function readSignedAccountApprovalPlacement(origin: Parameters<typeof executeContributedAction>[0]['approvalExecutionOrigin']):
+  ResolvedTargetApprovalPlacement | undefined {
+  const binding = origin?.externalActionExecutionAuthorization?.binding;
+  if (!origin || !binding || origin.machineId !== binding.machineId
+    || (!binding.sessionActionOrigin && !binding.workflowActionOrigin)) return undefined;
+  return { serverId: origin.serverId, machineId: binding.machineId, serverIdentityId: binding.serverIdentityId,
+    ...(origin.sessionId ? { defaultSessionId: origin.sessionId } : {}) };
+}
+
 async function resolveCurrentTargetApprovalReplayPlacement(
   registry: ResolvedExecutablePluginRuntimeRegistry,
   pluginId: string,
   signal: AbortSignal | undefined,
+  signedAccountPlacement?: ResolvedTargetApprovalPlacement,
 ): Promise<CurrentTargetApprovalReplayPlacement> {
   if (signal?.aborted) return Object.freeze({ status: 'aborted' as const });
   const resolver = registry.resolveCurrentPluginApprovalReplayPlacement;
-  if (!resolver) return Object.freeze({ status: 'unavailable' as const });
+  if (!resolver) return signedAccountPlacement
+    ? Object.freeze({ status: 'resolved' as const, placement: signedAccountPlacement })
+    : Object.freeze({ status: 'unavailable' as const });
   try {
     const placement = await resolver(pluginId, signal);
     if (signal?.aborted) return Object.freeze({ status: 'aborted' as const });
@@ -803,6 +817,9 @@ export async function executeContributedAction(params: Readonly<{
   ) {
     return { matched: true, result: admittedTargetedOperationInvalid() };
   }
+  const capturedPreparationOrigin = params.approvalExecutionOrigin;
+  const signedAccountPlacement = accountTarget && !runtimeRegistry?.resolveCurrentPluginApprovalReplayPlacement
+    ? readSignedAccountApprovalPlacement(capturedPreparationOrigin) : undefined;
   const replayPlacement = params.expectedApprovalReplayPlacement;
   // Agent and MCP callers get the operation receipt at admission. A live-only Ask
   // then waits inside that operation, held by this daemon (F10, ruling B).
@@ -826,7 +843,6 @@ export async function executeContributedAction(params: Readonly<{
     ? async (): Promise<TargetActionCurrentIntentResult> => ({ status: 'unavailable', code: 'workflow_pending_status_requires_approval' })
     : ownPressChild
     ? async (): Promise<TargetActionCurrentIntentResult> => ({ status: 'unavailable', code: 'action_interactive_review_required' })
-    // Durable replay already acquired placement and holds the confirmed Ask.
     : params.requestCurrentIntent && !replayPlacement
     ? async (request: TargetActionCurrentIntentRequest): Promise<TargetActionCurrentIntentResult> => {
         if (!runtimeRegistry) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
@@ -837,10 +853,12 @@ export async function executeContributedAction(params: Readonly<{
         const projectedInput = projectTargetActionApprovalInput(request.action.input, request.action.secretInputPaths ?? []);
         // Declared live custody, confidential input, an open App and Account hosts
         // without a replay-placement producer belong to the existing live waiter.
+        const preparedDesignBuild = request.action.designBuildReview !== undefined;
+        const signedPreparationPlacement = preparedDesignBuild ? signedAccountPlacement : undefined;
         const liveOnly = clientTarget || request.approvalInputCustody === 'live_only' || params.context.approvalInputCustody === 'live_only'
           || action.definition.approvalInputCustody === 'live_only'
           || (projectedInput?.confidentialPaths.length ?? 0) > 0
-          || (accountTarget && !runtimeRegistry.resolveCurrentPluginApprovalReplayPlacement);
+          || (accountTarget && !runtimeRegistry.resolveCurrentPluginApprovalReplayPlacement && !signedPreparationPlacement);
         const currentIntentRequest = accountTarget || (liveOnly && (announceLiveAsk || retainedApprovalProgress)) ? {
           ...request,
           onLiveApprovalRequested: (artifactId: string) => {
@@ -857,7 +875,8 @@ export async function executeContributedAction(params: Readonly<{
         const requestedSurface = request.invocationSurface ?? request.surface;
         const deferredSurface = requestedSurface === 'api' || requestedSurface === 'cli'
           || requestedSurface === 'agent' || requestedSurface === 'mcp' ? requestedSurface : null;
-        const needsApprovalPlacement = (deferredSurface !== null || sharedRequester)
+        const needsApprovalPlacement = preparedDesignBuild
+          || (deferredSurface !== null || sharedRequester)
           && pluginActionRequiresPresentUserIntent(request.action, requestedSurface, request.action.input);
         if (!liveOnly && !needsApprovalPlacement) return await params.requestCurrentIntent!(currentIntentRequest);
         const retainedInput = { action: { pluginId: request.action.pluginId, localId: request.action.localId },
@@ -872,9 +891,7 @@ export async function executeContributedAction(params: Readonly<{
         // retain its host's own placement so another client can deliver consent.
         if (!liveOnly || params.daemonHoldsApprovalWaiter) {
           const currentPlacement = await resolveCurrentTargetApprovalReplayPlacement(
-            runtimeRegistry,
-            pluginId,
-            request.signal,
+            runtimeRegistry, pluginId, request.signal, signedPreparationPlacement,
           );
           if (currentPlacement.status === 'aborted' || (!liveOnly && currentPlacement.status !== 'resolved')) {
             return {
@@ -946,8 +963,14 @@ export async function executeContributedAction(params: Readonly<{
         // The outer Action captures caller authority before this target's
         // placement is known. Fill only its absent Machine from the admitted
         // host; existing routing, caller, credential and input proof stay exact.
-        const capturedOrigin = !requesterConfirmation && !resealedRequester && !params.executeAdmittedSessionCollectorRead
-          ? params.approvalExecutionOrigin : undefined;
+        let capturedOrigin = !requesterConfirmation && !resealedRequester && !params.executeAdmittedSessionCollectorRead
+          ? capturedPreparationOrigin : undefined;
+        if (capturedOrigin && preparedDesignBuild) {
+          const rebound = bindPreparedApprovalExecutionOriginInputV1({ origin: capturedOrigin, input: retainedInput,
+            signer: originContext?.signExternalActionApprovalInput });
+          if (!rebound) return { status: 'unavailable', code: 'approval_origin_unavailable' };
+          capturedOrigin = rebound;
+        }
         const executionOriginV1 = (capturedOrigin && placement && capturedOrigin.machineId === undefined
           ? { ...capturedOrigin, machineId: placement.machineId }
           : capturedOrigin) ?? (originSurface === null ? null : buildApprovalExecutionOriginV1({
@@ -1227,10 +1250,8 @@ export async function executeContributedAction(params: Readonly<{
     const beforeApprovalReplayPlacement = params.expectedApprovalReplayPlacement === undefined
       ? null
       : await resolveCurrentTargetApprovalReplayPlacement(
-          runtimeRegistry,
-          pluginId,
-          params.context.signal,
-        );
+        runtimeRegistry, pluginId, params.context.signal, signedAccountPlacement,
+      );
     if (beforeApprovalReplayPlacement && beforeApprovalReplayPlacement.status !== 'resolved') {
       return {
         matched: true,

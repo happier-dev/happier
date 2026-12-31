@@ -2568,10 +2568,12 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.target.kind === 'session' && projectExternalActionPendingResetStartSessionDigestV1(value.target.sessionId) !== value.pendingResetStartAdmission.sessionDigest)) {
     context.addIssue({ code: 'custom', path: ['pendingResetStartAdmission'], message: 'Reset admission binds only its exact Session set input' });
   }
+  const workflowSessionContribution = value.actionId === ACTION_INVOKE_ACTION_ID_V1 && value.contributedActionId !== undefined
+    && value.target.kind === 'session' && value.target.sessionId === value.workflowActionOrigin?.sessionAuthority?.runOriginSessionId;
   if (value.workflowActionOrigin && (value.sessionActionOrigin || value.managedContinuation || value.handoffAdmission
     || value.workflowActionOrigin.requestId !== value.requestId
     || value.target.kind === 'session' && (!value.workflowActionOrigin.sessionAuthority
-      || !value.actionId.startsWith('session.') || !isRoleActionIdV1(value.actionId)))) {
+      || !workflowSessionContribution && (!value.actionId.startsWith('session.') || !isRoleActionIdV1(value.actionId))))) {
     context.addIssue({ code: 'custom', path: ['workflowActionOrigin'], message: 'FIN origin binds only its original invocation' });
   }
   if ((value.sessionActionOrigin === undefined) !== (value.sessionActionSource === undefined)) {

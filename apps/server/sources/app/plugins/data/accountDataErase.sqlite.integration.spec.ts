@@ -19,7 +19,7 @@ import {
     encodePlainArtifactStoredContent,
     encodePlainMachineStoredContent,
 } from "@happier-dev/protocol";
-import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -448,6 +448,29 @@ describe("plugin Account data erasure", () => {
         const foreign = await db.session.create({ data: { accountId: viewerId, tag: 'foreign', metadata: '{}' } });
         const foreignDocument = await db.artifact.create({ data: { ...artifact, id: crypto.randomUUID(), accountId: viewerId,
             bodyWrittenBy: accountId, revisions: { create: { bodyVersion: 0, body: artifact.body, bodyWrittenBy: accountId } } } });
+        const otherDesign = await db.artifact.create({ data: {
+            ...artifact, id: crypto.randomUUID(), accountId: viewerId,
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+        } });
+        const endingTeam = await db.team.create({ data: { name: 'Ending Design readers' } });
+        const survivingTeam = await db.team.create({ data: { name: 'Surviving Design readers' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: endingTeam.id, accountId, role: 'owner' },
+            { teamId: survivingTeam.id, accountId: viewerId, role: 'owner' },
+        ] });
+        const endingGroup = await db.teamGroup.create({
+            data: { teamId: endingTeam.id, name: storedPlainPrivateLabel('Ending Group') },
+        });
+        const retainedScope = { requesterAccountId: viewerId, sessionId: foreign.id,
+            principals: [{ kind: 'account', accountId: viewerId }, { kind: 'team', teamId: survivingTeam.id }] };
+        await db.artifactDesignBuild.createMany({ data: [
+            { number: 1, audienceApproval: { requesterAccountId: accountId, sessionId: session.id, principals: [] } },
+            { number: 2, audienceApproval: { ...retainedScope,
+                principals: [...retainedScope.principals, { kind: 'account', accountId },
+                    { kind: 'team', teamId: endingTeam.id }, { kind: 'group', teamId: endingTeam.id, groupId: endingGroup.id }] } },
+        ].map(build => ({ ...build, artifactId: otherDesign.id, requestId: crypto.randomUUID(),
+            manifest: artifact.body, blobIds: [], storedSizeBytes: BigInt(artifact.body.byteLength),
+        })) });
         await withAuthenticatedTestApp(app => { publicShareRoutes(app); }, async app => {
             const readAsOthers = async () => ({
                 publicSession: (await app.inject({ method: 'GET', url: `/v1/public-share/${token}`,
@@ -472,6 +495,11 @@ describe("plugin Account data erasure", () => {
             expect(await db.artifact.findUnique({ where: { id: foreignDocument.id },
                 select: { bodyWrittenBy: true, updatedAt: true, revisions: { select: { bodyWrittenBy: true } } },
             })).toEqual({ bodyWrittenBy: null, updatedAt: foreignDocument.updatedAt, revisions: [{ bodyWrittenBy: null }] });
+            expect(await db.team.findUnique({ where: { id: endingTeam.id } })).toBeNull();
+            expect(await db.teamGroup.findUnique({ where: { id: endingGroup.id } })).toBeNull();
+            expect(await db.artifactDesignBuild.findMany({ where: { artifactId: otherDesign.id },
+                orderBy: { number: 'asc' }, select: { number: true, audienceApproval: true },
+            })).toEqual([{ number: 1, audienceApproval: null }, { number: 2, audienceApproval: retainedScope }]);
             expect(await db.accountEmail.count({ where: { accountId } })).toBe(0);
             expect(await db.accountSignIn.count({ where: { accountId } })).toBe(0);
             expect(await db.accountPushToken.count({ where: { accountId } })).toBe(0);

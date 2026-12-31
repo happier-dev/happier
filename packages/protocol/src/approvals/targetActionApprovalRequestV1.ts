@@ -1,3 +1,9 @@
+import {
+  ArtifactDesignBuildReviewV1Schema,
+  DESIGN_BUILD_SAVE_ACTION_REF_V1,
+  REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1,
+  ReviewedArtifactDesignBuildAudienceV1Schema,
+} from '../artifacts/artifactDesignBuildUploadV1.js';
 import { isDatabaseActionIdV1 } from '../actions/actionIdsDatabaseV1.js';
 import { DatabaseAccessRefusalV1Schema } from '../databases/databaseAccessSummaryV1.js';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '../actions/actionIds.js';
@@ -8,6 +14,7 @@ import { ApprovalRequestV2StatusSchema } from './approvalRequestStatus.js';
 import { ApprovalInputCustodySchema, readSettledApprovalInputCustodyV1 } from './approvalInputCustody.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { isJsonObject } from '../json/strictJsonValue.js';
 import {
   ApprovalExecutionOriginV1Schema,
   ApprovalExecutionV2Schema,
@@ -16,7 +23,7 @@ import {
   ApprovalDecisionV2Schema,
   isApprovalRequesterConfirmationBoundToOriginV1,
 } from './approvalRequestV1.js';
-import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { AgentRuntimeJsonValueV1Schema } from '../runtime/agentSessionV1.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
@@ -35,6 +42,9 @@ export const TARGET_ACTION_APPROVAL_LIMITS_V1 = Object.freeze({
   summaryUtf16Units: 1_024,
   detailUtf16Units: 4_096,
 });
+
+export const ARTIFACT_DESIGN_BUILD_AUDIENCE_TOO_LARGE_CODE = 'artifact_design_build_audience_too_large';
+const designBuildSaveActionId = formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_ACTION_REF_V1);
 
 const boundedId = z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.idUtf16Units));
 
@@ -78,6 +88,7 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   }))),
   artifactApprovalScope: z.optional(ActionArtifactApprovalScopeV1Schema),
   replayPlacement: z.optional(TargetActionApprovalReplayPlacementV1Schema),
+  designBuildReview: z.optional(ArtifactDesignBuildReviewV1Schema),
   executionOriginV1: z.optional(ApprovalExecutionOriginV1Schema),
   /** Immutable host admission. Older target requests retain ordinary approval delegation. */
   deciderRequirement: z.optional(z.literal('person')),
@@ -143,7 +154,16 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   if (!strictJson.success) {
     ctx.addIssue({ code: 'custom', message: 'target-action approval artifact must be strict JSON' });
   } else if (new TextEncoder().encode(JSON.stringify(strictJson.data)).byteLength > TARGET_ACTION_APPROVAL_LIMITS_V1.artifactJsonBytes) {
-    ctx.addIssue({ code: 'custom', message: 'target-action approval artifact byte limit exceeded' });
+    const audience = value.qualifiedActionId === designBuildSaveActionId && isJsonObject(value.input)
+      ? ReviewedArtifactDesignBuildAudienceV1Schema.safeParse(value.input[REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1])
+      : undefined;
+    ctx.addIssue({
+      code: 'custom',
+      message: 'target-action approval artifact byte limit exceeded',
+      ...(audience?.success
+        ? { params: { reason: ARTIFACT_DESIGN_BUILD_AUDIENCE_TOO_LARGE_CODE } }
+        : {}),
+    });
   }
 })));
 export type TargetActionApprovalRequestV1 = z.infer<typeof TargetActionApprovalRequestV1Schema>;

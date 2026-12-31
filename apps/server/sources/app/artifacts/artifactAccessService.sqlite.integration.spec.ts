@@ -24,7 +24,7 @@ import { artifactUpdateHandler } from "@/app/api/socket/artifactUpdateHandler";
 import { createAuthenticatedFakeSocket, getSocketHandler } from "@/app/api/testkit/socketHarness";
 import { deleteArtifact, migrateArtifactAccountEncryptionInTx, updateArtifactTx } from "./artifactWriteService";
 import { applyArtifactRecipientKeyEnvelopesInTx, readArtifactHeaderForCallerInTx,
-    isArtifactAudienceContainedInTx, listArtifactAccessGrantsInTx, readArtifactForCallerInTx, setArtifactAccessGrantInTx, removeArtifactAccessGrantInTx } from './artifactAccessService';
+    isArtifactAudienceContainedInTx, listArtifactAccessGrantsInTx, readArtifactForCallerInTx, resolveArtifactAccessInTx, setArtifactAccessGrantInTx, removeArtifactAccessGrantInTx } from './artifactAccessService';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -519,12 +519,13 @@ describe("Artifact document grants (real SQLite)", () => {
         const editorReader = { kind: 'account' as const, accountId: editor.id };
         const designTeamReader = { kind: 'team' as const, teamId: designTeam.id };
         const check = (approvedAudience?: readonly ArtifactAccessGrantSetStorageInputV1['principal'][]) =>
-            inTx(tx => isArtifactAudienceContainedInTx(tx, {
+            inTx(async tx => isArtifactAudienceContainedInTx(tx, {
+                access: (await resolveArtifactAccessInTx(tx, { artifactId: artifact.id, actorAccountId: editor.id }))!,
                 destination: 'designBuild', artifactId: artifact.id, actorAccountId: editor.id,
                 admittedSourceAudiences: [[ownerReader, editorReader, { kind: 'team', teamId: sourceTeam.id }], [ownerReader, editorReader, designTeamReader]],
                 approvedAudience,
             }));
-        expect(await check()).toEqual({ kind: 'widened', readers: [{ principal: designTeamReader, name: 'Design Team' }] });
+        expect(await check()).toEqual({ kind: 'widened', readers: [{ principal: designTeamReader, display: { kind: 'team', name: 'Design Team', memberCount: 2 } }] });
         expect(await check([designTeamReader])).toEqual({ kind: 'contained' });
         await db.artifactGrant.deleteMany({ where: { artifactId: artifact.id, teamId: designTeam.id } });
         expect(await check()).toEqual({ kind: 'contained' });
@@ -544,20 +545,21 @@ describe("Artifact document grants (real SQLite)", () => {
         const teamReader = { kind: 'team' as const, teamId: team.id };
         const groupReader = { kind: 'group' as const, teamId: team.id, groupId: group.id };
         const check = (approvedAudience?: readonly ArtifactAccessGrantSetStorageInputV1['principal'][]) =>
-            inTx(tx => isArtifactAudienceContainedInTx(tx, {
+            inTx(async tx => isArtifactAudienceContainedInTx(tx, {
+                access: (await resolveArtifactAccessInTx(tx, { artifactId: artifact.id, actorAccountId: editor.id }))!,
                 destination: 'designBuild', artifactId: artifact.id, actorAccountId: editor.id,
                 admittedSourceAudiences: [[{ kind: 'account', accountId: editor.id }]], approvedAudience,
             }));
         expect(await check()).toEqual({ kind: 'widened', readers: [
-            { principal: teamReader, name: 'Design owner' },
-            { principal: groupReader, name: null, groupName: { kind: 'available', label: { content: { t: 'plain', v: 'Design observers' }, recipientEnvelope: null } } },
+            { principal: teamReader, display: { kind: 'team', name: 'Design owner', memberCount: 1 } },
+            { principal: groupReader, display: { kind: 'group', name: null, memberCount: 0 }, groupName: { kind: 'available', label: { content: { t: 'plain', v: 'Design observers' }, recipientEnvelope: null } } },
         ] });
         const approved = [teamReader, groupReader];
         expect(await check(approved)).toEqual({ kind: 'contained' });
         await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: 'account', accountId: other.id,
             accessLevel: 'view', createdByAccountId: editor.id } });
         expect(await check(approved)).toEqual({ kind: 'widened', readers: [
-            { principal: { kind: 'account', accountId: other.id }, name: other.username },
+            { principal: { kind: 'account', accountId: other.id }, display: { kind: 'person', name: other.username } },
         ] });
     });
 

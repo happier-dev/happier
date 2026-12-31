@@ -1,16 +1,19 @@
 import { Readable } from 'node:stream';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod/mini';
-import { ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1, ArtifactDesignBuildAudienceWidenedV1Schema, ArtifactDesignBuildUploadV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import {
+    ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1, ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1, ArtifactDesignBuildAdmissionResultV1Schema,
+    ArtifactDesignBuildAdmissionV1Schema, ArtifactDesignBuildAudienceWidenedV1Schema, ArtifactDesignBuildUploadV1Schema,
+} from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { ArtifactDesignBuildNumberResultV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { decodeBinaryUploadMetadataV1, readBinaryUploadFrameV1, BinaryUploadFrameErrorV1 } from '@happier-dev/transfers';
 import { type TransferSessionStore, type createTransferSessionLifecycle, type readFiniteTransferConfig } from '@happier-dev/transfers/node';
-import { appendArtifactDesignBuild, inspectArtifactDesignBuildAppend, type BuildBlob } from '@/app/artifacts/artifactDesignBuildService';
+import { appendArtifactDesignBuild, inspectArtifactDesignBuildAppend, inspectArtifactDesignBuildAudience, type BuildBlob } from '@/app/artifacts/artifactDesignBuildService';
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { readCurrentSessionPublicationAudienceInTx } from '@/app/session/access/sessionRecipients';
-import { readSessionAccessAuthenticationFromRequest, asksWithLimitedAccess } from '@/app/session/access/sessionAccessAuthentication';
+import { readSessionAccessAuthenticationFromRequest, asksWithLimitedAccess, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { readArtifactPrivateStorageHttpRefusal } from '@/app/artifacts/artifactMutationHttpResponse';
 import type { Tx } from '@/storage/inTx';
@@ -18,20 +21,21 @@ import type { Fastify } from '../../types';
 import { restoreExternalActionHttpRequestBody } from '../../utils/externalActionHttpBody';
 
 const typedRefusal = z.looseObject({ error: z.string() });
-type AppendRefusal = Exclude<Awaited<ReturnType<typeof appendArtifactDesignBuild>>, { ok: true }>;
+type AppendRefusal = Exclude<Awaited<ReturnType<typeof appendArtifactDesignBuild>>, { ok: true }>
+    | { ok: false; error: 'credential_scope_denied' };
+type AppendResult = AppendRefusal | { ok: true; number: number };
 function statusFor(error: AppendRefusal['error']) {
     switch (error) {
         case 'artifact_not_found': return 404 as const;
         case 'artifact_design_build_deleted': return 410 as const;
         case 'artifact_design_build_audience_widened': return 409 as const;
         case 'artifact_content_unavailable': return 503 as const;
-        case 'quota_exceeded': return 413 as const;
         default: return 403 as const;
     }
 }
 
 class AppendRefused extends Error {
-    constructor(readonly result: Awaited<ReturnType<typeof appendArtifactDesignBuild>>) {
+    constructor(readonly result: AppendResult) {
         super('Build append settled at admission');
     }
 }
@@ -42,9 +46,45 @@ type Receiver = Readonly<{
     lifecycle: ReturnType<typeof createTransferSessionLifecycle>;
 }>;
 
+function admitBuildSource(input: {
+    actorAccountId: string; sessionId: string; authentication: SessionAccessAuthentication;
+}) {
+    return async (tx: Tx) => {
+        const { actorAccountId, sessionId, authentication } = input;
+        const capturedSessionId = authentication.contentDisclosureSessionId;
+        if (asksWithLimitedAccess(authentication)
+            || (capturedSessionId ? capturedSessionId !== sessionId || !authentication.contentDisclosureForOwnAccount
+                : !authentication.verifiedPresentAccountCredential && !authentication.externalActionExecutionAuthorized)) return null;
+        const source = await resolveSessionAccessForOperation(tx, { accountId: actorAccountId, sessionId,
+            authentication, capability: 'readTranscript', routing: 'owner' });
+        if (source.status !== 'allowed' || source.routingSession?.accountId !== actorAccountId) return null;
+        const audience = await readCurrentSessionPublicationAudienceInTx(tx, { sessionId });
+        if (!audience.recipientAccountIds.includes(actorAccountId)) return null;
+        return { admittedSourceAudiences: [audience.recipientAccountIds.map(accountId => ({ kind: 'account' as const, accountId }))] };
+    };
+}
+
+const restrictedCredentialBinding = { scope: 'session', session: 'body.sessionId', allowSessionRuntime: false } as const;
+
 export function registerArtifactDesignBuildUpload(app: Fastify, receiver: Receiver): void {
+    app.post(ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1, {
+        preHandler: app.authenticate,
+        config: { restrictedCredentialBinding },
+        schema: { params: z.strictObject({ id: z.string() }), body: ArtifactDesignBuildAdmissionV1Schema, response: {
+            200: ArtifactDesignBuildAdmissionResultV1Schema, 403: typedRefusal, 404: typedRefusal,
+            409: ArtifactDesignBuildAudienceWidenedV1Schema, 410: typedRefusal, 503: typedRefusal,
+        } },
+    }, async (request, reply) => {
+        const source = { actorAccountId: request.userId, sessionId: request.body.sessionId,
+            authentication: readSessionAccessAuthenticationFromRequest(request) };
+        const result = await inspectArtifactDesignBuildAudience({ ...source, requestId: request.body.requestId, artifactId: request.params.id,
+            admitSourcesInTx: admitBuildSource(source) });
+        if (result.ok !== false) return reply.send({ readers: [] });
+        const { ok: _ok, ...refusal } = result;
+        return reply.code(statusFor(result.error)).send(refusal);
+    });
     app.post(ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1, {
-        config: { restrictedCredentialBinding: { scope: 'session', session: 'body.sessionId', allowSessionRuntime: false } },
+        config: { restrictedCredentialBinding },
         schema: { params: z.strictObject({ id: z.string() }), response: {
             200: ArtifactDesignBuildNumberResultV1Schema, 400: typedRefusal, 403: typedRefusal,
             404: typedRefusal, 409: ArtifactDesignBuildAudienceWidenedV1Schema, 410: typedRefusal,
@@ -72,32 +112,26 @@ export function registerArtifactDesignBuildUpload(app: Fastify, receiver: Receiv
                     // Authenticate the logical metadata before opening any picture segment.
                     await app.authenticate(request, reply);
                     if (reply.sent) throw new Error('Artifact upload authentication refused');
-                    const actorAccountId = request.userId;
-                    const authentication = readSessionAccessAuthenticationFromRequest(request);
-                    const capturedSessionId = authentication.contentDisclosureSessionId;
-                    const signedPresentUser = request.externalActionExecutionAuthorized === true && request.authAuthority === 'present_user';
                     const { sessionId } = value;
+                    if (value.audienceApproval && (sessionId === undefined || request.externalActionExecutionAuthorized !== true
+                        || !request.externalActionReviewedChildAdmission || request.authAuthority !== 'present_user')) {
+                        throw new AppendRefused({ ok: false, error: 'credential_scope_denied' });
+                    }
+                    const authentication = readSessionAccessAuthenticationFromRequest(request);
+                    const source = { actorAccountId: request.userId, sessionId, authentication };
                     const presentPicture = sessionId === undefined && authentication.verifiedPresentAccountCredential
-                        && !capturedSessionId && request.externalActionExecutionAuthorized !== true && !asksWithLimitedAccess(authentication);
+                        && !authentication.contentDisclosureSessionId
+                        && request.externalActionExecutionAuthorized !== true && !asksWithLimitedAccess(authentication);
                     if (sessionId === undefined && !presentPicture) {
                         throw new AppendRefused({ ok: false, error: 'artifact_content_unavailable' });
                     }
-                    const admitSourcesInTx = async (tx: Tx) => {
-                        // This picture came directly from the editor, and retained references already belong to this Design.
-                        if (sessionId === undefined) return 'direct_picture' as const;
-                        if (asksWithLimitedAccess(authentication)
-                            || (capturedSessionId ? capturedSessionId !== sessionId || !authentication.contentDisclosureForOwnAccount
-                                : !authentication.verifiedPresentAccountCredential && !signedPresentUser)) return null;
-                        const source = await resolveSessionAccessForOperation(tx, { accountId: actorAccountId, sessionId,
-                            authentication, capability: 'readTranscript', routing: 'owner' });
-                        if (source.status !== 'allowed' || source.routingSession?.accountId !== actorAccountId) return null;
-                        const audience = await readCurrentSessionPublicationAudienceInTx(tx, { sessionId });
-                        if (!audience.recipientAccountIds.includes(actorAccountId)) return null;
-                        return { admittedSourceAudiences: [audience.recipientAccountIds.map(accountId => ({ kind: 'account' as const, accountId }))] };
-                    };
+                    const admitSourcesInTx = sessionId === undefined
+                        ? async () => 'direct_picture' as const
+                        : admitBuildSource({ ...source, sessionId });
                     const uploads = value.blobs.flatMap(blob => blob.upload ? [blob.upload] : []);
-                    const input = { actorAccountId, artifactId, authentication, ...value, admitSourcesInTx,
-                        pictureModes: uploads.map(upload => upload.t) };
+                    const { audienceApproval, ...metadata } = value;
+                    const input = { ...source, artifactId, ...metadata, admitSourcesInTx,
+                        approvedPrincipals: audienceApproval?.principals, pictureModes: uploads.map(upload => upload.t) };
                     const result = await inspectArtifactDesignBuildAppend(input);
                     if (result.ok !== undefined) throw new AppendRefused(result);
                     admission = { input, result, uploads };
@@ -137,14 +171,14 @@ export function registerArtifactDesignBuildUpload(app: Fastify, receiver: Receiv
             const result = await appendArtifactDesignBuild({ ...admission.input, blobs }, admission.result);
             if (result.ok) return reply.send({ number: result.number });
             const { ok: _ok, ...refusal } = result;
-            return reply.code(statusFor(result.error)).send(refusal);
+            return reply.code(result.error === 'quota_exceeded' ? 413 : statusFor(result.error)).send(refusal);
         } catch (error) {
             if (reply.sent) return;
             if (error instanceof AppendRefused) {
                 const { result } = error;
                 if (result.ok) return reply.send({ number: result.number });
                 const { ok: _ok, ...refusal } = result;
-                return reply.code(statusFor(result.error)).send(refusal);
+                return reply.code(result.error === 'quota_exceeded' ? 413 : statusFor(result.error)).send(refusal);
             }
             const refusal = readArtifactPrivateStorageHttpRefusal(error);
             if (refusal) return reply.code(503).send(refusal.body);
