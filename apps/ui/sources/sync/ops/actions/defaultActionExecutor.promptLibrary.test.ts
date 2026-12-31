@@ -1671,12 +1671,14 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(rpc.session).not.toHaveBeenCalled();
     });
 
-    it.each([
+    it.each<Readonly<{ deliveryMode: 'brokered' | 'direct' | 'vendor-native'; applyTiming?: 'immediate' | 'next_prompt'; explicit: boolean; saved?: true }>>([
         { deliveryMode: 'brokered', applyTiming: 'next_prompt', explicit: true },
         { deliveryMode: 'brokered', applyTiming: 'immediate', explicit: false },
-        { deliveryMode: 'direct', applyTiming: 'next_prompt', explicit: false },
+        { deliveryMode: 'direct', applyTiming: 'immediate', explicit: false },
+        { deliveryMode: 'direct', applyTiming: undefined, explicit: true, saved: true },
+        { deliveryMode: 'direct', applyTiming: 'next_prompt', explicit: false, saved: true },
         { deliveryMode: 'vendor-native', applyTiming: 'next_prompt', explicit: false },
-    ] as const)('requires restart for an active Team change: %j', async ({ deliveryMode, applyTiming, explicit }) => {
+    ])('asks for a restart only when the next message would not use the active Team change: %j', async ({ deliveryMode, applyTiming, explicit, saved }) => {
         const ref = { source: 'team_resource' as const, resourceId: 'resource-1', teamId: 'team-1',
             expectedResourceRevision: 0, deliveryMode,
             agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'muse-spark-1.2' };
@@ -1684,11 +1686,12 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         if (deliveryMode === 'direct') await admitDirectTeamModelOnOwnMachine();
         const { source: _source, ...retainedSelection } = ref;
         const result = await createDefaultActionExecutor().execute('session.model.set', {
-            sessionId: 'session_1', applyTiming,
+            sessionId: 'session_1', ...(applyTiming ? { applyTiming } : {}),
             ...(explicit ? { teamCredentialModel: { kind: 'team_credential_provider_model' as const,
                 ...retainedSelection, modelId: 'muse-spark-1.3' } } : { modelId: 'muse-spark-1.3' }),
         }, { serverId, surface: 'ui' });
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'restart_required' });
+        expect(result, JSON.stringify(result)).toMatchObject(saved
+            ? { ok: true, result: { status: 'intent_updated' } } : { ok: false, errorCode: 'restart_required' });
         expect(SessionModelSelectionV2Schema.parse(remote.readMetadata().modelSelectionIntentV2).ref).toEqual({ ...ref, modelId: 'muse-spark-1.3' });
         const [write] = remote.writes.map(input => SessionTeamCredentialBindingMetadataPatchV1Schema.parse(input));
         if (deliveryMode !== 'vendor-native') {

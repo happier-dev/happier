@@ -651,7 +651,7 @@ describe('setSessionModel', () => {
     resolveSessionTransportContext.mockResolvedValue(transport(true));
     updateSessionMetadataWithRetry.mockImplementation(async (input) => ({ metadata: input.updater(metadata), version: 2 }));
 
-    await setSessionModel({
+    await expect(setSessionModel({
       credentials,
       idOrPrefix: 'sess-1',
       teamCredentialModel: {
@@ -659,7 +659,7 @@ describe('setSessionModel', () => {
         expectedResourceRevision: 7, deliveryMode: 'direct',
         agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model-b',
       },
-    });
+    })).resolves.toMatchObject({ ok: true, status: 'intent_updated' });
     expect(updateSessionMetadataWithRetry).toHaveBeenCalledWith(expect.objectContaining({
       teamCredentialBindings: [{
         v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 7,

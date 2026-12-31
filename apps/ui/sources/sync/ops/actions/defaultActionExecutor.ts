@@ -28,7 +28,7 @@ import type { MachinePoolCreateInputV1 } from '@happier-dev/protocol/machines/po
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import { createMachinePoolPrivateLabelClientForAccount, openMachinePoolPrivateViewV1 } from '@/sync/ops/machinePoolPrivateLabelProjection';
-import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
+import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientTeamCredentialModelForModelIntent, teamModelAppliesWithNextMessage } from '@happier-dev/agents/session/state/metadataReaders';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
@@ -6616,10 +6616,9 @@ function deferActionPort<T>(create: () => T): () => T {
           });
           const state = candidate.readState();
           if (!state.accepted || state.updatedAt === null) return uncommitted();
-          const isAmbientBrokeredNextPrompt = args.teamCredentialModel === undefined
-            && requested.deliveryMode === 'brokered' && args.applyTiming === 'next_prompt';
-          const isDirectNextPrompt = prepareDirectTeamModelCommit !== undefined && args.applyTiming !== 'immediate';
-          if (observedActive && !isAmbientBrokeredNextPrompt && !isDirectNextPrompt) {
+          if (observedActive && !teamModelAppliesWithNextMessage(requested.deliveryMode, {
+            applyTiming: args.applyTiming, keepsTeamSource: args.teamCredentialModel === undefined,
+          })) {
             return { ok: false, errorCode: 'restart_required', error: 'restart_required', details: {
               status: 'restart_required', reason: 'team_resource_binding_changed', requestedTeamSelection: requested,
             } };

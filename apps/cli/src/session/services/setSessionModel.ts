@@ -1,4 +1,4 @@
-import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
+import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientTeamCredentialModelForModelIntent, teamModelAppliesWithNextMessage } from '@happier-dev/agents/session/state/metadataReaders';
 import type { StoredCredentials } from '@/persistence';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderBoundModelRefSchema, SessionActiveModelSelectionV1Schema, SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
@@ -14,7 +14,7 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import type { CallerInputConstraintsV1, ProviderConnectionId, ProviderBoundModelRef, SessionModelSelectionV2, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
-import { readTeamCredentialProviderModelSelection, resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -427,13 +427,9 @@ export async function setSessionModel(params: Readonly<{
           reason: 'session_activated_before_team_resource_commit',
         };
       }
-      const retainedTeamModel = resolveAmbientTeamCredentialModelForModelIntent(metadata, requested.modelId);
-      const appliesOnNextPrompt = (requested.deliveryMode === 'direct' && params.applyTiming !== 'immediate'
-        && (commitDirectTeamModel !== undefined || (retainedTeamModel?.agentTargetKey === requested.agentTargetKey
-          && resolveRetainedTeamProviderBindingRevisionV1(retainedTeamModel, requested) !== null)))
-        || (params.teamCredentialModel === undefined && requested.deliveryMode === 'brokered'
-          && params.applyTiming === 'next_prompt');
-      if (observedActive && !appliesOnNextPrompt) {
+      if (observedActive && !teamModelAppliesWithNextMessage(requested.deliveryMode, {
+        applyTiming: params.applyTiming, keepsTeamSource: params.teamCredentialModel === undefined,
+      })) {
         return {
           ok: false,
           status: 'restart_required',
