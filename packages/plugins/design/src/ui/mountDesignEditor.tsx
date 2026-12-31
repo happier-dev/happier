@@ -3611,9 +3611,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     // A matching frame can outlive the Work revision that made this inverse safe.
     if (artifact && designHistoryRequiresWorkRevision(entry)
         && readRevision(result).bodyVersion !== artifact.revision.bodyVersion) return;
-    if (replacing) layerHistory.replace(replacing, entry);
-    else layerHistory.record(entry, replaying);
-    return entry;
+    // Undoing a lock change or taking back a locked copy has to pass the lock.
+    const accepted = !entry.group && !entry.allowLocked
+      && designLayerInversePassesLock(entry.inverse, committed?.frames[entry.frameId]?.layerTree)
+      ? { ...entry, allowLocked: true } : entry;
+    if (replacing) layerHistory.replace(replacing, accepted);
+    else layerHistory.record(accepted, replaying);
+    return accepted;
   }
 
   function reconcileObservedSaves(previous: DesignWorkV1, previousBodyVersion: number, opened: DesignArtifactEditorOpened) {
@@ -4520,16 +4524,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         return true;
       }
       if (inverse.success && inverse.data.length) {
-        // Undoing a lock change or taking back a locked copy has to pass the lock.
-        const entry: DesignLayerHistoryEntry = {
-          frameId, inverse: inverse.data,
-          allowLocked: allowLocked || designLayerInversePassesLock(inverse.data, committed?.frames[frameId]?.layerTree),
+        const step: DesignLayerHistoryEntry = {
+          frameId, inverse: inverse.data, allowLocked,
           ...(cutoutNodeId ? { cutoutNodeId } : {}),
           ...(artifact && agentTitle !== undefined ? { agentFrameRevision: frameRevision } : {}),
         };
         if (observed?.restore) layerHistory.invalidate(previous => previous === observed.restore);
         const derived = observed?.derived;
-        if (!recordSavedLayerHistory(entry, result, replaying, derived)) return false;
+        const entry = recordSavedLayerHistory(step, result, replaying, derived);
+        if (!entry) return false;
         const receiptRevision = artifact && agentTitle !== undefined ? readRevision(result) : undefined;
         if (agentTitle !== undefined && (!derived || agentEdit?.entry === derived
             || (committed?.frames[frameId]?.frameRevision === frameRevision

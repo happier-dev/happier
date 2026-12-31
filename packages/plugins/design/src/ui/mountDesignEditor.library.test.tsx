@@ -2426,4 +2426,19 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   await refuseThenRetry(() => button(host, 'Detach')!.click());
   expect(await placements()).toHaveLength(0);
   expect(text((await read()).work)).toContain('Another block');
+
+  await run(DESIGN_BLOCK_ACTION_IDS.put, {
+    ref: home('acme'), expectedRevision: rows.get('acme')!.revision, blockId: 'locked', title: 'Locked badge',
+    layerTree: importDesignHtml('<aside data-design-lock="full">Locked badge</aside>'),
+  });
+  const lockedPanel = await openInsertPanel(host, 'components');
+  await vi.waitFor(() => expect(insertChoice(lockedPanel, 'Locked badge')).toBeDefined());
+  const beforeLocked = await read();
+  await act(async () => insertChoice(lockedPanel, 'Locked badge').click());
+  const afterLocked = await read();
+  expect(text(afterLocked.work)).toContain('Locked badge');
+  await act(async () => host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.click());
+  expect(text((await read()).work)).toBe(text(beforeLocked.work));
+  await act(async () => host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Redo"]')!.click());
+  expect((await read()).work.frames[frameId]!.layerTree).toEqual(afterLocked.work.frames[frameId]!.layerTree);
 });
