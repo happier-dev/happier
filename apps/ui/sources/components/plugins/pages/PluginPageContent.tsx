@@ -734,6 +734,8 @@ export function PluginPageContent(props: Readonly<{
                         subjectName={headerTitle}
                         reasonCode={viewPlacement.errorCode}
                         onRetry={viewPlacement.retry}
+                    /> : viewPlacement.pending ? <PluginSurfaceFallback
+                        testID="plugin-app-page-loading" state="loading"
                     /> : <PluginSurfacePlacementHost
                         // Keeps the page's name and loading frame up while the host's code arrives, as the host itself does next.
                         codeFallback={<PluginSurfaceFallback testID="plugin-app-page-loading" state="loading" />}

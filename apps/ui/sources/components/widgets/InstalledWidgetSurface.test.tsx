@@ -4,10 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { normalizePluginUiInlineSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { widgetExecutionOrigin, widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { unionPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
@@ -39,6 +41,12 @@ const state = vi.hoisted(() => ({
     push: vi.fn(),
 }));
 
+const placementAction = vi.hoisted(() => ({
+    pending: [] as Array<(value: unknown) => void>,
+    wake: 0,
+    presented: true,
+}));
+
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: state.push } }).module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
@@ -47,6 +55,24 @@ vi.mock('@/components/plugins/surfaces', () => ({
         state.mounts.push(props);
         return React.createElement('PluginInlineSurfaceHost');
     },
+}));
+vi.mock('@/components/artifacts/useArtifactAudience', () => ({
+    useArtifactAudienceWake: () => placementAction.wake,
+}));
+vi.mock('@/components/ui/presentation/PluginSurfaceFocusEligibility', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/ui/presentation/PluginSurfaceFocusEligibility')>()),
+    useLayoutPresentationActive: () => placementAction.presented,
+}));
+vi.mock('@/components/appShell/currentUiContext/contributedActionInvocation', () => ({
+    executeCapturedScopeContributedAction: vi.fn(() => new Promise(resolve => {
+        placementAction.pending.push(resolve);
+    })),
+}));
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', () => ({
+    createFrontDoorActionExecute: vi.fn(() => ({})),
+}));
+vi.mock('@/sync/domains/server/resolvePortableServerIdentityForRoutingId', () => ({
+    resolvePortableServerIdentityForRoutingId: () => 'server-identity-a',
 }));
 
 // Store hooks are a process boundary for this focused mount test. Keep the mock
@@ -305,6 +331,164 @@ describe('InstalledWidgetSurface', () => {
         expect(state.mounts[0]!.inlineMount).toEqual({ role: WIDGET_ROLE, presentation: 'content' });
     });
 
+    it('waits for saved View placement before mounting, then uses the hosted resource', async () => {
+        const accountLifetime = {
+            scope: { serverId: 'home-a', accountId: 'account-a' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        } satisfies ServerAccountScopeLifetime;
+        const appProjection = widgetProjectionOf(
+            [{ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID, title: 'Latest', target: 'app' }],
+            { [ANALYTICS_VIEWS_PLUGIN_ID]: widgetInstalledPackage(ANALYTICS_VIEWS_PLUGIN_ID, 'Review Assistant') },
+        );
+        const screen = await renderScreen(React.createElement(InstalledWidgetSurface, {
+            target: { kind: 'app' as const }, recordRevision: 'r',
+            source: { kind: 'installedSurface' as const, surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
+            input: { artifactId: 'artifact-1' }, presentation: 'content' as const,
+            runtime: runtime({ pluginUiProjection: appProjection, accountLifetime }), testID: 'saved-view-widget',
+        }));
+
+        expect(state.mounts).toHaveLength(0);
+        expect(screen.findByTestId('widget-source-loading')).toBeTruthy();
+        expect(placementAction.pending).toHaveLength(1);
+
+        await act(async () => {
+            placementAction.pending.shift()?.({ ok: true, result: { kind: 'hosted' } });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(state.mounts).toHaveLength(1);
+        expect(state.mounts[0]!.hostedSavedView).toBe(true);
+        expect(screen.findByTestId('saved-view-widget')).toBeTruthy();
+    });
+
+    it('keeps a database View on its admitted computer placement', async () => {
+        const accountLifetime = {
+            scope: { serverId: 'home-a', accountId: 'account-a' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        } satisfies ServerAccountScopeLifetime;
+        const appProjection = widgetProjectionOf(
+            [{ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID, title: 'Latest', target: 'app' }],
+            { [ANALYTICS_VIEWS_PLUGIN_ID]: widgetInstalledPackage(ANALYTICS_VIEWS_PLUGIN_ID, 'Review Assistant') },
+        );
+        await renderScreen(React.createElement(InstalledWidgetSurface, {
+            target: { kind: 'app' as const }, recordRevision: 'r',
+            source: { kind: 'installedSurface' as const, surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
+            input: { artifactId: 'artifact-2' }, presentation: 'content' as const,
+            runtime: runtime({ pluginUiProjection: appProjection, accountLifetime }), testID: 'database-view-widget',
+        }));
+
+        expect(state.mounts).toHaveLength(0);
+        await act(async () => {
+            placementAction.pending.shift()?.({ ok: true, result: { machineId: 'machine-1', installationId: 'installation-1' } });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(state.mounts).toHaveLength(1);
+        expect(state.mounts[0]!.hostedSavedView).toBe(false);
+        expect(state.mounts[0]!.automaticPlacement).toEqual({
+            serverIdentityId: 'server-identity-a', machineId: 'machine-1', installationId: 'installation-1',
+        });
+    });
+
+    it('keeps the settled hosted placement mounted while a View record update resolves again', async () => {
+        const accountLifetime = {
+            scope: { serverId: 'home-a', accountId: 'account-a' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        } satisfies ServerAccountScopeLifetime;
+        const appProjection = widgetProjectionOf(
+            [{ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID, title: 'Latest', target: 'app' }],
+            { [ANALYTICS_VIEWS_PLUGIN_ID]: widgetInstalledPackage(ANALYTICS_VIEWS_PLUGIN_ID, 'Review Assistant') },
+        );
+        const props = {
+            target: { kind: 'app' as const }, recordRevision: 'r',
+            source: { kind: 'installedSurface' as const, surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
+            input: { artifactId: 'artifact-retained' }, presentation: 'content' as const,
+            runtime: runtime({ pluginUiProjection: appProjection, accountLifetime }), testID: 'retained-view-widget',
+        };
+        const screen = await renderScreen(React.createElement(InstalledWidgetSurface, props));
+        await act(async () => {
+            placementAction.pending.shift()?.({ ok: true, result: { kind: 'hosted' } });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(screen.findByTestId('widget-source-loading')).toBeNull();
+        placementAction.wake = 1;
+        await screen.update(React.createElement(InstalledWidgetSurface, props));
+        expect(screen.findByTestId('widget-source-loading')).toBeNull();
+        expect(state.mounts.at(-1)?.hostedSavedView).toBe(true);
+        expect(placementAction.pending).toHaveLength(1);
+        await act(async () => {
+            placementAction.pending.shift()?.({ ok: true, result: { kind: 'hosted' } });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(screen.findByTestId('widget-source-loading')).toBeNull();
+        expect(state.mounts.at(-1)?.hostedSavedView).toBe(true);
+    });
+
+    it('does not reuse a settled placement for another Account', async () => {
+        const accountA = {
+            scope: { serverId: 'home-a', accountId: 'account-a' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        } satisfies ServerAccountScopeLifetime;
+        const accountB = {
+            scope: { serverId: 'home-a', accountId: 'account-b' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        } satisfies ServerAccountScopeLifetime;
+        const appProjection = widgetProjectionOf(
+            [{ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID, title: 'Latest', target: 'app' }],
+            { [ANALYTICS_VIEWS_PLUGIN_ID]: widgetInstalledPackage(ANALYTICS_VIEWS_PLUGIN_ID, 'Review Assistant') },
+        );
+        const props = {
+            target: { kind: 'app' as const }, recordRevision: 'account-change',
+            source: { kind: 'installedSurface' as const, surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
+            input: { artifactId: 'artifact-account-isolation' }, presentation: 'content' as const,
+            runtime: runtime({ pluginUiProjection: appProjection, accountLifetime: accountA }), testID: 'account-isolation-widget',
+        };
+        const screen = await renderScreen(React.createElement(InstalledWidgetSurface, props));
+        await act(async () => {
+            placementAction.pending.shift()?.({ ok: true, result: { kind: 'hosted' } });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(state.mounts.at(-1)?.hostedSavedView).toBe(true);
+
+        await screen.update(React.createElement(InstalledWidgetSurface, {
+            ...props, runtime: runtime({ pluginUiProjection: appProjection, accountLifetime: accountB }),
+        }));
+        expect(screen.findByTestId('widget-source-loading')).toBeTruthy();
+        expect(placementAction.pending).toHaveLength(1);
+    });
+
+    it('keeps an unopened View tab on the existing ordinary host while inactive', async () => {
+        const accountLifetime = {
+            scope: { serverId: 'home-a', accountId: 'account-a' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        } satisfies ServerAccountScopeLifetime;
+        placementAction.presented = false;
+        const appProjection = widgetProjectionOf(
+            [{ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID, title: 'Latest', target: 'app' }],
+            { [ANALYTICS_VIEWS_PLUGIN_ID]: widgetInstalledPackage(ANALYTICS_VIEWS_PLUGIN_ID, 'Review Assistant') },
+        );
+        const screen = await renderScreen(React.createElement(InstalledWidgetSurface, {
+            target: { kind: 'app' as const }, recordRevision: 'inactive',
+            source: { kind: 'installedSurface' as const, surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
+            input: { artifactId: 'artifact-inactive' }, presentation: 'content' as const,
+            runtime: runtime({ pluginUiProjection: appProjection, accountLifetime }), testID: 'inactive-view-widget',
+        }));
+        expect(screen.findByTestId('widget-source-loading')).toBeNull();
+        expect(placementAction.pending).toHaveLength(0);
+        expect(state.mounts.at(-1)?.hostedSavedView).toBe(false);
+    });
+
     it('never mounts a Session widget on the App host, or an App widget on a Session', async () => {
         const appProjection = widgetProjectionOf(
             [{ pluginId: 'acme.review', localId: 'latest', title: 'Latest', target: 'app' }],
@@ -336,6 +520,9 @@ describe('InstalledWidgetSurface', () => {
         standardCleanup();
         state.mounts = [];
         state.legacyIdOnlySession = createSessionFixture({ id: 'session-1', serverId: 'home-a' });
+        placementAction.pending = [];
+        placementAction.wake = 0;
+        placementAction.presented = true;
     });
 
     it('forwards the item\'s exact persisted bounded input as the plugin launch input', async () => {

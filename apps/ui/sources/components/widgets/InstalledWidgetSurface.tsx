@@ -336,6 +336,9 @@ function MountedAppWidget(props: MountedWidgetProps & Readonly<{ projectContext?
         launchInput: props.input, account: props.runtime.accountLifetime, active: presented && inlineMount !== null,
     });
     if (!placement || !inlineMount) return null;
+    if (viewPlacement.pending) return <WidgetBodyLoading
+        testID="widget-source-loading" diagnosticCode={null} accessibilityLabel={t('common.loading')}
+    />;
     if (viewPlacement.errorCode) return <PluginSurfaceFallback
         testID="widget-source-unavailable"
         reasonCode={viewPlacement.errorCode}

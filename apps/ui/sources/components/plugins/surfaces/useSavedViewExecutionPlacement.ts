@@ -64,11 +64,12 @@ export function useSavedViewExecutionPlacement(params: Readonly<{
         wake: typeof wake;
         placement: Placement;
     }> | null>(null);
-    const placement = resolved && resolved.artifactId === artifactId && resolved.account === account && resolved.wake === wake
-        ? resolved.placement : undefined;
+    const sameArtifactAccount = resolved !== null && resolved.artifactId === artifactId && resolved.account === account;
+    const settledForWake = sameArtifactAccount && resolved.wake === wake;
+    const placement = sameArtifactAccount && (settledForWake || !resolved.placement.errorCode) ? resolved.placement : undefined;
     const retryPlacement = React.useCallback(() => setResolved(null), []);
     React.useEffect(() => {
-        if (!active || !artifactId || !account?.isCurrent() || placement) return;
+        if (!active || !artifactId || !account?.isCurrent() || settledForWake) return;
         const controller = new AbortController();
         const retirement = account.onRetire(() => controller.abort());
         const settle = (next: Placement) => {
@@ -80,11 +81,12 @@ export function useSavedViewExecutionPlacement(params: Readonly<{
             controller.abort();
             retirement.dispose();
         };
-    }, [account, active, artifactId, placement, wake]);
+    }, [account, active, artifactId, settledForWake, wake]);
     return {
         target: artifactId && !placement ? null : placement?.target,
         hosted: placement?.hosted === true,
         errorCode: placement?.errorCode,
+        pending: Boolean(active && artifactId && account && !placement),
         retry: retryPlacement,
     };
 }

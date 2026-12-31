@@ -29,7 +29,7 @@ import { createWidgetSnapshotCaptureSlot } from '@/components/widgets/definition
 import { act, renderScreen, flushHookEffects, standardCleanup, createDeferred } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
-import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -265,7 +265,10 @@ it.each([
     const features = createRootLayoutFeaturesResponse({ features: { plugins: {
         enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true }, hostedWeb: { enabled: true } },
     } }, capabilities: { serverIdentity: { serverIdentityId } } });
-    let hostedValue = 23;
+    const exerciseReopen = source === 'hosted analytics' && surface === 'Board' && mode === 'e2ee';
+    let placementGate: ReturnType<typeof createDeferred<void>> | undefined;
+    let heldReads = 0;
+    let hostedValue = exerciseReopen ? 21 : 23;
     let hostedReads = 0;
     let notifyHostedAnalytics: (() => void) | undefined;
     const connection = await restoreServerAccountForTest({ serverUrl: `https://${scenarioId}.widget-auto.test`, serverIdentityId, accountId,
@@ -304,6 +307,10 @@ it.each([
             }
             const collections = sqlite?.answer(path, init);
             if (collections) return collections;
+            if (placementGate && path === '/v1/artifacts/read' && init?.method === 'POST') {
+                heldReads++;
+                await placementGate.promise;
+            }
             const artifactResponse = artifactStore.handle(path, init);
             if (artifactResponse) return artifactResponse;
             return http.request(url, init);
@@ -347,13 +354,24 @@ it.each([
         </AppShellPluginUiProjectionProvider>
         </SideChatHost></CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
     </InjectedAuthProvider>);
+    if (exerciseReopen) placementGate = createDeferred<void>();
     let screen = await renderSurface();
+    const pendingMounts: number[] = [];
+    const settlePlacement = async () => {
+        if (!placementGate) return;
+        await vi.waitFor(() => expect(heldReads).toBeGreaterThan(0));
+        await flushHookEffects();
+        pendingMounts.push(screen.tree.root.findAllByType(PluginSurfaceHost).length);
+        placementGate.resolve();
+        placementGate = undefined;
+    };
     const showsAnalytics = () => vi.waitFor(() => {
         const label = `Hosted analytics page ${hostedValue}`;
         const bucket = screen.findHostByTestId(`plugin-declarative-chart-bucket-${JSON.stringify(label)}`);
         expect(bucket?.props.accessibilityLabel ?? screen.getTextContent()).toContain(label);
     });
     try {
+        await settlePlacement();
         if (sqlite) {
             await vi.waitFor(() => {
                 const diagnostics = screen.tree.root.findAll(node => typeof node.type === 'string'
@@ -378,6 +396,18 @@ it.each([
         const chart = screen.findHostByTestId('plugin-declarative-chart')!;
         await act(async () => chart.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 180 } } }));
         await showsAnalytics();
+        if (exerciseReopen) {
+            await screen.unmount();
+            // Reuse the Board's previously saved binding. Change the data without a mounted observer or a Refresh.
+            hostedValue = 48;
+            heldReads = 0;
+            placementGate = createDeferred<void>();
+            screen = await renderSurface();
+            await settlePlacement();
+            await showsAnalytics();
+            expect(screen.getTextContent()).not.toContain('stale_surface');
+            expect(pendingMounts, 'The same saved binding showed 21 first and 48 after reopening, without stale_surface').toEqual([0, 0]);
+        }
         hostedValue = 47;
         if (surface === 'Board') {
             await vi.waitFor(() => expect(snapshotSlot.capture()?.current).toBe(true));
@@ -407,6 +437,7 @@ it.each([
         }
         expect(rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(0);
     } finally {
+        placementGate?.resolve();
         await screen.unmount();
     }
 });
@@ -486,14 +517,19 @@ it.each([
             id: selectedMachine.id, installationId: selectedMachine.installationId, snapshots: httpMaterializations.snapshots,
         });
     })() : null;
-    const artifactStore = sqlite ? createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' }) : null;
+    const artifactStore = analytics ? createArtifactStoreBoundary({
+        ownerAccountId: () => accountId, encryptionMode: scenario.encrypted ? 'e2ee' : 'plain',
+    }) : null;
     const http = createHomeHubArtifactHttpBoundary(accountId, undefined, { machines: rows, pluginMaterializations: httpMaterializations });
     const optionActionRequests: string[] = [];
-    const credentials = 'encrypted' in scenario && scenario.encrypted ? {
+    const secret = 'encrypted' in scenario && scenario.encrypted ? Buffer.alloc(32, 7) : undefined;
+    const credentials = secret ? {
         token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
-        secret: Buffer.alloc(32, 7).toString('base64url'),
+        secret: secret.toString('base64url'),
     } : undefined;
-    const currentness = credentials ? createAccountEncryptionCurrentnessFixtureForCredentials(credentials) : undefined;
+    const currentness = secret ? await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        secret, homeId: serverIdentityId, accountId,
+    }) : undefined;
     if (currentness) setSocketInitialCurrentnessBoundary(() => currentness);
     const features = createRootLayoutFeaturesResponse({ features: { plugins: {
         enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true }, hostedWeb: { enabled: true } },
@@ -515,11 +551,21 @@ it.each([
         } });
     const lifetime = captureActiveServerAccountScopeLifetime()!;
     if (analytics) primeServerFeaturesSnapshot({ serverId: lifetime.scope.serverId, snapshot: { status: 'ready', features } });
-    if (sqlite) {
+    if (artifactStore) {
         const artifacts = await captureLazyActionAccountContext(lifetime.scope.serverId);
         try {
+            // The Machine projection cases use a saved collector View. The source-run
+            // case exercises database placement through the real Workbench collections.
             const content = encodeAnalyticsViewArtifact({ title: 'Recent orders',
-                source: { kind: 'database-query', savedQuery: sqlite.savedQuery }, presentation: { kind: 'table' } });
+                source: sqlite ? { kind: 'database-query', savedQuery: sqlite.savedQuery } : {
+                    kind: 'product-analytics', collectorMachineId: ids[0],
+                    query: { operation: 'breakdown', input: {
+                        serverId: lifetime.scope.serverId, environmentId: 'orders-environment', since: 0, until: 3_600_000,
+                        dimension: { kind: 'path' }, limit: 10,
+                    } },
+                },
+                presentation: sqlite ? { kind: 'table' } : { kind: 'chart', measure: 'events' },
+            });
             await artifacts.createArtifactDocument({ artifactId, ...content });
             // Placement can read the definition before the Machine refuses its document to the other Board owner.
             await artifacts.createArtifactDocument({ artifactId: excludedArtifactId, ...content });
