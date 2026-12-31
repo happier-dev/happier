@@ -12,9 +12,38 @@ vi.mock('expo-router/build/react-navigation/native/index', async () =>
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const { storage } = await import('@/sync/domains/state/storage');
-const { useSkillAdded } = await import('./storeAdded');
+const { useCopyAdded, useSkillAdded } = await import('./storeAdded');
 
 afterEach(() => { standardCleanup(); rpc.reset(); });
+
+it('only marks the copied kind as Added when a catalog shares an item id', async () => {
+    const prompt = { kind: 'prompt', sourceId: 'test:catalog', itemId: 'review', title: 'Review', version: '1' } as const;
+    const workflow = { ...prompt, kind: 'workflow' } as const;
+    const { parseHappierCatalogV1 } = await import('@happier-dev/protocol/registries');
+    const catalog = parseHappierCatalogV1({ v: 1, kind: 'happier-catalog', items: [{ summary: prompt }, { summary: workflow }] });
+    const home = await createSeededSkillsHome('https://store-copy-membership.test', { skills: [] });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(home.home.id);
+    const artifactId = 'held-prompt';
+    const hook = await renderHook(() => useCopyAdded(true));
+    try {
+        expect(catalog.items.map(({ summary }) => hook.getCurrent()(summary))).toEqual([false, false]);
+        await account.createArtifactDocument({
+            artifactId,
+            header: { v: 1, kind: 'prompt_doc.v2', title: 'Review', storeCopy: { lineage: {
+                source: { sourceId: prompt.sourceId, itemId: prompt.itemId, version: prompt.version },
+                baseContentHash: 'a'.repeat(64),
+            } } },
+            body: JSON.stringify({ v: 1, markdown: 'Review this change.', createdAtMs: 1, updatedAtMs: 1 }),
+        });
+        const current = await account.fetchArtifact(artifactId);
+        if (!current?.isDecrypted) throw new Error('Expected copied Prompt');
+        await act(async () => { storage.getState().applyArtifacts([current], storage.getState().artifacts, 'browserListed'); });
+        await vi.waitFor(() => expect(catalog.items.map(({ summary }) => hook.getCurrent()(summary))).toEqual([true, false]));
+        await act(async () => { storage.getState().deleteArtifact(artifactId); });
+        await vi.waitFor(() => expect(catalog.items.map(({ summary }) => hook.getCurrent()(summary))).toEqual([false, false]));
+    } finally { account.dispose(); await hook.unmount(); await home.dispose(); }
+});
 
 it('publishes a Skill Added fact only for library changes, with zero renders or reads for Machine arrivals', async () => {
     const item: RegistryCatalogItemSummary = { kind: 'skill', sourceId: 'test:skills', itemId: 'review', title: 'Review', version: '1' };
