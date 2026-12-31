@@ -48,6 +48,10 @@ import { registerSessionOrganizationRoutes } from '@/app/api/routes/session/regi
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { registerTeamRoutes } from '@/app/teams/registerTeamRoutes';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { inTx } from '@/storage/inTx';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
@@ -145,6 +149,8 @@ describe('Review read Actions through authenticated HTTP', () => {
         artifactsRoutes(app);
         registerAccountEncryptionRoutes(app);
         registerProjectAccountRowRoutes(app);
+        projectSourceRoutes(app);
+        registerTeamRoutes(app);
         registerSessionListingRoutes(app);
         registerSessionOrganizationRoutes(app);
         registerReviewHumanRoutes(app);
@@ -1171,9 +1177,13 @@ describe('Review read Actions through authenticated HTTP', () => {
         });
     });
 
-    it.each((['private_default', 'team_default', 'team_required'] as const).flatMap(reviewCreationPolicy =>
-        (['engine', 'person'] as const).map(reviewerKind => ({ reviewCreationPolicy, reviewerKind }))))(
-        'applies the selected Session Project policy through review.start ($reviewCreationPolicy/$reviewerKind)', async ({ reviewCreationPolicy, reviewerKind }) => {
+    const audiencePolicyCases = (['private_default', 'team_default', 'team_required'] as const).flatMap(reviewCreationPolicy =>
+        (['engine', 'person'] as const).map(reviewerKind => ({ reviewCreationPolicy, reviewerKind, reviewerPolicy: 'none' as const })));
+    it.each([...audiencePolicyCases, ...(['team', 'project'] as const).map(reviewerPolicy => ({
+        reviewCreationPolicy: 'team_required' as const, reviewerKind: 'person' as const, reviewerPolicy,
+    }))])(
+        'applies the selected Session Project policy through review.start ($reviewCreationPolicy/$reviewerKind/$reviewerPolicy)',
+        async ({ reviewCreationPolicy, reviewerKind, reviewerPolicy }) => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
             await makeShareEligibleForTest(owner.id, [outsider.id]);
@@ -1228,17 +1238,163 @@ describe('Review read Actions through authenticated HTTP', () => {
                         baseline: { machineId, directory: harness.baseDir }, roles: {}, ledSubtreeSessionIds: [],
                         workDepthLimit: 4, callerPermissionCeiling: 'read-only' },
                 } as const;
-                const result = await executor.execute('review.start', input, context);
-                expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-                if (!result.ok) throw new Error(result.error);
-                const receipt = readReviewStartActionResultV1(result.result, { reviewers });
-                if (receipt.kind !== 'native' || !receipt.reviewRound) throw new Error('Expected the admitted Review');
-                const artifactId = receipt.reviewRound.reviewId;
+                const startReview = async (selected = reviewers) => {
+                    const result = await executor.execute('review.start', { ...input, reviewers: selected }, context);
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                    if (!result.ok) throw new Error(result.error);
+                    const receipt = readReviewStartActionResultV1(result.result, { reviewers: selected });
+                    if (receipt.kind !== 'native' || !receipt.reviewRound) throw new Error('Expected the admitted Review');
+                    return receipt.reviewRound.reviewId;
+                };
+                const artifactId = await startReview();
                 expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({ projectSourceId: source.source.id });
                 const grants = await db.artifactGrant.findMany({ where: { artifactId } });
                 expect(grants).toMatchObject(reviewCreationPolicy === 'private_default' ? [] : [{ teamId: team.id,
                     accessLevel: 'edit', requiredByTeamPolicy: reviewCreationPolicy === 'team_required' }]);
                 expect(grants).toHaveLength(reviewCreationPolicy === 'private_default' ? 0 : 1);
+                if (reviewerPolicy !== 'none') {
+                    const teammate = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: teammate.id, role: 'member' } });
+                    const teamManager = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: teamManager.id, role: 'admin' } });
+                    const requiredReviewerAccountIds = [owner.id, teammate.id, outsider.id];
+                    let sourceRevision = source.source.revision;
+                    const humanToken = (accountId: string) => auth.createToken(accountId, undefined, {
+                        signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                    });
+                    const teamPolicyPath = homeDomainActionPathForMethod('teams.policy.set', 'POST');
+                    const sourcePath = `/v1/projects/sources/${source.source.id}`;
+                    const headersFor = (readerToken: string) => ({ authorization: `Bearer ${readerToken}` });
+                    const setPolicy = (readerToken: string, ids: string[]) => reviewerPolicy === 'team'
+                        ? app.inject({ method: 'POST', url: teamPolicyPath, headers: headersFor(readerToken),
+                            payload: { v: 1, teamId: team.id, requiredReviewerAccountIds: ids } })
+                        : app.inject({ method: 'PATCH', url: sourcePath, headers: headersFor(readerToken),
+                            payload: { serverId: origin, sourceId: source.source.id, expectedRevision: sourceRevision,
+                                patch: { requiredReviewerAccountIds: ids } } });
+                    const readHuman = (reviewId: string, readerToken: string) => app.inject({
+                        method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headersFor(readerToken),
+                    });
+                    const preview = (readerToken: string) => app.inject({ method: 'POST', headers: headersFor(readerToken),
+                        url: homeDomainActionPathForMethod(REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, 'POST'),
+                        payload: { projectSourceId: source.source.id },
+                    });
+                    const requested = (accountId: string, needsAccess: boolean, roundOrdinal = 1, requiredByPolicy = false) => expect.objectContaining({
+                        roundOrdinal, principal: { kind: 'account', accountId }, required: true, needsAccess,
+                        ...(requiredByPolicy ? { requiredByPolicy: true } : {}),
+                    });
+                    const explicitOnly = [requested(owner.id, false)];
+                    const before = await readHuman(artifactId, token);
+                    expect(before.statusCode, before.body).toBe(200);
+                    expect(before.json().requests).toEqual(explicitOnly);
+                    expect((await preview(token)).json()).not.toHaveProperty('requiredReviewerPolicySources');
+
+                    if (reviewerPolicy === 'project') {
+                        const managerToken = await humanToken(teamManager.id);
+                        const managerTeam = await db.team.create({ data: { name: 'Manager Share Team', externalSharingPolicy: 'allowed' } });
+                        await db.teamMembership.createMany({ data: [
+                            { teamId: managerTeam.id, accountId: owner.id, role: 'owner' },
+                            { teamId: managerTeam.id, accountId: teamManager.id, role: 'admin' },
+                        ] });
+                        const managerSource = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                            serverId: origin, requestKey: randomUUID(), name: 'Owner Source', owner: { kind: 'account', accountId: owner.id }, audience: [],
+                        }));
+                        if (!managerSource.ok) throw new Error(managerSource.error);
+                        await db.projectSource.update({ where: { id: managerSource.source.id }, data: {
+                            audience: [{ principal: { kind: 'team', teamId: managerTeam.id }, level: 'view' }],
+                        } });
+                        const managerAttempt = await app.inject({ method: 'PATCH', url: `/v1/projects/sources/${managerSource.source.id}`,
+                            headers: headersFor(managerToken), payload: { serverId: origin, sourceId: managerSource.source.id,
+                                expectedRevision: managerSource.source.revision, patch: { requiredReviewerAccountIds: [outsider.id] } } });
+                        expect(managerAttempt.statusCode, managerAttempt.body).toBe(403);
+                        expect(managerAttempt.json()).toMatchObject({ ok: false, error: 'source_access_denied' });
+                        expect(await db.projectSource.findUnique({ where: { id: managerSource.source.id }, select: { revision: true } }))
+                            .toMatchObject({ revision: managerSource.source.revision });
+                        const mixed = await app.inject({ method: 'PATCH', url: sourcePath, headers, payload: {
+                            serverId: origin, sourceId: source.source.id, expectedRevision: sourceRevision,
+                            patch: { name: 'Unexpected name', requiredReviewerAccountIds },
+                        } });
+                        expect(mixed.statusCode, mixed.body).toBe(400);
+                        expect(mixed.json()).toMatchObject({ ok: false, error: 'source_invalid' });
+                        expect(await db.projectSource.findUnique({ where: { id: source.source.id } })).toMatchObject({
+                            name: 'Action Project', revision: sourceRevision,
+                        });
+                    }
+                    for (const id of [randomUUID(), teammate.id.toUpperCase(), 'r'.repeat(191), 'invalid\0id']) {
+                        const invalidRule = await setPolicy(token, [id]);
+                        expect(invalidRule.json()).toMatchObject(reviewerPolicy === 'team'
+                            ? { error: 'invalid_team_input' } : { ok: false, error: 'source_invalid' });
+                    }
+                    expect((await preview(token)).json()).not.toHaveProperty('requiredReviewerPolicySources');
+                    const policyWrite = await setPolicy(token, [...requiredReviewerAccountIds, owner.id]);
+                    expect(policyWrite.statusCode, policyWrite.body).toBe(200);
+                    const written = policyWrite.json();
+                    const rule = reviewerPolicy === 'team' ? written.policy.requiredReviewerAccountIds : written.requiredReviewerAccountIds;
+                    expect(rule).toEqual([...requiredReviewerAccountIds].sort());
+                    if (reviewerPolicy === 'project') sourceRevision = written.source.revision;
+                    const teammateToken = await humanToken(teammate.id);
+                    const teammatePreview = await preview(teammateToken);
+                    expect(teammatePreview.statusCode, teammatePreview.body).toBe(200);
+                    expect(teammatePreview.json()).toMatchObject({ requiredReviewerPolicySources: [reviewerPolicy] });
+                    for (const id of requiredReviewerAccountIds) expect(teammatePreview.body).not.toContain(id);
+                    const nextId = await startReview([{ kind: 'person', principal: { kind: 'account', accountId: owner.id }, required: false }]);
+                    const next = await readHuman(nextId, token);
+                    expect(next.statusCode, next.body).toBe(200);
+                    expect(next.json().requests).toHaveLength(3);
+                    expect(next.json().requests).toEqual(expect.arrayContaining([
+                        requested(owner.id, false), requested(teammate.id, false, 1, true), requested(outsider.id, true, 1, true),
+                    ]));
+                    expect((await readHuman(artifactId, token)).json().requests).toEqual(explicitOnly);
+                    expect(await db.artifactGrant.findMany({ where: { artifactId: nextId } })).toMatchObject([{ teamId: team.id,
+                        accessLevel: 'edit', requiredByTeamPolicy: true }]);
+                    expect(await db.artifactGrant.count({ where: { artifactId: nextId } })).toBe(1);
+
+                    const teammateReview = await readHuman(nextId, teammateToken);
+                    expect(teammateReview.statusCode, teammateReview.body).toBe(200);
+                    expect(teammateReview.json().needsYou).toMatchObject({ requestedVerdict: true });
+                    const verdict = await app.inject({ method: 'POST', url: `/v1/reviews/${nextId}/verdicts`,
+                        headers: headersFor(teammateToken), payload: { roundOrdinal: 1, verdict: 'request_changes' } });
+                    expect(verdict.statusCode, verdict.body).toBe(200);
+                    expect(verdict.json().verdicts).toEqual([expect.objectContaining({ accountId: teammate.id, verdict: 'request_changes' })]);
+                    const outsiderReview = await readHuman(nextId, await humanToken(outsider.id));
+                    expect(outsiderReview.statusCode, outsiderReview.body).toBe(404);
+                    expect(outsiderReview.json()).toMatchObject({ error: 'review_not_found' });
+                    const refusedTargetFences: string[] = [];
+                    const stop = observePrismaRequests(db, { before: query => {
+                        if (query.rawSql?.includes('UPDATE "Account" SET "settingsVersion" = "settingsVersion"')
+                            && JSON.stringify(query.args)?.includes(outsider.id)) refusedTargetFences.push(outsider.id);
+                    } });
+                    try {
+                        expect((await setPolicy(teammateToken, [outsider.id])).json()).toMatchObject({
+                            error: reviewerPolicy === 'team' ? 'team_forbidden' : 'source_access_denied',
+                        });
+                    } finally {
+                        stop();
+                    }
+                    expect(refusedTargetFences).toEqual([]);
+                    const clear = await setPolicy(token, []);
+                    expect(clear.statusCode, clear.body).toBe(200);
+                    expect((await preview(token)).json()).not.toHaveProperty('requiredReviewerPolicySources');
+                    const laterId = await startReview();
+                    expect((await readHuman(laterId, token)).json().requests).toEqual(explicitOnly);
+
+                    const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+                        createCredentialedAccountArtifactStore(credentials)));
+                    expect((await records.start({ reviewId: nextId, title: 'Review the repository.', subjectKind: 'repository',
+                        sourceKind: 'direct', reviewerIds: [], startedAt: Date.now(), initialState: 'completed', newRound: true,
+                        projectSourceId: source.source.id, sourceSessionId: session.id })).reviewRound.roundOrdinal).toBe(2);
+                    expect((await readHuman(nextId, token)).json().requests).toEqual(expect.arrayContaining([
+                        requested(owner.id, false, 2), requested(teammate.id, false, 2, true), requested(outsider.id, true, 2, true),
+                    ]));
+                    expect(await deleteAccountForErasure({ accountId: teammate.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+                    expect((await records.start({ reviewId: nextId, title: 'Review the repository.', subjectKind: 'repository',
+                        sourceKind: 'direct', reviewerIds: [], startedAt: Date.now(), initialState: 'completed', newRound: true,
+                        projectSourceId: source.source.id, sourceSessionId: session.id })).reviewRound.roundOrdinal).toBe(3);
+                    expect((await readHuman(nextId, token)).json().requests).not.toContainEqual(requested(teammate.id, true, 3, true));
+                    expect(await executor.execute('review.get', { reviewId: nextId, roundOrdinal: 2 }, context)).toMatchObject({ ok: true, result: { human: { roundOrdinal: 2, requests: expect.arrayContaining([requested(teammate.id, true, 2, true)]) } } });
+                    expect(await executor.execute('review.get', { reviewId: nextId, roundOrdinal: 1 }, context)).toMatchObject({
+                        ok: true, result: { human: { roundOrdinal: 1, requests: expect.arrayContaining([requested(teammate.id, true, 1, true)]) } },
+                    });
+                }
                 const grant = { actorAccountId: owner.id, artifactId, principal: { kind: 'account' as const, accountId: outsider.id }, accessLevel: 'view' as const };
                 expect(await inTx(tx => setArtifactAccessGrantInTx(tx, grant))).toMatchObject({ ok: false, error: 'artifact_access_forbidden' });
                 expect(await db.artifactGrant.findMany({ where: { artifactId } })).toEqual(grants);

@@ -1,3 +1,4 @@
+import { admitRequiredReviewPolicyAccountIdsInTx } from '@/app/reviews/reviewReviewerAdmission';
 import { normalizeTeamAuthenticationPolicyV1, type TeamAuthenticationPolicyV1, type TeamRestrictedAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
 import { type TeamAuthenticationPolicyComparisonBasisV1 } from '@happier-dev/protocol/teams';
 import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
@@ -76,7 +77,7 @@ export type TeamPolicyResult =
     | Readonly<{ ok: true; team: TeamSummaryV1 }>
     | Readonly<{ ok: false; error: TeamPolicyError }>;
 
-export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets' | 'managedTeamDefaults' | 'managedSettings' | 'managedFixedSetting'> & {
+export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets' | 'requiredReviewerAccountIds' | 'managedTeamDefaults' | 'managedSettings' | 'managedFixedSetting'> & {
     actorAccountId: string;
     teamId: string;
     env?: NodeJS.ProcessEnv;
@@ -119,6 +120,7 @@ function sameAuthenticationPolicy(
 type TeamPolicyPatch = Pick<SetTeamPolicyInput,
     | "sessionCreationPolicy"
     | "reviewCreationPolicy"
+    | "requiredReviewerAccountIds"
     | "externalSharingPolicy"
     | "defaultSessionHistoryAccess"
     | "admissionMode"
@@ -159,6 +161,7 @@ export function authorizeTeamPolicyPatch(
 ): boolean {
     const changesResourcePolicy = patch.sessionCreationPolicy !== undefined
         || patch.reviewCreationPolicy !== undefined
+        || patch.requiredReviewerAccountIds !== undefined
         || patch.externalSharingPolicy !== undefined
         || patch.defaultSessionHistoryAccess !== undefined
         || patch.userBrowserExtension !== undefined
@@ -227,6 +230,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         && changesAuthenticationPolicy
         && input.sessionCreationPolicy === undefined
         && input.reviewCreationPolicy === undefined
+        && input.requiredReviewerAccountIds === undefined
         && input.externalSharingPolicy === undefined
         && input.defaultSessionHistoryAccess === undefined
         && defaultsEdits === 0
@@ -245,7 +249,8 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     if (!qualification.ok) return qualification;
 
     let managedDefaults = input.managedDefaults;
-    const changesOtherPolicy = input.userBrowserExtension !== undefined || input.usageBudgets !== undefined;
+    const changesOtherPolicy = input.userBrowserExtension !== undefined || input.usageBudgets !== undefined
+        || input.requiredReviewerAccountIds !== undefined;
     const storedPolicy = defaultsEdits > 0 || changesOtherPolicy
         ? readStoredTeamPolicyDocument(viewer.team.managedDefaults,
             sparseEdit === undefined && fixedEdit === undefined ? { forPreservingReplacement: true } : undefined)
@@ -254,6 +259,10 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     if (changesOtherPolicy && managedDefaults === undefined && stored?.status === 'repair_required') {
         return { ok: false, error: 'invalid_team_input' };
     }
+    const requiredReviewerAccountIds = input.requiredReviewerAccountIds === undefined ? undefined
+        : await admitRequiredReviewPolicyAccountIdsInTx(tx, input.requiredReviewerAccountIds,
+            storedPolicy?.requiredReviewerAccountIds);
+    if (requiredReviewerAccountIds === null) return { ok: false, error: 'invalid_team_input' };
     if (groupId !== undefined) {
         const error = await validateTeamGroupDefaultsTargetInTx(tx, { teamId: input.teamId, groupId });
         if (error) return { ok: false, error };
@@ -410,6 +419,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
                 usageBudgets: changeTeamUsageBudgetsV1(storedPolicy.usageBudgets, input.usageBudgets ?? []),
                 computeMemberLimit: storedPolicy.computeMemberLimit,
                 managedDefaultsRevision: storedPolicy.managedDefaultsRevision,
+                requiredReviewerAccountIds,
             },
         ),
         sessionCreationPolicy: input.sessionCreationPolicy,

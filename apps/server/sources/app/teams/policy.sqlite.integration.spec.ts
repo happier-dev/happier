@@ -79,6 +79,24 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         return { owner, teamId: created.team.id };
     }
 
+    it("validates only newly added Team policy reviewers", async () => {
+        const { owner, teamId } = await ownedTeam();
+        const suspended = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const active = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const save = (requiredReviewerAccountIds: readonly string[]) => inTx(tx => setTeamPolicyInTx(tx, {
+            actorAccountId: owner.id, teamId, requiredReviewerAccountIds: [...requiredReviewerAccountIds],
+        }));
+
+        expect(await save([suspended.id])).toMatchObject({ ok: true });
+        await db.account.update({ where: { id: suspended.id }, data: { status: "suspended" } });
+        expect(await save([suspended.id, active.id])).toMatchObject({ ok: true });
+
+        await db.account.update({ where: { id: active.id }, data: { status: "suspended" } });
+        expect(await save([suspended.id])).toMatchObject({ ok: true });
+        const newlyAddedSuspended = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain", status: "suspended" } });
+        expect(await save([suspended.id, newlyAddedSuspended.id])).toEqual({ ok: false, error: "invalid_team_input" });
+    });
+
     it("persists independent Review creation intent without rewriting Session policy", async () => {
         const { owner, teamId } = await ownedTeam();
         const input = { actorAccountId: owner.id, teamId, reviewCreationPolicy: "team_required" as const };

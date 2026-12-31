@@ -147,6 +147,7 @@ export type ArtifactMutationAdmission = Readonly<{
     publicationGrants: readonly (Pick<ArtifactAccessGrantSetStorageInputV1, 'principal' | 'accessLevel'> & { requiredByTeamPolicy?: boolean })[];
     requiredStoredKind?: string;
     sourceReaders?: readonly ArtifactSourceReader[];
+    reviewRequiredReviewerAccountIds?: ReadonlySet<string>;
 }>;
 export interface ArtifactMutationTransactionGuard {
     admitInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string }>): Promise<ArtifactMutationAdmission | null>;

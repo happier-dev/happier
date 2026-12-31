@@ -127,7 +127,9 @@ export function registerReviewReadRoutes(app: Fastify) {
             actorAccountId: request.userId, projectSourceId: request.body.projectSourceId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
         }));
-        if (result.ok) return reply.send({ teams: result.teams });
+        if (result.ok) return reply.send({ teams: result.teams,
+            ...(result.requiredReviewerPolicySources.length ? { requiredReviewerPolicySources: result.requiredReviewerPolicySources } : {}),
+        });
         const status = result.error === 'source_unavailable' ? 404 : result.error === 'source_invalid' ? 400 : 403;
         return reply.code(status).send({ error: result.error });
     });

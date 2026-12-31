@@ -66,6 +66,7 @@ export const ReviewRequestedReviewerV1Schema = lazyZodSchema(() => z.strictObjec
   id: z.string().check(z.minLength(1)),
   roundOrdinal: z.number().check(z.int(), z.positive()),
   ...ReviewRequestedReviewerInputV1Schema.shape,
+  requiredByPolicy: z.optional(z.literal(true)),
   needsAccess: z.boolean(),
   /** This required request still has no verdict from an Account admitted to answer it in this round. */
   awaitingRequiredResponse: z.optional(z.literal(true)),

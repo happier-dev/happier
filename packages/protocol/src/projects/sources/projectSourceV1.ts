@@ -1,6 +1,7 @@
 import type { ScmHostingRepositorySummary } from '../../scm/repositoryProvisioning.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { ReviewRequiredReviewerAccountIdsV1Schema } from '../../reviews/reviewCreationAudienceV1.js';
 import { ProjectSessionDefaultsPatchV1Schema, ProjectSessionDefaultsLeafV1Schema } from '../projectSessionDefaultsStorageV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import {
@@ -169,6 +170,7 @@ export const ProjectSourceAttachmentIntentV1Schema = lazyZodSchema(() => z.union
 export type ProjectSourceAttachmentIntentV1 = z.infer<typeof ProjectSourceAttachmentIntentV1Schema>;
 export const ProjectSourcePatchV1Schema = lazyZodSchema(() => z.strictObject({
   sessionDefaults: z.optional(ProjectSessionDefaultsPatchV1Schema),
+  requiredReviewerAccountIds: z.optional(ReviewRequiredReviewerAccountIdsV1Schema),
   name: z.optional(ProjectSourceV1Schema.shape.name), repository: z.optional(z.nullable(ProjectSourceRepositorySelectorV1Schema)),
   owner: z.optional(ProjectSourceOwnerV1Schema),
   defaultRef: z.optional(z.nullable(ProjectSourceV1Schema.shape.defaultRef._zod.def.innerType)),
@@ -177,7 +179,10 @@ export const ProjectSourcePatchV1Schema = lazyZodSchema(() => z.strictObject({
   designBreakpoints: z.optional(z.nullable(ProjectDesignBreakpointsV1Schema)),
   telemetryCollectorGrant: z.optional(z.nullable(DeploymentArtifactContentReferenceV1Schema)),
 }));
-export const ProjectSourcesUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: id, sourceId: id, expectedRevision: revision, patch: ProjectSourcePatchV1Schema }));
+export const ProjectSourcesUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
+  serverId: id, sourceId: id, expectedRevision: revision, patch: ProjectSourcePatchV1Schema,
+  // Reviewer settings admit one Source audience before taking its revision CAS.
+}).check(z.refine(({ patch }) => patch.requiredReviewerAccountIds === undefined || Object.keys(patch).length === 1)));
 /** Prospective sharing audience; the Source owner admits it before recipient preparation. */
 export const ProjectSourcePublicationPatchV1Schema = lazyZodSchema(() => z.pick(ProjectSourcePatchV1Schema, { owner: true, audience: true }));
 export type ProjectSourcePublicationPatchV1 = z.infer<typeof ProjectSourcePublicationPatchV1Schema>;
@@ -197,6 +202,8 @@ const ProjectSourcesReadSuccessV1Schema = lazyZodSchema(() => z.strictObject({ o
   canManageOwner: z.optional(z.boolean()),
   /** Source owner side only (the Account owner, or the owning Team's settings managers); audience admins never write defaults. Absent = no authority. */
   canManageSessionDefaults: z.optional(z.boolean()), sessionDefaults: z.optional(ProjectSessionDefaultsLeafV1Schema),
+  /** Configured requirement visible to Source managers. */
+  requiredReviewerAccountIds: z.optional(ReviewRequiredReviewerAccountIdsV1Schema),
   /** A Source that carries a setup: the link this Home renders for it (null when the Home cannot render one). */
   setupLink: z.optional(z.nullable(z.string().check(z.minLength(1)))) }));
 export const ProjectSourcesReadOutputV1Schema = lazyZodSchema(() => z.union([ProjectSourcesReadSuccessV1Schema, ProjectSourcesFailureV1Schema]));

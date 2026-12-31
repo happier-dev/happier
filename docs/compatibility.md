@@ -1467,6 +1467,20 @@ later revision remains protected by the existing compare-and-swap check.
 The scoped-clean `../0.2` frontier
 `d95c9376b0f4aa80b5e78aa5ab82fac103f369f4` has no Review Artifact record contract.
 
+A Team policy or Project Source can store optional required reviewer Account IDs
+in its existing settings JSON. Older policy documents and Source attachments
+without the field keep their original behavior. A new Review copies the
+requirements into its existing round roster JSON. An explicit roster selection
+and later rounds preserve those requirements. A policy edit or removal applies
+to future Reviews and leaves existing snapshots in place. Settings writes accept
+active Account IDs. Source policy uses its own settings patch with the usual
+Source revision. Account erasure removes IDs from live policy, and existing
+requests for erased Accounts are unavailable. The creation audience preview may
+identify the policy source kinds without returning reviewer IDs.
+Use matching 0.3 development readers and writers for the new settings, preview
+field and saved roster marker. Earlier strict readers cannot open the new
+Project Source document or the marked roster rows.
+
 A new branch or commit Review records its comparison subject kind in the
 protected Review Artifact header. The list opens the same headers it uses for
 titles. Older branch and commit Reviews still open with the existing comparison fallback.

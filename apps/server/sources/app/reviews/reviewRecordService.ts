@@ -1,8 +1,7 @@
 import type { ReviewMetadataWriteV1, ReviewRoundStartMetadataV1, ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
-import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
-import { admitReviewRequestedReviewersInTx, reviewRequestedReviewerAdmissionOrder } from './reviewReviewerAdmission';
+import { admitReviewRequestedReviewersInTx, parseStoredReviewReviewerPrincipal, reviewRequestedReviewerAdmissionOrder } from './reviewReviewerAdmission';
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { assertReadableWorkflowRunInTx } from '@/app/workflows/workflowRunAccess';
@@ -104,7 +103,7 @@ async function endReplacedReviewRoundRuns(reviewId: string, currentRoundOrdinal:
  * Later rounds advance lifecycle state and the covered Session position while retaining the Review's original source identity.
  */
 export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?: true; reviewId: string; metadata: ReviewMetadataWriteV1;
-    actorAccountId: string; authentication?: SessionAccessAuthentication }>): Promise<boolean> {
+    actorAccountId: string; authentication?: SessionAccessAuthentication; requiredReviewerAccountIds?: ReadonlySet<string> }>): Promise<boolean> {
     const { reviewId, metadata } = input;
     const current = input.isCreate ? null : await tx.reviewMetadata.findUnique({
         where: { artifactId: reviewId },
@@ -136,7 +135,7 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
             ...(workflowRun ? { workflowRuns: { create: workflowRun } } : {}) };
         if (current) {
             await tx.reviewMetadata.update({ where: { artifactId: reviewId }, data });
-            // Re-admit the requested roster, preserving required/optional flags.
+            // Re-admit the requested roster, preserving required/optional flags and policy requirements.
             // Eligibility stays frozen within each round, not across rounds.
             const requests = await tx.reviewRequestedReviewer.findMany({
                 where: { reviewId, roundOrdinal: current.currentRoundOrdinal },
@@ -144,14 +143,21 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
                 select: { principal: true, required: true },
             });
             await admitReviewRequestedReviewersInTx(tx, { reviewId, roundOrdinal: metadata.currentRoundOrdinal,
-                reviewers: requests.map(request => ({ principal: PrincipalRefV1Schema.parse(request.principal), required: request.required })) });
+                reviewers: requests.map(request => ({ ...parseStoredReviewReviewerPrincipal(request.principal), required: request.required })) });
             afterTx(tx, () => { void endReplacedReviewRoundRuns(reviewId, metadata.currentRoundOrdinal).catch(error => {
                 warn({ module: 'reviews', reviewId, error }, 'Could not read the Runs of replaced Review rounds');
             }); });
+        } else {
+            await tx.reviewMetadata.create({ data: { artifactId: reviewId, projectSourceId: metadata.projectSourceId,
+                workflowId: metadata.workflowId, originRunId: metadata.originRunId,
+                subjectKind: metadata.subjectKind, sourceKind: metadata.sourceKind, ...data } });
+            if (input.requiredReviewerAccountIds?.size) {
+                await admitReviewRequestedReviewersInTx(tx, { reviewId, roundOrdinal: metadata.currentRoundOrdinal,
+                    reviewers: Array.from(input.requiredReviewerAccountIds, accountId => ({
+                        principal: { kind: 'account', accountId }, required: true, requiredByPolicy: true,
+                    })) });
+            }
         }
-        else await tx.reviewMetadata.create({ data: { artifactId: reviewId, projectSourceId: metadata.projectSourceId,
-            workflowId: metadata.workflowId, originRunId: metadata.originRunId,
-            subjectKind: metadata.subjectKind, sourceKind: metadata.sourceKind, ...data } });
         return true;
     }
     // The sealed body retains every admitted round; this row projects only the latest.

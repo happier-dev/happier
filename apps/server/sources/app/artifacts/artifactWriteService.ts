@@ -1361,7 +1361,8 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             const policy = await resolveReviewCreationPolicyInTx(tx, { actorAccountId: input.actorAccountId,
                 projectSourceId: reviewMetadata.projectSourceId, authentication: params.authentication });
             if (!policy.ok) return null;
-            return { ...inherited, publicationGrants: [...inherited.publicationGrants,
+            return { ...inherited, reviewRequiredReviewerAccountIds: policy.requiredReviewerAccountIds,
+                publicationGrants: [...inherited.publicationGrants,
                 ...policy.teams.map(({ teamId, accessLevel, requiredByTeamPolicy }) => ({
                     principal: { kind: 'team' as const, teamId }, accessLevel, requiredByTeamPolicy,
                 }))] };
@@ -1520,7 +1521,8 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     }
 
     if (params.reviewMetadata) await writeReviewRoundState(tx, { isCreate: true, reviewId: params.artifactId, metadata: params.reviewMetadata,
-        actorAccountId: params.actorUserId, authentication: params.authentication });
+        actorAccountId: params.actorUserId, authentication: params.authentication,
+        requiredReviewerAccountIds: publication?.reviewRequiredReviewerAccountIds });
 
     if (params.preparedBlob?.candidate) {
         await tx.artifactBlob.create({ data: params.preparedBlob.row });

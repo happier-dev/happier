@@ -1,3 +1,4 @@
+import { reviewPolicyContainsAccountSql } from '@/app/reviews/reviewRequiredReviewerStorage';
 import type { Prisma } from '@prisma/client';
 import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -43,7 +44,7 @@ export function readTeamOwnedProjectSourceIdsInTx(tx: Tx, teamId: string): Promi
     return tx.$queryRaw`SELECT s.id FROM ${sourceTable()} s WHERE ${contains('owner', { kind: 'team', teamId })}`;
 }
 
-/** Find retained sources with direct grants or setup attribution for the erased Account. */
+/** Find retained sources with direct grants, setup attribution or a reviewer rule for the erased Account. */
 export function readProjectSourceAccountReferencesInTx(tx: Tx, accountId: string): Promise<Array<{ id: string }>> {
     const publisher = [{ purpose: 'setup', publishedBy: { accountId } }];
     const attachments = column('attachments');
@@ -58,8 +59,9 @@ export function readProjectSourceAccountReferencesInTx(tx: Tx, accountId: string
                 THEN ${attachments} ELSE json_extract(${attachments}, '$.items') END) attachment
                 WHERE json_extract(attachment.value, '$.purpose') = 'setup'
                   AND json_extract(attachment.value, '$.publishedBy.accountId') = ${accountId})`;
+    const reviewerPolicy = reviewPolicyContainsAccountSql(attachments, accountId);
     return tx.$queryRaw`SELECT s.id FROM ${sourceTable()} s
-        WHERE ${contains('audience', { kind: 'account', accountId })} OR ${authoredSetup}`;
+        WHERE ${contains('audience', { kind: 'account', accountId })} OR ${authoredSetup} OR ${reviewerPolicy}`;
 }
 
 /** Erasure inventories the backing Artifact, including setup saved before publisher attribution. */

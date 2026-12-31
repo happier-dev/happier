@@ -48,6 +48,27 @@ describe('Review requested-person HTTP flow', () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'review-human-', initAuth: true, initEncrypt: true }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
+    it('does not request a suspended policy reviewer when starting round one', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reviewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reviewId = randomUUID();
+        const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        await db.artifact.create({ data: { id: reviewId, accountId: owner.id,
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: 'review.v1' }),
+            header: bytes({ kind: 'review.v1', v: 1, reviewId, title: 'Suspended policy reviewer' }), body: bytes('{}'),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        } });
+        await db.account.update({ where: { id: reviewer.id }, data: { status: 'suspended' } });
+
+        await inTx(tx => writeReviewRoundState(tx, { isCreate: true, reviewId, actorAccountId: owner.id,
+            metadata: { projectSourceId: null, workflowId: null, subjectKind: 'comparison', sourceKind: 'direct',
+                state: 'running', currentRoundOrdinal: 1, startedAt: 1, finishedAt: null },
+            requiredReviewerAccountIds: new Set([reviewer.id]),
+        }));
+
+        expect(await db.reviewRequestedReviewer.findMany({ where: { reviewId, roundOrdinal: 1 } })).toEqual([]);
+    });
+
     it('returns the opened verdict and retains privacy through the admitted Home Action binding', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });

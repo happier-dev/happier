@@ -9,14 +9,13 @@ import {
     type ReviewVerdictV1,
 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { StoredJsonContentEnvelopeSchema, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
-import { PrincipalRefV1Schema, type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ReviewAccessCapability } from './reviewAccess';
 import { readAdmittedReviewCountsInTx } from './reviewListService';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import type { ReviewReviewersSetInputV1, ReviewVerdictSubmitInputV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactAudienceInTx, resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
-import { admitReviewRequestedReviewersInTx, reviewRequestedReviewerAdmissionOrder, reviewReviewerPrincipalKey } from './reviewReviewerAdmission';
+import { admitReviewRequestedReviewersInTx, parseStoredReviewReviewerPrincipal, reviewRequestedReviewerAdmissionOrder, reviewReviewerPrincipalKey } from './reviewReviewerAdmission';
 import { publishReviewChangeInTx } from './comments/store';
 import { isPrismaUniqueConstraintError, prismaRuntime } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
@@ -32,31 +31,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
     const proto = Object.getPrototypeOf(value);
     return proto === Object.prototype || proto === null;
-}
-
-/** Fail-closed fast path for canonical stored PrincipalRefV1 JSON; non-canonical inputs delegate to Zod. */
-function parseStoredPrincipalRef(value: unknown): PrincipalRefV1 {
-    if (isPlainObject(value)) {
-        const kind = value.kind;
-        if (kind === 'account') {
-            const accountId = value.accountId;
-            if (typeof accountId === 'string' && accountId.length > 0 && Object.keys(value).length === 2) {
-                return { kind: 'account', accountId };
-            }
-        } else if (kind === 'team') {
-            const teamId = value.teamId;
-            if (typeof teamId === 'string' && teamId.length > 0 && Object.keys(value).length === 2) {
-                return { kind: 'team', teamId };
-            }
-        } else if (kind === 'group') {
-            const teamId = value.teamId;
-            const groupId = value.groupId;
-            if (typeof teamId === 'string' && teamId.length > 0 && typeof groupId === 'string' && groupId.length > 0 && Object.keys(value).length === 3) {
-                return { kind: 'group', teamId, groupId };
-            }
-        }
-    }
-    return PrincipalRefV1Schema.parse(value);
 }
 
 /** Fail-closed fast path for canonical stored content envelopes; non-canonical inputs delegate to Zod. */
@@ -243,10 +217,10 @@ async function projectHumanRows(tx: Tx, input: Readonly<{
     const { requestRows, verdictRows } = input;
     const currentRequests = requestRows.filter(row => row.roundOrdinal === input.roundOrdinal);
     const principals = currentRequests.map(row => {
-        const principal = parseStoredPrincipalRef(row.principal);
+        const { principal, requiredByPolicy } = parseStoredReviewReviewerPrincipal(row.principal);
         const emptyRequiredGroup = row.required && row.eligibleAccounts.length === 0 && principal.kind === 'group'
             ? principal : undefined;
-        return { row, principal, emptyRequiredGroup };
+        return { row, principal, requiredByPolicy, emptyRequiredGroup };
     });
     const groupIds = [...new Set(principals.flatMap(item => item.emptyRequiredGroup ? [item.emptyRequiredGroup.groupId] : []))];
     const archivedTeamsByGroup = new Map<string, string>();
@@ -267,9 +241,11 @@ async function projectHumanRows(tx: Tx, input: Readonly<{
             eligibleAccountIds: request.eligibleAccounts.map(account => account.accountId) })),
     });
     const requiredOpenIds = new Set(requestState.requiredOpenRequests.map(request => request.id));
-    const requests = principals.map(({ row, principal, emptyRequiredGroup }): ReviewRequestedReviewerV1 => ({
+    const requests = principals.map(({ row, principal, requiredByPolicy, emptyRequiredGroup }): ReviewRequestedReviewerV1 => ({
         id: row.id, roundOrdinal: row.roundOrdinal, principal, required: row.required,
-        needsAccess: row.eligibleAccounts.some(account => !input.audience.has(account.accountId)),
+        ...(requiredByPolicy ? { requiredByPolicy: true } : {}),
+        needsAccess: (requiredByPolicy === true && row.eligibleAccounts.length === 0)
+            || row.eligibleAccounts.some(account => !input.audience.has(account.accountId)),
         ...(requiredOpenIds.has(row.id) ? { awaitingRequiredResponse: true } : {}),
         ...(emptyRequiredGroup && archivedTeamsByGroup.get(emptyRequiredGroup.groupId) === emptyRequiredGroup.teamId
             ? { blockedReason: 'required_group_archived' } : {}),
@@ -349,6 +325,10 @@ export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
     if (!current || current.currentRoundOrdinal !== input.request.roundOrdinal) throw Object.assign(new Error('review_round_not_admitted'), { code: 'review_round_not_admitted' });
     const requested = new Map(input.request.reviewers.map(reviewer => [reviewReviewerPrincipalKey(reviewer.principal), reviewer]));
     if (requested.size !== input.request.reviewers.length) throw Object.assign(new Error('review_request_duplicate'), { code: 'review_request_duplicate' });
+    for (const row of previous) {
+        const { principal, requiredByPolicy } = parseStoredReviewReviewerPrincipal(row.principal);
+        if (requiredByPolicy) requested.set(row.principalKey, { principal, required: true });
+    }
     const previousByKey = new Map(previous.map(row => [row.principalKey, row]));
     const removed = previous.filter(row => !requested.has(row.principalKey));
     const added = input.request.reviewers.filter(reviewer => !previousByKey.has(reviewReviewerPrincipalKey(reviewer.principal)));

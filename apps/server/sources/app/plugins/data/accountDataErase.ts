@@ -68,7 +68,8 @@ import { readDiscussionAccessGrantsForAccountErasureInTx } from "@/app/discussio
 import { resolveDiscussionAudiencesInTx } from "@/app/discussions/access";
 import { assertTeamOwnershipAllowsAccountErasureInTx } from "@/app/teams/memberships/erasurePrecondition";
 import { purgeRetiredAccountDeploymentGraphInTx, type ErasedEnvironmentAudience, type SharedEnvironmentPreview } from "@/app/deployments/deploymentAccountPurge";
-import { publishAccountTeamMembershipsChangedInTx } from "@/app/teams/teamChanges";
+import { publishAccountTeamMembershipsChangedInTx, readTeamChangePublicationAudienceInTx } from "@/app/teams/teamChanges";
+import { eraseTeamRequiredReviewerInTx, readTeamIdsWithRequiredReviewerInTx } from '@/app/teams/eraseTeamRequiredReviewer';
 import { clearSessionResponsibilitiesForAccountRemovalInTx, readSessionResponsibilityRemovalSessionIdsInTx } from "@/app/session/access/sessionResponsibilityService";
 import { getWorkflowPublicationAudienceInTx } from "@/app/workflows/workflowPublicationAudience";
 import { readAutomationMachineAssignmentRemovalPublicationAudienceInTx } from "@/app/automations/automationMachineAssignmentRemoval";
@@ -702,18 +703,22 @@ async function deleteErasedBlobRowsInTx(tx: Tx, accountId: string, deleted: Acco
 async function readAccountErasureScopeInTx(tx: Tx, accountId: string, deploymentContentSourceIds?: readonly string[],
     retiringEnvironmentIds: readonly string[] = [],
 ) {
-    const [shares, discussions, ownedSessions, responsibilitySessionIds, machines, projectSourceAccountIds, deploymentAutomationAudiences] = await Promise.all([
+    const [shares, discussions, ownedSessions, responsibilitySessionIds, machines, projectSourceAccountIds, reviewPolicyTeamIds, deploymentAutomationAudiences] = await Promise.all([
         readSessionAccessGrantsForAccountErasureInTx(tx, accountId),
         readDiscussionAccessGrantsForAccountErasureInTx(tx, accountId),
         tx.session.findMany({ where: { accountId }, select: { id: true } }),
         readSessionResponsibilityRemovalSessionIdsInTx(tx, accountId),
         readMachineAccessGrantsForAccountErasureInTx(tx, accountId),
         deploymentContentSourceIds ? readProjectSourceErasurePublicationAudienceInTx(tx, accountId, deploymentContentSourceIds) : [],
+        deploymentContentSourceIds ? readTeamIdsWithRequiredReviewerInTx(tx, accountId) : [],
         Promise.all(retiringEnvironmentIds.map(id => readDeploymentEnvironmentAutomationDisableAudienceInTx(tx, id))),
     ]);
     // Physical deletion cascades owned Machines and received/authored grants.
     // Admit their current audience before lifecycle locks, even when a foreign
     // grant creator no longer has access to the Machine it once shared.
+    const policyAccountIds = await readTeamChangePublicationAudienceInTx(tx, {
+        teamIds: reviewPolicyTeamIds, excludeAccountIds: [accountId], discussions: 'unchanged',
+    });
     const machineIds = machines.sort();
     const machineAudiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds);
     const machineAccountIds = [...new Set([...machineAudiences.values()].flat())].sort();
@@ -739,6 +744,7 @@ async function readAccountErasureScopeInTx(tx: Tx, accountId: string, deployment
     return {
         machineIds,
         machineAccountIds,
+        reviewPolicyTeamIds,
         ownedSessionIds,
         scopedLifecycleSessionIds: [
             ...scopedAutomations.flatMap(automation => automation.scopeSessionId ? [automation.scopeSessionId] : []),
@@ -749,7 +755,7 @@ async function readAccountErasureScopeInTx(tx: Tx, accountId: string, deployment
             ...deploymentAutomationAudiences.flatMap(audience => audience.sessionIds),
             ...runnerAudiences.flatMap(audience => audience.sessionIds)])].sort(),
         discussionIds: discussions.map(discussion => discussion.id).sort(),
-        accountIds: [...new Set([accountId, ...machineAccountIds, ...projectSourceAccountIds,
+        accountIds: [...new Set([accountId, ...machineAccountIds, ...projectSourceAccountIds, ...policyAccountIds,
             ...deploymentAutomationAudiences.flatMap(audience => audience.accountIds),
             ...[...discussionAudiences.values()].flat(), ...workflowAudience.accountIds,
             ...runners.map(runner => runner.creatorAccountId), ...runnerAudiences.flatMap(audience => audience.accountIds)])].sort(),
@@ -1335,6 +1341,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // Before the Sessions and Automations these receipts point to are deleted.
         await detachTeamOwnedWorkflowReceiptsInTx(tx, input.accountId);
         await eraseProjectSourceAccountReferencesInTx(tx, input.accountId, deploymentCleanup.retiringSetups);
+        await eraseTeamRequiredReviewerInTx(tx, input.accountId, admission.erasureScope.reviewPolicyTeamIds);
         // A release keeps its package Artifacts from being deleted.
         await tx.accountPluginUiArtifact.deleteMany({ where: { release: { accountId: input.accountId } } });
         await tx.accountPluginRelease.deleteMany({ where: { accountId: input.accountId } });
