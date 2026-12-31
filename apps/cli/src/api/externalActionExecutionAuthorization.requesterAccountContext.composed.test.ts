@@ -820,8 +820,16 @@ it.each(['alice', 'bob'] as const)('starts a plain Review on $0’s exact Restri
 
 const plainGuestStartActions = [EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1] as const;
 it.each(plainGuestStartActions.flatMap(actionId =>
-  (['verified', 'missing', 'invalid'] as const).map(proof => ({ actionId, proof }))))(
-  'prepares a plain Restricted start for $actionId with $proof installation proof', async ({ actionId, proof }) => {
+  ([
+    { proof: 'verified', account: 'none' },
+    { proof: 'missing', account: 'none' },
+    { proof: 'invalid', account: 'none' },
+    { proof: 'verified', account: 'api-key' },
+    { proof: 'invalid', account: 'api-key' },
+    { proof: 'absent', account: 'api-key' },
+    { proof: 'verified', account: 'subscription' },
+  ] as const).map(scenario => ({ actionId, ...scenario }))))(
+  'prepares a plain Restricted start for $actionId with $proof installation proof and $account', async ({ actionId, proof, account }) => {
   const events: string[] = [];
   const receiver = await createSignedFixtureInstallation('alice');
   const { custodianRecipient, installationBinding, ...installationKeys } = receiver.installation;
@@ -833,6 +841,11 @@ it.each(plainGuestStartActions.flatMap(actionId =>
   const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: null };
   const workflow = actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
   const cwd = '/work/repository';
+  const service = { pluginId: 'happier.agent.claude', localId: account === 'subscription' ? 'claude-subscription' : 'anthropic' };
+  const credentialValue = 'fixture-guest-connected-account';
+  const connectedServices = { v: 2, bindingsByServiceId: {
+    [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: 'bob-account' },
+  } };
   const guestValue = 'fixture-guest-project-value';
   const ownerValue = 'fixture-owner-project-value';
   const secret = (accountId: string, value: string) => {
@@ -860,14 +873,18 @@ it.each(plainGuestStartActions.flatMap(actionId =>
   ];
   const target = await home('plain', events, { originalOwnAction: actionId, custodianAccountId: 'alice',
     machineAccessClass: 'restricted', sessionsWithoutSignIn: true, publishedMachineContent: true,
-    scopedInstallation: { installation, opener: receiver.opener },
+    scopedInstallation: { ...(proof === 'absent' ? {} : { installation }), opener: receiver.opener },
     ...(workflow ? { workflowInstallation: installation } : {}),
     requesterSavedSecrets: { resources: [guestSecret, ownerSecret] },
-    onSavedSecretRequest: ids => expect(ids).toEqual(proof === 'invalid' ? [] : [guestSecret.resourceId]),
+    onSavedSecretRequest: ids => expect(ids).toEqual(proof === 'invalid' || proof === 'absent' ? [] : [guestSecret.resourceId]),
     restrictedProfile: {
       installationXWingPublicKey: installation.installationXWingPublicKey,
       observeGrants: async () => {},
-      read: url => url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+      read: url => url.pathname === '/v4/connect/qualified/credential' ? {
+        ref: { service, accountId: 'bob-account' }, authenticationModeId: account === 'subscription' ? 'setup-token' : 'api-key',
+        revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
+        metadata: { kind: 'token' }, content: { t: 'plain', v: { v: 1, values: { token: credentialValue } } },
+      } : url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
         ? { status: 'listed', coverage: 'complete', rows }
         : url.pathname === `${PROJECT_TRUST_ROUTE_V1}/list` ? { rows: [] } : undefined,
     },
@@ -875,7 +892,8 @@ it.each(plainGuestStartActions.flatMap(actionId =>
   });
   const machine = { kind: 'machine', machineId: 'alice-machine' } as const;
   const requestId = workflow ? '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d' : 'request-1';
-  const runInput = { sessionId: null, cwd, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+  const runInput = { sessionId: null, cwd, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: account === 'none' ? 'codex' : 'claude' },
+    ...(account === 'none' ? {} : { connectedServices }),
     instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
     runClass: 'long_lived', ioMode: 'request_response' };
   const workflowFields = Object.fromEntries(Object.entries(runInput).map(([field, value]) => [field, { kind: 'literal', value }]));
@@ -884,7 +902,8 @@ it.each(plainGuestStartActions.flatMap(actionId =>
       kind: 'action', id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: workflowFields,
     }] } } }
     : actionId === REVIEW_START_ACTION_ID_V1
-      ? { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }],
+      ? { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: account === 'none' ? 'codex' : 'claude',
+        ...(account === 'none' ? {} : { connectedServices }) }],
         cwd, permissionMode: 'read_only', instructions: 'Review the work without edits.' }
       : runInput;
   const { projectWorkflowRequesterConfirmationInputV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
@@ -895,8 +914,12 @@ it.each(plainGuestStartActions.flatMap(actionId =>
       ...(confirmation ? { presentUserConfirmation: { actionId, requestId, accountId: 'bob', serverId: homeIdentityId,
         target: machine, inputDigest: confirmation.inputDigest } } : {}) },
   });
-  if (proof === 'invalid') {
-    expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+  if (proof === 'invalid' || proof === 'absent' || account === 'subscription') {
+    expect(result).toMatchObject({ ok: false, errorCode: proof === 'invalid' ? 'admission_unavailable'
+      : proof === 'absent' ? 'recipient_key_unavailable' : 'connected_account_own_machine_required' });
+    if (account === 'subscription') expect(result).toMatchObject({
+      error: expect.stringMatching(/API key.*another Agent.*your own computer/), effectAttempted: false,
+    });
     expect(target.readReceived()).toBeUndefined();
     return;
   }
@@ -907,7 +930,11 @@ it.each(plainGuestStartActions.flatMap(actionId =>
   expect(JSON.stringify(received)).not.toContain(ownerValue);
   const opened = await openManagedControllerActionCodecV1({ authorization: received.executionAuthorization!, includeInvocation: true,
     machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: receiver.opener });
-  expect(opened).toMatchObject({ backgroundStartMode: 'plain', runSignIns: { accounts: [] } });
+  expect(opened?.backgroundStartMode).toBe('plain');
+  expect(JSON.stringify(received)).not.toContain(credentialValue);
+  const accounts = opened?.runSignIns?.accounts;
+  expect(accounts?.map(({ account }) => account)).toEqual(account === 'none' ? [] : [{ service, accountId: 'bob-account' }]);
+  if (account === 'api-key') expect(JSON.stringify(accounts)).toContain(credentialValue);
   const start = opened?.runSignIns?.startContent;
   const content = workflow
     ? readWorkflowStepStartContentV1(opened?.runSignIns, { scope: [], blockId: 'check' })

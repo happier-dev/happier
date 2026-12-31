@@ -16,7 +16,7 @@ import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/prot
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readDetachedStartProviderConnectionIdsV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, nameSharedPoolStartFailureV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowPoolModelChoiceV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, nameSharedPoolStartFailureV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowPoolModelChoiceV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -202,9 +202,16 @@ export async function prepareCliBorrowedBackgroundRunModel(lender: RunLender, in
 }
 
 export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
-  needs: RunSignInNeeds, machineId: string): Promise<WorkflowRunSignInsV1 | undefined> {
-  // A pressed Restricted Workflow starts with sealed sign-ins under its installation's step grant.
-  const { choices, personal } = await readSignInChoices(lender, { ...needs, poolModelChoices: undefined }, machineId);
+  needs: RunSignInNeeds, machineId: string, plainGuest: boolean): Promise<WorkflowRunSignInsV1 | undefined> {
+  const personalNeeds = { ...needs, poolModelChoices: undefined };
+  if (plainGuest) {
+    const { signIns } = await readSignIns(lender, personalNeeds, { kind: 'machine', machineId });
+    assertRunProviderPlacementV1(signIns);
+    const refusal = readPressedWorkflowOwnMachineRefusalV1(signIns);
+    if (refusal) throw createActionExecuteFailureError(refusal);
+    return signIns;
+  }
+  const { choices, personal } = await readSignInChoices(lender, personalNeeds, machineId);
   const [account] = listWorkflowRunLentAccountsV1(choices, personal);
   if (account) throw createActionExecuteFailureError({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
     error: 'Choose your own computer with Full access to use this sign-in.', details: { service: account.service }, effectAttempted: false });
@@ -214,8 +221,9 @@ export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
   return { defaultsByAgentTargetKey: {}, accounts: [], ...providers };
 }
 
-export async function readPlainDetachedStartProviderSignIns(lender: RunLender, actionId: string, input: unknown, machineId: string): Promise<ProviderSignIns | undefined> {
-  const signIns = await lendProviders(lender, readDetachedStartProviderConnectionIdsV1(actionId, input), { kind: 'machine', machineId });
+export async function readPlainDetachedStartProviderSignIns(lender: RunLender,
+  selection: Parameters<typeof readDetachedStartProviderConnectionIdsV1>[0], machineId: string): Promise<ProviderSignIns | undefined> {
+  const signIns = await lendProviders(lender, readDetachedStartProviderConnectionIdsV1(selection), { kind: 'machine', machineId });
   assertRunProviderPlacementV1(signIns);
   return signIns.providers?.length ? signIns : undefined;
 }

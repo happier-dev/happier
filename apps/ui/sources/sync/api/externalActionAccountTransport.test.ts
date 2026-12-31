@@ -2005,22 +2005,27 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requests.some(({ path }) => path.startsWith('/v4/connect/qualified/credential?'))).toBe(false);
     });
 
-    it.each([
-        { recipient: 'no installation' }, { recipient: 'an installation without a binding' },
-        { recipient: 'a signed installation' }, { recipient: 'an installation with another binding' },
-    ] as const)('handles a Plain guest Workflow using an API key when the Home names $recipient', async ({ recipient }) => {
+    it.each([EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1].flatMap(actionId => ([
+        { recipient: 'no installation', mode: 'api-key' },
+        { recipient: 'an installation without a binding', mode: 'api-key' },
+        { recipient: 'a signed installation', mode: 'api-key' },
+        { recipient: 'an installation with another binding', mode: 'api-key' },
+        { recipient: 'a signed installation', mode: 'setup-token' },
+    ] as const).map(scenario => ({ actionId, ...scenario }))))(
+        'handles a Plain guest $actionId using $mode when the Home names $recipient', async ({ actionId, recipient, mode }) => {
         if (!account) throw new Error('Expected the plain Account');
         const { replacePluginAccountAvailabilityProjection } = await loadPackagedPlugins();
         const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
         replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        const localId = mode === 'setup-token' ? 'claude-subscription' : 'anthropic';
         homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
-            ref: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'guest-api-key' },
-            authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: 'csr_guest-workflow-fixture-1234567', configurationRevision: null,
+            ref: { service: { pluginId: 'happier.agent.claude', localId }, accountId: 'guest-api-key' },
+            authenticationModeId: mode, revisionSemantics: 'revisioned', credentialRevision: 'csr_guest-workflow-fixture-1234567', configurationRevision: null,
             metadata: { kind: 'token' }, content: await createUiConnectedAccountContent(account).seal('credential', 'plain', { v: 1, values: { token: 'synthetic-guest-api-key' } }),
         } });
 
-        const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+        const workflow = actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
         const machineId = 'machine-1';
         const installationId = 'guest-workflow-installation';
         const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
@@ -2052,6 +2057,7 @@ describe('captured Account Action response decoding', () => {
             installationRecipient = { ...installation, accessClass: 'restricted', installationBinding, custodianRecipient };
         }
         homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
+        homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
         await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
         const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
         const actionPath = `/v1/actions/${actionId}`;
@@ -2061,21 +2067,35 @@ describe('captured Account Action response decoding', () => {
             expect(JSON.stringify(envelope)).not.toContain('synthetic-guest-api-key');
             return { body: { v: 1, token: 'home-plain-workflow-proof', installationRecipient, binding: { ...root, machineId, installationId,
                 custodianAccountId: custodian.accountId, admittedMachineRole: 'use', accountEncryptionMode: 'plain',
-                restrictedTarget: true, restrictedWorkflowStart: true, workflowRequesterConfirmation,
+                restrictedTarget: true, ...(workflow ? { restrictedWorkflowStart: true, workflowRequesterConfirmation } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         } });
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-        const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: root,
-            authority: 'present_user', input: { runId, source: { kind: 'inline', definition: {
+        const connectedServices = { v: 2, bindingsByServiceId: {
+            [`happier.agent.claude/${localId}`]: { source: 'connected', selection: 'profile', profileId: 'guest-api-key' },
+        } };
+        const input = workflow ? { runId, source: { kind: 'inline', definition: {
                 version: 1, defaults: { agentTarget }, blocks: [{ kind: 'step', id: 'ask', document: { text: 'Answer' }, execution: {
-                    connectedServices: { v: 2, bindingsByServiceId: {
-                        'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'guest-api-key' },
-                    } },
+                    connectedServices,
                 } }],
-            } } },
+            } } } : actionId === REVIEW_START_ACTION_ID_V1
+                ? { target: { kind: 'detached' }, instructions: 'Review', reviewers: [{
+                    kind: 'engine', engineId: 'claude', connectedServices,
+                }] }
+                : { machineId, intent: 'agent', instructions: 'Check the working tree', connectedServices,
+                    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+                    retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' };
+        const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: root,
+            authority: 'present_user', input,
             machineCustody: { accountMode: 'plain', installationId, custodian, accessClass: 'restricted', sessionStart: 'scoped' },
         });
         const dispatched = homes.requestsFor(actionPath);
+        if (mode === 'setup-token') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'connected_account_own_machine_required', effectAttempted: false,
+                error: expect.stringMatching(/API key.*another Agent.*your own computer/) });
+            expect(dispatched).toHaveLength(0);
+            return;
+        }
         if (recipient === 'no installation' || recipient === 'an installation with another binding') {
             expect(result).toMatchObject({ ok: false,
                 ...(recipient === 'no installation' ? { errorCode: 'recipient_key_unavailable', effectAttempted: false }
@@ -2086,7 +2106,7 @@ describe('captured Account Action response decoding', () => {
         expect(dispatched, JSON.stringify(result)).toHaveLength(1);
         expect(JSON.stringify(dispatched[0]?.input)).not.toContain('synthetic-guest-api-key');
         const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(dispatched[0]?.input);
-        if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
+        if (!executionAuthorization) throw new Error('Expected the delivered start authorization');
         const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true,
             installationXWing: installationXWingFixture(installedEd.secretKey), machineId, installationId, serverIdentityId: homeId });
         const accounts = opened?.runSignIns?.accounts;
@@ -7837,12 +7857,11 @@ it.each([false, true])('sends the accepted Provider sign-in for a plain pressed 
 });
 
 it.each([
-    { kind: 'Run', shared: false, ownAccount: false },
-    { kind: 'Review', shared: false, ownAccount: false },
-    { kind: 'Run', shared: true, ownAccount: false },
-    { kind: 'Review', shared: true, ownAccount: false },
-    { kind: 'Run', shared: true, ownAccount: true },
-] as const)('plain Restricted $kind checks selected sign-ins (provider shared: $shared, Connected Account chosen: $ownAccount)', async ({ kind, shared, ownAccount }) => {
+    { kind: 'Run', shared: false },
+    { kind: 'Review', shared: false },
+    { kind: 'Run', shared: true },
+    { kind: 'Review', shared: true },
+] as const)('plain Restricted $kind checks selected sign-ins (provider shared: $shared)', async ({ kind, shared }) => {
     if (!account) throw new Error('Expected the plain Account');
     const actionId = kind === 'Run' ? EXECUTION_RUN_START_ACTION_ID_V1 : REVIEW_START_ACTION_ID_V1;
     const actionPath = `/v1/actions/${actionId}`;
@@ -7877,10 +7896,8 @@ it.each([
         execution: { ok: true, result: { runId: 'plain-run' } } } });
     const input = kind === 'Run'
         ? { machineId, intent: 'agent', instructions: 'Check the working tree',
-            ...(ownAccount ? {} : { modelSelection }),
-            connectedServices: { v: 2, bindingsByServiceId: ownAccount
-                ? { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'own-account' } }
-                : {} },
+            modelSelection,
+            connectedServices: { v: 2, bindingsByServiceId: {} },
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
             retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' }
         : { target: { kind: 'detached' }, instructions: 'Review the working tree',
@@ -7891,12 +7908,6 @@ it.each([
         machineCustody: { accountMode: 'plain', installationId, custodian, accessClass: 'restricted', sessionStart: 'scoped' },
     });
     const delivered = homes.requestsFor(actionPath);
-    if (ownAccount) {
-        expect(result).toMatchObject({ ok: false, errorCode: 'hosted_worker_use_not_allowed', effectAttempted: false });
-        expect(homes.requestsFor(mintPath)).toHaveLength(0);
-        expect(delivered).toHaveLength(0);
-        return;
-    }
     if (!shared) {
         expect(result).toMatchObject({ ok: false, errorCode: 'placement_cannot_use_provider',
             details: { connectionId }, effectAttempted: false });

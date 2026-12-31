@@ -284,6 +284,14 @@ export function readBackgroundRunAccountsV1(run: Readonly<{ agentTargetKey: stri
   return chosen && replaceWorkflowRunPoolsV1(chosen, signIns.pools);
 }
 
+/** An account bound to the requester's Machine stops a pressed Workflow before dispatch. */
+export function readPressedWorkflowOwnMachineRefusalV1(signIns: WorkflowRunSignInsV1 | undefined): ActionExecuteFailure | undefined {
+  const blocked = signIns?.accounts.find(({ content }) => 'refusal' in content && content.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED);
+  if (!blocked) return undefined;
+  return { ok: false, errorCode: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED,
+    error: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE, details: { service: blocked.account.service }, effectAttempted: false };
+}
+
 /** Which account a step was stopped for, by its own name. */
 export function describeWorkflowStepSignInRefusalV1({ code, label }: Readonly<{ code: string; label?: string }>): string {
   if (code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE;

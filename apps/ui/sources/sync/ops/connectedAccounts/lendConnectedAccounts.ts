@@ -16,7 +16,7 @@ import { createOwnAgentVersionSourceV1, readKeptAccountVersionV1, type OwnAgentV
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readDetachedStartProviderConnectionIdsV1, readInitialReviewEngineRunSelectionV1, readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
@@ -181,8 +181,8 @@ async function lendProvidersInContext(account: LazyActionAccountContext, provide
 }
 
 export async function readPlainDetachedStartProviderSignInsInContext(account: LazyActionAccountContext,
-    actionId: string, input: unknown, computer: OtherComputer, signal?: AbortSignal) {
-    const signIns = await lendProvidersInContext(account, readDetachedStartProviderConnectionIdsV1(actionId, input), computer, signal);
+    selection: Parameters<typeof readDetachedStartProviderConnectionIdsV1>[0], computer: OtherComputer, signal?: AbortSignal) {
+    const signIns = await lendProvidersInContext(account, readDetachedStartProviderConnectionIdsV1(selection), computer, signal);
     assertRunProviderPlacementV1(signIns);
     return signIns.providers?.length ? signIns : undefined;
 }
@@ -261,10 +261,10 @@ export async function readWorkflowRunSignInsInContext(account: LazyActionAccount
     if (access === 'plain-restricted') {
         const { signIns } = await readSignInsInContext(account, personalNeeds, computer, signal);
         if (signIns) assertRunProviderPlacementV1(signIns);
-        const blocked = signIns?.accounts.find(({ content }) => 'refusal' in content && content.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED);
-        if (blocked) throw createActionExecuteFailureError({ ok: false,
-            errorCode: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, error: t('session.startFailure.cause.connected_account_own_machine_required'),
-            details: { service: blocked.account.service }, effectAttempted: false });
+        const refusal = readPressedWorkflowOwnMachineRefusalV1(signIns);
+        if (refusal) throw createActionExecuteFailureError({
+            ...refusal, error: t('session.startFailure.cause.connected_account_own_machine_required'),
+        });
         return withWorkflowRunPermissionDefaultsV1(signIns, needs.permissionDefaultAgentTargetKeys, permissionSettings);
     }
     if (access === 'restricted') {

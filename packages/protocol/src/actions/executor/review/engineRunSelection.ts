@@ -74,12 +74,18 @@ export async function prepareBorrowedInitialReviewModelV1(input: unknown, { allo
     modelId: readRecord(teamCredentialModel).modelId }] } };
 }
 
-/** Selected Providers for a plain detached start, which cannot lend a personal Connected Account. */
-export function readDetachedStartProviderConnectionIdsV1(actionId: string, input: unknown): ReturnType<typeof readBackgroundRunSignInNeedsV1>['providerConnectionIds'] {
+/** What this direct Run or Review explicitly asks the requester to bring. */
+export function readDetachedStartSignInSelectionV1(actionId: string, input: unknown) {
   const run = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? input
     : actionId === REVIEW_START_ACTION_ID_V1 ? readInitialDetachedReviewEngineRunSelectionV1(input)?.selection : undefined;
   const needs = readBackgroundRunSignInNeedsV1(run);
-  if (needs.connectedServices.some(choice => !selectWorkflowStepSignInGrantsV1(undefined, choice).ok)) {
+  return { providerConnectionIds: needs.providerConnectionIds,
+    needsConnectedAccount: needs.connectedServices.some(choice => !selectWorkflowStepSignInGrantsV1(undefined, choice).ok) };
+}
+
+/** A start without a sealed requester grant can only bring the selected Providers. */
+export function readDetachedStartProviderConnectionIdsV1(selection: ReturnType<typeof readDetachedStartSignInSelectionV1>) {
+  if (selection.needsConnectedAccount) {
     throw createActionExecuteFailureError({
       ok: false,
       errorCode: 'hosted_worker_use_not_allowed',
@@ -87,5 +93,5 @@ export function readDetachedStartProviderConnectionIdsV1(actionId: string, input
       effectAttempted: false,
     });
   }
-  return needs.providerConnectionIds;
+  return selection.providerConnectionIds;
 }

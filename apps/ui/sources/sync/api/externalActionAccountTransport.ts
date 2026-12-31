@@ -1899,13 +1899,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
         }
     }
+    let plainDetachedNeedsRecipient = false;
     let plainDetachedProviderSignIns: ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>['workflowRunProviderSignIns'];
     if (custody?.accountMode === 'plain' && receivingMachineId
         && (scopedReviewCandidate || scopedDetachedRunCandidate && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1)) {
         try {
             const { readPlainDetachedStartProviderSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-            plainDetachedProviderSignIns = await readPlainDetachedStartProviderSignInsInContext(account, binding.actionId, input,
-                { machineId: receivingMachineId, custodianAccountId: custody.custodian.accountId }, params.signal);
+            const { readDetachedStartSignInSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
+            const selected = readDetachedStartSignInSelectionV1(binding.actionId, input);
+            plainDetachedNeedsRecipient = plainGuestBackgroundStart && selected.needsConnectedAccount;
+            if (!plainDetachedNeedsRecipient) {
+                plainDetachedProviderSignIns = await readPlainDetachedStartProviderSignInsInContext(account, selected,
+                    { machineId: receivingMachineId, custodianAccountId: custody.custodian.accountId }, params.signal);
+            }
         } catch (error) {
             if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
             return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
@@ -3093,13 +3099,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             && isExactDetachedRunOrReview(root.actionId, requestedInput, root.target, root.machineId);
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         const plainScopedBackgroundStart = custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root);
-        const workflowNeedsRecipient = Boolean(plainWorkflowSignIns?.accounts.length);
-        if (workflowNeedsRecipient && !plainScopedBackgroundStart) return { ...failure('recipient_key_unavailable'), effectAttempted: false };
+        const needsRecipient = plainDetachedNeedsRecipient || Boolean(plainWorkflowSignIns?.accounts.length);
+        if (needsRecipient && !plainScopedBackgroundStart) return { ...failure('recipient_key_unavailable'), effectAttempted: false };
         if (plainScopedBackgroundStart) {
             if (wake) return failure('admission_unavailable');
             const named = await readBackgroundStartRecipientV1(authorization.data);
             if (named.kind === 'invalid') return failure('admission_unavailable');
-            if (workflowNeedsRecipient && named.kind === 'missing') return { ...failure('recipient_key_unavailable'), effectAttempted: false };
+            if (needsRecipient && named.kind === 'missing') return { ...failure('recipient_key_unavailable'), effectAttempted: false };
             if (named.kind === 'available') {
                 if (restrictedWorkflowRequest?.success) {
                     const sources = {
@@ -3114,9 +3120,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 } else {
                     const { readInitialDetachedReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
                     const start = plainScopedReview ? readInitialDetachedReviewEngineRunSelectionV1(input)?.selection : runInput;
+                    let signIns = plainDetachedProviderSignIns;
+                    if (start && plainDetachedNeedsRecipient) {
+                        const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+                        try {
+                            signIns = await readBackgroundRunSignInsInContext(account, start, root, params.signal);
+                        } catch (error) {
+                            if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+                            return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+                        }
+                    }
                     const prepared = start && await prepareRestrictedRunStartContentV1(start, root.machineId,
                         createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
-                    runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...plainDetachedProviderSignIns,
+                    runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
                         ...(mintRequest.envelope.v === 1 && mintRequest.envelope.runManagedDefaults
                             ? { managedDefaults: mintRequest.envelope.runManagedDefaults } : {}),
                         ...(prepared?.content ? { startContent: { kind: 'direct', content: prepared.content } } : {}),

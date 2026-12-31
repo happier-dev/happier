@@ -1654,7 +1654,7 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
 
 async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunApprovalProfileIdsV1>[0] & {
   machineId: string; custodianAccountId: string; serverHttpBaseUrl: string; credentials: StoredCredentials;
-  accessClass: 'full' | 'restricted'; accountMode: 'plain' | 'e2ee'; isCurrent(): Promise<boolean>; signal?: AbortSignal;
+  accessClass: 'full' | 'restricted'; accountMode: 'plain' | 'e2ee'; plainGuest: boolean; isCurrent(): Promise<boolean>; signal?: AbortSignal;
   originalLaunchChoices?: NonNullable<ReturnType<typeof openRunStartChoicesReceiptV1>>;
 }) {
   const { machineId, serverHttpBaseUrl, credentials, signal } = input;
@@ -1690,7 +1690,7 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
   const needs = readWorkflowRunSignInNeedsV1({ ...choices, roles });
   const { readFullWorkflowRunSignIns, readRestrictedWorkflowRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
   const lent = input.accessClass === 'restricted'
-    ? await readRestrictedWorkflowRunSignIns(input, needs, machineId)
+    ? await readRestrictedWorkflowRunSignIns(input, needs, machineId, input.plainGuest)
     : await readFullWorkflowRunSignIns(input, needs, machineId);
   const profileIds = readWorkflowRunApprovalProfileIdsV1(input);
   const [{ readCliSavedApprovalProfile }, { bootstrapAccountSettingsContext }] = await Promise.all([
@@ -2372,7 +2372,8 @@ async function prepareOriginalAccountAction(
       })() : [];
       workflowChoices = { ...await readCliWorkflowChoices({ ...choices, request: choiceRequest, originalLaunchChoices, machineId: machine.id,
         credentials: input.credentials, serverHttpBaseUrl: homeUrl, custodianAccountId: machine.access.custodian.accountId,
-        accessClass: restrictedWorkflow ? 'restricted' : 'full', accountMode: mode.mode, isCurrent, signal: input.signal }),
+        accessClass: restrictedWorkflow ? 'restricted' : 'full', accountMode: mode.mode, plainGuest: foreign && mode.mode === 'plain',
+        isCurrent, signal: input.signal }),
         ...(sessionStartRules.length ? { sessionStartRules } : {}) };
     } catch (error) {
       input.signal?.throwIfAborted();
@@ -2806,14 +2807,20 @@ async function prepareOriginalAccountAction(
       return projectRequesterSealFailure(error, input.signal);
     }
   }
+  let plainDetachedNeedsRecipient = false;
   let plainDetachedProviderSignIns: Awaited<ReturnType<typeof import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts').readPlainDetachedStartProviderSignIns>>;
   if (mode.mode === 'plain' && receiverMachineId && detachedMachine
     && (scopedReview || scopedDetachedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1)) {
     try {
       const { readPlainDetachedStartProviderSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
-      plainDetachedProviderSignIns = await readPlainDetachedStartProviderSignIns({ credentials: input.credentials,
-        accountMode: mode.mode, serverHttpBaseUrl: homeUrl, custodianAccountId: detachedMachine.access?.custodian.accountId,
-        isCurrent, signal: input.signal }, actionId, startInput, receiverMachineId);
+      const { readDetachedStartSignInSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
+      const selected = readDetachedStartSignInSelectionV1(actionId, startInput);
+      plainDetachedNeedsRecipient = foreign && selected.needsConnectedAccount;
+      if (!plainDetachedNeedsRecipient) {
+        plainDetachedProviderSignIns = await readPlainDetachedStartProviderSignIns({ credentials: input.credentials,
+          accountMode: mode.mode, serverHttpBaseUrl: homeUrl, custodianAccountId: detachedMachine.access?.custodian.accountId,
+          isCurrent, signal: input.signal }, selected, receiverMachineId);
+      }
       if (!await isCurrent()) return fail('requester_account_material_unavailable');
     } catch (error) {
       input.signal?.throwIfAborted();
@@ -3291,6 +3298,8 @@ async function prepareOriginalAccountAction(
     if (plainStartRecipient?.kind === 'invalid' || plainRestrictedStart && signedAuthorization.managedFiniteWake) {
       return fail('admission_unavailable', 'dispatch.restricted_run_installation');
     }
+    if ((plainDetachedNeedsRecipient || plainGuestBackgroundStart && workflowChoices?.signIns?.accounts.length)
+      && plainStartRecipient?.kind !== 'available') return fail('recipient_key_unavailable');
     const preparesScopedRunStart = (encryptedScopedRun || plainStartRecipient?.kind === 'available')
       && actionId === EXECUTION_RUN_START_ACTION_ID_V1;
     if (encryptedForeignRun || preparesScopedRunStart) {
@@ -3547,7 +3556,11 @@ async function prepareOriginalAccountAction(
               const choice = readInitialDetachedReviewEngineRunSelectionV1(startInput);
               const { prepareCliRestrictedRunStartContent } = await import('@/session/creation/restrictedSessionStart');
               const prepared = choice && await prepareCliRestrictedRunStartContent(startReads, createRequesterAgentReads(startReads), choice.selection);
-              runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...plainDetachedProviderSignIns,
+              const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+              const signIns = choice && plainDetachedNeedsRecipient
+                ? await readBackgroundRunSignIns({ ...startReads, accountMode: mode.mode }, choice.selection, root.machineId)
+                : plainDetachedProviderSignIns;
+              runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
                 ...(prepared && prepared.content ? { startContent: { kind: 'direct', content: prepared.content } } : {}),
                 ...(prepared && prepared.omissions ? { startContentOmissions: prepared.omissions } : {}) };
             } else {
