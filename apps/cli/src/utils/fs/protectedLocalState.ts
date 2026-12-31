@@ -8,6 +8,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  type BigIntStats,
   type Stats,
 } from 'node:fs';
 import {
@@ -75,6 +76,18 @@ export type ProtectedLocalStateWriteOptions = ProtectedLocalStateOptions & Reado
 
 let defaultWindowsAclBoundary: WindowsProtectedLocalStateAclBoundary | null = null;
 let defaultWindowsAclBoundarySync: WindowsProtectedLocalStateAclBoundarySync | null = null;
+// Only the async Windows file path pays for a subprocess to verify these entries.
+const verifiedWindowsFiles = new Map<string, string>();
+
+function fileIdentity(stats: BigIntStats): string | null {
+  if (stats.ino === 0n) return null;
+  return `${stats.dev}:${stats.ino}:${stats.uid}`;
+}
+
+function rememberProcessFile(resolvedPath: string, identity: string | null): void {
+  if (identity === null) verifiedWindowsFiles.delete(resolvedPath);
+  else verifiedWindowsFiles.set(resolvedPath, identity);
+}
 
 function isErrno(error: unknown, code: string): boolean {
   return typeof error === 'object'
@@ -119,7 +132,7 @@ function resolveAuthority(options: ProtectedLocalStateOptions): ProtectedLocalSt
 }
 
 function validateStats(params: Readonly<{
-  stats: Stats;
+  stats: Stats | BigIntStats;
   kind: ProtectedLocalStateKind;
   platform: NodeJS.Platform;
   expectedUid?: number;
@@ -253,11 +266,16 @@ function assertProtectedPathSync(
 
 /**
  * Checks a file this call has just made in an admitted folder. Windows gave it the folder's own
- * access rules, so only its identity is left to check; reading it later checks the rules again.
+ * access rules, so only its identity is left to check.
  */
-async function assertCreatedFile(path: string, options: ProtectedLocalStateOptions): Promise<void> {
-  if (resolvePlatform(options) === 'win32') await assertProtectedIdentity(path, 'file', options);
-  else await assertProtectedPath(path, 'file', options);
+async function assertCreatedFile(path: string, options: ProtectedLocalStateOptions, published: boolean): Promise<void> {
+  if (resolvePlatform(options) === 'win32') {
+    const stats = await lstat(path, { bigint: true });
+    validateStats({ stats, kind: 'file', platform: 'win32' });
+    if (published) rememberProcessFile(resolve(path), fileIdentity(stats));
+  } else {
+    await assertProtectedPath(path, 'file', options);
+  }
 }
 
 /**
@@ -450,13 +468,14 @@ export async function createProtectedLocalStateFileExclusive(
   // Cache writers admit their private directory before creating files.
   await ensureProtectedLocalStateFileParentDirectory(dirname(path),
     options.durability === 'cache' ? { ...options, createIfMissing: false } : options);
-  await createProtectedLocalStateFileInAdmittedParent(path, contents, options);
+  await createProtectedLocalStateFileInAdmittedParent(path, contents, options, true);
 }
 
 async function createProtectedLocalStateFileInAdmittedParent(
   path: string,
   contents: string | Uint8Array,
   options: ProtectedLocalStateWriteOptions,
+  published = false,
 ): Promise<void> {
   const platform = resolvePlatform(options);
   const flags = platform === 'win32'
@@ -480,7 +499,7 @@ async function createProtectedLocalStateFileInAdmittedParent(
   }
   try {
     await handle.close();
-    await assertCreatedFile(path, options);
+    await assertCreatedFile(path, options, published);
   } catch (error) {
     await rm(path, { force: true }).catch(() => {});
     throw error;
@@ -505,7 +524,7 @@ async function createProtectedLocalStateFileInAdmittedParent(
  */
 function assertProtectedFileReadIdentity(params: Readonly<{
   parentStats: Stats;
-  fileStats: Stats;
+  fileStats: Stats | BigIntStats;
   platform: NodeJS.Platform;
   expectedUid?: number;
 }>): void {
@@ -529,13 +548,12 @@ function assertProtectedFileReadIdentity(params: Readonly<{
  * filesystems do. Comparing it as a value would reject an unchanged file, so an
  * absent identity component is skipped rather than treated as a mismatch.
  */
-function hasSameOpenIdentity(before: Stats, opened: Stats): boolean {
-  const sameDevice = before.dev === 0 || opened.dev === 0 || before.dev === opened.dev;
-  const sameInode = before.ino === 0 || opened.ino === 0 || before.ino === opened.ino;
-  return sameDevice && sameInode;
+function hasSameOpenIdentity(before: Stats | BigIntStats, opened: Stats | BigIntStats): boolean {
+  const sameComponent = (left: number | bigint, right: number | bigint) => !left || !right || left === right;
+  return sameComponent(before.dev, opened.dev) && sameComponent(before.ino, opened.ino);
 }
 
-function assertUnchangedOpenIdentity(before: Stats, opened: Stats): void {
+function assertUnchangedOpenIdentity(before: Stats | BigIntStats, opened: Stats | BigIntStats): void {
   if (!hasSameOpenIdentity(before, opened)) {
     throw new Error('Protected local state changed during no-follow open');
   }
@@ -559,13 +577,17 @@ export async function openProtectedLocalStateFileWithStats(
   const expectedUid = platform === 'win32' ? undefined : resolveExpectedUid(options);
   const resolvedPath = resolve(path);
   const parentPath = dirname(resolvedPath);
+  const windowsFile = platform === 'win32' ? lstat(resolvedPath, { bigint: true }) : undefined;
   const [parentStats, fileStats] = await Promise.all([
     lstat(parentPath),
-    lstat(resolvedPath),
+    windowsFile ?? lstat(resolvedPath),
   ]);
   assertProtectedFileReadIdentity({ parentStats, fileStats, platform, expectedUid });
-  if (platform === 'win32') {
-    await resolveWindowsAclBoundary(options).verify({ path: resolvedPath, kind: 'file' });
+  const identity = windowsFile ? fileIdentity(await windowsFile) : null;
+  if (windowsFile) {
+    if (identity === null || verifiedWindowsFiles.get(resolvedPath) !== identity) {
+      await resolveWindowsAclBoundary(options).verify({ path: resolvedPath, kind: 'file' });
+    }
   }
   const accessFlags = mode === 'r' ? constants.O_RDONLY
     : constants.O_APPEND | (mode === 'a+' ? constants.O_RDWR : constants.O_WRONLY);
@@ -574,7 +596,11 @@ export async function openProtectedLocalStateFileWithStats(
   try {
     const opened = await handle.stat();
     validateStats({ stats: opened, kind: 'file', platform, expectedUid });
-    if (mode === 'r' && options.atomicSnapshot && !hasSameOpenIdentity(fileStats, opened)) {
+    const openedWindowsFile = windowsFile ? await handle.stat({ bigint: true }) : undefined;
+    const openedIdentity = openedWindowsFile ?? opened;
+    const fileChanged = !hasSameOpenIdentity(fileStats, openedIdentity)
+      || (openedWindowsFile !== undefined && fileIdentity(openedWindowsFile) !== identity);
+    if (mode === 'r' && options.atomicSnapshot && fileChanged) {
       // The writer can replace a complete snapshot while we open it, and again right after. The opened
       // file itself passed the owner and mode check above, so only its directory has to be the same.
       const currentParent = await lstat(parentPath);
@@ -583,10 +609,11 @@ export async function openProtectedLocalStateFileWithStats(
       if (platform === 'win32') {
         // Its access list is read by path, so there the path must still name the opened file.
         await resolveWindowsAclBoundary(options).verify({ path: resolvedPath, kind: 'file' });
-        assertUnchangedOpenIdentity(await lstat(resolvedPath), opened);
+        assertUnchangedOpenIdentity(await lstat(resolvedPath, { bigint: true }), openedIdentity);
       }
     } else {
-      assertUnchangedOpenIdentity(fileStats, opened);
+      assertUnchangedOpenIdentity(fileStats, openedIdentity);
+      if (windowsFile) rememberProcessFile(resolvedPath, identity);
     }
     return { handle, stats: opened };
   } catch (error) { await handle.close(); throw error; }
@@ -675,7 +702,7 @@ export async function writeProtectedLocalStateFileAtomic(
   try {
     await rename(temporaryPath, path);
     published = true;
-    await assertCreatedFile(path, options);
+    await assertCreatedFile(path, options, true);
   } catch (error) {
     await rm(temporaryPath, { force: true }).catch(() => {});
     if (published) {
@@ -709,7 +736,7 @@ export async function publishProtectedLocalStateFileIfAbsent(
       throw error;
     }
     try {
-      await assertCreatedFile(path, options);
+      await assertCreatedFile(path, options, true);
     } catch (error) {
       await rm(path, { force: true }).catch(() => {});
       throw error;
@@ -727,6 +754,7 @@ export async function removeProtectedLocalStateFile(
 ): Promise<void> {
   await assertProtectedPath(path, 'file', options);
   await rm(path);
+  verifiedWindowsFiles.delete(resolve(path));
   await fsyncDirectory(dirname(path), resolvePlatform(options));
 }
 

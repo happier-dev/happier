@@ -1,4 +1,5 @@
 import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFile, readdir, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -67,7 +68,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-// Each PowerShell start costs Windows a quarter of a second; the first conversation of a process also sets and checks its folders.
+// The first Run of a process provisions three private directories. Later messages reuse them.
 it.each([
   { surface: 'Session', start: openSession, folders: [], retained: false },
   { surface: 'background Run', start: startRun, folders: ['home', 'daemon-execution-runs', 'tmp'], retained: true },
@@ -93,13 +94,23 @@ it.each([
       next: [],
     });
     if (retained) {
-      // Inventory opens the saved files through the reader that another process uses.
+      const readAnswers = async () => (await readRetainedExecutionRunRecords())
+        .map(({ ownerPid, state }) => [ownerPid, state.latestToolResult]).sort();
+      const saved = [[null, 'First answer'], [null, 'Second answer']];
+      const checks = () => windows.started.filter(command => command.startsWith('powershell.exe check state-'));
       windows.started.length = 0;
-      const records = await readRetainedExecutionRunRecords();
-      expect(records.map(({ ownerPid, state }) => [ownerPid, state.latestToolResult]).sort()).toEqual([
-        [null, 'First answer'], [null, 'Second answer'],
-      ]);
-      expect(windows.started.filter(command => command.startsWith('powershell.exe check state-'))).toHaveLength(records.length);
+      expect(await readAnswers()).toEqual(saved);
+      expect(checks()).toHaveLength(0);
+
+      // Replace the checkpoints with new files containing the same bytes, as another process can.
+      const directory = join(home, 'tmp', 'daemon-execution-runs');
+      for (const name of (await readdir(directory)).filter(name => name.startsWith('state-'))) {
+        const path = join(directory, name);
+        await copyFile(path, path + '.replacement');
+        await rename(path + '.replacement', path);
+      }
+      expect(await readAnswers()).toEqual(saved);
+      expect(checks()).toHaveLength(saved.length);
     }
   });
 });

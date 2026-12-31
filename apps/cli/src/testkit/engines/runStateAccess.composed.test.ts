@@ -1,9 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { rename, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
+import { readExistingDeviceLocalSecretStorage, readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { withCustomAcpEngine } from './acp';
 import { withCodexEngine } from './codex';
 import { startRun } from './host';
@@ -47,6 +49,31 @@ afterEach(() => {
 
 const count = (prefix: string, kind: 'read' | 'write') => disk.opened
   .filter(path => basename(path).startsWith(prefix) && path.endsWith('.tmp') === (kind === 'write')).length;
+
+it('opens an existing device key once and reads a replacement without creating a missing key', async () => {
+  const path = join(home, 'device-local-secret-key.json');
+  await expect(readExistingDeviceLocalSecretStorage(path)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+
+  const publishKey = async (value: number) => {
+    const incoming = join(home, 'incoming-key.json');
+    await readOrCreateDeviceLocalSecretStorage({ path: incoming, randomBytes: length => Buffer.alloc(length, value) });
+    await rename(incoming, path);
+  };
+  await publishKey(1);
+  const first = await readExistingDeviceLocalSecretStorage(path);
+  const ciphertext = first.sealJson({ purpose: 'execution_run_state', value: 'old key' });
+  for (let read = 0; read < 2; read += 1) {
+    const storage = await readExistingDeviceLocalSecretStorage(path);
+    expect(storage.openJson({ purpose: 'execution_run_state', ciphertext })).toBe('old key');
+  }
+  expect(count('device-local-secret-key', 'read')).toBe(1);
+
+  await publishKey(2);
+  const replaced = await readExistingDeviceLocalSecretStorage(path);
+  expect(replaced.openJson({ purpose: 'execution_run_state', ciphertext })).toBeNull();
+  expect(count('device-local-secret-key', 'read')).toBe(2);
+});
 
 it.each([
   // Seven checkpoints differ. While one is being written, the later ones become a single write.
