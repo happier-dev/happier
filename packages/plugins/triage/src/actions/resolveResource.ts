@@ -120,6 +120,23 @@ function readSourceRefusal(
   return undefined;
 }
 
+/** This Account's own connections of one source: those on the preferred account, and the others in configured order. */
+export function connectionsOfSource(
+  rows: Awaited<ReturnType<typeof readActiveConfiguredSourceRows>>['rows'],
+  source: TriageEntryRefV1['source'],
+  preferredAccount: Parameters<typeof sameQualifiedConnectedAccountRef>[0] | undefined,
+) {
+  const preferred: TriageConfiguredSourceInstanceV1[] = [];
+  const others: TriageConfiguredSourceInstanceV1[] = [];
+  for (const { configured } of rows) {
+    if (!sameTriageSourceIdentity(configured.instance.source, source)) continue;
+    const isPreferred = preferredAccount !== undefined && 'account' in configured.binding
+      && sameQualifiedConnectedAccountRef(configured.binding.account, preferredAccount);
+    (isPreferred ? preferred : others).push(configured);
+  }
+  return { preferred, others };
+}
+
 /** One finite walk of configured connections; only the source can mint entry identity. */
 export function createTriageResolveResourceActionHandler(): TriageDataActionHandler<
   TriageResolveResourceActionInputV1,
@@ -148,11 +165,9 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
       if ('resource' in input && input.configuredOrder) {
         const { source, preferredAccount } = input.configuredOrder;
         const admittedSource = sources.get(renderSourceQualifiedId(source));
-        const candidates = configured.rows.map(row => row.configured)
-          .filter(instance => 'account' in instance.binding && sameTriageSourceIdentity(instance.instance.source, source))
+        const { preferred, others } = connectionsOfSource(configured.rows, source, preferredAccount);
+        const ordered = [...preferred, ...others].filter(instance => 'account' in instance.binding)
           .map(instance => TriageConfiguredSourceConnectedAccountInstanceV1Schema.parse(instance));
-        const preferred = preferredAccount ? candidates.filter(instance => sameQualifiedConnectedAccountRef(instance.binding.account, preferredAccount)) : [];
-        const ordered = [...preferred, ...candidates.filter(instance => !preferred.includes(instance))];
         for (const instance of ordered) {
           const resolved = await resolveConfiguredResource(admittedSource, instance, input.resource, context);
           if (resolved.kind === 'resolved') return { ...resolved, configured: instance };

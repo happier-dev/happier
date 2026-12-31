@@ -4,7 +4,7 @@ import { createTriageRunConfiguredActionHandler } from './actions/configuredActi
 import { TRIAGE_PREPARE_REVIEW_WORKSPACE_ROLE_V1 } from './ui/detail/sourceSurface.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from './targetedContributions.js';
 import { readTriageActionTitleKeyV1, TRIAGE_SEEDED_ACTIONS_V1 } from './settings/actions.js';
-import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageRunConfiguredActionInputV1Schema, TriageRunConfiguredActionResultV1Schema } from './actions/configuredActionRunProtocol.js';
+import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageRunConfiguredActionDeclaredInputV1Schema, TriageRunConfiguredActionResultV1Schema } from './actions/configuredActionRunProtocol.js';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from './accountExecution.js';
 import { PluginSearchQueryV1Schema, PluginSearchResultV1Schema, PluginWorkItemTransitionInputV1Schema } from '@happier-dev/plugin-sdk';
@@ -75,7 +75,7 @@ export type TriageAccountActionSchemas = {
   readonly [TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1]: readonly [typeof TriageLinkEntryToSessionInputV1Schema, typeof TriageLinkEntryToSessionActionResultV1Schema];
   readonly [TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReadSourceSessionLinksInputV1Schema, typeof TriageReadSourceSessionLinksActionResultV1Schema];
   readonly [TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageVerifyExistingReviewWorkspaceInputV1Schema, typeof TriageVerifyExistingReviewWorkspaceResultV1Schema];
-  readonly [TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1]: readonly [typeof TriageRunConfiguredActionInputV1Schema, typeof TriageRunConfiguredActionResultV1Schema];
+  readonly [TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1]: readonly [typeof TriageRunConfiguredActionDeclaredInputV1Schema, typeof TriageRunConfiguredActionResultV1Schema];
   readonly [TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1]: readonly [typeof TriageUnlinkEntryFromSessionActionInputV1Schema, typeof TriageUnlinkEntryFromSessionActionResultV1Schema];
   readonly [TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1]: readonly [typeof TriageSourceAdministrationActionInputV1Schema, typeof TriageSourceAdministrationActionResultV1Schema];
   readonly [TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReadConfiguredSourceInstancesInputV1Schema, typeof TriageReadConfiguredSourceInstancesResultV1Schema];
@@ -193,7 +193,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
             ],
           },
         },
-        inputSchema: TriageRunConfiguredActionInputV1Schema,
+        inputSchema: TriageRunConfiguredActionDeclaredInputV1Schema,
         resultSchema: TriageRunConfiguredActionResultV1Schema,
         execution: {
           ...TRIAGE_DATA_ACTION_EXECUTION_V1,

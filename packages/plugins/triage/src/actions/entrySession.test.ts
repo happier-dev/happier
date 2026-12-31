@@ -5,13 +5,13 @@ import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionR
 import { createActionExecutorBoundaryFixture } from '../../../../tests/src/testkit/actionExecutorBoundary.js';
 import { fanoutStarts } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
-import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import {
-    ASSIGNED_ISSUE_INPUT_V1, ASSIGNMENT_FIX_STARTER_KEY_V1, ASSIGNMENT_RESPONDER_INPUT_V1,
-    WORKFLOW_STARTER_EXAMPLES_V1,
+    ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1, ASSIGNMENT_FIX_STARTER_KEY_V1, WORKFLOW_STARTER_EXAMPLES_V1,
 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
-import { bindAutomationWorkflowInputs, resolveWorkflowActionFieldBinding } from '../../../../../apps/cli/src/daemon/workflows/input';
+import { bindAutomationWorkflowInputs, resolveAutomationWorkflowOccurrenceSeed, resolveWorkflowActionFieldBinding } from '../../../../../apps/cli/src/daemon/workflows/input';
+import { normalizeGithubAutomationEvent } from '../../../scm-github/src/githubAutomationEvents.js';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
@@ -52,7 +52,7 @@ import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollecti
 import { readAdmittedReview, readReviewOutcome } from '../corpus/marks/setPinned.js';
 import { administerConfiguredSourceInstance } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import {
-    TESTKIT_SOURCE_INSTANCE_ID,
+    TESTKIT_SOURCE_INSTANCE_ID, TRIAGE_TESTKIT_SOURCE,
     testkitEntryRef,
     testkitLocator,
     testkitSnapshot,
@@ -1417,9 +1417,12 @@ describe('the Session-start Action a mounted header can actually press', () => {
         { name: 'assignment delivered with the shipped Fix', assignment: 'accepted', fixSetup: 'shipped' },
         { name: 'assignment delivered with a worktree Preset', assignment: 'accepted', fixSetup: 'create_worktree' },
         { name: 'assignment delivered with the Agent of the Account', assignment: 'accepted', fixSetup: 'shipped', savedAgent: 'account' },
+        { name: 'assignment opened on the account it is watched with', assignment: 'accepted', secondConnection: 'watched' },
+        { name: 'assignment watched with an account the list has no connection of', assignment: 'accepted', secondConnection: 'missing' },
+        { name: 'assignment opened by the connection that can read it', assignment: 'accepted', secondConnection: 'unknown' },
         { name: 'assignment without any saved Agent', assignment: 'accepted', fixSetup: 'shipped', savedAgent: 'none' },
     ])('settles an outside issue after $name', async ({
-        release, priorTake, oldWriter, unknown, failed, cancelled, failRelease, actionRefusal, archiveFailure, chosen, assignment, fixSetup, savedAgent,
+        release, priorTake, oldWriter, unknown, failed, cancelled, failRelease, actionRefusal, archiveFailure, chosen, assignment, fixSetup, savedAgent, secondConnection,
     }) => {
         const scope = { serverId: 'home', accountId: 'requester' };
         const rows = new Map<string, AccountJsonKvRow>();
@@ -1435,7 +1438,12 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 return { success: true as const, results };
             },
         };
-        const entryRef = testkitEntryRef({ kindId: 'issue' });
+        const { payload } = normalizeGithubAutomationEvent({ kind: 'issueAssigned', assigneeLogin: 'me',
+            repository: { repositoryId: '4210', nameWithOwner: 'example/repository' },
+            issue: { id: '9069', number: 69, title: 'The issue' } });
+        const assigned = 'reviewTarget' in payload ? payload.reviewTarget : undefined;
+        if (!assigned || !('assignment' in assigned)) throw new Error('The real event names no assigned issue');
+        const entryRef = testkitEntryRef(assignment ? { ...assigned.entryRef, source: TRIAGE_TESTKIT_SOURCE } : { kindId: 'issue' });
         const issueRepository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'example/repository' };
         const attempt = { sessionId: 'session-a' };
         const writer = (actionId: 'tasks.internal.create' | 'tasks.internal.transition', input: unknown) =>
@@ -1457,6 +1465,15 @@ describe('the Session-start Action a mounted header can actually press', () => {
                     : { status: 'rejected', code: 'session_input_archived' }] });
         const refused = new PluginError({ code: 'session_access_forbidden', effectAttempted: false });
         const archived: unknown[] = [];
+        let askedUnreachable = false;
+        const unreachable = '00000000-0000-4000-8000-000000000001';
+        if (secondConnection && secondConnection !== 'missing') {
+            const draft = testkitSourceInstanceDraft();
+            await administerConfiguredSourceInstance({ collections, source: testkitConfiguredInstance().instance.source,
+                declaredPurpose: draft.binding.purpose, nowMs: 0, mintSourceInstanceId: () => unreachable,
+                request: { kind: 'create', draft: { ...draft, binding: { ...draft.binding,
+                    account: { ...draft.binding.account, accountId: 'other-account' } } } } });
+        }
         const context = await createContext(collections, invoker, async (actionId, input) => {
             const id = testkitTriageActionId(actionId);
             if (id === 'session.archive') {
@@ -1485,6 +1502,11 @@ describe('the Session-start Action a mounted header can actually press', () => {
                     case 'projects.list': return { items: fixSetup ? [{ projectKey: { id: 'project' }, ...TESTKIT_SPAWN_REQUEST.executionTarget,
                         rootPath: '/workspaces/example', reachable: true, worktrees: [], forge: issueRepository }] : [], truncated: false };
                     case TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1:
+                        if ((input as { sourceInstanceId?: string }).sourceInstanceId === unreachable) {
+                            askedUnreachable = true;
+                            return { kind: 'unavailable' };
+                        }
+                        return registeredHandler(id)(normalizeStrictJsonValue(input), context);
                     case TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1:
                     case TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1:
                         return registeredHandler(id)(normalizeStrictJsonValue(input), context);
@@ -1515,12 +1537,20 @@ describe('the Session-start Action a mounted header can actually press', () => {
             const example = WORKFLOW_STARTER_EXAMPLES_V1.find(starter => starter.key === ASSIGNMENT_FIX_STARTER_KEY_V1);
             const step = example?.definition.blocks[0];
             if (!example || step?.kind !== 'action') throw new Error('Missing assigned-issue Workflow Action');
-            const address = readAdmittedAutomationMissedIssueEvidenceV1({ pluginId: entryRef.source.pluginId,
-                sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, payload: { reviewTarget: { assignment: true, entryRef } } });
-            if (!address) throw new Error('Missing admitted issue address');
-            const inputs = bindAutomationWorkflowInputs({ definition: example.definition, evidence: {
-                [ASSIGNED_ISSUE_INPUT_V1]: address, [ASSIGNMENT_RESPONDER_INPUT_V1]: savedAgent ? { kind: 'configured' } : { kind: 'target', targetKey },
-            } });
+            // The real event names the repository it watches, never the id this Account's list gave its connection.
+            const event = { v: 1 as const, kind: 'pluginEvent' as const, occurrenceId: 'assigned-1', occurredAt: 1,
+                eventRef: { pluginId: entryRef.source.pluginId, localId: 'automation/issue-assigned-v1' },
+                sourceSelectorId: 'd4232653-5384-424b-8a74-1c9b62a741b3',
+                payload: normalizeStrictJsonValue({ ...payload, reviewTarget: { ...assigned, entryRef } }) };
+            const inputs = bindAutomationWorkflowInputs({ definition: example.definition, evidence: resolveAutomationWorkflowOccurrenceSeed({
+                automationId: 'assignment', openedEvidence: event,
+                matchedPluginEvent: { ...event, sourceInstanceId: 'github:repository:4210' } as never,
+                ...(secondConnection && secondConnection !== 'unknown' ? { admittedPluginTrigger: { kind: 'available', definition: { sourceConfig: {
+                    credentialRef: { ...testkitSourceInstanceDraft().binding.account, ...(secondConnection === 'missing' ? { accountId: 'removed-account' } : {}) } } } } as never } : {}),
+                cause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'trigger', triggerRevision: 1, triggerKind: 'pluginEvent',
+                    occurrenceKey: 'k'.repeat(43), occurredAt: 1, evidence: { eventRef: event.eventRef, sourceSelectorId: event.sourceSelectorId } }),
+                ...(savedAgent ? {} : { roleOverrides: [{ roleId: ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1, engine: { agentTargetKey: targetKey } }] }),
+            }) });
             const action = declaredAction(TRIAGE_SESSION_HANDOFF_ACTION_REF_V1.localId);
             const data = Object.fromEntries(await Promise.all(Object.entries(step.input).map(async ([name, binding]) => [
                 name, await resolveWorkflowActionFieldBinding(binding, {
@@ -1533,6 +1563,11 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 caller: { kind: 'automationRun', runId: 'run-assignment', automationId: 'assignment', cause: { kind: 'manual', invokedAt: 1 } },
             };
             const execute = registeredHandler(action.id)(data, invocation);
+            if (secondConnection === 'missing') {
+                await expect(execute).rejects.toMatchObject({ code: 'sourceUnavailable' });
+                expect(invoker.callsFor('session.spawn_new')).toEqual([]);
+                return;
+            }
             if (savedAgent === 'none') {
                 // It never falls back to a start in the person's own folder.
                 await expect(execute).rejects.toMatchObject({ code: 'selectionRequired', data: { details: { fields: ['agentChoice'] } } });
@@ -1540,7 +1575,10 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 return;
             }
             if (assignment === 'accepted') {
-                await expect(execute).resolves.toMatchObject({ handoff: { kind: 'sendResult',
+                // The watched account decides alone; without one the first connection is asked and passed over.
+                const settled = await execute.catch((error: unknown) => error);
+                expect(askedUnreachable).toBe(secondConnection === 'unknown');
+                await expect(Promise.resolve(settled)).resolves.toMatchObject({ handoff: { kind: 'sendResult',
                     session: { sessionId: attempt.sessionId }, result: { status: 'accepted', localId: 'assignment-input' } },
                 });
                 expect(rows.get('todo.issue-task')?.value).toMatchObject({ state: 'started', attemptBinding: attempt });

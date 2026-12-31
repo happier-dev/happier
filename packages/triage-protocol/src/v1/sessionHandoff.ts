@@ -14,6 +14,7 @@ import {
 } from '@happier-dev/plugin-sdk/sessions';
 import { DatabaseInsightBriefBuildInputV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { AgentTargetKeyV2Schema } from '@happier-dev/plugin-sdk/agents';
+import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 import { ForgeCiFailureSummaryV1Schema } from '../ci/v1/failureSummary.js';
 import { ForgeReleaseNotesContextV1Schema } from '../releases/v1/operations.js';
@@ -180,6 +181,14 @@ export interface TriageSessionHandoffAuthoredInputV1 extends ProtocolSchemaInput
 export interface TriageSessionHandoffInputV1 extends ProtocolSchemaOutput<HandoffInputSchema> {}
 export const TriageSessionHandoffInputV1Schema: ProtocolComposableSchema<Readonly<TriageSessionHandoffAuthoredInputV1>, Readonly<TriageSessionHandoffInputV1>> =
     defineProtocolObject(handoffInputMembers, closed);
+
+const addressedEntry = defineProtocolObject({ kind: defineProtocolLiteral('entry'),
+    entry: defineProtocolObject({ entryRef: TriageEntryRefV1Schema,
+        /** The account the caller already reads this entry's source with. */
+        preferredAccount: QualifiedConnectedAccountRefSchema.optional() }, closed) }, closed);
+/** The same handoff from a caller that knows the entry, such as an event, but not the list connection that opens it. */
+export const TriageAddressedEntryHandoffInputV1Schema = defineProtocolObject({ ...handoffInputMembers,
+    context: addressedEntry, evidence: defineProtocolArray(addressedEntry, { minItems: 1 }) }, closed);
 
 /** Incumbent entry/bulk/Review execution phases, without claiming an Agent finished. */
 export const TriageConfiguredEntryExecutionStatusV1Schema = defineProtocolUnion([

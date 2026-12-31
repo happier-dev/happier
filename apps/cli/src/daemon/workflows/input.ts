@@ -13,6 +13,7 @@ import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthore
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationEventSourceInstanceIdV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import {
   ASSIGNED_ISSUE_INPUT_V1, ASSIGNMENT_RESPONDER_INPUT_V1, ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1,
@@ -130,11 +131,15 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
   const assignment = event && sourceInstanceId && readAdmittedAutomationMissedIssueEvidenceV1({
     pluginId: event.eventRef.pluginId, payload: event.payload, sourceInstanceId,
   });
+  const watched = trigger?.kind === 'available' && isWorkflowJsonObject(trigger.definition) ? trigger.definition.sourceConfig : undefined;
+  const watchedAs = isWorkflowJsonObject(watched) ? QualifiedConnectedAccountRefSchema.safeParse(watched.credentialRef).data : undefined;
   // Contributed Actions launch their own Sessions and have no native Workflow role binding.
   const targetKey = assignment
     ? params.roleOverrides?.find(role => role.roleId === ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1)?.engine?.agentTargetKey
     : undefined;
-  const projectedEvidence: Readonly<Record<string, WorkflowJsonValue>> = assignment ? { ...evidence, [ASSIGNED_ISSUE_INPUT_V1]: assignment,
+  const projectedEvidence: Readonly<Record<string, WorkflowJsonValue>> = assignment ? { ...evidence,
+    // The event's source id names what is watched. The list that opens the issue has ids of its own, so it gets the account.
+    [ASSIGNED_ISSUE_INPUT_V1]: { entryRef: assignment.entryRef, ...(watchedAs ? { preferredAccount: watchedAs } : {}) },
     [ASSIGNMENT_RESPONDER_INPUT_V1]: targetKey === undefined ? { kind: 'configured' } : { kind: 'target', targetKey },
   } : evidence;
   return params.cause.kind === 'trigger' || params.cause.triggerId !== undefined
