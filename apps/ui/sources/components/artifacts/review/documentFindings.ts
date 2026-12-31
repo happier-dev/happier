@@ -1,14 +1,18 @@
 import { locateDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
 import type { ArtifactMarginPassage } from '../ArtifactPassageSelection';
 import type { DocPassageMarginLocation } from '../docPassageMargin';
 
-/** A finding about words of the Document, placed in the version on screen. */
+/** A finding about the Document, placed in the version on screen. */
 export type DocumentFinding = Readonly<{
     comment: ReviewCommentV1;
-    passage: DocPassageRefV1;
+    /** The version its reader had. */
+    version: number;
+    /** `null`: it is about the whole Document, so it has no place in the text and follows it. */
+    passage: DocPassageRefV1 | null;
     location: DocPassageMarginLocation;
 }>;
 
@@ -23,9 +27,20 @@ export function readDocumentFindingPassageId(id: string): string | null {
     return id.startsWith(PREFIX) ? id.slice(PREFIX.length) : null;
 }
 
+/** The version of this Document a finding is about: its sentence names it, else the round that first said it. */
+export function documentFindingVersion(comment: ReviewCommentV1, artifactId: string, rounds: ReviewArtifactV1['rounds']): number | undefined {
+    if (!comment.finding) return undefined;
+    const { anchor } = comment;
+    if (anchor.kind === 'doc_passage') return anchor.passage.ref.artifactId === artifactId ? anchor.passage.revision.bodyVersion : undefined;
+    if (anchor.kind !== 'finding') return undefined;
+    const ordinal = comment.appearances?.[0]?.roundOrdinal ?? comment.roundOrdinal;
+    const subject = rounds.find(round => round.ordinal === ordinal)?.subject;
+    return subject?.artifactId === artifactId ? subject.bodyVersion : undefined;
+}
+
 export function placeDocumentFindings(input: Readonly<{
     comments: readonly ReviewCommentV1[];
-    artifactId: string;
+    versionOf: (comment: ReviewCommentV1) => number | undefined;
     source: string;
     revision: DocPassageRefV1['revision'];
 }>): readonly DocumentFinding[] {
@@ -39,15 +54,15 @@ export function placeDocumentFindings(input: Readonly<{
     };
     const shown = input.revision.bodyVersion;
     const placed = input.comments.flatMap((comment) => {
-        const { anchor } = comment;
+        const version = input.versionOf(comment);
         // What was said about a later version isn't about this one.
-        if (!comment.finding || anchor.kind !== 'doc_passage' || anchor.passage.ref.artifactId !== input.artifactId
-            || anchor.passage.revision.bodyVersion > shown) return [];
-        return [{ comment, passage: anchor.passage, location: locate(anchor.passage) }];
+        if (version === undefined || version > shown) return [];
+        const passage = comment.anchor.kind === 'doc_passage' ? comment.anchor.passage : null;
+        return [{ comment, version, passage, location: passage ? locate(passage) : { state: 'detached' as const } }];
     });
     // A changed or gone sentence is told against the version read just before this one, not against every older one.
-    const before = Math.max(0, ...placed.map(({ passage }) => passage.revision.bodyVersion).filter(version => version < shown));
-    return placed.filter(({ passage, location }) => passage.revision.bodyVersion >= before
+    const before = Math.max(0, ...placed.map(({ version }) => version).filter(version => version < shown));
+    return placed.filter(({ version, location }) => version >= before
         || (location.state !== 'revised' && location.state !== 'detached'));
 }
 

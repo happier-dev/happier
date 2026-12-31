@@ -32,11 +32,11 @@ import { readArtifactEditionSessionId } from '../artifactBrowserModel';
 import { presentDocumentReviewCorrection, type DocumentCorrectionRequest } from '../presentDocumentReviewCorrection';
 import type { DocumentReview } from './useDocumentReview';
 
-/** The findings as one message: each by its own sentence. */
+/** The findings as one message: each by its own sentence, one about the whole Document by itself. */
 export function documentChangeRequestText(title: string, wanted: readonly ReviewCommentV1[]): string {
     if (wanted.length === 0) return '';
     return [t('documentReview.askMessage', { count: wanted.length, title }), ...wanted.map(({ anchor, finding }) =>
-        `“${anchor.kind === 'doc_passage' ? anchor.passage.quote : ''}”\n${finding?.title ?? ''}`)].join('\n\n');
+        `${anchor.kind === 'doc_passage' ? `“${anchor.passage.quote}”\n` : ''}${finding?.title ?? ''}`)].join('\n\n');
 }
 
 /** What the person writes when a version should be different, where it goes, and why it didn't get there. */
@@ -134,7 +134,9 @@ export function useDocumentReviewParts(input: Readonly<{
     earlier: boolean;
     /** The page's column; a pane keeps its own. */
     column: PageColumn | null;
-}>): Readonly<{ end: React.ReactNode; bar: React.ReactNode; steps: DocumentReviewSteps | null; /** One request is under way: `bar` holds it. */ asking: boolean }> {
+    /** The page lists `have` in its menu, so its line stands only for a review there is. */
+    startInMenu?: boolean;
+}>): Readonly<{ end: React.ReactNode; bar: React.ReactNode; steps: DocumentReviewSteps | null; /** Has the shown version reviewed, while that can be asked for. */ have: ReviewedEditionAction | null; /** One request is under way: `bar` holds it. */ asking: boolean }> {
     const { review, artifact, scope, earlier, change } = input;
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
@@ -142,7 +144,7 @@ export function useDocumentReviewParts(input: Readonly<{
     const openStart = useOpenExecutionRunLauncherDraft();
     const [stop, setStop] = React.useState<PageHeaderPrimaryAction | null>(null);
     const version = artifact?.bodyVersion;
-    if (!artifact || version === undefined) return { end: null, bar: null, steps: null, asking: false };
+    if (!artifact || version === undefined) return { end: null, bar: null, steps: null, have: null, asking: false };
 
     const { edition, reviewId, roundOrdinal, newRound, wanted } = review;
     const serverId = scope?.serverId;
@@ -153,11 +155,13 @@ export function useDocumentReviewParts(input: Readonly<{
     };
     const brokeOff = edition?.state === 'failed' || edition?.state === 'cancelled';
     const unread = edition === null || edition.version !== version || brokeOff;
+    const startable: ReviewedEditionAction | null = edition?.state !== 'running' && unread && !earlier && input.canChange
+        && !review.failure && !(edition === null && review.settling) && (newRound.available || input.canStart)
+        ? { label: t('documentReview.have'), testID: 'document-review:have', busy: newRound.starting, onPress: have } : null;
     const action: ReviewedEditionAction | null = edition?.state === 'running'
         ? stop && { label: t('common.stop'), testID: 'document-review:stop', quiet: true, busy: stop.loading, disabled: stop.disabled, onPress: () => { void stop.onPress(); } }
-        : unread && !earlier && input.canChange && (newRound.available || input.canStart)
-            ? { label: t('documentReview.have'), testID: 'document-review:have', busy: newRound.starting, onPress: have } : null;
-    const offered = edition !== null || (!earlier && action !== null && !review.settling);
+        : input.startInMenu ? null : startable;
+    const offered = edition !== null || action !== null;
     const { asking } = change;
     const end = (
         <View style={styles.end}>
@@ -203,10 +207,10 @@ export function useDocumentReviewParts(input: Readonly<{
         <RoundButton testID="document-ask:session" display="secondary" title={t('runs.openSession')}
             onPress={() => router.push(buildScopedSessionRouteHref({ sessionId: change.asked!.sessionId, serverId: change.asked!.serverId }) as never)} />
     </> : offersSteps ? <View style={[styles.steps, stacked ? styles.stacked : null]}>{ask}{fix}</View> : null;
-    if (!foot) return { end, bar: null, steps: null, asking: false };
+    if (!foot) return { end, bar: null, steps: null, have: startable, asking: false };
     const row = <RoundButtonSizeScope size={phone ? 'large' : 'normal'} presentation="uniform"><View style={styles.foot}>{foot}</View></RoundButtonSizeScope>;
     const requested = asking !== null || change.asked !== null;
-    return { end, asking: requested, steps: requested ? null : { ask, onAsk, fix, reading: edition?.state === 'running' && edition.version === version }, bar: input.column
+    return { end, have: startable, asking: requested, steps: requested ? null : { ask, onAsk, fix, reading: edition?.state === 'running' && edition.version === version }, bar: input.column
         ? <PagePinnedBar testID="document-review:foot" style={styles.barEdge}>
             <PageFrame column={input.column} content="column" style={styles.barColumn}>{row}</PageFrame>
         </PagePinnedBar>

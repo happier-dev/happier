@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Dimensions } from 'react-native';
+import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1, type ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openStoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
@@ -17,6 +18,8 @@ import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '
 import type { ArtifactHeader } from '@/sync/domains/artifacts/artifactTypes';
 import { reviewViewRoute } from '../artifactViewRoute';
 import { t } from '@/text';
+import { storage } from '@/sync/domains/state/storage';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { Modal } from '@/modal';
 
 let width = 1440;
@@ -49,7 +52,7 @@ const NEWEST = 'Dear hosts,\n\nNothing is lost. We move your bookings on the nig
 /** A Home with a letter and one Review whose round read version 2 of it. */
 async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVersion?: number; rounds?: readonly Record<string, unknown>[];
     /** Another page over the same Home, and a finding somebody took on there. */
-    page?: React.ReactElement; accepted?: string; leftByAnother?: boolean; shared?: boolean; reviewMissing?: boolean; offlineDecision?: boolean; loseDecisionReply?: boolean; onCommit?: (comment: ReviewCommentV1) => void }>) {
+    page?: React.ReactElement; accepted?: string; leftByAnother?: boolean; shared?: boolean; /** Stored as a saved prompt: the words lie in an envelope. */ prompt?: boolean; /** One more finding, about no single sentence. */ whole?: boolean; /** Its newest version waits to be accepted. */ onAccept?: (path: string) => void; reviewMissing?: boolean; offlineDecision?: boolean; loseDecisionReply?: boolean; onCommit?: (comment: ReviewCommentV1) => void }>) {
     const serverUrl = `https://${input.name}.test`;
     const passage = (quote: string) => {
         const start = READ.indexOf(quote);
@@ -67,6 +70,9 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
                 transitions: [{ transitionId: 'other-leave', fromState: 'open', toState: 'dismissed', transitionedAt: 2,
                     transitionedBy: { kind: 'user', userId: 'another-account' }, reviewTriageStatus: 'reject' }],
             } : comment);
+    if (input.whole) comments.push({ ...finding('dd', 'Dear hosts,', 'It ends without a name.'), anchor: { kind: 'finding', runId: 'run-1', findingId: 'dd' } });
+    const stored = (text: string) => input.prompt ? JSON.stringify({ v: 1, markdown: text, createdAtMs: 1, updatedAtMs: 1 }) : text;
+    let acceptance: ArtifactRevisionAcceptanceV1 | null = null;
     let prepared: ReviewCommentPrepareMutationResponseV1 | undefined;
     const rounds = input.rounds ?? [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['reviewer-1'], runs: [],
         reviewerDisplayNames: { 'reviewer-1': 'Claude' }, subject: { kind: 'document', artifactId: 'letter', bodyVersion: 2 } }];
@@ -108,12 +114,17 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
             if (input.loseDecisionReply) throw new TypeError('Network request failed after saving');
             return Response.json({ v: 1, comments: [stored], replayed: false, failed: [] });
         }
-        if (path === '/v1/artifacts/letter/revisions/2') return Response.json({ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: READ }), createdAt: 2, sizeBytes: 10 });
-        if (path === '/v1/artifacts/letter/revisions/3' && input.newest === 3) return Response.json({ bodyVersion: 3, body: encodePlainArtifactStoredContent({ body: NEWEST }), createdAt: 3, sizeBytes: 10 });
+        if (input.onAccept && init?.method === 'POST' && path.endsWith('/accept')) {
+            input.onAccept(path);
+            acceptance = { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 5 };
+            return Response.json(acceptance);
+        }
+        if (path === '/v1/artifacts/letter/revisions/2') return Response.json({ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: stored(READ) }), ...(input.onAccept && new Headers(init?.headers).get('accept') === ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 ? { acceptance } : {}), createdAt: 2, sizeBytes: 10 });
+        if (path === '/v1/artifacts/letter/revisions/3' && input.newest === 3) return Response.json({ bodyVersion: 3, body: encodePlainArtifactStoredContent({ body: stored(NEWEST) }), createdAt: 3, sizeBytes: 10 });
         // The Document and the Review themselves are read from the Home's own store.
         return null;
     } });
-    fixture.artifacts.replaceStoredRow(plain('letter', { kind: 'markdown', title: 'Letter to the hosts' }, input.newest === 3 ? NEWEST : READ, input.newest));
+    fixture.artifacts.replaceStoredRow(plain('letter', input.prompt ? { v: 1, kind: 'prompt_doc.v2', title: 'Letter to the hosts' } : { kind: 'markdown', title: 'Letter to the hosts' }, stored(input.newest === 3 ? NEWEST : READ), input.newest));
     fixture.artifacts.replaceStoredRow(review);
     if (input.shared) fixture.artifacts.seedAccountGrant('letter', 'alice', 'view');
     return fixture.render(input.page ?? <LetterPage bodyVersion={input.bodyVersion} />);
@@ -347,5 +358,103 @@ it('links a carried finding to its own edition after a newer edition also gets r
         await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:bb')).not.toBeNull(), { timeout: 10_000 });
         expect(screen.findHostByTestId('document-finding:bb.version')).not.toBeNull();
         expect(screen.findHostByTestId('document-finding:bb.leave')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+/** What stands on the page, in its order. */
+function expectInOrder(text: string, parts: readonly string[]) {
+    const places = parts.map(part => text.indexOf(part));
+    expect(places, JSON.stringify(parts)).not.toContain(-1);
+    expect(places).toEqual([...places].sort((left, right) => left - right));
+}
+
+it.each([1440, 390])('shows each finding of a saved prompt at its sentence and one about all of it after the text, and keeps the answer when reopened, at %i', async (at) => {
+    width = at;
+    let screen = await openLetter({ name: `letter-prompt-${at}`, newest: 2, bodyVersion: 2, prompt: true, whole: true });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa.leave')).not.toBeNull(), { timeout: 10_000 });
+        const page = screen.getTextContent();
+        expectInOrder(page, ['We will move everything over for you soon.', 'Say when.', 'Your old login keeps working.', 'Until when?',
+            'Just write to us.', 'No address.', t('documentReview.wholeDocument'), 'It ends without a name.']);
+        expect(page).not.toContain('createdAtMs');
+        // As many as the Review itself lists.
+        expect(page).toContain(t('documentReview.found', { name: 'Claude', count: 4 }));
+        expect(page).toContain(t('documentReview.fix', { count: 4 }));
+        for (const id of ['aa', 'dd']) {
+            await screen.pressByTestIdAsync(`document-finding:${id}.leave`);
+            await vi.waitFor(() => expect(screen.findHostByTestId(`document-finding:${id}.left`)).not.toBeNull());
+        }
+        await screen.unmount();
+        screen = await fixture!.render(<LetterPage bodyVersion={2} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:dd.left')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.findHostByTestId('document-finding:aa.left')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('documentReview.fix', { count: 2 }));
+    } finally { await screen.unmount(); }
+});
+
+it('finds the sentences of a saved prompt again in a version made after the reading', async () => {
+    const screen = await openLetter({ name: 'letter-prompt-newer', newest: 3, bodyVersion: 3, prompt: true, whole: true });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:bb.leave')).not.toBeNull(), { timeout: 10_000 });
+        const page = screen.getTextContent();
+        expect(page).toContain(t('documentReview.saidBefore', { text: 'We will move everything over for you soon.' }));
+        // The one whose sentence went says so; the one that never had a sentence doesn't.
+        expect(screen.findHostByTestId('document-finding:cc.settled')).not.toBeNull();
+        expect(screen.findHostByTestId('document-finding:dd.settled')).toBeNull();
+        expect(page).toContain('It ends without a name.');
+    } finally { await screen.unmount(); }
+});
+
+it('asks for a finding about the whole Document without quoting a sentence', async () => {
+    const { documentChangeRequestText } = await import('./DocumentReviewSteps');
+    const whole = buildReviewCommentFixture({ id: 'dd', anchor: { kind: 'finding', runId: 'run-1', findingId: 'dd' },
+        finding: { id: 'dd', title: 'It ends without a name.', summary: 'x', severity: 'low', category: 'docs' } });
+    expect(documentChangeRequestText('Letter', [whole])).toBe(`${t('documentReview.askMessage', { count: 1, title: 'Letter' })}\n\nIt ends without a name.`);
+});
+
+it('leads from where a saved prompt is written to its Review, its findings and who accepted it', async () => {
+    const { PromptDocEditorScreen } = await import('@/components/settings/prompts/docs/PromptDocEditorScreen');
+    const push = vi.fn();
+    const page = inReviewTab(<PromptDocEditorScreen artifactId="letter" />, { push, replace: vi.fn(), back: vi.fn() });
+    const screen = await openLetter({ name: 'letter-prompt-editor', newest: 2, prompt: true, whole: true, page });
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 4 })), { timeout: 10_000 });
+        const version = screen.findAll(node => node.props.accessibilityRole === 'link' && node.props.accessibilityLabel === t('documentReview.see', { version: 2 }))[0]!;
+        await act(async () => { version.props.onPress(); });
+        expectReadVersion(push.mock.lastCall?.[0]);
+        expect(screen.findHostByTestId('artifact:accepted')).toBeNull();
+        await act(async () => { const row = storage.getState().artifacts.letter!; storage.getState().applyArtifacts([{ ...row, acceptedVersions: [{ bodyVersion: 2, acceptedAt: 5, acceptedBy: { bodyVersion: 2, displayName: null } }] } as never]); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('sessionWork.allResults.acceptedByYou', { version: 2 })));
+    } finally { await screen.unmount(); }
+});
+
+it('is quiet under a saved prompt nobody has read, and has it reviewed from the menu, but not while something there is unsaved', async () => {
+    const { PromptDocEditorScreen } = await import('@/components/settings/prompts/docs/PromptDocEditorScreen');
+    // The start sheet is loaded on demand, so it holds the Modal the testkit put in place.
+    const show = vi.spyOn((await import('@/modal')).Modal, 'show').mockReturnValue('start');
+    const page = inReviewTab(<PromptDocEditorScreen artifactId="letter" />, { push: vi.fn(), replace: vi.fn(), back: vi.fn() });
+    const screen = await openLetter({ name: 'letter-prompt-unread', newest: 2, prompt: true, rounds: [], page });
+    const entry = () => (screen.findByType(PageHeaderMenu).props.actions as readonly PageHeaderMenuAction[]).find(({ id }) => id === 'review');
+    try {
+        await vi.waitFor(() => expect(entry()?.title).toBe(t('documentReview.have')), { timeout: 10_000 });
+        expect(screen.findHostByTestId('document-review')).toBeNull();
+        expect(screen.findHostByTestId('document-review:have')).toBeNull();
+        await act(async () => { await entry()!.onSelect(); });
+        await vi.waitFor(() => expect(show).toHaveBeenCalled(), { timeout: 10_000 });
+        expect(show.mock.lastCall?.[0]).toMatchObject({ props: { draft: { subject: { kind: 'document', artifactId: 'letter', bodyVersion: 2 } } } });
+        await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Letter to every host'); });
+        expect(entry()).toBeUndefined();
+    } finally { await screen.unmount(); show.mockRestore(); }
+});
+
+it('accepts a saved prompt on the page of its version', async () => {
+    const accepted: string[] = [];
+    const screen = await openLetter({ name: 'letter-prompt-accept', newest: 2, bodyVersion: 2, prompt: true, rounds: [], onAccept: path => accepted.push(path) });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('artifact:accept')).not.toBeNull(), { timeout: 10_000 });
+        await screen.pressByTestIdAsync('artifact:accept');
+        await vi.waitFor(() => expect(screen.findHostByTestId('artifact:accepted')).not.toBeNull());
+        expect(accepted).toEqual(['/v1/artifacts/letter/revisions/2/accept']);
+        expect(screen.findHostByTestId('artifact:accept')).toBeNull();
     } finally { await screen.unmount(); }
 });

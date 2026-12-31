@@ -49,11 +49,11 @@ const NEWEST = READ.replace(CHANGED, REWRITTEN).replace(`${GONE}\n\n`, '');
 const READ_REVISION = { headerVersion: 1, bodyVersion: 2 };
 const NEWEST_REVISION = { headerVersion: 1, bodyVersion: 3 };
 
-function finding(id: string, quote: string, title: string, summary: string, severity: 'high' | 'medium' | 'low'): ReviewCommentV1 {
-    const start = READ.indexOf(quote);
+function finding(id: string, quote: string | null, title: string, summary: string, severity: 'high' | 'medium' | 'low'): ReviewCommentV1 {
+    const start = quote === null ? -1 : READ.indexOf(quote);
     return buildReviewCommentFixture({
         id, reviewId: 'dev-document-review', roundOrdinal: 1, engineId: 'claude',
-        anchor: { kind: 'doc_passage', passage: captureDocPassageV1({ ref: { kind: 'doc', artifactId: DOCUMENT_ID, serverId: 'dev' },
+        anchor: quote === null ? { kind: 'finding', runId: 'dev-run', findingId: id } : { kind: 'doc_passage', passage: captureDocPassageV1({ ref: { kind: 'doc', artifactId: DOCUMENT_ID, serverId: 'dev' },
             revision: READ_REVISION, source: READ, range: { start, end: start + quote.length } }) },
         finding: { id, title, summary, severity, category: 'docs' },
     });
@@ -63,6 +63,7 @@ const FINDINGS = [
     finding('when', CHANGED, 'Say when, and what is moved.', 'A host with guests arriving that weekend needs the night it happens and what is included.', 'high'),
     finding('login', KEPT, 'The end of which month?', 'The letter goes out in February and the move is in March, so this can be read as either.', 'medium'),
     finding('contact', GONE, 'No address to write to.', 'Give an address and say how fast somebody answers.', 'low'),
+    finding('order', null, 'What hosts have to do comes last.', 'Most of them have nothing to do. Say that first.', 'low'),
 ];
 const CLAUDE = { name: 'Claude', agentId: 'claude' };
 
@@ -99,12 +100,12 @@ function DocumentScene(props: Readonly<{ scene: Exclude<DocumentReviewScene, 'fi
     const [pending, setPending] = React.useState<Readonly<Record<string, ReviewTriageStatus>>>(scene === 'left' || earlier || scene === 'again' ? { login: 'reject' } : {});
     const [written, setWritten] = React.useState('');
     const findings = React.useMemo(() => found.length === 0 ? null : {
-        comments: found, readerOf: () => CLAUDE, pending, shownRead,
+        comments: found, versionOf: () => READ_REVISION.bodyVersion, readerOf: () => CLAUDE, pending, shownRead,
         onLeave: earlier ? null : (comment: ReviewCommentV1) => setPending(current => ({ ...current, [comment.id]: 'reject' })),
         onUndo: earlier ? null : (comment: ReviewCommentV1) => () => setPending(({ [comment.id]: _undone, ...rest }) => rest),
     }, [earlier, found, pending, shownRead]);
     const margin = useDocumentReviewMargin({
-        threads: undefined, findings, artifactId: DOCUMENT_ID, source, revision: shown, onOpenVersion: noop,
+        threads: undefined, findings, source, revision: shown, onOpenVersion: noop,
     });
     const open = shown === READ_REVISION ? found.filter(({ id }) => pending[id] !== 'reject') : NOTHING;
     const edition: ReviewedEdition | null = scene === 'unread' ? null : {

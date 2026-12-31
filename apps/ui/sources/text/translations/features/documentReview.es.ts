@@ -11,6 +11,7 @@ export const documentReview = createDocumentReviewTranslations({
     open: 'Abrir la revisión',
     saidBefore: ({ text }) => `Decía «${text}»`,
     gone: ({ version }) => `Ya no está en la versión ${version}`,
+    wholeDocument: 'Sobre todo el documento',
     left: 'Lo dejas como está',
     versionField: 'Versión que se lee',
     newestVersion: ({ version }) => `Versión ${version}, la más reciente`,

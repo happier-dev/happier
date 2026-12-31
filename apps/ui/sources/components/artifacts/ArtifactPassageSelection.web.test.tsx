@@ -65,12 +65,12 @@ afterEach(() => {
 });
 
 async function mountPassages(width: number, attach?: NonNullable<Parameters<typeof ArtifactPassageSelection>[0]['margin']>['attach'],
-  startComment?: (passage: unknown) => void, scope?: Parameters<typeof ArtifactPassageSelection>[0]['scope']) {
+  startComment?: (passage: unknown) => void, scope?: Parameters<typeof ArtifactPassageSelection>[0]['scope'], readOnly?: boolean) {
   // `moved`: a passage that changed after its comment; it has no place in the body and is never marked.
   const onFocus = vi.fn();
   const onOpen = vi.fn();
   const onOpenThreadList = vi.fn();
-  const screen = await renderScreen(<ArtifactPassageSelection artifactId="runbook" markdown={markdown} scope={scope}
+  const screen = await renderScreen(<ArtifactPassageSelection artifactId="runbook" markdown={markdown} scope={scope} readOnly={readOnly}
     revision={{ headerVersion: 1, bodyVersion: 1 }} margin={{
       passages: [
         { id: 'paragraph', location: { state: 'exact', range: { start: 0, end: markdown.length } } },
@@ -155,6 +155,21 @@ describe('web passage click routing', () => {
     expect(onFocus).not.toHaveBeenCalled();
     expect(onOpen).not.toHaveBeenCalled();
     expect(onOpenThreadList).not.toHaveBeenCalled();
+  });
+});
+
+describe('web text that is only read', () => {
+  it('keeps its marks and their cards, and offers nothing for a selection', async () => {
+    const { screen, click, onFocus } = await mountPassages(1000, undefined, undefined, undefined, true);
+    const selected = document.createRange();
+    selected.setStart(body.firstChild!, 9);
+    selected.setEnd(body.firstChild!, 26);
+    document.getSelection()!.addRange(selected);
+    await act(async () => { document.dispatchEvent(new Event('selectionchange')); });
+    expect(screen.findAllHostsByTestId('artifact:passage-comment')).toHaveLength(0);
+    document.getSelection()!.removeAllRanges();
+    await click(3);
+    expect(onFocus).toHaveBeenCalledWith('paragraph');
   });
 });
 

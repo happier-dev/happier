@@ -24,6 +24,7 @@ import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecu
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { documentFindingVersion } from './documentFindings';
 import type { DocumentReviewFindings } from './useDocumentReviewMargin';
 
 type Round = ReviewArtifactV1['rounds'][number];
@@ -149,14 +150,16 @@ export function useDocumentReview(input: Readonly<{
     const loaded = comments.status === 'loaded' && comments.cursor === null;
     const { decide, undoDecision, pending } = comments;
     const readVersion = reading?.round.subject!.bodyVersion;
-    const found = React.useMemo(() => comments.comments.filter((comment): comment is ReviewCommentV1 => comment.finding !== undefined
-        && comment.anchor.kind === 'doc_passage' && comment.anchor.passage.ref.artifactId === artifactId
-        && comment.anchor.passage.revision.bodyVersion === readVersion), [artifactId, comments.comments, readVersion]);
-    /** What of it the person hasn't left as it is, in the order of the text. */
+    const rounds = reading?.rounds;
+    const versionOf = React.useCallback((comment: ReviewCommentV1) => rounds && documentFindingVersion(comment, artifactId, rounds), [artifactId, rounds]);
+    // One count here and on the Review's own page: a finding about the whole Document is one of them.
+    const found = React.useMemo(() => readVersion === undefined ? NOTHING : comments.comments.filter(comment => versionOf(comment) === readVersion),
+        [comments.comments, readVersion, versionOf]);
+    /** What of it the person hasn't left as it is, in the order of the text; what is about all of it comes last. */
     const open = React.useMemo(() => found.filter(comment =>
         readReviewFindingDecision(comment.reviewTriageStatus, comment.state, pending[comment.id]) !== 'reject')
-        .sort((left, right) => (left.anchor.kind === 'doc_passage' ? left.anchor.passage.range.start : 0)
-            - (right.anchor.kind === 'doc_passage' ? right.anchor.passage.range.start : 0)), [found, pending]);
+        .sort((left, right) => (left.anchor.kind === 'doc_passage' ? left.anchor.passage.range.start : Number.MAX_SAFE_INTEGER)
+            - (right.anchor.kind === 'doc_passage' ? right.anchor.passage.range.start : Number.MAX_SAFE_INTEGER)), [found, pending]);
     const edition = React.useMemo((): ReviewedEdition | null => reading === null ? null : {
         version: reading.round.subject!.bodyVersion, state: reading.round.state, at: reading.round.finishedAt ?? reading.round.startedAt,
         readers: reading.round.reviewerIds.map(id => readBy(reading.round, id)),
@@ -167,6 +170,7 @@ export function useDocumentReview(input: Readonly<{
         if (!reading || comments.comments.length === 0) return null;
         return {
             comments: comments.comments,
+            versionOf,
             readerOf: (comment) => {
                 const seen = comment.appearances?.[0];
                 const round = reading.rounds.find(item => item.ordinal === (seen?.roundOrdinal ?? comment.roundOrdinal)) ?? reading.round;
@@ -180,7 +184,7 @@ export function useDocumentReview(input: Readonly<{
                 return undo ? () => { saves(undoDecision(comment.id, undo.serverRevision), lifetime); } : null;
             } : null,
         };
-    }, [accountId, canEdit, comments.comments, decide, lifetime, pending, readBy, readVersion, reading, shownVersion, undoDecision]);
+    }, [accountId, canEdit, comments.comments, decide, lifetime, pending, readBy, readVersion, reading, shownVersion, undoDecision, versionOf]);
     return {
         /** Who read this Document isn't known yet. */
         settling: list.settling,

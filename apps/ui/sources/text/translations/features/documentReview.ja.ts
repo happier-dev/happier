@@ -11,6 +11,7 @@ export const documentReview = createDocumentReviewTranslations({
     open: '確認結果を開く',
     saidBefore: ({ text }) => `以前は「${text}」でした`,
     gone: ({ version }) => `バージョン${version}にはもうありません`,
+    wholeDocument: 'ドキュメント全体について',
     left: 'このままにしました',
     versionField: '読むバージョン',
     newestVersion: ({ version }) => `バージョン${version}（最新）`,

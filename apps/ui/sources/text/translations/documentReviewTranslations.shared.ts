@@ -19,6 +19,8 @@ export type DocumentReviewCopy = Readonly<{
     saidBefore: (params: { text: string }) => string;
     /** A finding whose sentence the version on screen no longer has. */
     gone: Version;
+    /** A finding that isn't about one sentence. */
+    wholeDocument: string;
     left: string;
     /** The version that is read, in the start sheet. */
     versionField: string;

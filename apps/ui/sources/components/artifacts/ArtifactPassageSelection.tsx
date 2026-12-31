@@ -126,6 +126,8 @@ export function ArtifactPassageSelection(
     itemEncryptionMode?: 'plain' | 'e2ee';
     revision: Revision | null;
     margin?: ArtifactPassageMargin;
+    /** Marks and cards stand in the text, but no passage can be taken from it. */
+    readOnly?: boolean;
     onRequestNativeSelection?: (request: ArtifactNativeSelectionRequest) => void;
     /** The Account on the Home this Doc was opened on, when its link names one. */
     scope?: ServerAccountScope;
@@ -195,6 +197,7 @@ function NativePassageSelection(
     revision: Revision;
     scope: ServerAccountScope | null;
     margin?: ArtifactPassageMargin;
+    readOnly?: boolean;
     onRequestNativeSelection?: (request: ArtifactNativeSelectionRequest) => void;
   }>,
 ) {
@@ -235,7 +238,7 @@ function NativePassageSelection(
   const mounted = React.useRef(false);
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const attaching = margin?.attach != null;
-  const selectionActions = React.useMemo<readonly MarkdownSelectionAction[] | undefined>(() => !client || !scope ? undefined : [{
+  const selectionActions = React.useMemo<readonly MarkdownSelectionAction[] | undefined>(() => props.readOnly || !client || !scope ? undefined : [{
     label: t(attaching ? 'artifacts.browser.passage.attachHere' : 'artifacts.browser.passage.comment'),
     onPress: (block, selection) => {
       const publish = (input: Readonly<{ renderedText: string; start: number; end: number }>): boolean => {
@@ -263,7 +266,7 @@ function NativePassageSelection(
           && input.renderedText.slice(input.start, input.end) === input.text
           && publish({ ...input, renderedText: input.renderedText }) });
     },
-  }], [artifactId, attaching, client, markdown, props.itemEncryptionMode, props.onRequestNativeSelection, revision, router, scope]);
+  }], [artifactId, attaching, client, markdown, props.itemEncryptionMode, props.onRequestNativeSelection, props.readOnly, revision, router, scope]);
   const inline = React.useMemo(() => {
     const plan = planDocInlineCards([{ kind: 'prose', start: 0, markdown }], inlinePlacements(margin?.passages));
     return plan ? { ...plan, referencePrefix: markdownReferenceDefinitionPrefix(readMarkdownReferenceDefinitions(markdown)) } : null;
@@ -385,11 +388,12 @@ function WebPassageSelection(
     revision: Revision;
     scope: ServerAccountScope | null;
     margin?: ArtifactPassageMargin;
+    readOnly?: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
   const router = useRouter();
-  const { scope } = props;
+  const { scope, readOnly } = props;
   const client = useArtifactActionsClient(scope);
   const container = React.useRef<View>(null);
   // The body as read: one run of the Doc's own Markdown, or runs around each painted suggestion. Each run is
@@ -454,7 +458,7 @@ function WebPassageSelection(
 
   React.useEffect(() => {
     const element = container.current as unknown as HTMLElement | null;
-    if (!element || typeof document === 'undefined') return;
+    if (readOnly || !element || typeof document === 'undefined') return;
     const read = () => {
       const selection = document.getSelection();
       if (!selection || selection.isCollapsed || selection.rangeCount === 0)
@@ -499,7 +503,7 @@ function WebPassageSelection(
     };
     document.addEventListener('selectionchange', read);
     return () => document.removeEventListener('selectionchange', read);
-  }, [referencePrefix, segmentViews]);
+  }, [readOnly, referencePrefix, segmentViews]);
 
   // Where each placed passage is drawn: the Markdown owner maps its source range to the rendered
   // text, and the browser gives that text's line boxes. Re-measured when the body reflows.

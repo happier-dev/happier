@@ -40,6 +40,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { useSavedDocumentReview } from '@/components/artifacts/review/useSavedDocumentReview';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { canShareArtifact, shareArtifactFrom } from '@/components/artifacts/useArtifactOperations';
 import { Modal } from '@/modal';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -102,7 +104,14 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   }, []);
   const entryActions = usePromptLibraryEntryActions(editingScope, { expectedRevision: revisionRef.current ?? undefined,
     assertCurrent: assertEditingAccountCurrent });
-  const meta = usePromptLibraryEntryMeta(props.artifactId, { artifact: documentRef.current?.artifact });
+  const entryMeta = usePromptLibraryEntryMeta(props.artifactId, { artifact: documentRef.current?.artifact });
+  // This page is where the Document is written; its saved version has the page where it is read, reviewed and accepted.
+  const savedVersion = props.artifactId ? revisionRef.current?.bodyVersion : undefined;
+  const meta = React.useMemo(() => props.artifactId && editingScope && savedVersion !== undefined ? [...entryMeta, {
+    key: 'version', testID: 'promptDoc.version', text: t('artifacts.browser.history.version', { n: savedVersion }),
+    accessibilityLabel: t('documentReview.see', { version: savedVersion }),
+    onPress: () => router.push(artifactViewRoute(props.artifactId!, { serverId: editingScope.serverId, bodyVersion: savedVersion }) as never),
+  }] : entryMeta, [editingScope, entryMeta, props.artifactId, router, savedVersion]);
   const [isLoading, setIsLoading] = React.useState<boolean>(Boolean(props.artifactId));
   // A Demo refusal keeps its typed code so the card presents the shared copy.
   const [loadFailure, setLoadFailure] = React.useState<Readonly<{ code: string | null; locked?: LockedArtifact }> | null>(null);
@@ -456,6 +465,8 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     router.replace(pendingHref as never);
   }, [allowSavedNavigation, pendingHref, router]);
 
+  const savedReview = useSavedDocumentReview({ artifactId: props.artifactId, bodyVersion: savedVersion, scope: editingScope,
+    canChange: canEdit && !changed && !saving });
   const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
     if (!props.artifactId) {
       return [{ id: 'discard', testID: 'promptDoc.discard', title: t('common.discard'), onSelect: () => { discard(); leave(); } }];
@@ -502,7 +513,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         saving={saving}
         onSave={canEdit || currentArtifact === undefined ? () => { void save(); } : undefined}
         onBack={returnToTeam ? requestBack : undefined}
-        menuActions={menuActions}
+        menuActions={savedReview.menuAction ? [savedReview.menuAction, ...menuActions] : menuActions}
       />
 
       {loadFailed ? (
@@ -591,6 +602,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
           </View>
         </SectionContentRow>
       </ItemGroup>
+      {savedReview.line}
       </>}
     </ItemList>
   );

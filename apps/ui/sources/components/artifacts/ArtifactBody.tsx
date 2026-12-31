@@ -65,11 +65,13 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
     const text = readArtifactBodyText(artifact, body);
     if (isArtifactTable(artifact) && isArtifactTextDocument(artifact)) return <ArtifactTableBody text={text} />;
     const language = readArtifactCodeLanguage(artifact);
-    // A code document's fence is presentation, never a selectable Doc passage; nor is a structured kind's body, or the text inside an envelope.
-    if (language || text !== body || artifact.bodyVersion === undefined || typeof artifact.body !== 'string' || !isArtifactTextDocument(artifact)) {
+    // A code document's fence is presentation, never a selectable Doc passage; nor is a structured kind's body.
+    if (language || artifact.bodyVersion === undefined || typeof artifact.body !== 'string' || !isArtifactTextDocument(artifact)) {
         return <ArtifactProseBody testID="artifact:body" markdown={artifactDocumentMarkdown(text, language)} />;
     }
-    return <ArtifactPassageSelection artifactId={artifact.id} markdown={body} itemEncryptionMode={artifact.storageMode}
+    return <ArtifactPassageSelection artifactId={artifact.id} markdown={text} itemEncryptionMode={artifact.storageMode}
+        // The text inside an envelope is read, with what stands at it; a passage taken from it would address the envelope's own bytes.
+        readOnly={text !== body}
         revision={{ headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion }}
         margin={props.margin} onRequestNativeSelection={showArtifactPassageRefineSheet} scope={props.lifetime?.scope} />;
 }

@@ -40,6 +40,7 @@ import { ArtifactBodyReadFailure, readArtifactSignInTeamId } from './ArtifactBod
 import { ArtifactNotFound } from './ArtifactNotFound';
 
 import {
+    readArtifactBodyText,
     classifyArtifactBrowserKind,
     classifyArtifactViewKind,
     isArtifactTextDocument,
@@ -320,6 +321,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     } : undefined, [collaboration?.margin, columnStatus, hasLockedGuestComments, openThreadList]);
     // Who read this Document, version by version; what they found stands among its comments.
     const text = body.state === 'ready' && artifact?.isDecrypted && isArtifactTextDocument(artifact) && typeof artifact.body === 'string' ? artifact.body : null;
+    // A reader gets the words, not the envelope some kinds are stored in, so its findings are placed in those words.
+    const readText = React.useMemo(() => text === null || artifact === null ? null : readArtifactBodyText(artifact, text), [artifact, text]);
     const review = useDocumentReview({ artifactId: props.artifactId, shownVersion: artifact?.bodyVersion, scope, enabled: text !== null });
     const router = useRouter();
     const { onChooseVersion } = props;
@@ -329,7 +332,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     }, [onChooseVersion, props.artifactId, router, scope?.serverId]);
     const findings = React.useMemo(() => review.findings && earlier !== null ? { ...review.findings, onLeave: null, onUndo: null } : review.findings,
         [earlier !== null, review.findings]);
-    const readMargin = useDocumentReviewMargin({ threads: margin, findings, artifactId: props.artifactId, source: text,
+    // Comment threads are placed in the stored body; inside an envelope their places would fall on other words.
+    const readMargin = useDocumentReviewMargin({ threads: readText === text ? margin : undefined, findings, source: readText,
         revision: artifact?.bodyVersion === undefined ? null : { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion }, onOpenVersion: openVersion });
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const [accepted, setAccepted] = React.useState<Readonly<{ read: typeof body.result; acceptance: ArtifactRevisionAcceptanceV1 }> | null>(null);

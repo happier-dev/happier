@@ -11,6 +11,7 @@ export const documentReview = createDocumentReviewTranslations({
     open: '打开检查结果',
     saidBefore: ({ text }) => `原文是“${text}”`,
     gone: ({ version }) => `版本 ${version} 中已没有这句话`,
+    wholeDocument: '关于整个文档',
     left: '你保留了原样',
     versionField: '要阅读的版本',
     newestVersion: ({ version }) => `版本 ${version}（最新）`,

@@ -12,6 +12,8 @@ import { mergeDocumentFindingPassages, placeDocumentFindings, readDocumentFindin
 /** What readers found in the Document, and how this person answers it. */
 export type DocumentReviewFindings = Readonly<{
     comments: readonly ReviewCommentV1[];
+    /** The version of this Document a comment is about, when it is a finding about it. */
+    versionOf: (comment: ReviewCommentV1) => number | undefined;
     readerOf: (comment: ReviewCommentV1) => Readonly<{ name: string; agentId: string | null }>;
     /** Somebody has read the version on screen to its end. */
     shownRead: boolean;
@@ -31,19 +33,19 @@ const NO_PASSAGES: ArtifactPassageMargin['passages'] = Object.freeze([]);
 export function useDocumentReviewMargin(input: Readonly<{
     threads: ArtifactPassageMargin | undefined;
     findings: DocumentReviewFindings | null;
-    artifactId: string;
     source: string | null;
     revision: DocPassageRefV1['revision'] | null;
     onOpenVersion: (version: number) => void;
 }>): ArtifactPassageMargin | undefined {
-    const { threads, findings, artifactId, source, onOpenVersion } = input;
+    const { threads, findings, source, onOpenVersion } = input;
     const headerVersion = input.revision?.headerVersion;
     const bodyVersion = input.revision?.bodyVersion;
     const [focusedFinding, setFocusedFinding] = React.useState<string | null>(null);
     const comments = findings?.comments;
-    const placed = React.useMemo(() => comments && source !== null && headerVersion !== undefined && bodyVersion !== undefined
-        ? placeDocumentFindings({ comments, artifactId, source, revision: { headerVersion, bodyVersion } }) : [],
-    [artifactId, bodyVersion, comments, headerVersion, source]);
+    const versionOf = findings?.versionOf;
+    const placed = React.useMemo(() => comments && versionOf && source !== null && headerVersion !== undefined && bodyVersion !== undefined
+        ? placeDocumentFindings({ comments, versionOf, source, revision: { headerVersion, bodyVersion } }) : [],
+    [bodyVersion, comments, headerVersion, source, versionOf]);
     const byId = React.useMemo(() => new Map(placed.map(finding => [finding.comment.id, finding])), [placed]);
     const pending = findings?.pending;
     const passages = React.useMemo(() => mergeDocumentFindingPassages(threads?.passages ?? NO_PASSAGES, placed, finding =>
