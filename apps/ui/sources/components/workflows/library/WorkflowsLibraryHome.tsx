@@ -122,6 +122,8 @@ const AccountWorkflowRowsContext = React.createContext<AccountWorkflowRows | nul
 const WORKFLOW_CARD_MIN_WIDTH_PX = 360;
 /** Cards lay out the built-ins too: the toolbar's one Table | Cards switch reaches every list on the page. */
 const BUILTIN_CARDS = { minCardWidth: WORKFLOW_CARD_MIN_WIDTH_PX } as const;
+/** The name gives the Trigger column its room, so every column still stands beside the sidebar at 1440. */
+const TABLE_TITLE_MIN_WIDTH_PX = 200;
 
 type LibraryRowCommands = Readonly<{
     deleting: ReadonlySet<string>;
@@ -686,7 +688,7 @@ function useLibraryAnatomy(
                 ? <WorkflowRunStripView testID={`workflows-home:row:${row.key}:strip`} strip={readFacts(row).strip} /> : null),
         }),
         // The marks end a list row's title line; a card draws them in its own foot.
-        ...(table ? { fields } : presentation === 'grid' ? {} : {
+        ...(table ? { fields, titleMinWidth: TABLE_TITLE_MIN_WIDTH_PX } : presentation === 'grid' ? {} : {
             titleMeta: (row: LibraryRow) => {
                 const facts = readFacts(row);
                 return <>

@@ -2799,6 +2799,41 @@ describe('Growth → Social → New post', () => {
     }
   });
 
+  it.each([
+    ['ios', false],
+    ['web', true],
+  ] as const)('says once why Post now was refused, in the open post where it covers the page (%s)', async (platform, beside) => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const queued = queuedFrom(lumenProject)().items[0]!;
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return { accounts: [{
+          account: { ref: accountFor('x'), displayName: 'x', status: 'connected' },
+        }] };
+        if (id === SOCIAL_ACTIONS.publish) throw new PluginError({ code: 'scheduled_parts_mismatch' });
+        return id === SOCIAL_ACTIONS.scheduledList ? { items: [queued, { ...queued, id: 'other', parts: [{ text: 'Other post' }] }], nextCursor: null } : null;
+      },
+    }, undefined, beside ? { detailsPane: { available: true } } : undefined, createSurfaceContextFixture({ locale: 'en-US', platform }));
+    await page.press(await buttonNamed(page, 'Queued post'));
+    await page.press(await buttonNamed(page, 'Post now'));
+    const sentence = 'nothing was sent just now';
+    await vi.waitFor(() => expect(document.body.textContent).toContain(sentence));
+    expect(document.body.textContent?.split(sentence)).toHaveLength(2);
+    // The page's own line stands above its tabs; the open post is drawn within them.
+    expect(byTestId('social.tabs')?.textContent?.includes(sentence)).toBe(!beside);
+    // It is about that post: another one opens without it, and its own shows it again.
+    const open = async (name: string) => {
+      if (!beside) await page.press((await page.getAllByRole('button', { name: 'Back' }))[0]!);
+      await page.press(await buttonNamed(page, name));
+    };
+    await open('Other post');
+    expect(byTestId('social.post.detail.other')).not.toBeNull();
+    expect(document.body.textContent).not.toContain(sentence);
+    await open('Queued post');
+    expect(document.body.textContent).toContain(sentence);
+  });
+
   it('names the two queued accounts that will move when their shared scheduled time changes', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const initial = queuedFrom(lumenProject)().items[0]!;

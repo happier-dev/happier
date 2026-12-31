@@ -121,6 +121,8 @@ export type SocialPostsPageProps = Readonly<{
   /** Present when the page can publish and schedule a new post itself: the header then offers New post. */
   composer?: Omit<SocialComposerIntents, 'close'>;
   onComposerChange?: (open: boolean) => void;
+  /** The post whose detail is open, by its record; null once none is. */
+  onOpenPost?: (recordId: string | null) => void;
   composerContextHost?: SocialComposerProps['contextHost'];
   onComposerClose?: () => void;
   campaignIntents?: SocialCampaignIntents;
@@ -152,6 +154,8 @@ type TabProps = SocialPostsPageProps &
     /** A phone's width: lists lie flat (no card per item), details push, media sits full width. */
     narrow: boolean;
     onPlacement: (placement: DetailPlacement) => void;
+    /** What the last request came to; the open post says it where it covers the page. */
+    messages: ReactNode;
   }>;
 
 type ScreenLayoutEvent = Parameters<NonNullable<ScreenProps['onLayout']>>[0];
@@ -279,18 +283,36 @@ function WhenMark(props: Readonly<{ value: string }>): ReactElement {
 /** Where the open post stands: beside its list, or as a page of its own over it (a phone). */
 type DetailPlacement = 'beside' | 'pushed' | 'closed';
 
+function useReportOpenPost(recordId: string | null, onOpenPost: SocialPostsPageProps['onOpenPost']): void {
+  useLayoutEffect(() => {
+    onOpenPost?.(recordId);
+    return () => onOpenPost?.(null);
+  }, [onOpenPost, recordId]);
+}
+
 function PlacedDetail(props: Readonly<{
+  recordId: string;
+  onOpenPost: SocialPostsPageProps['onOpenPost'];
   pushed: boolean;
   images: ReturnType<typeof usePagePostImages>;
   onPlacement: (placement: DetailPlacement) => void;
+  messages: ReactNode;
   children: ReactNode;
 }>): ReactElement {
   const { onPlacement, pushed } = props;
+  useReportOpenPost(props.recordId, props.onOpenPost);
   useLayoutEffect(() => {
     onPlacement(pushed ? 'pushed' : 'beside');
     return () => onPlacement('closed');
   }, [onPlacement, pushed]);
-  return <PagePostImages value={props.images}>{props.children}</PagePostImages>;
+  return (
+    <PagePostImages value={props.images}>
+      <Stack grow gap="small" style={{ minHeight: 0 }}>
+        {pushed ? props.messages : null}
+        {props.children}
+      </Stack>
+    </PagePostImages>
+  );
 }
 
 /** A card's recovery, in the card: the one or two verbs its state offers (DESIGN "pair every state with its next action"). */
@@ -567,7 +589,7 @@ function QueueTab(props: TabProps): ReactElement {
       }}
       renderDetail={(_key, { pushed }) => {
         const post = detailPost;
-        return !post ? null : <PlacedDetail pushed={pushed} images={images} onPlacement={props.onPlacement}><SocialDetailScroll key={post.id}><QueuedPostDetail
+        return !post ? null : <PlacedDetail recordId={post.id} onOpenPost={props.onOpenPost} pushed={pushed} images={images} onPlacement={props.onPlacement} messages={props.messages}><SocialDetailScroll key={post.id}><QueuedPostDetail
           post={post}
           published={published}
           clock={clock}
@@ -792,7 +814,7 @@ function PublishedTab(props: TabProps): ReactElement {
       renderDetail={(key, { pushed }) => {
         const post = byKey.get(String(key));
         return post === undefined ? null : (
-          <PlacedDetail pushed={pushed} images={images} onPlacement={props.onPlacement}>
+          <PlacedDetail recordId={post.recordId} onOpenPost={props.onOpenPost} pushed={pushed} images={images} onPlacement={props.onPlacement} messages={props.messages}>
             <SocialDetailScroll key={post.recordId}>
               <PublishedPostDetail post={post} clock={clock} intents={intents} mark={networkMark} narrow={pushed && props.narrow} />
             </SocialDetailScroll>
@@ -841,6 +863,7 @@ function CalendarTab(props: TabProps): ReactElement {
   const currentQueued = open?.kind === 'queued' ? props.queue.find(post => post.id === open.postId) : undefined;
   const published = open && !currentQueued ? props.published.find(post => post.recordId === open.postId) : undefined;
   const queued = currentQueued ?? (published ? selection?.queued : undefined);
+  useReportOpenPost(queued?.id ?? published?.recordId ?? null, props.onOpenPost);
   const page = (
     <Stack gap="large">
       <SocialCalendar
@@ -1013,7 +1036,7 @@ function RepliesTab(props: TabProps): ReactElement {
         renderDetail={(key, { pushed }) => {
           const entry = byKey.get(String(key));
           return entry === undefined ? null : (
-            <PlacedDetail pushed={pushed} images={images} onPlacement={props.onPlacement}>
+            <PlacedDetail recordId={entry.post.recordId} onOpenPost={props.onOpenPost} pushed={pushed} images={images} onPlacement={props.onPlacement} messages={props.messages}>
               <SocialDetailScroll key={entry.post.recordId}>
                 <PublishedPostDetail
                   post={entry.post}
@@ -1190,6 +1213,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   }
   const needsYou = countSocialNeedsYou(props.queue);
   const unanswered = countUnansweredReplies(props.replyPublications ?? props.published);
+  const messages = <>{props.feedback}{props.composerFailure}</>;
   const shared = {
     ...props,
     // Taking a post back is moving on: "Scheduled 1 post." never stays above a queue without it.
@@ -1200,6 +1224,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     onConditions: setConditions,
     narrow,
     onPlacement,
+    messages,
   };
   if (composing && props.composer) {
     const composer = props.composer;
@@ -1257,8 +1282,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     <PostImagesProvider read={props.composer?.previewImage}>
     <Screen testID="social.posts" onLayout={onLayout}>
       {header}
-      {props.feedback}
-      {props.composerFailure}
+      {pushed ? null : messages}
       {connectionNotice}
       {posted && !pushed ? (
         <ContentInset>

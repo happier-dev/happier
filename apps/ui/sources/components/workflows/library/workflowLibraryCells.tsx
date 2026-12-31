@@ -408,7 +408,8 @@ export function buildWorkflowLibraryFields(
     {
       key: 'trigger',
       title: t('workflows.destination.columns.trigger'),
-      minWidth: 140,
+      // A one-time start keeps its whole date and time, so rows with the same name stay apart.
+      minWidth: 192,
       maxWidth: 320,
       priority: 6,
       render: (row) => {
