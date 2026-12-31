@@ -1,4 +1,6 @@
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/general';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
@@ -306,6 +308,11 @@ async function createFixture(homeNames: keyof typeof secrets,
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee',
       contentKeyFingerprint: guestContentKeyFingerprint, ...homeProof }) };
     if (path.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+    // The computer of somebody else this Workflow runs on. The Home says how the guest's Sessions start there only when asked.
+    if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, kind: 'persistent', storageMode: 'plain',
+      active: true, revokedAt: null, replacedByMachineId: null, access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use',
+        resourceMode: 'plain', accessState: 'ready', ...(config?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]
+          && config.headers.Accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? { sessionStart: 'scoped' } : {}) } } } };
     const row = [...rows.values()].find(({ id }) => path === `/v2/sessions/${id}`);
     // As the Home answers a computer about a Session that was moved away from it or deleted.
     if (!row && /^\/v2\/sessions\/[^/]+$/u.test(path)) return { status: 404, data: { error: 'Session not found' } };
@@ -1561,6 +1568,8 @@ describe('prepareHeldWorkflowSessionStart', () => {
       Object.assign(stepSession, { active: false });
       const ended = await send(stepSession.id);
       expect(ended, JSON.stringify(ended)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      // The Home asks this computer to start it for the message. The step tries no start of its own.
+      expect(ended).not.toHaveProperty('result.startFailure');
       expect(received).toEqual([stepSession.id, stepSession.id]);
     });
   });
