@@ -278,3 +278,60 @@ it('leaves the Home layout read dormant for an unrelated approval reference', as
     expect(layoutReads - initialReads).toBe(0);
     await hook.unmount();
 });
+
+it('keeps useVoiceSetupDismissed idle across unrelated Home layout edits and updates when setup:voice toggles', async () => {
+    const { useVoiceSetupDismissed } = await import('@/voice/settings/setup/useVoiceSetupItem');
+    const artifact = createHomeHubArtifactHttpBoundary('account-a');
+    artifact.seed(getHomeHubDefaultLayoutV1());
+    restoreActionLoader = await installRealActionExecutorModuleLoader();
+    connection = await restoreServerAccountForTest({
+        serverUrl: 'https://voice-setup-dismissal-isolation.test', accountId: 'account-a', request: artifact.request,
+    });
+    const scope = { serverId: connection.home.id, accountId: 'account-a' };
+    storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope });
+
+    let layoutApi!: ReturnType<typeof useHomeHubLayout>;
+    let dismissalsApi!: ReturnType<typeof useHomeSetupDismissals>;
+    let voiceDismissedRenders = 0;
+    let voiceDismissedValue = false;
+    function LayoutController() {
+        layoutApi = useHomeHubLayout();
+        dismissalsApi = useHomeSetupDismissals();
+        return null;
+    }
+    function VoiceDismissedProbe() {
+        voiceDismissedRenders += 1;
+        voiceDismissedValue = useVoiceSetupDismissed();
+        return null;
+    }
+
+    const { renderScreen } = await import('@/dev/testkit');
+    const screen = await renderScreen(
+        <AccountShell>
+            <LayoutController />
+            <VoiceDismissedProbe />
+        </AccountShell>,
+    );
+    try {
+        await vi.waitFor(() => expect(layoutApi.status).toBe('ready'));
+        expect(voiceDismissedValue).toBe(false);
+        const rendersAfterReady = voiceDismissedRenders;
+
+        // Unrelated Home layout edits (hiding another section or another setup step) must NOT re-render useVoiceSetupDismissed.
+        await act(async () => { await layoutApi.setHidden('setup', true); });
+        await act(async () => { await dismissalsApi.dismiss('setup:machine'); });
+        expect(voiceDismissedRenders).toBe(rendersAfterReady);
+        expect(voiceDismissedValue).toBe(false);
+
+        // Dismissing setup:voice MUST flip immediately, and restoring it MUST flip back.
+        await act(async () => { await dismissalsApi.dismiss('setup:voice'); });
+        expect(voiceDismissedValue).toBe(true);
+        expect(voiceDismissedRenders).toBe(rendersAfterReady + 1);
+
+        await act(async () => { await layoutApi.reset(); });
+        expect(voiceDismissedValue).toBe(false);
+        expect(voiceDismissedRenders).toBe(rendersAfterReady + 2);
+    } finally {
+        await screen.unmount();
+    }
+});

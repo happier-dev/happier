@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useHomeHubSetupStepHidden } from '@/components/hub/layout/useHomeHubArtifactLayout';
 import { useHomeSetupDismissals } from '@/components/hub/layout/useHomeSetupDismissals';
 import type { SetupBlockItem } from '@/components/ui/setupBlocks/SetupBlockGrid';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -12,7 +13,7 @@ type SetupRendererFacts = Readonly<{ facts: VoiceSetupFacts; dismiss: () => void
 
 /** Whether the person dismissed "Set up voice" (Home's "Get set up" dismissal; Customize brings it back). */
 export function useVoiceSetupDismissed(): boolean {
-    return useHomeSetupDismissals().hidden.has(VOICE_SETUP_STEP_ID);
+    return useHomeHubSetupStepHidden(VOICE_SETUP_STEP_ID);
 }
 
 /** Passive exact-conversation read shared by historical setup facts and current-turn observation. */
