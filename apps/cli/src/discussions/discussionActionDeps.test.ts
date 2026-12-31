@@ -909,7 +909,7 @@ describe('Home Discussion resource transport', () => {
     // prove it through the exact read and both accessible inventories.
     const refusalMutations: ReturnType<typeof SessionMessageReplyAccountMutationV1Schema.parse>[] = [];
     axiosPost.mockImplementation(async (url: string, body: unknown) => {
-      if ((scenario === 'session_not_found' || scenario === 'identity_denied') && url.endsWith('/reply')) {
+      if ((scenario === 'session_not_found' || scenario === 'identity_denied') && new URL(url, 'http://home.test').pathname.endsWith('/reply')) {
         const mutation = SessionMessageReplyAccountMutationV1Schema.parse(body);
         if (mutation.kind !== 'discussion_publication') throw new Error('Unexpected original return mutation');
         refusalMutations.push(mutation);

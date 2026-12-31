@@ -4157,8 +4157,8 @@ describe('production workflow coordinator', () => {
     const previousGet = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
       transportRequests.push(`get ${url}`);
-      if (url.includes('/by-local-id/') && url.endsWith('/reply')) {
-        const localId = decodeURIComponent(/\/by-local-id\/([^/]+)\/reply$/.exec(url)![1]!);
+      if (url.includes('/by-local-id/') && new URL(url, 'http://home.test').pathname.endsWith('/reply')) {
+        const localId = decodeURIComponent(/\/by-local-id\/([^/]+)\/reply$/.exec(new URL(url).pathname)![1]!);
         const admitted = admittedInputs.get(localId)!;
         // An input's materialization and its original-reply C2 settlement are separate
         // committed facts. Settle it, with its canonical custody wake, while the observer waits for the reply.
@@ -4206,7 +4206,7 @@ describe('production workflow coordinator', () => {
     });
     const previousPost = vi.mocked(axios.post).getMockImplementation()!;
     vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
-      if (!url.includes('/by-local-id/') || !url.endsWith('/reply')) return previousPost(url, body, config);
+      if (!url.includes('/by-local-id/') || !new URL(url, 'http://home.test').pathname.endsWith('/reply')) return previousPost(url, body, config);
       const mutation = SessionMessageReplyAccountMutationV1Schema.parse(body);
       if (mutation.kind !== 'discussion_publication') throw new Error('Unexpected original return mutation');
       const localId = decodeURIComponent(/\/by-local-id\/([^/]+)\/reply$/.exec(url)![1]!);

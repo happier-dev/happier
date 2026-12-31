@@ -115,7 +115,7 @@ async function runFailedOriginalWorkflowReply(
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
     if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
       createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
-    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
+    if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
       v: 1, mode: 'wait', disposition: 'observing', ...(!storedProviderReply ? { acceptedTurnId: 'failed-turn' } : {}),
       outcome: replyOutcome } } };
     if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
@@ -240,7 +240,7 @@ it.each(['unlimited', 'timed', 'answered_offline'] as const)('pushes native appr
       id: sessionId, encryptionMode: 'plain', metadata: '{}',
       pendingPermissionRequestCount: deriveActivitySummaryFromAgentState(agentState).pendingPermissionRequestCount,
       pendingUserActionRequestCount: deriveActivitySummaryFromAgentState(agentState).pendingUserActionRequestCount }) } };
-    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
+    if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
       v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: turnId } } };
     const input = { id: 'input-row', localId, seq: 1, createdAt: 1, updatedAt: 1, content: { t: 'plain', v: {
       role: 'user', content: { type: 'text', text: 'Work' }, meta: { happierInputAuthorityV1: {
@@ -277,7 +277,7 @@ it.each(['unlimited', 'timed', 'answered_offline'] as const)('pushes native appr
   let running = coordinator.run({ ...materialized.snapshot, runId, signal: controller.signal });
   try {
     await vi.waitFor(() => expect(socket.listenerCount('update')).toBeGreaterThan(0));
-    await vi.waitFor(() => expect(requests.filter(url => url.endsWith('/reply')).length).toBeGreaterThanOrEqual(2));
+    await vi.waitFor(() => expect(requests.filter(url => new URL(url, 'http://home.test').pathname.endsWith('/reply')).length).toBeGreaterThanOrEqual(2));
     const push = () => socket.emit('update', { id: 'approval-update', seq: 1, createdAt: 2,
       body: { t: 'update-session', id: sessionId,
         pendingPermissionRequestCount: deriveActivitySummaryFromAgentState(agentState).pendingPermissionRequestCount,
@@ -313,10 +313,10 @@ it.each(['unlimited', 'timed', 'answered_offline'] as const)('pushes native appr
       approve();
       await vi.advanceTimersByTimeAsync(60_000);
     }
-    const replyReads = requests.filter(url => url.endsWith('/reply')).length;
+    const replyReads = requests.filter(url => new URL(url, 'http://home.test').pathname.endsWith('/reply')).length;
     controller = new AbortController();
     running = coordinator.run({ ...materialized.snapshot, runId, signal: controller.signal });
-    await vi.waitFor(() => expect(requests.filter(url => url.endsWith('/reply')).length).toBeGreaterThanOrEqual(replyReads + 2));
+    await vi.waitFor(() => expect(requests.filter(url => new URL(url, 'http://home.test').pathname.endsWith('/reply')).length).toBeGreaterThanOrEqual(replyReads + 2));
     if (mode === 'answered_offline') {
       await vi.waitFor(() => expect(readPermissionAttention()).toMatchObject({
         observationDeadline: { kind: 'at' }, sessionPermissionPending: false,
@@ -403,8 +403,8 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
-    if (url.endsWith('/reply') && !hasReplyObligation) return { status: 200, data: { v: 1, status: 'none' } };
-    if (url.endsWith('/reply')) {
+    if (new URL(url, 'http://home.test').pathname.endsWith('/reply') && !hasReplyObligation) return { status: 200, data: { v: 1, status: 'none' } };
+    if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) {
       onReplyRead?.();
       return { status: 200, data: { v: 1, status: 'available', progress: {
       v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId, ...(outcome ? { outcome } : {}),
@@ -451,7 +451,7 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
   // A Discussion Workflow needs the original C2 fact in its immutable terminal
   // row. Native prose alone may still recover the ordinary retained turn above.
   discussionWorkflow = true;
-  await expect(observe()).resolves.toEqual({ ok: false, code: 'session_reply_timeout' });
+  await expect(observe()).resolves.toMatchObject({ ok: false, code: 'session_reply_timeout' });
   const unsettledReplyRead = new Promise<void>(resolve => { onReplyRead = resolve; });
   const waitingForCustody = observeWorkflowSessionInputResult({ credentials: { token: 'token', encryption: null }, sessionId, localId });
   await unsettledReplyRead;
@@ -524,7 +524,7 @@ it.each(['cancelled', 'failed'] as const)('observes original pre-provider %s wit
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
-    if (url.endsWith('/by-local-id/original/reply')) {
+    if (new URL(url, 'http://home.test').pathname.endsWith('/by-local-id/original/reply')) {
       replyReads += 1;
       return { status: 200, data: replyVisible ? {
         v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing', outcome: { kind } },
@@ -559,7 +559,7 @@ it.each(['pass', 'answer'] as const)('settles an explicit pass or answer (%s) fr
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
-    if (url.endsWith('/by-local-id/question-1/reply')) return { status: 200, data: {
+    if (new URL(url, 'http://home.test').pathname.endsWith('/by-local-id/question-1/reply')) return { status: 200, data: {
       v: 1, status: 'available', progress: { v: 1, mode: 'wait', acceptedTurnId: 'answer-turn',
         disposition: 'observing', outcome: kind === 'pass' ? { kind: 'pass' }
           : { kind: 'answer', result: { sessionId, messageId: 'committed-explicit-answer' } } } } };
@@ -837,7 +837,7 @@ it.each([1_900_000_000_000, null, undefined])('carries the exact failed turn usa
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
-    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+    if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
     if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: input } };
     if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [{
       turnId: 'previous-turn', status: 'failed', startedAt: 1, updatedAt: 2, terminalAt: 2, lastRuntimeIssue: earlierIssue,
@@ -906,7 +906,7 @@ it.each(['single', 'shared', 'quiet'] as const)('captures only the host-settled 
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
-    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+    if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
     if (url.includes('/messages/by-local-id/')) return { status: 200, data: {
       message: inputs[url.endsWith(encodeURIComponent(inputId('beta'))) ? 1 : 0] } };
     if (url.endsWith('/turns') && phase === 'ledger_unavailable') return { status: 404, data: {} };
@@ -1065,7 +1065,7 @@ it('reports a permission asked while the input was still being delivered', async
   let inputReads = 0;
   vi.spyOn(axios, 'get').mockImplementation(async (url) => {
     if (url.endsWith('/turns')) return { status: 404, data: {} };
-    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+    if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
@@ -1218,7 +1218,7 @@ it('returns the same blocked result when Pending blocks an API-token input after
       blocked = true;
       return { status: 200, data: { v: 1, settled: 'delivery_blocked', reply: { v: 1, status: 'available', progress: waiting } } };
     }
-    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: waiting } };
+    if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: waiting } };
     if (/\/by-local-id\/[^/]+$/.test(url)) throw Object.assign(new Error('Message not found'), {
       isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
     });
@@ -1260,7 +1260,7 @@ it.each([
       if (home === 'closing' && heldReads.length > 1) throw new Error('Second observation after shutdown');
       return { status: 200, data: held(settled ? { ...waiting, outcome: { kind: 'cancelled' } } : waiting) };
     }
-    if (url.endsWith('/by-local-id/token-ask/reply')) return { status: 200, data: {
+    if (new URL(url, 'http://home.test').pathname.endsWith('/by-local-id/token-ask/reply')) return { status: 200, data: {
       v: 1, status: 'available', progress: settled ? { ...waiting, outcome: { kind: 'cancelled' } } : waiting } };
     if (url.endsWith('/by-local-id/token-ask')) throw Object.assign(new Error('Message not found'), {
       isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },

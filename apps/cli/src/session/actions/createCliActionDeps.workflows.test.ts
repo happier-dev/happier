@@ -3347,7 +3347,7 @@ describe('createCliActionDeps workflow boundary', () => {
               endSeqInclusive: 9, finalAssistantMessageSeq: null },
           }] }),
         };
-        if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: replyCustodyUnavailable ? 'unavailable' : 'none' } };
+        if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: replyCustodyUnavailable ? 'unavailable' : 'none' } };
         if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: input } };
         if (url.includes('/messages?')) return { status: 200, data: { hasMore: false, messages: [input,
           { id: 'started', seq: 8, localId: null, createdAt: 2, content: { t: 'plain', v: { role: 'agent',

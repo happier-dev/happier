@@ -606,7 +606,7 @@ describe('exact Workflow recovery observation', () => {
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-      if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+      if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
       if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: { id: 'input', localId: 'input-1', seq: 7,
         createdAt: 7, updatedAt: 7, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } } } } };
       if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [{
