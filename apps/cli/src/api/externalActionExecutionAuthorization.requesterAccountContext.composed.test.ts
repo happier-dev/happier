@@ -454,10 +454,12 @@ it.each([
   { accessClass: 'restricted', signer: 'custodian', explicitTeamModel: true, sharedPool: true },
   { accessClass: 'restricted', signer: 'unrelated Account' },
   { accessClass: 'full', signer: 'custodian' },
+  { accessClass: 'full', signer: 'custodian', sharedPool: true },
+  { accessClass: 'full', signer: 'custodian', sharedPool: true, predecessorWrites: true },
   { accessClass: 'full', signer: 'unrelated Account' },
   { accessClass: 'full', signer: 'custodian', wrongRun: true },
   { accessClass: 'full', signer: 'custodian', namedSession: true },
-] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession, shared Pool: $sharedPool, Team model: $explicitTeamModel, Team replay: $teamModelReplay, plain: $plain, Discussion: $runDiscussion)', async row => {
+] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession, shared Pool: $sharedPool, predecessor writes: $predecessorWrites, Team model: $explicitTeamModel, Team replay: $teamModelReplay, plain: $plain, Discussion: $runDiscussion)', async row => {
   const { accessClass, signer } = row;
   const { randomBytes } = await import('node:crypto');
   const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -482,6 +484,8 @@ it.each([
   const events: string[] = [];
   const paths: string[] = [];
   const sharedPool = 'sharedPool' in row;
+  const lendsPool = sharedPool && accessClass === 'full';
+  const accountScopedWriteV2At = 'predecessorWrites' in row ? null : 1;
   const runDiscussion = 'runDiscussion' in row;
   const discussionId = '7a7b8f43-55c8-4a7b-9f0c-6d2f7e1f4b10';
   const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
@@ -499,12 +503,13 @@ it.each([
   const teamModel = { kind: 'team_credential_provider_model', teamId: 'workflow-team', resourceId: 'workflow-credential',
     agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'workflow-model', deliveryMode: 'brokered' } as const;
   const { kind: _teamModelKind, ...teamModelRef } = teamModel;
+  const poolModel = plain || lendsPool ? sharedPoolModel : teamModel;
   const presentPreset = 'teamModelReplay' in row && row.teamModelReplay === 'present preset';
   const target = await home(plain ? 'plain' : 'e2ee', events, { originalOwnAction: actionId, machineAccessClass: accessClass,
     sessionsWithoutSignIn: true, publishedMachineContent: true,
     workflowInstallation: { ...receiver.installation, installationBinding, accessClass },
     ...(sharedPool ? {
-      ...(plain ? { teamPoolDiscovery: (value: unknown) => readSharedPoolDiscoveryFixture(value, service, false) } : {}),
+      ...(plain || lendsPool ? { teamPoolDiscovery: (value: unknown) => readSharedPoolDiscoveryFixture(value, service, false) } : {}),
       restrictedProfile: {
         installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
         observeGrants: async () => { throw new Error('The pressed Workflow should not send any sign-in grants'); },
@@ -513,8 +518,7 @@ it.each([
           policy: { v: 2 }, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'shared',
           generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1,
           members: [{ v: 1, memberKey: 'shared', teamCredential: {
-            teamId: plain ? sharedPoolModel.teamId : teamModel.teamId,
-            resourceId: plain ? sharedPoolModel.resourceId : teamModel.resourceId,
+            teamId: poolModel.teamId, resourceId: poolModel.resourceId,
           },
             state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 }],
         } } : undefined,
@@ -537,9 +541,10 @@ it.each([
     } } : {}),
     ...(plain ? { scopedInstallation: { installation: { ...receiver.installation, accessClass }, opener: receiver.opener } } : {
       switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
+      requesterAccountScopedWriteV2At: accountScopedWriteV2At,
       requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes, payload: {},
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-        material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) } }),
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }),
+        material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } }),
       sealCurrentness: await createAccountSealCurrentnessFixture(credentials, homeIdentityId),
     }),
     onRequestPath: path => { if (path) paths.push(path); },
@@ -550,6 +555,9 @@ it.each([
     input: [], result: { kind: 'text' } };
   const execution = { conversation: { kind: 'fresh' },
     agentTarget: { kind: 'agent', identity: { pluginId: service.pluginId, localId: 'codex' } } };
+  const connectedServices = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+    source: 'connected', selection: 'group', groupId,
+  } } };
   const input = { runId, ...(runDiscussion ? { origin: { kind: 'discussion', discussion: { serverId: homeIdentityId, discussionId },
       addressingMessageId: 'question' }, testSelection: { kind: 'failed_in_run', runId: 'earlier-run' },
       inputs: { reviewRound: { reviewId: 'signed-review', roundOrdinal: 1 } } } : {}),
@@ -560,9 +568,12 @@ it.each([
         modelSelection: { v: 2, ref: { source: 'team_resource', ...teamModelRef, expectedResourceRevision: 7 }, updatedAt: 0 },
       } }] : []),
       ...(sharedPool ? [{ ...step, id: 'pool', execution: { ...execution,
-        connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
-          source: 'connected', selection: 'group', groupId,
-        } } },
+        connectedServices,
+        ...(lendsPool ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native',
+          agentTargetKey: sharedPoolModel.agentTargetKey, modelId: sharedPoolModel.modelId } } } : {}),
+      } }] : []),
+      ...(lendsPool ? [{ ...step, id: 'continue', execution: { ...execution, connectedServices,
+        conversation: { kind: 'from_step', producer: { blockId: 'pool', scope: { kind: 'current' } } },
       } }] : []),
       ...(!explicitTeamModel && !sharedPool ? [{ ...step, id: 'check' }] : []),
     ] } } };
@@ -578,7 +589,7 @@ it.each([
   });
 
   const seen = JSON.stringify({ result, events, paths });
-  if (sharedPool && !plain) {
+  if (sharedPool && !plain && !lendsPool) {
     expect(result, seen).toMatchObject({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
       error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false });
     expect(paths.some(path => path.startsWith('/v4/connect/qualified/group?'))).toBe(true);
@@ -605,6 +616,14 @@ it.each([
         ? { error: 'The request could not be authorized. Check access before retrying.' }
         : {}) });
     expect(paths).not.toContain(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+    expect(events).not.toContain('dispatch');
+    expect(target.readReceived()).toBeUndefined();
+    return;
+  }
+  if (accountScopedWriteV2At === null) {
+    expect(result, seen).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine',
+      error: 'Finish upgrading your Account’s encryption before starting on another person’s Machine.',
+      effectAttempted: false, failureCause: { nativeErrorReason: 'account_upgrade_required' } });
     expect(events).not.toContain('dispatch');
     expect(target.readReceived()).toBeUndefined();
     return;
@@ -647,6 +666,12 @@ it.each([
   expect(birth).toMatchObject({
     runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
   });
+  if (lendsPool) {
+    expect(paths).toContain(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1);
+    expect(full?.workflowRunBirth?.signIns?.pools).toEqual([expect.objectContaining({ groupId, poolName,
+      models: expect.arrayContaining([expect.objectContaining({ selection: sharedPoolModel })]),
+    })]);
+  }
   const { deriveScopedWorkProofKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
   const key = deriveScopedWorkProofKeyV1(deriveAccountContentRootV2(secret), {
     homeId: homeIdentityId, accountId: 'bob', installationId: 'alice-installation',

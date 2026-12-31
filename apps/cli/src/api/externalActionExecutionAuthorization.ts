@@ -2085,7 +2085,8 @@ async function prepareOriginalAccountAction(
     }
   };
   let workflowMode: Awaited<ReturnType<typeof readAccountMode>> | undefined;
-  const readAccountStorage = () => resolveCliAccountContentStorageContext({
+  const readAccountStorage = (options?: Readonly<{ includeContentRoot: true }>) => resolveCliAccountContentStorageContext({
+    ...options,
     credentials: input.credentials, serverBaseUrl: homeUrl,
     authorizationHeaders: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
     shouldContinue: () => !input.signal?.aborted,
@@ -2650,7 +2651,9 @@ async function prepareOriginalAccountAction(
           if (!retained) return fail('content_unavailable');
           material = projectExternalActionAccountMaterialV2(retained);
         } else {
-          const account = await phase('account_write_currentness', readAccountStorage);
+          const account = await phase('account_write_currentness', () => readAccountStorage(
+            encryptedRestrictedWorkflow || fullGuestWorkflow ? { includeContentRoot: true } : undefined,
+          ));
           currentness = account.currentness;
           if (account.mode !== 'e2ee' || !await isCurrent()) return fail('content_unavailable');
           const recipientTransport = prepareRecipientSealedExternalActionTransportV2({
@@ -3262,7 +3265,9 @@ async function prepareOriginalAccountAction(
       const confirmation = root.workflowRequesterConfirmation;
       const contentRoot = requesterStorage?.mode === 'e2ee' && 'contentRoot' in requesterStorage.material
         ? requesterStorage.material.contentRoot : undefined;
-      if (!confirmation || !contentRoot || !startRecipient || !workflowChoices) return fail('requester_account_material_unavailable');
+      if (!confirmation || !startRecipient || !workflowChoices) return fullGuestWorkflow
+        ? refuseGuestAdmission('dispatch.workflow_birth') : fail('admission_unavailable', 'dispatch.workflow_birth');
+      if (!contentRoot) return ACCOUNT_KEY_NOT_HERE;
       const { startEnvironments, launchChoices, launchProfiles, launchFacts, roles, approvalProfiles,
         sessionStartRules, signIns: lentSignIns } = workflowChoices;
       const scope = { homeId: root.serverIdentityId, accountId: root.accountId, runId: confirmation.runId,

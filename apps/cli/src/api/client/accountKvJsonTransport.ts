@@ -53,6 +53,7 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
   authorizationHeaders?: Readonly<Record<string, string>>;
   usage?: 'identity' | 'fresh-authority';
   predecessor?: 'read' | 'exclude';
+  includeContentRoot?: true;
   request?: Parameters<typeof fetchAccountEncryptionCurrentness>[0]['request'];
 }>) {
   const serverBaseUrl = (params.serverBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
@@ -256,6 +257,7 @@ async function readKeptKeysPredecessorHistory(params: Parameters<typeof resolveC
 export async function resolveCliAccountContentStorageForIdentity(params: Readonly<{
   currentness: AccountEncryptionIdentity; credentials: StoredCredentials; signal?: AbortSignal; shouldContinue?: () => boolean;
   predecessor?: 'read' | 'exclude';
+  includeContentRoot?: true;
   predecessorHistoryHome?: Readonly<{ serverBaseUrl: string; authorizationHeaders?: Readonly<Record<string, string>> }>;
 }>) {
   const { currentness } = params;
@@ -284,8 +286,8 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
   })();
   if (!encryption || !crypto) throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is unavailable');
   const { contentRoot: candidateRoot, ...material } = crypto;
-  const contentRoot = admittedWritePolicy.writeRule === 'current' && readAccountE2eeCustody(params.credentials) === 'active'
-    ? candidateRoot : undefined;
+  const activeContentRoot = readAccountE2eeCustody(params.credentials) === 'active' ? candidateRoot : undefined;
+  const contentRoot = admittedWritePolicy.writeRule === 'current' ? activeContentRoot : undefined;
   if (currentness.rotatedContentKeyFingerprint) {
     const matches = contentRoot && await isRotatedAccountContentRootV1(contentRoot, currentness.rotatedContentKeyFingerprint);
     requireCurrent();
@@ -313,8 +315,9 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
   if (convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) !== currentness.contentKeyFingerprint) {
     throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account content-key fingerprint mismatch');
   }
+  const admittedContentRoot = params.includeContentRoot ? activeContentRoot : contentRoot;
   return { mode: 'e2ee' as const, encryption,
-    material: contentRoot ? { ...material, contentRoot } : material, writePolicy, admittedWritePolicy,
+    material: admittedContentRoot ? { ...material, contentRoot: admittedContentRoot } : material, writePolicy, admittedWritePolicy,
     ...recipientReadiness, ...unavailableHistory };
 }
 
