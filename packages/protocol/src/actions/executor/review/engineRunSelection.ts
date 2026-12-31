@@ -64,7 +64,15 @@ export async function prepareBorrowedInitialReviewModelV1(input: unknown, { allo
 }): Promise<Awaited<ReturnType<typeof prepareBorrowedBackgroundRunModelV1>>> {
   const choice = readInitialReviewEngineRunSelectionV1(input, { allowAttached });
   if (!choice) return { defaultsByAgentTargetKey: {} };
-  const picked = await selectBorrowedModel(choice.selection);
+  const attached = readRecord(readRecord(input).target).kind !== 'detached';
+  const selection = choice.selection;
+  // Attached Reviews inherit the Session's account unless this start names a connected account or pool.
+  if (attached && !Object.values(selection.connectedServices?.bindingsByServiceId ?? {}).some(binding => binding.source === 'connected')) {
+    return { defaultsByAgentTargetKey: {} };
+  }
+  const picked = await selectBorrowedModel(attached
+    ? { ...selection, connectedServicesDefaultServiceIds: undefined }
+    : selection);
   if (!picked.input) return picked;
 
   const { reviewers, connectedServicesByBackendTargetKey, modelSelection, ...review } = readRecord(input);

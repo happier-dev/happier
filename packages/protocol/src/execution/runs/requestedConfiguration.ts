@@ -1,6 +1,9 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+import type { ExecutionRunPublicState } from './responseSchemas.js';
+import type { QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import type { AcpConfigOptionOverridesV1 } from '../../sessions/metadata/metadataOverridesV1.js';
 import { PersonalSessionModelRefSchema, type PersonalSessionModelRef } from '../../providers/selection/v2.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '../../providers/catalog/reasoningEffort.js';
@@ -41,6 +44,21 @@ export function projectExecutionRunResolvedSelection(params: Readonly<{
     ...(params.connectedServices !== undefined ? { connectedServices: params.connectedServices } : {}),
   });
   return parsed.success ? parsed.data : undefined;
+}
+
+/** A Review's failed pool can be named from its starter's inventory when its recorded choice is unambiguous. */
+export function readExecutionRunEmptyPoolRef(
+  run: Pick<ExecutionRunPublicState, 'intent' | 'startedByAccountId' | 'resolvedSelection' | 'error'> | undefined,
+): QualifiedConnectedAccountGroupRef | undefined {
+  if (run?.intent !== 'review' || !run.startedByAccountId || run.error?.code !== 'no_eligible_member') return undefined;
+  let pool: QualifiedConnectedAccountGroupRef | undefined;
+  for (const [key, binding] of Object.entries(run.resolvedSelection?.connectedServices?.bindingsByServiceId ?? {})) {
+    if (binding.source !== 'connected' || binding.selection !== 'group') continue;
+    const service = parseQualifiedPluginContributionKey(key);
+    if (!service || pool) return undefined;
+    pool = { service, groupId: binding.groupId };
+  }
+  return pool;
 }
 
 /**

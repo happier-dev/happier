@@ -1989,7 +1989,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     catch { return failure('invalid_parameters'); }
     const foreignRunStart = foreignGuest && receivingMachineId && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
         && !isAttachedExecutionRunStartV1(binding.actionId, input);
-    const foreignReviewStart = foreignGuest && receivingMachineId && (encryptedReviewStart || plainScopedReview);
+    const fullAttachedReview = foreignGuest && binding.actionId === REVIEW_START_ACTION_ID_V1
+        && !params.startsWithoutSignIn && !params.pluginInvocation && !params.invocation?.reviewedParent
+        && !params.reviewedChild && !params.managedContinuation && !params.workflowPlacement
+        && bringsPersonSignInToFullMachineV1({ actionId: binding.actionId, input, accessClass: custody.accessClass,
+            credential: account.credentialAuthorityKind, authority: params.requesterContext?.authority ?? params.authority ?? params.invocation?.authority,
+            caller: params.requesterContext?.actionCaller ?? params.invocation?.caller,
+            surface: params.requesterContext?.surface ?? params.invocation?.surface ?? 'ui' });
+    const foreignReviewStart = foreignGuest && receivingMachineId && (encryptedReviewStart || plainScopedReview || fullAttachedReview);
     const startPools = createStartPoolReads(account, params.signal, { authority: params.authority,
         surface: params.invocation?.surface, actionCaller: params.invocation?.caller }, retainedRunStart?.runStartPools?.groups);
     let preparedRunDefaults = retainedRunStart?.runStartPools?.defaultsByAgentTargetKey;
@@ -2009,8 +2016,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     if (foreignReviewStart && !retainedRunStart) {
         try {
             const { prepareBorrowedInitialReviewModelV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
-            const picked = await prepareBorrowedInitialReviewModelV1(input, { allowAttached: custody.accessClass === 'restricted',
-                selectBorrowedModel: selection => startPools.selectBorrowedModel(selection, receivingMachineId) });
+            const picked = await prepareBorrowedInitialReviewModelV1(input, {
+                allowAttached: custody.accessClass === 'restricted' || fullAttachedReview,
+                selectBorrowedModel: selection => {
+                    const model = readRecord(selection.modelSelection);
+                    if (fullAttachedReview && (selection.teamCredentialModel || model.providerConnectionId || model.source === 'team_resource')) {
+                        return { defaultsByAgentTargetKey: {} };
+                    }
+                    return startPools.selectBorrowedModel(selection, receivingMachineId);
+                },
+            });
             preparedRunDefaults = picked.defaultsByAgentTargetKey;
             if (picked.input) {
                 input = projectNativeJsonValueForTransport(picked.input);

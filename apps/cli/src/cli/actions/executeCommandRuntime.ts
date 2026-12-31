@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import chalk from 'chalk';
 
 import type { ActionExecuteResult, ActionId, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
-import { isSessionListActionId, PLUGIN_INSTALL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_GET_ACTION_ID_V1, isSessionListActionId, PLUGIN_INSTALL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
@@ -400,6 +400,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     }
   } else cliCommand: {
   let credentials: StoredCredentials | null;
+  let currentServer: ActionCliFixedServerTarget | undefined;
   let serverIdentityId: string | undefined;
   let machineId: string | null;
   let executionTarget: ReturnType<typeof readActionCliExecutionTarget>;
@@ -436,7 +437,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         }
       }
     }
-    ({ credentials, fixedServer, serverIdentityId } = await resolveActionCliCredentialTarget({
+    ({ credentials, fixedServer, currentServer, serverIdentityId } = await resolveActionCliCredentialTarget({
       requestedServerId,
       requireServerIdentityId: command.requiresServerId,
       signal: params.signal,
@@ -780,6 +781,19 @@ export async function runParsedActionCliCommand(params: Readonly<{
     result = local;
   } finally {
     if (observation) process.removeListener('SIGINT', onInterrupt);
+  }
+  const home = fixedServer ?? currentServer;
+  if (home && !bridgeSessionId && !json && command.actionId === EXECUTION_RUN_GET_ACTION_ID_V1) {
+    const { token } = credentials;
+    context = {
+      ...context,
+      readConnectedAccountsProfile: async () => {
+        const { fetchAccountProfile } = await import('@/api/accountProfile');
+        return runWithServerHttpBaseUrl(home, () => fetchAccountProfile({
+          token, projection: 'connected-accounts', ...(requestSignal ? { signal: requestSignal } : {}),
+        }));
+      },
+    };
   }
   }
 

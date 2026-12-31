@@ -72,6 +72,54 @@ describe('captured Home qualified Account presentation', () => {
             await home.reset();
         }
     });
+    it('names the refused Review pool from the starter’s own Home inventory', async () => {
+        const { useExecutionRunEmptyPoolName } = await import('@/components/sessions/runs/useExecutionRunEmptyPoolName');
+        const { QualifiedConnectedAccountGroupV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        setRuntimeFetch(home.request);
+        const initial = storage.getState();
+        const owner = 'pool-owner';
+        const scope = { accountId: owner, serverId: await home.addHome({ name: 'Owner Home',
+            serverUrl: 'https://review-pool-owner.test', accountId: owner, currentAccount: true, active: true }) };
+        const reader = 'pool-reader';
+        const readerServerId = await home.addHome({ name: 'Reader Home', serverUrl: 'https://review-pool-reader.test',
+            accountId: reader, currentAccount: true, active: false });
+        const group = QualifiedConnectedAccountGroupV4Schema.parse({
+            v: 1, ref: { service, groupId: 'review-pool' }, incarnation: 'review-pool-incarnation',
+            displayName: 'Review pool', policy: { v: 2 }, activeConnectedAccountId: null,
+            generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [],
+        });
+        const run = {
+            intent: 'review',
+            startedByAccountId: owner,
+            resolvedSelection: { source: 'explicit' as const, connectedServices: { v: 2 as const, bindingsByServiceId: {
+                'custom.safe-profile/compute': { source: 'connected' as const, selection: 'group' as const, groupId: group.ref.groupId },
+            } } },
+            error: { code: 'no_eligible_member' },
+        };
+        let hook: Readonly<{ unmount(): Promise<void> }> | undefined;
+        try {
+            storage.getState().activateProfileScope(scope);
+            storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: owner, connectedAccountGroupsV4: [group] });
+            home.answer(readerServerId, 'GET /v1/account/profile', { body: { ...profileDefaults, id: reader,
+                connectedAccountGroupsV4: [{ ...group, displayName: 'Reader pool' }],
+            } });
+            const rendered = await renderHook(() => ({
+                owner: useExecutionRunEmptyPoolName(run, scope.serverId, true),
+                reader: useExecutionRunEmptyPoolName(run, readerServerId, true),
+            }), { flushOptions: { cycles: 30 } });
+            hook = rendered;
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(rendered.getCurrent()).toEqual({ owner: 'Review pool', reader: undefined });
+            });
+        } finally {
+            await hook?.unmount();
+            storage.setState({ profile: initial.profile, profileScope: initial.profileScope });
+            await home.reset();
+        }
+    });
     it('reads only the scoped synced account inventory when no target names are demanded', async () => {
         const browserStorage = installLocalStorageMock();
         const browserLocks = installWebLockManagerMock();

@@ -35,6 +35,18 @@ it('names the refused shared Pool in both views of the failed Run', async () => 
     expect(presentExecutionRunFailureSummary(refused)?.summary).toBe(copy);
 });
 
+it('names the empty Pool the computer refused in both views of the failed Run', async () => {
+    await useLanguage('en');
+    const error = ExecutionRunErrorSchema.parse({ code: 'no_eligible_member', poolName: 'A name from an older computer',
+        inputDispatch: 'not_attempted' });
+    const copy = `Review pool · ${t('multiProviderPools.missingGroup')}`;
+    expect(presentExecutionRunFailure(error, undefined, 'Review pool')?.message).toBe(copy);
+    expect(presentExecutionRunFailureSummary(error, undefined, 'Review pool')?.summary).toBe(copy);
+    const fallback = t('connectedServices.diagnostics.body.no_eligible_group_member');
+    expect(presentExecutionRunFailure(error)?.message).toBe(fallback);
+    expect(presentExecutionRunFailureSummary(error)?.summary).toBe(fallback);
+});
+
 it('names candidate tool servers when the Agent times out opening its conversation', async () => {
     await useLanguage('en');
     const cause = { phase: 'thread_open', failureReason: 'unclassified_provider_error', providerErrorCode: 'acp_mcp_startup_timeout',

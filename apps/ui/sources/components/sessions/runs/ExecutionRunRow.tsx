@@ -19,6 +19,7 @@ import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { resolveExecutionRunTitle } from './resolveExecutionRunTitle';
 import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel, type RunNativeModelCatalog } from './resolveExecutionRunSelectionLabel';
+import { useExecutionRunEmptyPoolName } from './useExecutionRunEmptyPoolName';
 import { useExecutionRunSourceLabel } from './useExecutionRunSourceLabel';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
 import { useRunSetupWait } from './useRunSetupWait';
@@ -32,7 +33,7 @@ export type ExecutionRunRowRun =
     & Readonly<{ backendTarget: BackendTargetRefV2Input }>
     & Partial<Pick<ExecutionRunPublicState, 'error' | 'inputTurns' | 'waitingFor' | 'attention' | 'usageLimitRecovery'>>
     & Pick<DaemonExecutionRunEntry, 'attentionKinds'>
-    & Partial<Pick<ExecutionRunPublicState, 'startedAtMs' | 'finishedAtMs' | 'runClass' | 'turnInFlight' | 'resolvedSelection' | 'requestedConfiguration'>>;
+    & Partial<Pick<ExecutionRunPublicState, 'startedAtMs' | 'finishedAtMs' | 'runClass' | 'turnInFlight' | 'resolvedSelection' | 'requestedConfiguration' | 'startedByAccountId'>>;
 
 function ExecutionRunScopedSubtitle(props: Readonly<{
     backendTarget: ExecutionRunRowRun['backendTarget'];
@@ -77,7 +78,8 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
     const backendLabel = resolveExecutionRunBackendLabel(run.backendTarget);
     const lastIdleTurn = readExecutionRunIdleInputTurn(run);
     const refusal = lastIdleTurn?.state === 'failed' && lastIdleTurn.error?.refusedTool ? lastIdleTurn.error : undefined;
-    const presentedFailure = presentExecutionRunFailureSummary(run.status === 'failed' ? run.error : refusal, backendLabel);
+    const ownPoolName = useExecutionRunEmptyPoolName(run, props.serverId, false);
+    const presentedFailure = presentExecutionRunFailureSummary(run.status === 'failed' ? run.error : refusal, backendLabel, ownPoolName);
     const reason = presentedFailure
         ? [presentedFailure.summary, presentedFailure.reset].filter(Boolean).join(' · ')
         : presentExecutionRunCompletionNotice(readExecutionRunCompletionError(run, lastIdleTurn));

@@ -1,5 +1,6 @@
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
+import type { AccountProfileResponse } from '@happier-dev/protocol/account/profile';
 import type { ActionId } from '@happier-dev/protocol';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { CliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
@@ -19,7 +20,9 @@ export type ActionCliPresentationContext = Readonly<{
   input: Readonly<Record<string, unknown>>;
   /** Validated friendly caller input, including presentation-only fields. */
   callerInput: Readonly<Record<string, unknown>>;
-}>; 
+  /** Display inventory from the direct CLI caller's signed-in Home. */
+  readConnectedAccountsProfile?: () => Promise<Pick<AccountProfileResponse, 'id' | 'connectedAccountGroupsV4'>>;
+}>;
 
 /** What a result classifier may read: the executed Action, never argv or the compiled command. */
 export type ActionCliClassificationContext = Readonly<{ actionId: ActionId }>;

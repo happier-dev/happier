@@ -672,12 +672,18 @@ export function presentExecutionRunTeamCredentialFailure(error: ExecutionRunFail
     return refusal ? presentRunTeamCredentialRejection(refusal.reason) : null;
 }
 
+function presentNamedEmptyPool(error: ExecutionRunFailureInput, ownPoolName?: string): string | null {
+    return error.code === 'no_eligible_member' && ownPoolName ? `${ownPoolName} · ${t('multiProviderPools.missingGroup')}` : null;
+}
+
 /**
  * A failed Run's one sentence: its typed runtime issue when it carries one, else the cause its typed
  * error code names, else a plain "stopped with an error" with that code, unless the code only says it failed.
  * A failed Run never shows nothing. `agent` is the Run's Agent as the caller names it.
  */
-export function presentExecutionRunFailure(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): Readonly<{
+export function presentExecutionRunFailure(
+    error: ExecutionRunFailureInput | null | undefined, agent?: string | null, ownPoolName?: string,
+): Readonly<{
     message: string;
     reset: string | null;
     recovery: string | null;
@@ -687,7 +693,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (!error) return null;
     const workspaceRefusal = presentProjectLaunchWorkspaceRefusal(error.code, error.failureCause);
     if (workspaceRefusal) return { message: workspaceRefusal, reset: null, recovery: null };
-    const credentialFailure = presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
+    const credentialFailure = presentNamedEmptyPool(error, ownPoolName)
+        ?? presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
     if (credentialFailure) return { message: credentialFailure, reset: null, recovery: null };
     const setupFailure = presentSetupProcessFailure(error.finiteCommandFailure);
     if (setupFailure) return { message: setupFailure, reset: null, recovery: null };
@@ -734,19 +741,20 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
  * carries one, else the first line of its typed cause; with the limit's reset when it names one.
  */
 type ExecutionRunFailureSummary = Readonly<{ summary: string; reset: string | null }>;
-export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput, agent?: string | null): ExecutionRunFailureSummary;
-export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): ExecutionRunFailureSummary | null;
-export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): ExecutionRunFailureSummary | null {
+export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput, agent?: string | null, ownPoolName?: string): ExecutionRunFailureSummary;
+export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null, ownPoolName?: string): ExecutionRunFailureSummary | null;
+export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null, ownPoolName?: string): ExecutionRunFailureSummary | null {
     if (!error) return null;
     if (error.runtimeIssueV1 && !error.finiteCommandFailure && !error.refusedTool) {
         const workspaceRefusal = presentProjectLaunchWorkspaceRefusal(error.code, error.failureCause);
         if (workspaceRefusal) return { summary: workspaceRefusal, reset: null };
-        const credentialFailure = presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
+        const credentialFailure = presentNamedEmptyPool(error, ownPoolName)
+            ?? presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
         if (credentialFailure) return { summary: credentialFailure, reset: null };
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         if (issue.summary && !readExecutionRunIssueReason(issue, error.runtimeIssueV1)) return { summary: issue.summary.split('\n')[0]!, reset: issue.reset };
     }
-    const presented = presentExecutionRunFailure(error, agent);
+    const presented = presentExecutionRunFailure(error, agent, ownPoolName);
     return presented ? { summary: presented.message.split('\n')[0]!, reset: presented.reset } : null;
 }
 

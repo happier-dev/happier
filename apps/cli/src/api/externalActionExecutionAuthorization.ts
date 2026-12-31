@@ -2609,8 +2609,14 @@ async function prepareOriginalAccountAction(
       inputDigest: computeActionInputApprovalDigestV1(actionId, input.input) } } : runActionOrigin;
   const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId, target: input.target, input: input.input });
   // Reuse the installed publication this foreign delivery would read before mint.
-  const discoveryInstallation = input.reviewEngineDiscoverySessionId && input.serverIdentityId && foreign && machine?.access
+  const attachedReview = input.actionId === REVIEW_START_ACTION_ID_V1 && typeof requestedParent === 'string'
+    && foreign && !workflow && !scopedController && !input.startsWithoutSignIn && !automationCeiling
+    && !input.executeOnRequester && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token';
+  const discoveryInstallation = (input.reviewEngineDiscoverySessionId || attachedReview) && input.serverIdentityId && foreign && machine?.access
     ? await readInstalledMachine(machine) : undefined;
+  const fullAttachedReview = attachedReview && bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
+    accessClass: discoveryInstallation?.accessClass, credential: authentication.data.kind,
+    authority: input.authority ?? input.invocation?.authority, caller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli' });
   const reviewDiscovery = projectRestrictedReviewEngineDiscoveryV1({ actionId, input: input.input,
     sessionId: input.reviewEngineDiscoverySessionId, foreign, accessClass: discoveryInstallation?.accessClass });
   if (reviewDiscovery) input = { ...input, ...reviewDiscovery, executeOnRequester: undefined };
@@ -2832,7 +2838,7 @@ async function prepareOriginalAccountAction(
   }
   let startInput = borrowedRunModel?.input ?? input.input;
   let borrowedReviewModel: typeof borrowedRunModel;
-  if ((fullGuestReview || scopedReview) && receiverMachineId && !input.executeOnRequester && !automationCeiling
+  if ((fullGuestReview || fullAttachedReview || scopedReview) && receiverMachineId && !input.executeOnRequester && !automationCeiling
     && input.credentials.credentialProvenance !== 'api_token') {
     try {
       const [{ prepareBorrowedInitialReviewModelV1 }, { prepareCliBorrowedBackgroundRunModel }] = await Promise.all([
@@ -2840,8 +2846,12 @@ async function prepareOriginalAccountAction(
         import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts'),
       ]);
       const review = await prepareBorrowedInitialReviewModelV1(input.input, {
-        allowAttached: false,
+        allowAttached: fullAttachedReview,
         selectBorrowedModel: async selection => {
+          const pickedModel = readRecord(selection.modelSelection);
+          if (fullAttachedReview && (selection.teamCredentialModel || pickedModel.providerConnectionId || pickedModel.source === 'team_resource')) {
+            return { defaultsByAgentTargetKey: {} };
+          }
           borrowedReviewModel = await prepareCliBorrowedBackgroundRunModel({ credentials: input.credentials,
             accountMode: mode.mode, serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal }, selection, receiverMachineId);
           return borrowedReviewModel;

@@ -4126,7 +4126,14 @@ describe('captured Account Action response decoding', () => {
         ['attached', 'e2ee', 'e2ee', 'missing', 'installation_key_unbound'],
         ['attached', 'e2ee', 'e2ee', 'different', 'installation_key_mismatch'],
         ['attached', 'e2ee', 'e2ee', 'unopened', 'installation_key_unbound'],
-    ] as const)('sends a guest Review to the selected model or refuses it before dispatch (%s, %s owner, %s guest, %s key)', async (scope, ownerMode, guestMode, key, refusal) => {
+        ['attached', 'plain', 'plain', 'matching', null, 'shared pool'],
+        ['attached', 'e2ee', 'e2ee', 'matching', null, 'shared pool'],
+        ['attached', 'plain', 'plain', 'matching', null, 'withdrawn pool'],
+        ['attached', 'plain', 'plain', 'matching', null, 'pool left empty'],
+        ['attached', 'plain', 'plain', 'matching', null, 'eligible pool without a present member'],
+        ['attached', 'e2ee', 'e2ee', 'matching', null, 'explicit null'],
+        ['attached', 'e2ee', 'e2ee', 'matching', null, 'inherit session'],
+    ] as const)('sends a guest Review to the selected model or refuses it before dispatch (%s, %s owner, %s guest, %s key, %s, %s)', async (scope, ownerMode, guestMode, key, refusal, payer) => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const secret = new Uint8Array(32).fill(71);
@@ -4221,13 +4228,49 @@ describe('captured Account Action response decoding', () => {
         const root = { ...binding, actionId, requestId: 'guest-encrypted-review' };
         const actionPath = `/v1/actions/${actionId}`;
         const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
-        const input = {
+        const inheritsSession = payer === 'inherit session';
+        const sessionChoice = { modelId: 'session-model', connectedServices: ownCodex.selection };
+        if (payer === 'explicit null' || inheritsSession) {
+            onTestFinished(async () => {
+                const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+                publishAppliedActiveServerSnapshot({ serverId: '', serverUrl: '', generation: 0 }, false);
+            });
+            await installOwnCodexAccount(captured);
+            await answerSavedCodexDefaultPool({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+                randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
+        }
+        const poolName = 'Review pool';
+        const borrowedModel = payer === 'shared pool' || payer === 'withdrawn pool' || inheritsSession
+            ? answerBorrowedCodexPool({ teamId: 'review-team', resourceId: 'review-account' },
+                'brokered', poolName, { personalMember: false, withdrawn: payer === 'withdrawn pool' })
+            : undefined;
+        if (payer === 'pool left empty' || payer === 'eligible pool without a present member') {
+            homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: (body, request) => {
+                const answer = ownCodexPoolAnswer(body, request);
+                if (!answer.body.group) return answer;
+                return { body: { group: { ...answer.body.group, displayName: poolName, activeConnectedAccountId: null,
+                    policy: { v: 2, strategy: 'priority', autoSwitch: true },
+                    members: payer === 'pool left empty' ? [] : [{
+                        v: 1, connectedAccountId: 'own-account', priority: 1, enabled: true, state: { v: 1 }, createdAt: 1, updatedAt: 1,
+                    }],
+                } } };
+            } });
+        }
+        const authored = {
             ...(scope === 'attached' ? { sessionId } : { target: { kind: 'detached' } }),
             scope: 'repository', changeType: 'uncommitted', instructions: 'Review the changes.',
-            reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
-                modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'native-review-model' },
+            reviewers: [{ kind: 'engine', engineId: 'codex',
+                ...(!inheritsSession ? {
+                    connectedServices: payer && payer !== 'explicit null' ? ownCodexPool('pool') : null,
+                    modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null,
+                        modelId: borrowedModel?.modelId ?? 'native-review-model' },
+                } : {}),
                 runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
         };
+        const { compileReviewLauncherInput } = await import('@/components/sessions/runs/launcher/reviewLauncherSelection');
+        const input = payer ? compileReviewLauncherInput({ ...authored,
+            steps: [{ kind: 'review', reviewers: authored.reviewers, instructions: '' }],
+        }, authored.instructions, { sessionId, serverId }) : authored;
         if (guestMode === 'e2ee') await answerChangedReviewer(secret, { reviewer: changedReviewer });
         const settingsVersion = 7;
         await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
@@ -4259,7 +4302,8 @@ describe('captured Account Action response decoding', () => {
                 expect(executionAuthorization.binding).toMatchObject({
                     accountId: root.accountId, custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain',
                 });
-                expect(envelope).toMatchObject({ v: 1, input });
+                expect(envelope).toMatchObject({ v: 1, input: { ...input, reviewers: [payer === 'shared pool'
+                    ? { connectedServices: null, teamCredentialModel: borrowedModel, modelId: borrowedModel?.modelId } : authored.reviewers[0]] } });
                 return { body: { v: 1, actionId, requestId: root.requestId, execution: { ok: true, result } } };
             }
             try {
@@ -4293,7 +4337,7 @@ describe('captured Account Action response decoding', () => {
                         const reviewer = review.reviewers[0];
                         if (reviewer?.kind !== 'engine') throw new Error('Expected the App-selected engine');
                         const selection = readReviewEngineRunSelectionV1(reviewer.engineId, { ...review, ...reviewer });
-                        if (!selection?.modelSelection) throw new Error('Expected the App-selected model');
+                        if (!selection) throw new Error('Expected the App-selected reviewer');
                         if (scope === 'attached') {
                             // The attached Run takes its model reader from the retained Session.
                             const { readRequesterReviewKey, readRequesterAccountActionContext } =
@@ -4302,7 +4346,21 @@ describe('captured Account Action response decoding', () => {
                             expect(authorization?.binding).toMatchObject({ accountId: root.accountId, custodianAccountId: custodian.accountId });
                             expect(readRequesterReviewKey(authorization)).toBeDefined();
                             expect(readRequesterAccountActionContext(authorization)).toBeNull();
-                            received(review.sessionId, selection.modelSelection);
+                            if (inheritsSession) {
+                                const { resolveExecutionRunChildSelection } =
+                                    await import('../../../../cli/src/agent/runtime/bridges/executionRun/runtime/openInputs');
+                                const resolved = resolveExecutionRunChildSelection({
+                                    ...selection, lifecycle: 'attached',
+                                    parent: { status: 'applied', backendTarget: selection.backendTarget, ...sessionChoice },
+                                });
+                                received(review.sessionId, { connectedServices: resolved.connectedServices, modelId: resolved.modelId,
+                                    selectionSource: resolved.selectionSource, teamCredentialModel: resolved.teamCredentialModel });
+                                return { ok: true, result };
+                            }
+                            received(review.sessionId, {
+                                connectedServices: selection.connectedServices, modelSelection: selection.modelSelection,
+                                teamCredentialModel: selection.teamCredentialModel, modelId: selection.modelId,
+                            });
                             return { ok: true, result };
                         }
                         const prepared = await prepareExecutionRunRuntimeProviderLaunch({
@@ -4342,6 +4400,17 @@ describe('captured Account Action response decoding', () => {
                 binding: root, input, authority: 'present_user',
                 machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey, custodian },
             });
+        if (payer === 'withdrawn pool') {
+            expect(dispatched).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed',
+                details: { poolName }, effectAttempted: false });
+            expect(homes.requestsFor(authorizationPath)).toHaveLength(0);
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+            return;
+        }
+        if (payer === 'explicit null') {
+            expect(homes.requestsFor('/v4/connect/qualified/group')).toHaveLength(0);
+            expect(homes.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
+        }
         if (incompatibleAccess) {
             expect(dispatched).toMatchObject({ ok: false, errorCode: 'admission_unavailable', effectAttempted: false });
             expect(homes.requestsFor(authorizationPath)).toHaveLength(0);
@@ -4360,8 +4429,14 @@ describe('captured Account Action response decoding', () => {
         if (guestMode === 'plain') return;
         expect(reachedReader, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
         expect(accountSnapshotResult.mock.calls).toEqual([]);
-        if (scope === 'attached') {
-            expect(received).toHaveBeenCalledExactlyOnceWith(sessionId, input.reviewers[0].modelSelection);
+        if (inheritsSession) {
+            expect(received).toHaveBeenCalledExactlyOnceWith(sessionId, {
+                ...sessionChoice, selectionSource: 'inherited', teamCredentialModel: undefined,
+            });
+        } else if (scope === 'attached') {
+            expect(received).toHaveBeenCalledExactlyOnceWith(sessionId, payer === 'shared pool'
+                ? { connectedServices: null, teamCredentialModel: borrowedModel, modelId: borrowedModel?.modelId, modelSelection: undefined }
+                : { connectedServices: null, modelSelection: authored.reviewers[0].modelSelection, teamCredentialModel: undefined, modelId: undefined });
         } else {
             expect(received).toHaveBeenCalledExactlyOnceWith('provider preparation completed');
         }
@@ -4795,7 +4870,7 @@ describe('captured Account Action response decoding', () => {
         'Workflow with an own saved secret only', 'Run again with a shared Preset', 'Workflow with a deleted secret Preset',
         'Workflow with a borrowed secret Preset', 'Review child with a chosen Preset',
         'Review round with an authored environment and Preset', 'Workflow with a forbidden Preset',
-        'Review child offered a different record', 'Workflow whose saved default Pool is shared'] as const)(
+        'Review child offered a different record', 'Workflow whose saved default Pool is shared', 'Review with two different sign-ins'] as const)(
         'gives an encrypted Workflow on another person’s Machine the keys for its start (%s)', async variant => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
@@ -4804,6 +4879,7 @@ describe('captured Account Action response decoding', () => {
         const predecessor = variant.startsWith('predecessor Account');
         const namedModel = variant.startsWith('predecessor Account with a saved Session step');
         const sharedDefaultPool = variant === 'Workflow whose saved default Pool is shared';
+        const twoReviewers = variant === 'Review with two different sign-ins';
         const poolName = 'Engineering sign-ins';
         const contentKeyChanged = variant === 'predecessor Account with a saved Session step and named model after a content key change';
         const captured = await captureEncryptedActionHome(secret, predecessor ? null : 1);
@@ -4986,6 +5062,21 @@ describe('captured Account Action response decoding', () => {
         if (standalone) authored = { definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'guest-work',
             document: { text: 'Go' }, execution: { agentTarget: { kind: 'agent', identity: chosenAgent },
                 secretReferenceOverlay: { v: 1, bindings: { START_TOKEN: { ref: savedRef, revision: 2 } } } } }] } };
+        if (twoReviewers) {
+            const { compileReviewLauncherInput } = await import('@/components/sessions/runs/launcher/reviewLauncherSelection');
+            const { buildReviewStepsWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/reviewAndConverge');
+            const { ReviewStartInputSchema } = await import('@happier-dev/protocol/reviews/reviewStart');
+            const runnerAgentTarget = { kind: 'agent', identity: chosenAgent };
+            const input = compileReviewLauncherInput({
+                sessionId: 'own-here', scope: 'repository', cwd: '/repo',
+                steps: [{ kind: 'review', instructions: '', reviewers: [
+                    { kind: 'engine', engineId: 'codex', runnerAgentTarget, connectedServices: ownCodexPool('pool'),
+                        modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'team-model' } },
+                    { kind: 'engine', engineId: 'codex', runnerAgentTarget, connectedServices: ownCodex.selection },
+                ] }],
+            }, 'Review it.', { serverId, sessionId: 'own-here' });
+            authored = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse(input), { reviewId, roundOrdinal: 1 });
+        }
         if (sharedDefaultPool) authored = { definition: { version: 1, inputs: [], defaults: {}, blocks: [{
             kind: 'step', id: 'guest-work', document: { text: 'Go' },
             execution: { agentTarget: { kind: 'agent', identity: chosenAgent } },
@@ -5151,6 +5242,8 @@ describe('captured Account Action response decoding', () => {
             await answerSavedCodexDefaultPool({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
                 randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
             sharedPoolModel = answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' }, 'brokered', poolName);
+        } else if (twoReviewers) {
+            sharedPoolModel = answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' }, 'brokered', poolName);
         } else homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: ownCodexPoolAnswer });
         const ownAgents = await answerOwnAgents({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
             randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }, custodian.accountId);
@@ -5228,12 +5321,30 @@ describe('captured Account Action response decoding', () => {
             const opened = openExternalActionRequesterAccountContextV1({ authorization, machineId, installationId,
                 serverIdentityId: root.serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey),
                 purpose: { kind: 'external_action' }, includeInvocation: true });
-            expect(opened?.workflowRunBirth?.signIns?.pools).toContainEqual({
+            const signIns = opened?.workflowRunBirth?.signIns;
+            if (twoReviewers) {
+                const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+                const { readWorkflowRunSignInNeedsV1 } = await import('@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1');
+                const { projectWorkflowStepPoolSignInV1, selectWorkflowStepSignInGrantsV1 } =
+                    await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+                const { poolModelChoices } = readWorkflowRunSignInNeedsV1({ request: WorkflowRunStartRequestV1Schema.parse(input), savedSources: [] });
+                const choices = poolModelChoices.filter(choice => choice.connectedServices);
+                const projected = choices.map(choice => projectWorkflowStepPoolSignInV1(signIns, choice));
+                expect(projected).toMatchObject([
+                    { ok: true, teamCredentialModel: sharedPoolModel },
+                    { ok: true, connectedServices: ownCodex.selection, teamCredentialModel: undefined },
+                ]);
+                expect(selectWorkflowStepSignInGrantsV1(signIns, ownCodex.selection)).toMatchObject({
+                    ok: true, selected: [{ credential: { service: ownCodex.service, accountId: 'own-account' } }],
+                });
+                return;
+            }
+            expect(signIns?.pools).toContainEqual({
                 service: ownCodex.service, groupId: 'pool', poolName, models: [
                     { agentTargetKey: sharedPoolModel.agentTargetKey, selection: sharedPoolModel },
                 ],
             });
-            expect(opened?.workflowRunBirth?.signIns?.accounts).toEqual([]);
+            expect(signIns?.accounts).toEqual([]);
             return;
         }
         if (contentKeyChanged) {

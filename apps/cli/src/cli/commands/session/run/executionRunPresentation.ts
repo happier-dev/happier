@@ -1,11 +1,14 @@
 import chalk from 'chalk';
 import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
+import { readExecutionRunEmptyPoolRef } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
+import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 
 import type { ActionCliPresentation } from '@/cli/actions/commandPresentation';
 import { ACTION_CLI_ENVELOPE_KINDS } from '@/cli/actions/commandPresentationMetadata';
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { terminalText } from '@/cli/output/terminalText';
 
 function readRecord(value: unknown): Readonly<Record<string, unknown>> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -63,6 +66,17 @@ export const EXECUTION_RUN_GET_PRESENTATION: ActionCliPresentation = {
     }
     console.log(chalk.green('✓'), 'execution run fetched');
     printRunsWaitingForSetupAnswer(context.input, [result.run]);
+    const pool = readExecutionRunEmptyPoolRef(result.run);
+    if (pool && context.readConnectedAccountsProfile) {
+      const profile = await context.readConnectedAccountsProfile().catch(() => undefined);
+      const poolName = profile && profile.id === result.run.startedByAccountId
+        ? profile.connectedAccountGroupsV4.find(group => sameQualifiedConnectedAccountGroupRef(group.ref, pool))?.displayName
+        : undefined;
+      if (poolName) {
+        const message = result.run.error?.message;
+        console.log(chalk.yellow('!'), terminalText(message ? `${poolName} · ${message}` : poolName));
+      }
+    }
     await writeJsonStdout(result, { pretty: true });
     return true;
   },

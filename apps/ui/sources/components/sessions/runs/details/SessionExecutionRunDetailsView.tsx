@@ -37,6 +37,7 @@ import { t } from '@/text';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { ExecutionRunSetupAnswerNotice } from '@/components/sessions/runs/ExecutionRunSetupAnswerNotice';
+import { useExecutionRunEmptyPoolName } from '@/components/sessions/runs/useExecutionRunEmptyPoolName';
 import { useRunSetupWait } from '@/components/sessions/runs/useRunSetupWait';
 import { readExecutionRunRecoveryWaitTitle, resolveExecutionRunStatusPresentation, resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { RunWorkNotifications, type RunWorkNotificationSource } from '@/components/sessions/work/RunWorkNotifications';
@@ -1384,8 +1385,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const turnIssue = runError?.runtimeIssueV1;
     // With agent messages, the marker's transcript can present its own result.
     const transcriptStatesFailure = failedTurn === null && renderMarker && markerFailure !== null;
+    const ownPoolName = useExecutionRunEmptyPoolName(state.status === 'loaded' ? state.run : undefined, pendingScopeServerId, true);
     const turnFailure = presentExecutionRunFailure(runError, state.status === 'loaded'
-        ? resolveExecutionRunBackendLabel(state.run.backendTarget, acpCatalogSnapshot) : null);
+        ? resolveExecutionRunBackendLabel(state.run.backendTarget, acpCatalogSnapshot) : null, ownPoolName);
     const usageLimitRecovery = state.status === 'loaded' ? state.run.usageLimitRecovery : undefined;
     // The failure text a Run also returned as its latest result is that failure, already said above.
     const latestResultIsFailure = unfinishedAnswer === null && state.status === 'loaded' && (
@@ -1707,7 +1709,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             /> : null)}
                         />
                     </View>
-                ) : turnFailure && !transcriptStatesFailure && !conversationStatesFailure(runTranscriptMessages, turnFailure.providerKeyError
+                ) : turnFailure && (ownPoolName || !transcriptStatesFailure) && !conversationStatesFailure(runTranscriptMessages, turnFailure.providerKeyError
                     ? formatSessionFailureLine([turnFailure.message]) : turnFailure.message) ? <>
                     <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
                         {[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
