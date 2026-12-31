@@ -34,7 +34,7 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
   const vendor = await startFakeTokenServer({ respond: ({ path, body }) => path === '/oauth/token'
     ? { status: 400, body: { error: 'invalid_grant' } }
     : path === '/responses'
-      ? body === JSON.stringify({ accessToken: 'backup-access' }) && input.backupWorks
+      ? JSON.parse(body).accessToken === 'backup-access' && input.backupWorks
         ? { status: 200, body: {} }
         : input.workStatus === 403
           ? { status: 403, body: { error: { code: 'permission_denied' } } }
