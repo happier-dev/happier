@@ -6927,6 +6927,24 @@ describe('SessionView (direct sessions)', () => {
       expect(modalAlertSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('says that the saved key can\'t be opened when that refused the picked Provider', async () => {
+      featureEnabledState.providers = true;
+      installProviderBoundSession();
+      const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+      const picker = await mountSessionModelPicker(screen);
+      const { applyAcknowledgedProviderCatalog, resetProviderCatalogSnapshotsForTests } = await import('@/sync/store/settings/providerCatalogSnapshot');
+      await act(async () => { applyAcknowledgedProviderCatalog(storage.getState().settingsScope!, ProviderConnectionsCatalogV1Schema.parse({
+        ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1, id: 'pc_other', role: 'named', displayName: 'Other work', displayNameMode: 'custom',
+          source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' }, revision: 1, createdAt: 1, updatedAt: 1 }],
+      }), 1, true, null); });
+      const code = 'saved_secret_material_identity_mismatch';
+      actionExecuteSpy.mockImplementationOnce(() => { throw Object.assign(new Error(code), { errorCode: code,
+        details: createProviderErrorV1('provider_secret_unavailable', { connectionId: 'pc_other' }) }); });
+      await act(async () => { await picker.props.onSelect({ ...providerRef, providerConnectionId: ProviderConnectionIdSchema.parse('pc_other') }); });
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', expect.stringContaining('settingsProviders.errors.keyUnreadableOwn'));
+      resetProviderCatalogSnapshotsForTests();
+    });
+
     it('offers no options to a viewer who may only change the model', async () => {
       featureEnabledState.providers = true;
       installProviderBoundSession();

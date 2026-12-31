@@ -50,7 +50,8 @@ import { teamsCreateRefusalText } from '@/components/settings/teams/collection/t
 
 import { DEFAULT_LANGUAGE, getPreferredLanguage, getTranslationValue, t, tLoose } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
-import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { describeOwnUnreadableKey } from '@/providers/connection/unreadableKey';
+import { ProviderErrorCodeV1Schema, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
@@ -403,6 +404,9 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
         if (typeof name === 'string') return t('botTemplates.invalidSkillName', { name });
     }
     if (code === 'attachment_too_large') return describeUploadFailure('tooLarge', '');
+    const providerError = ProviderErrorV1Schema.safeParse(record.details);
+    const unreadableKey = providerError.success ? describeOwnUnreadableKey(providerError.data) : null;
+    if (unreadableKey) return unreadableKey;
     if (code === 'session_crew_unavailable') return t('crews.sessionEditUnavailable');
     if (code === SESSION_ROLE_NOT_SAVED_V1) return t('crews.roleNotSaved');
     if (code === SESSION_MODEL_NOT_SAVED_V1) return t('session.modelTransitionFailure.notSaved');

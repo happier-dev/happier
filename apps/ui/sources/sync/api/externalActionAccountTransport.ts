@@ -143,6 +143,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { sealSessionModelTransitionProviderV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
@@ -955,14 +956,16 @@ export async function prepareUiSessionModelTransitionProvider(input: Readonly<{
     // Managed Providers use the native account path. A Provider without a Machine grant has no key to disclose.
     const nativeSignIn = provider.catalog.connections[0]?.deployment.kind === 'managedLocal';
     const grants = nativeSignIn ? [] : listRestrictedStartProviderSessionGrantsV1(provider);
-    const secretUnavailable = () => ({ ...failure('provider_secret_unavailable'), effectAttempted: false });
+    // Whatever the reader's own code is, the person learns which Provider's key it was.
+    const secretUnavailable = (code = 'provider_secret_unavailable') => ({
+        ...failure(code), details: createProviderErrorV1('provider_secret_unavailable', { connectionId }), effectAttempted: false,
+    });
     const references = grants.map(({ ref }) => ref);
     const saved = new Map<string, Readonly<{ resourceId: string; resourceRevision: number; value: string }>>();
     if (references.length) {
         const read = await readSavedSecretContentsInContext(account, references, signal);
         if (!read.ok) {
-            const code = read.failure ? homeDomainFailureCode(read.failure) : read.diagnosticCode;
-            return code ? { ...failure(code), effectAttempted: false } : secretUnavailable();
+            return read.failure ? { ...failure(homeDomainFailureCode(read.failure)), effectAttempted: false } : secretUnavailable(read.diagnosticCode);
         }
         for (const ref of references) {
             let resource: ReturnType<typeof parseSavedSecretRefV1>;

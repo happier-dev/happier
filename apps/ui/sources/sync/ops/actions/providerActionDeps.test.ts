@@ -354,9 +354,13 @@ describe('Provider Account source visibility Action', () => {
         const { prepareUiSessionModelTransitionProvider } = await import('@/sync/api/externalActionAccountTransport');
         const captured = await captureLazyActionAccountContext(serverId);
         try {
-            await expect(prepareUiSessionModelTransitionProvider({ account: captured, machineId, sessionId,
+            const refused = await prepareUiSessionModelTransitionProvider({ account: captured, machineId, sessionId,
                 connectionId: 'pc_a', modelId: 'model-a',
-            })).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_material_identity_mismatch', effectAttempted: false });
+            });
+            expect(refused).toMatchObject({ ok: false, errorCode: 'saved_secret_material_identity_mismatch', effectAttempted: false });
+            const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
+            const { t } = await import('@/text');
+            expect(resolveActionExecutionFailureMessage(refused, 'generic')).toBe(t('settingsProviders.errors.keyUnreadableOwn', { connection: 'Connection a' }));
             expect(account.home.requestsFor(grantPath)).toHaveLength(0);
         } finally { captured.dispose(); }
     });
