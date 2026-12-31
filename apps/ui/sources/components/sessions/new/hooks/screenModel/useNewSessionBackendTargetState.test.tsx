@@ -396,7 +396,7 @@ describe('useNewSessionBackendTargetState', () => {
             entries: configuredPreferredEntries, configuredCatalogReady: false,
             machineTarget: { machineId: null, serverId: home.id, load: false },
         }));
-        const rowEntries = (['claude', 'codex'] as const).map(agentId => resolvedEntryFixture({ ...configuredPreferredEntries[0]!,
+        const rowEntries: ReadonlyArray<ResolvedBackendCatalogEntry> = (['claude', 'codex'] as const).map(agentId => resolvedEntryFixture({ ...configuredPreferredEntries[0]!,
             backendTarget: { kind: 'backend', backendId: agentId }, backendTargetKey: `agent:happier.agent.${agentId}/${agentId}`,
             backendId: agentId, agentId, agentCatalogEntry: createResolvedAgentCatalogEntryFixture({ agentId }) }));
         const row = await renderHook(() => useDefaultRoleEngineEntry({ entries: rowEntries, ready: true, scope }));

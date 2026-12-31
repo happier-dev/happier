@@ -12,6 +12,7 @@ installHomeGovernanceBoundaries(harness);
 const { t } = await import('@/text');
 const { storage } = await import('@/sync/domains/state/storage');
 const { ApprovalReviewFacts } = await import('./ApprovalReviewFacts');
+import type { ApprovalReviewFactsInput } from './ApprovalReviewFacts';
 
 const teamId = 'team-design';
 const groupId = 'de0eca2f-c893-4266-bba0-877279be8b25';
@@ -32,7 +33,7 @@ describe('sharing requests', () => {
     beforeEach(async () => { standardCleanup(); await harness.reset(); });
     afterEach(() => standardCleanup());
 
-    async function read(actionId: string, actionArgs: Readonly<Record<string, unknown>>, resolved: readonly unknown[] = [people[0].resolved], kind?: string | null,
+    async function read(actionId: ApprovalReviewFactsInput['actionId'], actionArgs: Readonly<Record<string, unknown>>, resolved: readonly unknown[] = [people[0].resolved], kind?: string | null,
         folders: readonly unknown[] = []) {
         const home = await harness.addHome({ name: 'Home', serverUrl: 'https://share.test', accountId: 'viewer' });
         harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: resolved } });

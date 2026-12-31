@@ -242,7 +242,7 @@ it.each([
                     const attached = automations.creates.flatMap(created => created.triggers.flatMap(({ triggerId, trigger }) => {
                         if (trigger.kind !== 'pluginEvent') return [];
                         const key = 'triggerDefinitionEnvelope' in trigger ? trigger.subjectKey
-                            : trigger.subject ? automationSubjectKeyV1(trigger.subject) : undefined;
+                            : 'subject' in trigger && trigger.subject ? automationSubjectKeyV1(trigger.subject) : undefined;
                         return key !== wanted ? [] : [{
                             automationId: created.automationId, triggerId, workflowDefinitionId: created.workflowDefinitionId,
                             revision: 0, enabled: created.enabled && trigger.enabled, relation: 'direct',

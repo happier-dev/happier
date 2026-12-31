@@ -1012,7 +1012,8 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
             ...AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v),
             workflowTarget: { workflowDefinitionId: created.definitionId, owner: { kind: 'account' as const, accountId: 'account-a' } },
         } } } };
-        automation.rows.set(automationId, scheduled);
+        const scheduledRow: Parameters<typeof automation.rows.set>[1] = scheduled;
+        automation.rows.set(automationId, scheduledRow);
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const machine = createMachineFixture({ id: scheduled.assignments[0]!.machineId, accessClass: 'full', active: true, activeAt: Date.now() });
         const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: lifetime.scope.accountId, machine });

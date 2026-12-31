@@ -3,6 +3,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { StoredCredentials } from '@/persistence';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -87,13 +88,14 @@ it.each(['ordinary', 'pending', 'workflow'] as const)('publishes an approved Dis
     return;
   }
   const posts: unknown[] = [];
+  const postAgentDiscussionMessage: NonNullable<ApiSessionClient['postAgentDiscussionMessage']> = async post => {
+    posts.push(post);
+    return { v: 1, ok: false, error: 'discussion_post_denied' };
+  };
   const publish = createDiscussionAgentPublisher({ serverId, serverUrl: `http://127.0.0.1:${address.port}`,
     readOwnerAccountCredentials: async () => ({ token, encryption: null }),
     isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverIdentityId === serverIdentityId,
-    session: { sessionId, postAgentDiscussionMessage: async post => {
-      posts.push(post);
-      return { v: 1, ok: false, error: 'discussion_post_denied' };
-    } },
+    session: { sessionId, postAgentDiscussionMessage },
   });
   await publish({ request, approvedActionReplay: { artifactId } },
     { callerAuthority: 'present_user', signal: new AbortController().signal });
@@ -231,6 +233,7 @@ it('replays the exact reviewed audience of an approved first Task comment', asyn
   onTestFinished(() => new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve())));
   const address = home.address();
   if (!address || typeof address === 'string') throw new Error('Missing fixture Home address');
+  const port = address.port;
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
   const create = projectDiscussionTaskFirstPostV1(actionArgs, localId);
   const post = create.firstMessage;
@@ -241,7 +244,7 @@ it('replays the exact reviewed audience of an approved first Task comment', asyn
     }) });
   async function verify(request: typeof publication) {
     return await readApprovedDiscussionPublication({
-      artifactId, request, credentials: { token, encryption: null }, sessionId, serverId, serverUrl: `http://127.0.0.1:${address.port}`,
+      artifactId, request, credentials: { token, encryption: null }, sessionId, serverId, serverUrl: `http://127.0.0.1:${port}`,
       callerAuthority: 'present_user', isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverIdentityId === serverIdentityId,
     });
   }

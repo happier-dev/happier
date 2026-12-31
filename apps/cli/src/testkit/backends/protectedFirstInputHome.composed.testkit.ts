@@ -481,7 +481,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             if (encryption) registerSessionListingRoutes(pendingApp);
             await pendingApp.ready();
             const isRunPendingPath = (path: string) => path.startsWith(`/v2/sessions/${sessionId}/execution-runs/`) && path.endsWith('/pending');
-            const priorPatch = vi.isMockFunction(axios.patch) ? axios.patch.getMockImplementation()! : axios.patch;
+            const priorPatch = vi.isMockFunction(axios.patch) ? vi.mocked(axios.patch).getMockImplementation()! : axios.patch;
             const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, payload, ...args) => {
                 const pathname = new URL(String(url)).pathname;
                 if (pathname === `/v2/sessions/${sessionId}`) {

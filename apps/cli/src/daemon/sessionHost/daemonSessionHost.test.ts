@@ -2738,7 +2738,9 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       expect(releaseAttempts).toBe(1);
       expect(closed).toEqual(['target']);
       expect(session.settleExplicitStopTurn).toHaveBeenCalledWith(turnId, expect.any(Number));
-      const entries = vi.mocked(session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body);
+      const committedCalls: Parameters<NonNullable<typeof session.enqueueAgentMessageCommitted>>[] =
+        vi.mocked(session.enqueueAgentMessageCommitted!).mock.calls;
+      const entries = committedCalls.map((call) => call[1]);
       expect(entries.filter(body => body.type === 'turn_cancelled' || body.type === 'turn_failed'))
         .toEqual([{ type: 'turn_cancelled', id: turnId, cause: 'user' }]);
       expect(entries).toContainEqual(expect.objectContaining({ type: 'message', message: partial }));
