@@ -9771,10 +9771,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `intent` (select, required): Intent — Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations. To review code use review.start instead: it keeps the findings as a Review.
 - `presetId` (text): Preset ID
-- `backendTarget` (textarea): Backend target (json) — Required unless supplied by the Preset.
+- `backendTarget` (textarea): Agent target — Required unless supplied by the Preset.
 - `crewRowId` (text): Crew row in the attached Session
 - `instructions` (textarea): Instructions
-- `permissionMode` (select): Permission intent — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
+- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `retentionPolicy` (text, required): Retention policy
 - `runClass` (text, required): Run class
 - `ioMode` (text, required): IO mode
@@ -9782,8 +9782,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `waitTimeoutSeconds` (text): Wait timeout seconds — Optional observation deadline; requires waitForCompletion=true and never stops the run.
 - `initialContextMode` (text): Initial context mode
 - `modelId` (text): Model id — Optional explicit model for the run backend. Assign the model option.value string, not the &#123;value,label&#125; choice object or a stamped Session snapshot. Attached omission inherits the applied parent choice; independent starts use defaults. A model named alone stays on the Provider its caller runs on; name another Provider with providerConnectionId beside it, or both in modelSelection &#123;agentTargetKey, providerConnectionId, modelId&#125;.
-- `configOptions` (json): Config options (e.g. reasoning effort) — Optional scalar overrides keyed by config-option ids, e.g. &#123;"reasoning_effort":"high"&#125;. Supply draftInput.modelId for model-scoped choices. Config-option choices name ids; read agents.config_options.list with modelId for their value choices. These are not stamped Session configuration fields. Merged into sessionConfigOptionOverrides at the boundary; a conflict fails with invalid_parameters.
-- `connectedServices` (textarea): Connected services (json) — Optional connected-services selection for the run backend. Accepts "native", a per-service string ("&lt;service&gt;" for its saved Account default, "&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.
+- `configOptions` (json): Configuration — Optional scalar overrides keyed by config-option ids, e.g. &#123;"reasoning_effort":"high"&#125;. Supply draftInput.modelId for model-scoped choices. Config-option choices name ids; read agents.config_options.list with modelId for their value choices. These are not stamped Session configuration fields. Merged into sessionConfigOptionOverrides at the boundary; a conflict fails with invalid_parameters.
+- `connectedServices` (textarea): Connected services — Optional connected-services selection for the run backend. Accepts "native", a per-service string ("&lt;service&gt;" for its saved Account default, "&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.
 - `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
 - `allowedTools` (text_list): Allowed tools
@@ -28112,15 +28112,15 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `crewRowId` (text): Crew row in the attached Session
 - `launchProfileId` (select): Launch profile id
-- `backendTargetKeys` (multiselect): Agents — The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.
+- `backendTargetKeys` (multiselect): Agent — The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.
 - `instructions` (textarea, required): Instructions — The task, with everything the helper needs to know.
 - `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Requires one Agent backend target.
 - `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
-- `configOptions` (json): Config options (e.g. reasoning effort) — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
-- `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
+- `configOptions` (json): Configuration — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
+- `connectedServices` (json): Connected services — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
 - `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
 - `roleId` (text): Role id
 - `sessionId` (select): Session id
@@ -28148,15 +28148,15 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `backendTargetKeys` (multiselect, required): Agents — The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.
+- `backendTargetKeys` (multiselect, required): Agent — The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.
 - `instructions` (textarea, required): Instructions — What you want the planner(s) to do.
 - `permissionMode` (select): Permission mode — For reading and planning. Some agents can still make edits.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Mutually exclusive with modelSelection.
 - `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
-- `configOptions` (json): Config options (e.g. reasoning effort) — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
-- `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
+- `configOptions` (json): Configuration — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
+- `connectedServices` (json): Connected services — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
 - `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
@@ -32088,7 +32088,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `backendTargetKeys` (multiselect, required): Agents — Select Agent backend targets for the Happier-managed voice agent run; this is not parallelism capacity.
 - `instructions` (textarea, required): Instructions — Initial instructions for the voice agent run.
 - `workspaceWrites` (select): Workspace writes
-- `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. An exact connectedServicesByBackendTargetKey entry overrides it.
+- `connectedServices` (json): Connected services — Optional blanket connected-services selection for every target. An exact connectedServicesByBackendTargetKey entry overrides it.
 - `connectedServicesByBackendTargetKey` (json): Connected services per target (json) — Optional per-target override using the exact selected backend target key.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
