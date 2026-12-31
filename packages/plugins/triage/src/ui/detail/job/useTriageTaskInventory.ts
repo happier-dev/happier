@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { usePluginHostApi, usePluginSurfaceVisible, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import type { PluginUiActionFailureV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TaskList } from '../../../internalTasks/source.js';
 
 /** The open Task's one authorized list and Account change subscription. */
-export function useTriageTaskInventory(key: string | null, presented = true, onBroadChange?: () => void) {
+export function useTriageTaskInventory(key: string | null, presented = true, onBroadChange?: () => void, watchChanges = true) {
   const host = usePluginHostApi();
   const data = usePluginUiDataClientOrNull();
   const visible = usePluginSurfaceVisible() && presented;
@@ -15,6 +17,7 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
     list?: TaskList;
     pending: boolean;
     failed: boolean;
+    firstReadFailure?: PluginUiActionFailureV1;
   }>>();
   const active = key !== null && visible;
   const refreshCurrent = useRef<() => Promise<void>>(undefined);
@@ -27,6 +30,7 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
     let subscription: { dispose(): void } | undefined;
     let reading: AbortController | undefined;
     let refreshRequested = false;
+    let firstReadFailure: PluginUiActionFailureV1 | null | undefined;
 
     /** `anew` drops a read that is still out: one sent before the connection was lost may never be answered. */
     const refresh = async (anew = false) => {
@@ -36,22 +40,29 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
       const own = reading = new AbortController();
       refreshRequested = false;
       setRetained(prior => ({ authority, list: prior?.authority === authority ? prior.list : undefined,
-        pending: true, failed: false }));
+        pending: true, failed: false, firstReadFailure: firstReadFailure ?? undefined }));
       let list: TaskList | undefined;
+      let failure: PluginUiActionFailureV1 | null = null;
       try {
         const result = await host.executeAction('tasks.internal.list', {}, { signal: own.signal });
         if (result.status === 'ok') list = result;
-      } catch {
-        // The job can keep its last graph. Pickers fall back to the window.
+        else failure = { ok: false, errorCode: 'reason' in result ? result.reason : 'unavailable' };
+      } catch (error) {
+        const requestId = isPluginError(error) ? readPluginErrorRequestIdV1(error) : undefined;
+        failure = { ok: false, errorCode: isPluginError(error) ? error.code : 'unavailable',
+          ...(requestId === undefined ? {} : { requestId }) };
       }
       if (signal.aborted || reading !== own) return;
       reading = undefined;
+      // A queued refresh can begin before React commits the first answer.
+      if (firstReadFailure === undefined) firstReadFailure = failure;
+      const initialFailure = firstReadFailure ?? undefined;
       setRetained(prior => ({ authority, list: list ?? (prior?.authority === authority ? prior.list : undefined),
-        pending: false, failed: list === undefined }));
+        pending: false, failed: failure !== null, firstReadFailure: initialFailure }));
       if (refreshRequested) { refreshRequested = false; void refresh(); }
     };
 
-    if (data !== null) void data.watchAccountData({ kind: 'internalTasks' }, change => {
+    if (watchChanges && data !== null) void data.watchAccountData({ kind: 'internalTasks' }, change => {
       if (signal.aborted) return;
       if (change === undefined) refreshUnansweredEntry();
       void refresh(change === undefined);
@@ -63,13 +74,15 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
     refreshCurrent.current = () => refresh(true);
     void refresh();
     return () => { refreshCurrent.current = undefined; controller.abort(); reading?.abort(); subscription?.dispose(); };
-  }, [active, authority, data, host]);
+  }, [active, authority, data, host, watchChanges]);
 
   const current = retained?.authority === authority ? retained : undefined;
   const list = current?.list;
   const pending = active && (current?.pending ?? true);
   const failed = current?.failed === true;
-  return useMemo(() => ({ authority, list, pending, failed, retry }), [authority, list, pending, failed, retry]);
+  const firstReadFailure = current?.firstReadFailure;
+  return useMemo(() => ({ authority, list, pending, failed, firstReadFailure, retry }),
+    [authority, list, pending, failed, firstReadFailure, retry]);
 }
 
 export type TriageTaskInventory = ReturnType<typeof useTriageTaskInventory>;

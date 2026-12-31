@@ -6,19 +6,21 @@ import { isPersonalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { internalTaskWriteFailureV1 } from '../../../internalTasks/source.js';
 import { buildTriageTaskTransitionV1 } from '../../../projection/taskTransitions.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
-import { deleteTriageTask, type OnTriageTaskDeletionHeld } from '../taskGraphActions.js';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
+
+export function refreshTriageJobAfterWrite(host: Pick<PluginUiHostApi, 'diagnostic'>, onApplied: TriageDetailRefresh): Promise<void> {
+  return Promise.resolve().then(() => onApplied()).catch(() => {
+    host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
+      message: 'The task write settled, but its authoritative reread was unavailable.' });
+  });
+}
 
 export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId: string, onApplied: TriageDetailRefresh) {
   const host = usePluginHostApi();
   const { accountScope } = useSurfaceContext();
-  function refresh() {
-    void Promise.resolve().then(() => onApplied()).catch(() => {
-      host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
-        message: 'The task write settled, but its authoritative reread was unavailable.' });
-    });
-  }
+  const refresh = () => refreshTriageJobAfterWrite(host, onApplied);
   async function create(parent: TriageJobTask, title: string, group: boolean, signal?: AbortSignal) {
     const result = await host.executeAction('tasks.internal.create', {
       fields: { title, parentId: parent.ref, ...(group ? { group: true as const } : {}) },
@@ -45,15 +47,10 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
     return result;
   }
   /** Takes the yes back: the Task waits for it again, with the work that came back still there. */
-  async function takeBackAccept(task: TriageJobTask) {
+  async function takeBackAccept(task: TriageJobTask, after = onApplied) {
     const result = TriageTaskWriteResultV1Schema.parse(await host.executeAction(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       buildTriageTaskTransitionV1({ entryRef: task.ref, sourceInstanceId }, 'ready_for_review')));
-    if (result.kind !== 'failed') refresh();
-    return result;
-  }
-  async function remove(task: TriageJobTask, onHeld: OnTriageTaskDeletionHeld) {
-    const result = await deleteTriageTask(host, task.ref, onHeld);
-    if (result.kind === 'deleted' || result.kind === 'uncertain') refresh();
+    if (result.kind !== 'failed') void refreshTriageJobAfterWrite(host, after);
     return result;
   }
   const placePhase = model === null || accountScope == null || !isPersonalTaskReferenceV1(model.root.ref, accountScope.accountId)
@@ -79,6 +76,5 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
     }, signal),
     accept,
     takeBackAccept,
-    remove,
   };
 }

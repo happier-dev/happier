@@ -294,6 +294,7 @@ export type TriageListRowEnvironmentV1 = Readonly<{
   onOpen: (key: string) => void;
   onTaskApplied?: () => void | Promise<void>;
   onTaskDeleted?: (key: string) => void | Promise<void>;
+  beforeTaskDelete?: (title: string) => Promise<boolean>;
   /** Under Ready: starts a Session for the row's Task and takes the Task for it. */
   take?: Readonly<{ disabled: boolean; canTake: (item: TriageListItemV1) => boolean; onTake: (key: string) => void }>;
 }>;
@@ -315,7 +316,7 @@ function useTriageListRowEnvironment(): TriageListRowEnvironmentV1 {
  */
 export function useTriageListRowActions(item: TriageListItemV1): CollectionRowActions {
   const { row } = item;
-  const { handlers, take, onTaskApplied, onTaskDeleted } = useTriageListRowEnvironment();
+  const { handlers, take, onTaskApplied, onTaskDeleted, beforeTaskDelete } = useTriageListRowEnvironment();
   const host = usePluginHostApi();
   const viewerAccountId = useSurfaceContext().accountScope?.accountId;
   const readiness = item.task?.readiness;
@@ -331,7 +332,7 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
   const taskPause = useTriageTaskPause({
     entryRef: row.entryRef, taskId: holder, onApplied: onTaskApplied ?? NO_TASK_REREAD,
   });
-  const taskDeletion = useTriageTaskDeletion(row.entryRef, row.title, () => onTaskDeleted?.(row.key));
+  const taskDeletion = useTriageTaskDeletion(row.entryRef, row.title, () => onTaskDeleted?.(row.key), beforeTaskDelete);
   const onTake = take?.canTake(item) === true ? take.onTake : undefined;
   const takeDisabled = take?.disabled === true;
   // `{title}` interpolation is why these cannot go through `secondaryActions[].labelKey`: those resolve without

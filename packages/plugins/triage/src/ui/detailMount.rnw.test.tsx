@@ -3,6 +3,8 @@ import * as React from 'react';
 import { act } from 'react';
 import { executeSentryScanPage } from '../../../sentry/src/scan/scanIssuesPage.js';
 import { matchWorkspaceRoutePatterns } from '../../../../../apps/ui/sources/components/appShell/workspace/workspaceRouteMatch.js';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/plugin-sdk/errors';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginClientTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './detail/taskActionControl.test-support.js';
@@ -74,7 +76,7 @@ import { graphFixture } from '../internalTasks/taskGraph.test-support.js';
 import { readPassInternalTaskList } from '../internalTasks/source.js';
 import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
-    TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageTransitionTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
+    TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageTransitionTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
 import { TriageGetResultV1Schema, TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_MY_TASKS_ROUTE_LENS_V1 } from './navigation/openLinkedEntry.js';
 
@@ -1061,7 +1063,7 @@ async function mountShell(
         /** Read configured sources from the harness's Account Collections, as a live Account-backed mount does. */
         accountData?: boolean;
         watchAccountData?: PluginUiDataClient['watchAccountData'];
-        detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession'> & {
+        detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession' | 'presentActionFailure'> & {
             executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
         };
         pinnedEntryIds?: readonly string[];
@@ -1075,6 +1077,8 @@ async function mountShell(
         sessionTitle?: string;
         archivedSessionId?: string;
         hostedDetail?: boolean;
+        graphPageScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
+        holdGraphDelete?: () => boolean | void;
         offerPrimaryWrite?: boolean;
         tabbedDetail?: boolean;
         sourceOverviewProbe?: boolean;
@@ -1096,6 +1100,7 @@ async function mountShell(
         fixPullRequestState?: 'unprojected' | 'unreachable';
         taskEdit?: boolean;
         sharedTask?: boolean; taskGraph?: TaskGraphFixture; taskInventory?: boolean;
+        taskPin?: Readonly<{ entryRef: ReturnType<TaskGraphFixture['ref']>; title: string }>;
         readSession?: PluginUiTestkitHostHandlers['readSession'];
         uninstalledSource?: boolean;
         onTaskEdit?: (input: unknown) => void;
@@ -1146,6 +1151,11 @@ async function mountShell(
     options.onHarness?.(harness);
     let hostSubPath = options.subPath ?? '';
     if (options.pinnedEntryIds) await harness.seedPins(options.pinnedEntryIds);
+    if (options.taskPin !== undefined) {
+        await setTriageEntryPinned({ v: 1, pinned: true, entryRef: options.taskPin.entryRef,
+            displayAtMark: { title: options.taskPin.title, scopeLabel: 'Tasks' },
+        }, { collections: harness.collections, nowMs: () => 2_000 });
+    }
     if (options.noScannedEntries) harness.observes.current = false;
     if (options.linkedSessionCount !== undefined) {
         await harness.seedLinkedSessions(options.linkedSessionCount);
@@ -1182,6 +1192,9 @@ async function mountShell(
             surface: (context) => {
                 const entry = (options.resource ? resourceSurface : renderShellSurface)(
                     { ...context,
+                        ...(options.holdGraphDelete && options.taskGraph ? {
+                            hostApi: heldGraphDeleteHost(context.hostApi, options.taskGraph.host, options.holdGraphDelete),
+                        } : {}),
                         ...(options.deliveredLaunch === undefined ? {} : { launchInput: options.deliveredLaunch.current }),
                         ...(pageLaunch === undefined ? {} : { launch: pageLaunch }),
                         activity: { active: options.activeSurface ?? true } });
@@ -1206,7 +1219,7 @@ async function mountShell(
                 } } : admittedSurface,
             adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({
                 ...(options.taskGraph ? { actionBindings: { commit: controls.commit } } : {}),
-                ephemeralSharedScope: harness.ephemeralSharedScope,
+                ephemeralSharedScope: options.graphPageScope ?? harness.ephemeralSharedScope,
                 sessions: true,
                 overlays: true,
                 ...(options.hostedDetail ? { detailsPane: { available: true } } : {}),
@@ -1245,6 +1258,7 @@ async function mountShell(
                     runtime: 'waiting', operational: 'ready',
                     workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [],
                 })),
+                presentActionFailure: options.detailHost?.presentActionFailure,
                 notify: async (notification) => { options.onNotification?.(notification); },
                 diagnostic: ({ data }) => { options.onDiagnostic?.(data); },
                 publishCurrentUiContext: ({ enrichment }) => options.publishCurrentUiContext?.(enrichment),
@@ -5218,35 +5232,79 @@ describe('opening a row into the source detail', () => {
 });
 
 
+// Substitute the host's held-action binding. Preview and writes still reach the Task graph fixture.
+const graphHeldHosts = new WeakMap<PluginUiHostApi, PluginUiHostApi>();
+function heldGraphDeleteHost(host: PluginUiHostApi, admittedHost: TaskGraphFixture['host'], onHeld: () => boolean | void): PluginUiHostApi {
+    const existing = graphHeldHosts.get(host);
+    if (existing !== undefined) return existing;
+    const executeAction: PluginUiHostApi['executeAction'] = async (action, input, options) => {
+        if (action !== TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 || options?.onHeld === undefined) {
+            return host.executeAction(action, input, options);
+        }
+        if (onHeld() === false) throw declinedGraphDelete();
+        let finish!: (value: 'sent' | 'dropped') => void;
+        const decision = new Promise<'sent' | 'dropped'>(resolve => { finish = resolve; });
+        options.onHeld({
+            send: () => finish('sent'), drop: () => finish('dropped'), decision,
+            presentActionFailure: (...args) => {
+                if (host.presentActionFailure === undefined) throw new Error('Missing host failure presentation');
+                return host.presentActionFailure(...args);
+            },
+            notify: message => { void admittedHost.notify(message); },
+        });
+        if (await decision === 'dropped') throw declinedGraphDelete();
+        return admittedHost.executeAction(action, input);
+    };
+    const binding = { ...host, executeAction };
+    graphHeldHosts.set(host, binding);
+    return binding;
+}
+
+function declinedGraphDelete() {
+    return new PluginError({ code: 'denied', diagnostics: [
+        { severity: 'error', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, message: 'Declined' },
+    ] });
+}
+
 async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     selection?: ReturnType<TaskGraphFixture['ref']>;
     readSession?: PluginUiTestkitHostHandlers['readSession'];
     renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
     renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
     query?: string;
+    taskInventory?: boolean;
+    taskPin?: Readonly<{ entryRef: ReturnType<TaskGraphFixture['ref']>; title: string }>;
     watchAccountData?: PluginUiDataClient['watchAccountData'];
     onOpenTaskGraphDestination?: (subPath: string) => void;
+    executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
+    presentActionFailure?: PluginUiTestkitHostHandlers['presentActionFailure'];
+    subPath?: string;
+    scope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
+    holdDelete?: true | (() => boolean | void);
     onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
     hostedDetail?: boolean;
     parentMenu?: boolean;
 } = {}) {
-    return await mountShell({ taskGraph, taskInventory: options.query !== undefined, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: true,
+    return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: true,
         automaticDemandOnly: options.query === undefined,
         watchAccountData: options.watchAccountData,
         readSession: options.readSession,
         renderSessionQuestion: options.renderSessionQuestion,
         renderSessionPart: options.renderSessionPart,
-        subPath: buildTriageRouteSubPathV1({
+        graphPageScope: options.scope,
+        holdGraphDelete: options.holdDelete === true ? () => undefined : options.holdDelete,
+        subPath: options.subPath ?? buildTriageRouteSubPathV1({
             ...(taskGraph.viewer.accountId === 'guest' ? TRIAGE_ROUTE_DEFAULT_LENS_V1 : TRIAGE_MY_TASKS_ROUTE_LENS_V1),
             ...(options.query === undefined ? {} : { filters: { ...TRIAGE_MY_TASKS_ROUTE_LENS_V1.filters, tasks: 'everyone' } }),
             query: options.query ?? '',
             selection: options.query === undefined ? options.selection ?? taskGraph.ref(id) : null,
         }),
         onNotification: options.onNotification,
-        ...(options.onOpenTaskGraphDestination === undefined ? {} : { detailHost: { openSurface: ({ subPath }) => {
-            if (subPath !== undefined) options.onOpenTaskGraphDestination?.(subPath);
-        } } }),
+        detailHost: { executeAction: options.executeAction, presentActionFailure: options.presentActionFailure,
+            ...(options.onOpenTaskGraphDestination === undefined ? {} : {
+            openSurface: ({ subPath }) => { if (subPath !== undefined) options.onOpenTaskGraphDestination?.(subPath); },
+        }) },
     });
 }
 
@@ -5771,6 +5829,74 @@ it('says what a yes did also when the Task is ready only because its Agent finis
     } finally { await graph.kit.dispose(); }
 });
 
+it.each([
+    { plain: false, deleteFirst: false }, { plain: false, deleteFirst: true },
+    { plain: true, deleteFirst: false }, { plain: true, deleteFirst: true },
+])('own-page Accept shares the deletion notice (plain: $plain, Delete first: $deleteFirst)', async ({ plain, deleteFirst }) => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const answer = Promise.withResolvers<void>();
+    const acceptStarted = vi.fn();
+    const deletion = delayGraphDeletion(graph, 'spare');
+    try {
+        if (plain) startGraphTaskWithPi(graph, 'old');
+        else returnGraphTask(graph, 'Both emails are written.', 3, { merged: true });
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), parentId: 'other' };
+        graph.rows.set('todo.spare', { version: 1, value: {
+            ...graph.readStored('destination'), id: 'spare', title: 'Spare task', parentId: 'old',
+            state: 'completed', done: true, completedAt: Date.now(),
+        } });
+        const page = await openGraphPage(graph, 'old', { readSession: plain ? graphPiSession() : undefined, holdDelete: true, executeAction: async ({ action }) => {
+            if (action === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1) {
+                acceptStarted();
+                await answer.promise;
+            }
+            return undefined;
+        } });
+        if (!plain) await seesText('Both emails are written.');
+        const label = plain ? 'Mark as done' : 'Accept';
+        const accept = await vi.waitFor(async () => {
+            const button = [...document.querySelectorAll<HTMLElement>('button, [role="button"]')]
+                .find(node => (node.getAttribute('aria-label') ?? node.textContent) === label);
+            expect(button, document.body.textContent ?? '').toBeDefined();
+            return button!;
+        });
+        const holdDeletion = async () => {
+            await pressGraphButton(page, 'More for Spare task');
+            await pressGraphChoice('Delete');
+            await seesText('“Spare task” is deleted');
+        };
+        if (deleteFirst) await holdDeletion();
+        await act(async () => { accept.click(); });
+        if (deleteFirst) {
+            await vi.waitFor(() => expect(acceptStarted.mock.calls.length + deletion.started.mock.calls.length).toBe(1));
+            expect(acceptStarted).not.toHaveBeenCalled();
+            expect(deletion.started).toHaveBeenCalledOnce();
+            await act(async () => { deletion.release(); });
+        }
+        await vi.waitFor(() => expect(acceptStarted).toHaveBeenCalledOnce());
+        if (!deleteFirst) await holdDeletion();
+        await act(async () => { answer.resolve(); });
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({
+            state: 'completed', ...(plain ? {} : { returnAcceptances: [YES] }),
+        }));
+        const notice = document.querySelectorAll('[data-testid="triage-job-notice"]');
+        expect(notice).toHaveLength(1);
+        expect(notice[0]!.textContent).toContain(deleteFirst ? 'You accepted “Existing task”' : '“Spare task” is deleted');
+        await pressGraphButton(page, 'Undo');
+        if (deleteFirst) {
+            await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review' }));
+            expect(deletedGraphRow(graph, 'spare')).toHaveLength(1);
+        } else {
+            expect(deletion.started).not.toHaveBeenCalled();
+            await seesText('Spare task');
+            expect(graph.readStored('old').state).toBe('completed');
+        }
+    } finally {
+        answer.resolve(); deletion.release();
+        await graph.kit.dispose();
+    }
+});
+
 it.each([false, true])('accepts nothing when something newer came back meanwhile, shows it, and accepts that (encrypted Home: %s)', async encrypted => {
     const graph = await graphFixture({ encrypted });
     try {
@@ -5886,7 +6012,7 @@ async function pressGraphButton(shell: PluginUiTestkit, name: string) {
 async function pressGraphChoice(label: string) {
     const item = await vi.waitFor(() => {
         const node = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')]
-            .find(choice => choice.textContent?.includes(label));
+            .find(choice => choice.textContent?.includes(label) && choice.getAttribute('aria-disabled') !== 'true');
         expect(node, `Missing ${label} in ${document.body.textContent}`).toBeDefined();
         return node!;
     });
@@ -5931,7 +6057,7 @@ it.each([false, true])('says after the pause that a separately shared grandchild
     } finally { await graph.kit.dispose(); }
 });
 
-it('pauses a job on the Tasks page, reopens its child, clears the pause and reviews deletion', async () => {
+it('pauses a job on the Tasks page, reopens its child and clears the pause', async () => {
     const graph = await graphFixture();
     try {
         const job = await openGraphPage(graph, 'other');
@@ -5940,24 +6066,11 @@ it('pauses a job on the Tasks page, reopens its child, clears the pause and revi
         mounted.splice(mounted.indexOf(job), 1);
         await act(async () => { await job.dispose(); });
 
-        const destinations: string[] = [];
-        const child = await openGraphPage(graph, 'old', {
-            onOpenTaskGraphDestination: subPath => destinations.push(subPath),
-        });
+        const child = await openGraphPage(graph, 'old');
         await expect(child.getByText('Paused with Existing job')).resolves.toBeDefined();
         await pressGraphButton(child, 'Allow new work');
         await vi.waitFor(() => expect(graph.readStored('other').hold).toBeUndefined());
         await vi.waitFor(async () => expect(await child.queryByRole('button', { name: 'Allow new work' })).toBeUndefined());
-        await pressGraphMenu(child, 'Delete');
-        await vi.waitFor(() => expect(graph.rows.has('todo.old')).toBe(false));
-        expect(graph.previews).toHaveLength(2);
-        expect(graph.previews[0]).toMatchObject({ parent: { taskId: 'other', title: 'Existing job' } });
-        expect(graph.previews[1]).toMatchObject({ parent: { taskId: 'other', title: 'Renamed job' } });
-        await vi.waitFor(() => expect(destinations).toEqual([buildTriageRouteSubPathV1({
-            ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, selection: graph.ref('other'),
-        })]));
-        await act(async () => { await child.updatePageLocation(destinations[0]!); });
-        await expect(child.getByRole('heading', { name: 'Renamed job' })).resolves.toBeDefined();
     } finally { await graph.kit.dispose(); }
 });
 
@@ -5999,17 +6112,413 @@ it('takes the reason from whoever paused the Task and shows it to everybody else
     } finally { await graph.kit.dispose(); }
 });
 
-it('returns to the list after deleting a top-level Task from its detail', async () => {
+async function leaveGraphPage(page: PluginUiTestkit) {
+    mounted.splice(mounted.indexOf(page), 1);
+    await act(async () => { await page.dispose(); });
+}
+
+const deletedGraphRow = (graph: TaskGraphFixture, id: string) =>
+    graph.requests.filter(request => request.startsWith('DELETE ') && request.endsWith('/' + id + '/delete'));
+
+it.each(['undo', 'expiry'] as const)('holds own phase deletion on its job until %s', async decision => {
     const graph = await graphFixture({ conflictOnDelete: false });
+    const scope = createTriageEphemeralSharedScopeFixture();
     try {
         const destinations: string[] = [];
-        const page = await openGraphPage(graph, 'destination', {
-            onOpenTaskGraphDestination: subPath => destinations.push(subPath),
+        const held = vi.fn();
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true };
+        const child = await openGraphPage(graph, 'old', { scope, holdDelete: held,
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath) });
+        await pressGraphMenu(child, 'Delete the phase');
+        await vi.waitFor(() => expect(destinations).toEqual([
+            buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, selection: graph.ref('other') }),
+        ]));
+        expect(graph.previews).toHaveLength(0);
+        expect(await child.queryByRole('button', { name: 'Undo' })).toBeUndefined();
+        if (decision === 'undo') await leaveGraphPage(child);
+
+        const job = decision === 'undo'
+            ? await openGraphPage(graph, 'other', { scope, holdDelete: held, subPath: destinations[0] })
+            : child;
+        if (decision === 'expiry') {
+            await act(async () => { await child.updatePageLocation(destinations[0]!); });
+        }
+        await job.findByRole('heading', { name: 'Existing job' });
+        await job.findByRole('button', { name: 'Undo' });
+        expect(await job.queryByText('Existing task')).toBeUndefined();
+        expect(graph.previews).toHaveLength(0);
+        expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+        if (decision === 'undo') {
+            const reload = await openGraphPage(graph, 'other', {
+                scope: createTriageEphemeralSharedScopeFixture(), holdDelete: held, subPath: destinations[0],
+            });
+            await vi.waitFor(() => reload.getByText('Existing task'));
+            expect(await reload.queryByRole('button', { name: 'Undo' })).toBeUndefined();
+            expect(held).toHaveBeenCalledTimes(1);
+            expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+            await leaveGraphPage(reload);
+            await pressGraphButton(job, 'Undo');
+            await vi.waitFor(() => job.getByText('Existing task'));
+            expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+            expect(graph.rows.has('todo.old')).toBe(true);
+        } else {
+            await vi.waitFor(() => expect(deletedGraphRow(graph, 'old')).toHaveLength(1), { timeout: 11_000 });
+            await leaveGraphPage(job);
+            expect(deletedGraphRow(graph, 'old')).toHaveLength(1);
+        }
+    } finally { await graph.kit.dispose(); }
+}, 18_000);
+
+it('holds a whole job on the Tasks list and restores the job on Undo', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const scope = createTriageEphemeralSharedScopeFixture();
+    try {
+        const destinations: string[] = [];
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, createdBy: graph.viewer.accountId };
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), createdBy: graph.viewer.accountId };
+        const job = await openGraphPage(graph, 'other', { scope, holdDelete: true,
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath) });
+        await pressGraphMenu(job, 'Delete the job');
+        await vi.waitFor(() => expect(destinations).toEqual([buildTriageRouteSubPathV1(TRIAGE_MY_TASKS_ROUTE_LENS_V1)]));
+        expect(graph.previews).toHaveLength(0);
+        await leaveGraphPage(job);
+        const list = await openGraphPage(graph, 'other', { scope, holdDelete: true, subPath: destinations[0] });
+        await measureFillRegion(1200);
+        await list.findByRole('button', { name: 'Undo' });
+        await vi.waitFor(() => list.getByText('Destination job'));
+        expect(await list.queryByText('Existing job')).toBeUndefined();
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
+        await pressGraphButton(list, 'Undo');
+        await vi.waitFor(() => list.getByText('Existing job'));
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('leaves the job and its phase alone when the deletion confirmation is declined', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const scope = createTriageEphemeralSharedScopeFixture();
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true };
+        const destinations: string[] = [];
+        const decline = vi.fn(() => false);
+        const child = await openGraphPage(graph, 'old', { scope, holdDelete: decline,
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath) });
+        await pressGraphMenu(child, 'Delete the phase');
+        await vi.waitFor(() => expect(destinations).toHaveLength(1));
+        await leaveGraphPage(child);
+        const job = await openGraphPage(graph, 'other', { scope, holdDelete: decline, subPath: destinations[0] });
+        await vi.waitFor(() => expect(decline).toHaveBeenCalledTimes(1));
+        await job.findByRole('heading', { name: 'Existing job' });
+        await vi.waitFor(() => job.getByText('Existing task'));
+        expect(await job.queryByRole('button', { name: 'Undo' })).toBeUndefined();
+        expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+        expect(graph.rows.has('todo.old')).toBe(true);
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each(['refused', 'wrong page', 'reload', 'other Account', 'disappeared'] as const)(
+    'drops or isolates own Task deletion when the destination is %s', async scenario => {
+        const graph = await graphFixture({ conflictOnDelete: false });
+        const scope = createTriageEphemeralSharedScopeFixture();
+        const target = scenario === 'other Account'
+            ? { ...graph, viewer: { ...graph.viewer, accountId: 'other-viewer' } }
+            : graph;
+        const held = vi.fn();
+        const onNotification = vi.fn();
+        try {
+            const destinations: string[] = [];
+            const child = await openGraphPage(graph, 'old', { scope, holdDelete: held, onNotification,
+                onOpenTaskGraphDestination: subPath => {
+                    destinations.push(subPath);
+                    if (scenario === 'refused') throw new Error('Surface unavailable');
+                } });
+            await pressGraphMenu(child, 'Delete');
+            await vi.waitFor(() => expect(destinations).toHaveLength(1));
+            expect(graph.previews).toHaveLength(0);
+            if (scenario === 'refused') {
+                await vi.waitFor(() => expect(onNotification).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' })));
+            }
+            await leaveGraphPage(child);
+            if (scenario === 'wrong page') {
+                const unrelated = await openGraphPage(graph, 'destination', { scope, holdDelete: held });
+                await unrelated.findByRole('heading', { name: 'Destination job' });
+                await leaveGraphPage(unrelated);
+            }
+            if (scenario === 'disappeared') graph.rows.delete('todo.old');
+            const job = await openGraphPage(target, 'other', {
+                holdDelete: held, subPath: destinations[0],
+                scope: scenario === 'reload' ? createTriageEphemeralSharedScopeFixture() : scope,
+            });
+            await job.findByRole('heading', { name: 'Existing job' });
+            if (scenario !== 'disappeared') await vi.waitFor(() => job.getByText('Existing task'));
+            await leaveGraphPage(job);
+            expect(graph.previews).toHaveLength(0);
+            expect(held).not.toHaveBeenCalled();
+            expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+        } finally { await graph.kit.dispose(); }
+    },
+);
+
+function delayGraphDeletion(graph: TaskGraphFixture, id: string) {
+    const started = vi.fn();
+    const answer = Promise.withResolvers<void>();
+    const execute = graph.host.executeAction.bind(graph.host);
+    const calls = vi.spyOn(graph.host, 'executeAction').mockImplementation(async (action, input, options) => {
+        if (action === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 && (input as { taskId?: string }).taskId === id) {
+            started();
+            await answer.promise;
+        }
+        return execute(action, input, options);
+    });
+    return { started, release: answer.resolve, calls };
+}
+
+function watchGraphChanges(graph: TaskGraphFixture) {
+    const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+    const watchAccountData: PluginUiDataClient['watchAccountData'] = async (selection, listener) => {
+        if (selection.kind === 'internalTasks') listeners.add(listener);
+        return { dispose() { listeners.delete(listener); } };
+    };
+    const push = async (id: string) => {
+        await act(async () => {
+            for (const listener of listeners) listener({ kind: 'internalTasks', accountId: graph.viewer.accountId,
+                tasks: [{ taskId: id, ownerAccountId: graph.viewer.accountId }] });
         });
-        await pressGraphMenu(page, 'Delete');
-        await vi.waitFor(() => expect(graph.rows.has('todo.destination')).toBe(false));
-        await vi.waitFor(() => expect(lastPageLocation?.subPath).toBe(buildTriageRouteSubPathV1(TRIAGE_MY_TASKS_ROUTE_LENS_V1)));
-        expect(destinations).toEqual([]);
+    };
+    return { watchAccountData, push };
+}
+
+type OwnDeleteDestinationOptions = Pick<NonNullable<Parameters<typeof openGraphPage>[2]>,
+    'scope' | 'taskInventory' | 'taskPin' | 'watchAccountData' | 'executeAction'>;
+
+async function openTasksAfterOwnDelete(graph: TaskGraphFixture, options: OwnDeleteDestinationOptions) {
+    const scope = options.scope ?? createTriageEphemeralSharedScopeFixture();
+    graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, createdBy: graph.viewer.accountId };
+    graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), createdBy: graph.viewer.accountId };
+    const opened = vi.fn();
+    const job = await openGraphPage(graph, 'other', { scope, onOpenTaskGraphDestination: opened });
+    await pressGraphMenu(job, 'Delete the job');
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+    await leaveGraphPage(job);
+    const list = await openGraphPage(graph, 'other', { scope, holdDelete: true, subPath: opened.mock.calls[0]![0], ...options });
+    await measureFillRegion(1200);
+    await vi.waitFor(() => list.getByText('Destination job'));
+    return list;
+}
+
+async function reachTasksAfterOwnDelete(graph: TaskGraphFixture, options: OwnDeleteDestinationOptions = {}) {
+    const list = await openTasksAfterOwnDelete(graph, options);
+    await list.findByRole('button', { name: 'Undo' });
+    return list;
+}
+
+it('hides a held job and its Tasks until Undo or deletion', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    try {
+        const firstTask = { ...graph.readStored('old'), createdBy: graph.viewer.accountId };
+        graph.rows.get('todo.old')!.value = firstTask;
+        graph.rows.set('todo.second', { version: 1, value: { ...firstTask, id: 'second', title: 'Second task' } });
+
+        const list = await reachTasksAfterOwnDelete(graph, { taskInventory: true });
+        expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
+        expect(await list.queryByRole('button', { name: 'Existing task' })).toBeUndefined();
+        expect(await list.queryByRole('button', { name: 'Second task' })).toBeUndefined();
+
+        await pressGraphButton(list, 'Undo');
+        await list.findByRole('button', { name: 'Existing job' });
+        expect(await list.queryByText('0 of 2 done')).toBeDefined();
+        expect(await list.queryByRole('button', { name: 'Existing task' })).toBeUndefined();
+        expect(await list.queryByRole('button', { name: 'Second task' })).toBeUndefined();
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
+        await leaveGraphPage(list);
+
+        const deleting = await reachTasksAfterOwnDelete(graph, { taskInventory: true });
+        await pressGraphButton(deleting, 'Close');
+        await deleting.findByRole('button', { name: 'Existing task' });
+        await deleting.findByRole('button', { name: 'Second task' });
+        expect(await deleting.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(1);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps a pinned Task and a search result visible while their job deletion is held', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    try {
+        const firstTask = { ...graph.readStored('old'), createdBy: graph.viewer.accountId };
+        graph.rows.get('todo.old')!.value = firstTask;
+        graph.rows.set('todo.second', { version: 1, value: { ...firstTask, id: 'second', title: 'Searchable child' } });
+        graph.rows.set('todo.third', { version: 1, value: { ...graph.readStored('destination'),
+            id: 'third', title: 'Searchable top-level Task', createdBy: graph.viewer.accountId } });
+        const list = await reachTasksAfterOwnDelete(graph, { taskInventory: true,
+            taskPin: { entryRef: graph.ref('old'), title: firstTask.title } });
+        expect.soft(await list.queryByRole('button', { name: 'Existing task' }), 'pinned Task').toBeDefined();
+        expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
+        expect(await list.queryByRole('button', { name: 'Searchable child' })).toBeUndefined();
+
+        await act(async () => {
+            await list.updatePageLocation(buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, query: 'Searchable' }));
+        });
+        await list.findByRole('button', { name: 'Searchable top-level Task' });
+        expect(await list.queryByRole('button', { name: 'Destination job' })).toBeUndefined();
+        expect.soft(await list.queryByRole('button', { name: 'Searchable child' }), 'Task found by search').toBeDefined();
+        expect(await list.queryByRole('button', { name: 'Undo' })).toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps Try again after the Home refuses the arrived delete preview', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const failedPreview = Promise.withResolvers<void>();
+    const refused = vi.fn();
+    const execute = graph.host.executeAction.bind(graph.host);
+    vi.spyOn(graph.host, 'executeAction').mockImplementation(async (action, input, options) => {
+        if (action === 'tasks.internal.read' && (input as { preview?: { kind: string } }).preview?.kind === 'delete'
+            && !refused.mock.calls.length) {
+            refused();
+            await failedPreview.promise;
+            return { status: 'failed', reason: 'server_unreachable' };
+        }
+        return execute(action, input, options);
+    });
+    try {
+        const list = await openTasksAfterOwnDelete(graph, { taskInventory: true });
+        await vi.waitFor(() => expect(refused).toHaveBeenCalledOnce());
+        await act(async () => { failedPreview.resolve(); });
+        expect.soft(await list.queryByText('“Existing job” is still there'), 'deletion refusal card').toBeDefined();
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
+
+        await pressGraphButton(list, 'Try again');
+        await list.findByRole('button', { name: 'Undo' });
+    } finally { failedPreview.resolve(); await graph.kit.dispose(); }
+});
+
+it('keeps a deleted job hidden when the Tasks refresh fails', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const refresh = Promise.withResolvers<void>();
+    const failedRefresh = vi.fn();
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), createdBy: graph.viewer.accountId };
+        const list = await reachTasksAfterOwnDelete(graph, { taskInventory: true, executeAction: async ({ action }) => {
+            if (action !== TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 || deletedGraphRow(graph, 'other').length === 0) return undefined;
+            failedRefresh();
+            await refresh.promise;
+            throw new PluginError({ code: 'unavailable', retryable: true });
+        } });
+        expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
+        await pressGraphButton(list, 'Close');
+        await vi.waitFor(() => expect(failedRefresh).toHaveBeenCalled());
+        await act(async () => { refresh.resolve(); });
+        await list.findByRole('button', { name: 'Destination job' });
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(1);
+        expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
+        expect(await list.queryByRole('button', { name: 'Existing task' })).toBeUndefined();
+    } finally { refresh.resolve(); await graph.kit.dispose(); }
+});
+
+it('own-page delete repair waits for a held phase answer before the job opens Tasks', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const first = delayGraphDeletion(graph, 'old');
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true };
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true };
+        const opened = vi.fn();
+        const job = await openGraphPage(graph, 'other', { holdDelete: true, onOpenTaskGraphDestination: opened });
+        await pressGraphButton(job, 'More for Existing task');
+        await pressGraphChoice('Delete');
+        await job.findByRole('button', { name: 'Undo' });
+
+        await pressGraphMenu(job, 'Delete the job');
+        expect(opened).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(first.started).toHaveBeenCalledOnce());
+        await act(async () => { first.release(); });
+        await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+        expect(deletedGraphRow(graph, 'old')).toHaveLength(1);
+    } finally { first.release(); await graph.kit.dispose(); }
+});
+
+it('own-page delete repair waits for the held list answer before previewing a row deletion', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const first = delayGraphDeletion(graph, 'other');
+    try {
+        graph.rows.set('todo.third', { version: 1, value: { ...graph.readStored('destination'),
+            id: 'third', title: 'Third task', createdBy: graph.viewer.accountId } });
+        const list = await reachTasksAfterOwnDelete(graph);
+        const rowPreviews = (id: string) => first.calls.mock.calls.filter(([action, input]) => {
+            const read = input as { taskId?: string; preview?: { kind: string } };
+            return action === 'tasks.internal.read' && read.taskId === id && read.preview?.kind === 'delete';
+        });
+        await pressGraphButton(list, 'More actions for Destination job');
+        await pressGraphChoice('Delete');
+        expect(rowPreviews('destination')).toHaveLength(0);
+        await vi.waitFor(() => expect(first.started).toHaveBeenCalledOnce());
+        await pressGraphButton(list, 'More actions for Third task');
+        await pressGraphChoice('Delete');
+        await seesText('“Third task” is still there');
+        await act(async () => { first.release(); });
+        await vi.waitFor(() => expect(deletedGraphRow(graph, 'destination')).toHaveLength(1));
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(1);
+        expect(rowPreviews('destination')).toHaveLength(1);
+        expect(rowPreviews('third')).toHaveLength(0);
+        expect(deletedGraphRow(graph, 'third')).toHaveLength(0);
+    } finally { first.release(); await graph.kit.dispose(); }
+});
+
+it('own-page delete repair says why the Task stays when the first target inventory fails', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const changes = watchGraphChanges(graph);
+    const scope = createTriageEphemeralSharedScopeFixture();
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true };
+        const opened = vi.fn();
+        const child = await openGraphPage(graph, 'old', { scope, onOpenTaskGraphDestination: opened });
+        await pressGraphMenu(child, 'Delete the phase');
+        await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+        await leaveGraphPage(child);
+
+        const execute = graph.host.executeAction.bind(graph.host);
+        const inventory = vi.fn(async () => {
+            if (inventory.mock.calls.length === 1) return { status: 'failed', reason: 'server_unreachable' };
+            return execute('tasks.internal.list', {});
+        });
+        vi.spyOn(graph.host, 'executeAction').mockImplementation((action, input, options) =>
+            action === 'tasks.internal.list' ? inventory() : execute(action, input, options));
+        const held = vi.fn();
+        const notices = vi.fn();
+        const job = await openGraphPage(graph, 'other', { scope, holdDelete: held, subPath: opened.mock.calls[0]![0],
+            watchAccountData: changes.watchAccountData, onNotification: notices,
+            presentActionFailure: ({ failure }) => ({ reason: failure.errorCode === 'server_unreachable' ? 'Can’t reach this Home' : null,
+                nextStep: null, technicalDetails: [] }) });
+        await job.findByRole('heading', { name: 'Existing job' });
+        await vi.waitFor(() => expect(inventory).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(notices).toHaveBeenCalledWith(expect.objectContaining({
+            message: '“Existing task” is still there\nCan’t reach this Home',
+        })));
+        expect(await job.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+        await changes.push('old');
+        expect(inventory).toHaveBeenCalledTimes(2);
+        await act(async () => { expect(await inventory.mock.results[1]!.value).toMatchObject({ status: 'ok' }); });
+        expect(notices).toHaveBeenCalledOnce();
+        expect(held).not.toHaveBeenCalled();
+        expect(deletedGraphRow(graph, 'old')).toHaveLength(0);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('own-page delete repair reads the arrival once without a list inventory watch', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const changes = watchGraphChanges(graph);
+    const execute = vi.spyOn(graph.host, 'executeAction');
+    const inventoryReads = () => execute.mock.calls.filter(([action]) => action === 'tasks.internal.list').length;
+    try {
+        const list = await reachTasksAfterOwnDelete(graph, { watchAccountData: changes.watchAccountData });
+        const heldReads = inventoryReads();
+        await changes.push('other');
+        expect(inventoryReads()).toBe(heldReads);
+        await pressGraphButton(list, 'Undo');
+        await vi.waitFor(() => list.getByText('Existing job'));
+
+        const idleReads = inventoryReads();
+        await changes.push('other');
+        expect(inventoryReads()).toBe(idleReads);
+        expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
     } finally { await graph.kit.dispose(); }
 });
 

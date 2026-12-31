@@ -107,7 +107,7 @@ function statusEqual(left: Task['assignee'] | Task['readiness'], right: typeof l
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function localRefKey(ref: TriageEntryRefV1, viewer: string): string {
+export function localRefKey(ref: TriageEntryRefV1, viewer: string): string {
   const owner = internalTaskOwnerAccountIdV1(ref, viewer);
   return triageEntryRowKey(owner === null ? ref : internalTaskRef(ref.entryId, owner, viewer));
 }

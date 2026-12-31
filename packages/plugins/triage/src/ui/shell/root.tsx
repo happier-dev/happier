@@ -77,7 +77,7 @@ import type {
 import { projectTriageCurrentUiContextV1 } from '../currentContext.js';
 import { useTriageCurrentUiContextPublication } from '../currentContextPublication.js';
 import { bindTriageMountedUiActions, executeTriageMountedUiAction } from '../mountedActions.js';
-import { stageTriageCreatedTaskStart, stageTriageTaskDraft, takeTriageCreatedTaskStart } from '../taskDraftHandoff.js';
+import { stageTriageCreatedTaskStart, stageTriageTaskDraft, takeTriageCreatedTaskStart, type TriageOwnTaskDeleteArrival } from '../taskDraftHandoff.js';
 import { useTriageSourcePanelActionsV1 } from '../useSourcePanelActions.js';
 import { triageSourcePanelActionIdV1 } from '@happier-dev/triage-sources/ui';
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, type TriageMountedUiOperationV1, type TriageMountedUiResultV1 } from '../../actions/mountedUiProtocol.js';
@@ -158,6 +158,9 @@ import {
 import { TriageActionsEditor } from '../actions/ActionsEditor.js';
 import { TriageCreateTaskFields, TriageTaskControlsPlacementContext } from '../detail/taskFields.js';
 import { createTriageTaskDraftCrumbSlotV1, TriageTaskDraftCrumb, TriageTaskDraftCrumbSlotContext } from '../detail/taskDraftCrumb.js';
+import { useTriageTaskInventory } from '../detail/job/useTriageTaskInventory.js';
+import { TriageJobNoticePlacement } from '../detail/job/JobNotice.js';
+import { useArrivedTaskDeletion, useHeldTaskDeletion } from '../detail/job/useHeldTaskDeletion.js';
 import { useTriageTaskWriteState } from '../detail/taskWrite.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import {
@@ -364,9 +367,12 @@ const TRIAGE_FILL_STYLE_V1 = Object.freeze({
 /** With the surface's own 8, the page's text column: where the band above and every pushed page start. */
 const DRAFT_PAGE_STYLE = Object.freeze({ flex: 1, minHeight: 0, paddingHorizontal: 12 });
 const TRIAGE_LIST_STYLE_V1 = Object.freeze({ flex: 1, minHeight: 0 });
+const NO_REMOVED_TASKS: readonly string[] = Object.freeze([]);
+
 export type TriageListShellProps = Readonly<{
   tasksPage?: boolean;
   launchNotice?: React.ReactElement;
+  ownDelete?: TriageOwnTaskDeleteArrival | undefined;
   createDraft?: import('../../actions/tasksProtocol.js').TriageTaskDraftV1;
   /** The draft is the whole surface (a details tab beside a conversation): one head line, no list and no way back to one. */
   draftPage?: true;
@@ -694,6 +700,16 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     withSessionTitle: surface.filters.tasks === 'agents',
     observeClaimRelease: true,
   });
+  const listOwnDelete = openEntry === null && !creatingTask && props.ownDelete?.parent === null ? props.ownDelete : undefined;
+  const [removedFromList, setRemovedFromList] = React.useState<readonly string[]>(NO_REMOVED_TASKS);
+  const ownDeleteRead = useTriageTaskInventory(listOwnDelete === undefined ? null : triageEntryRowKey(listOwnDelete.task),
+    true, undefined, false);
+  const listDeletion = useHeldTaskDeletion({ entryKey: 'tasks', lastRead: ownDeleteRead.list, onApplied: refresh,
+    presented: openEntry === null && !creatingTask, setRemoved: setRemovedFromList });
+  const { settleDeletion: beforeTaskDelete } = listDeletion;
+  useArrivedTaskDeletion(listOwnDelete, null, {
+    lastRead: ownDeleteRead.list, pending: ownDeleteRead.pending, firstReadFailure: ownDeleteRead.firstReadFailure,
+  }, listDeletion.remove);
   const taskAudience = surface.filters.tasks;
   const taskOrderSorted = taskAudience !== undefined && surface.sort !== undefined;
   const personalTaskOrder = usePersonalTaskOrder(taskAudience !== undefined, window.snapshot.taskProjection, refresh);
@@ -818,14 +834,16 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const taskProjectionEntries = window.snapshot.taskProjection?.entries;
   const taskEntriesByKey = React.useMemo(() => new Map(taskProjectionEntries
     ?.map(entry => [triageEntryRowKey(entry.entryRef), entry] as const)), [taskProjectionEntries]);
-  const planItems = React.useCallback((rows: readonly TriageListRowV1[], previous: readonly TriageListItemV1[] = NO_LIST_ITEMS, incremental = false) =>
-    planTriageListItemsV1({
+  const planItems = React.useCallback((rows: readonly TriageListRowV1[], previous: readonly TriageListItemV1[] = NO_LIST_ITEMS, incremental = false) => {
+    const pins = incremental ? rows.flatMap(row => {
+      const pin = pinsByEntry.get(triageEntryRowKey(row.entryRef));
+      return pin === undefined ? [] : [pin];
+    }) : marks.pins;
+    return planTriageListItemsV1({
           rows,
-          pins: incremental ? rows.flatMap(row => {
-            const pin = pinsByEntry.get(triageEntryRowKey(row.entryRef));
-            return pin === undefined ? [] : [pin];
-          }) : marks.pins,
+          pins,
           readRows: incremental ? [] : readPinnedRows(),
+          removedKeys: removedFromList,
           lens: { query: windowLens.query, filters: windowLens.filters, sort: windowLens.sort },
           groupOf,
           locale: surfaceContext.locale,
@@ -851,8 +869,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               ?.kinds.find((kind) => kind.id === entryRef.kindId)?.taskCapabilities,
             hasSessions: (key) => (sessionActivity.linkedSessions.get(key)?.length ?? 0) > 0,
           } }),
-    }, previous),
-    [completedSinceMs, groupOf, taskEntriesByKey, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, sessionActivity.readStartedTaskGroup, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
+    }, previous);
+  },
+    [completedSinceMs, groupOf, taskEntriesByKey, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, removedFromList, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, sessionActivity.readStartedTaskGroup, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
   );
   listPublication.setPlanner(planItems);
   const items = listsItems ? listPublication.getItems() : NO_LIST_ITEMS;
@@ -2309,12 +2328,12 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const onTaskDeleted = React.useCallback((key: string) => taskDeletedRef.current(key), []);
   /** The shared row facts the Collection's rows read: Pin/Unpin, and the one open path (the peek's Open). */
   const rowEnvironment = React.useMemo(
-    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange, onTaskApplied: refresh, onTaskDeleted,
+    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange, onTaskApplied: refresh, onTaskDeleted, beforeTaskDelete,
       ...(takeAction === undefined ? {} : { take: { disabled: isSelecting, onTake: takeTask,
         // A Task shared for viewing offers no transitions, so nothing to take.
         canTake: (item: TriageListItemV1) => (item.task?.transitions?.length ?? 0) > 0
           && (item.task?.readiness?.ready === true || releasedClaims.has(item.key)) } }) }),
-    [isSelecting, onCollectionOpenChange, onTaskDeleted, refresh, releasedClaims, rowPinHandlers, takeAction, takeTask],
+    [beforeTaskDelete, isSelecting, onCollectionOpenChange, onTaskDeleted, refresh, releasedClaims, rowPinHandlers, takeAction, takeTask],
   );
   const itemAnatomy = useTriageListAnatomyV1({
     readSourceDescriptor,
@@ -2902,6 +2921,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         lastKnown={selectedRow === null}
         completePostMutation={completePostMutation}
         onTaskGraphChanged={refresh}
+        ownDelete={props.ownDelete}
         refreshGeneration={detailRefreshGeneration}
         lanes={listWindow?.window.lanes ?? []}
         rows={windowRows}
@@ -3530,6 +3550,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           )}
         />
       </TriageListPreviewBadges>
+      {openEntry === null && !creatingTask ? <TriageJobNoticePlacement notice={listDeletion.card} /> : null}
       </TriageListRowEnvironmentContext.Provider>
       </TriageHeaderPublicationContext.Provider>
       </TriageEntryPublicationContext.Provider>}

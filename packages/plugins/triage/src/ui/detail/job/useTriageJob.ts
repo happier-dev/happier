@@ -12,6 +12,7 @@ export type TriageJobRead = TriageJobContext & Readonly<{
   /** The Tasks couldn't be read; `retry` asks again. */
   failed: boolean;
   retry?: TriageTaskInventory['retry'];
+  firstReadFailure: TriageTaskInventory['firstReadFailure'];
   /** Changes with every list that arrived, also when nothing in this job did. */
   lastRead: TriageTaskInventory['list'];
   activity: ReadonlyMap<string, TriageJobPieceActivity>;
@@ -47,5 +48,5 @@ export function useTriageJob(input: Readonly<{
   }, [activity, authority, entry, inventory, raw]);
   useLayoutEffect(() => { previous.current = { authority, raw, context }; }, [authority, raw, context]);
   return { ...context, activity, pending: input.inventory?.pending ?? false, failed: input.inventory?.failed ?? false,
-    retry: input.inventory?.retry, lastRead: inventory };
+    retry: input.inventory?.retry, firstReadFailure: input.inventory?.firstReadFailure, lastRead: inventory };
 }

@@ -13,6 +13,9 @@ import {
   TriageActionEditorLaunchInputV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { TriageEntryDetail, TriageResourceSurface } from './resourceSurface.js';
+import { useTriageOwnTaskDeleteArrival, type TriageOwnTaskDeleteArrival } from './taskDraftHandoff.js';
+import { admitTriagePageSubPathV1 } from './shell/settledLocation.js';
+import { parseTriageRouteSubPathV1 } from './navigation/location.js';
 import { useTriageTaskDraftLaunch } from './taskDraftLaunch.js';
 import { openTriageEntryDetails, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
 import { TriageTaskDraftLaunchV1Schema } from '../actions/tasksProtocol.js';
@@ -148,25 +151,33 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
   );
 }
 
-function TriageTasksSurface(context: RenderContext): React.ReactElement {
+function TriageTasksSurface({ ownDelete, ...context }: RenderContext & { ownDelete?: TriageOwnTaskDeleteArrival }): React.ReactElement {
   const launch = React.useMemo(() => {
     const parsed = parseTriageEntryDetailLaunchInput(context.launchInput);
     return parsed.status === 'valid' ? parsed.input : undefined;
   }, [context.launchInput]);
   const draft = useTriageTaskDraftLaunch(context.launchInput);
-  return <TriageListShell tasksPage {...(context.subPath === undefined ? {} : { subPath: context.subPath })}
+  return <TriageListShell tasksPage ownDelete={ownDelete} {...(context.subPath === undefined ? {} : { subPath: context.subPath })}
     {...(context.launch === undefined ? {} : { pageLaunch: context.launch })}
     {...(launch === undefined ? {} : { launch })}
     {...(draft.status === 'ready' ? draft.shellProps : {})}
     {...(draft.status === 'unavailable' ? { launchNotice: draft.notice } : {})} />;
 }
 
-export const renderSurface: RenderSurface = defineUiSurface(context => {
+function TriageSurface(context: RenderContext): React.ReactElement {
   const { mount } = context.surface;
-  if (mount.kind === 'destination' && mount.container === 'appPage'
-      && mount.destination.localId === TRIAGE_TASKS_PAGE_LOCAL_ID_V1) {
-    return <TriageTasksSurface {...context} />;
-  }
+  const tasksPage = mount.kind === 'destination' && mount.container === 'appPage'
+    && mount.destination.localId === TRIAGE_TASKS_PAGE_LOCAL_ID_V1;
+  const target = React.useMemo(() => {
+    if (!tasksPage || TriageTaskDraftLaunchV1Schema.safeParse(context.launchInput).success) return undefined;
+    const launch = parseTriageEntryDetailLaunchInput(context.launchInput);
+    return launch.status === 'valid' ? launch.input.entryRef
+      : parseTriageRouteSubPathV1(admitTriagePageSubPathV1(context.subPath, context.surface.accountScope?.accountId)).selection;
+  }, [context.launchInput, context.subPath, context.surface.accountScope?.accountId, tasksPage]);
+  const ownDelete = useTriageOwnTaskDeleteArrival(context, target);
+  if (tasksPage) return <TriageTasksSurface {...context} ownDelete={ownDelete} />;
   const review = readReviewDetailInput(context.launchInput);
   return review === null ? <TriageListSurface {...context} /> : <ReviewDetail context={context} input={review} />;
-});
+}
+
+export const renderSurface: RenderSurface = defineUiSurface(context => <TriageSurface {...context} />);

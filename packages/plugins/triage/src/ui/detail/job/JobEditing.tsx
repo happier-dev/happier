@@ -1,18 +1,18 @@
 import * as React from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import type { PluginUiHeldAction } from '@happier-dev/plugin-sdk/ui';
-import { Button, Form, Row, Stack, usePluginSurfaceVisible } from '@happier-dev/plugin-ui';
+import { Button, Form, Row, Stack, usePluginHostApi } from '@happier-dev/plugin-ui';
 import { triageTaskWriteInvocationFailureV1 } from '../../../actions/taskWriteFailure.js';
 import { internalTaskWriteFailureV1, type TaskList } from '../../../internalTasks/source.js';
-import { isHomeUnreachable, taskWriteMessage, taskWriteNoticeMessage, type TaskWritePresentationResult } from '../../taskWriteMessage.js';
-import { triageTaskDeletedDetail } from '../taskGraphActions.js';
+import { taskWriteMessage, taskWriteNoticeMessage, type TaskWritePresentationResult } from '../../taskWriteMessage.js';
 import { TaskWriteNotice } from '../TaskWriteNotice.js';
 import { canMoveTriageJobPiece, TriageJobMoveWindow, type TriageJobMoveSelection } from './JobMove.js';
-import { TriageJobNoticeCard, useTriageJobNoticeSeat, type TriageJobNotice } from './JobNotice.js';
-import { countJobTaskWaiters, jobInventoryTaskKey, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { useTriageJobNoticeSeat, type TriageJobNotice } from './JobNotice.js';
+import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import { readTriageJobYes, triageJobAfterYes, triageJobAfterYesTitle, type TriageJobYes } from './jobYes.js';
 import type { TriageJobRead } from './useTriageJob.js';
 import type { useTriageJobEdits } from './useTriageJobEdits.js';
+import { CHANGED, useHeldTaskDeletion, type HeldDeletionTask } from './useHeldTaskDeletion.js';
+import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import type { TriageJobWords } from './jobWords.js';
 
 type Edits = ReturnType<typeof useTriageJobEdits>;
@@ -29,13 +29,13 @@ export type TriageJobEditing = Readonly<{
   /** Changes a phase's place with its neighbour; `null` where the order is not this person's. */
   place: ((phase: TriageJobTask, beside: TriageJobTask, placement: 'before' | 'after') => void) | null;
   /** Takes a phase or Task off the page and offers Undo; the Home hears of it once that offer has gone. */
-  remove: (task: TriageJobTask) => void;
+  remove: (task: HeldDeletionTask) => Promise<void> | undefined;
   /** Sends a deletion the page still holds back, and settles with the Home's answer. */
-  settleDeletion: () => Promise<unknown>;
+  settleDeletion: ReturnType<typeof useHeldTaskDeletion>['settleDeletion'];
+  /** Admits the Task's Accept and gives its settlement the card while it is current. */
+  prepareOwnAccept: (yes: TriageJobYes | undefined, signal: AbortSignal) => Promise<(() => void) | null>;
   /** The yes to work that came back, and what stopped it, which stands with the card it was given on. */
   accept: Readonly<{ press: (task: TriageJobTask) => void; busy: boolean; notice: React.ReactNode }>;
-  /** Says what a yes that has landed did to the job, with the way back. */
-  accepted: (yes: TriageJobYes) => void;
   /** Makes a Task or phase wait for another one, or no longer. */
   connect: (task: TriageJobTask, blocker: TriageJobTask, wait: boolean) => void;
   /** The name field of something new is open, in place of the rows that add. */
@@ -51,154 +51,88 @@ export type TriageJobEditing = Readonly<{
 export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: TriageJobModel, page: Readonly<{
   entryKey: string;
   lastRead: TaskList | undefined;
+  onApplied: TriageDetailRefresh;
   /** What the page leaves out until the Home has deleted it too. */
   setRemoved: React.Dispatch<React.SetStateAction<readonly string[]>>;
   /** Which Agent works on what, by its name. */
   activity: TriageJobRead['activity'] | undefined;
+  /** The surrounding job for a yes to the Task open on its own page. */
+  ownYesJob?: TriageJobModel | null;
+  refreshOwnYes?: TriageDetailRefresh | undefined;
 }>): TriageJobEditing {
-  const { text, count } = words;
-  const { entryKey, lastRead, setRemoved } = page;
-  const visible = usePluginSurfaceVisible();
-  const active = React.useRef(false);
-  /** The deletion Undo can still take back. */
-  const pending = React.useRef<PluginUiHeldAction | null>(null);
-  /** Settles with the last deletion that was sent, so what comes after it meets the job as it then is. */
-  const deleted = React.useRef<Promise<unknown>>(SETTLED);
-  /** The phase the page left out last, and whether the Home kept it after all. */
-  const leaving = React.useRef<Readonly<{ phase: TriageJobPhase; kept: Promise<boolean> }> | null>(null);
-  /**
-   * A change was pressed that the Home has not been given yet: it waits for a deletion, or is one the page does not show.
-   * What is on the page is then about to change, so nothing further is built on it.
-   */
-  const waiting = React.useRef(false);
-  /** Counts the person's changes: a later one may need the card, so an earlier refusal goes to the App's notice. */
-  const changes = React.useRef(0);
-  React.useLayoutEffect(() => {
-    active.current = visible;
-    return () => {
-      active.current = false;
-      pending.current?.send();
+  const { text } = words;
+  const host = usePluginHostApi();
+  const { activity, entryKey, ownYesJob } = page;
+  const describeYes = React.useCallback((yes: TriageJobYes) => {
+    const acceptedJob = yes.task.key === entryKey ? ownYesJob ?? job : job;
+    return {
+      title: triageJobAfterYesTitle(text, acceptedJob, yes),
+      detail: triageJobAfterYes(text, acceptedJob, yes, activity),
     };
-  }, [entryKey, visible]);
+  }, [activity, entryKey, job, ownYesJob, text]);
+  const deletion = useHeldTaskDeletion({ ...page, describeYes });
+  const { begin, busy, card, changes, leaving, retireNotice, send, setBusy, setNotice, settleDeletion, waiting } = deletion;
   const [naming, setNaming] = React.useState<Naming | null>(null);
   const [moving, setMoving] = React.useState<TriageJobMoveSelection | null>(null);
-  const [notice, setNotice] = React.useState<TriageJobNotice & Readonly<{ yes?: TriageJobYes }> | null>(null);
-  const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<Stopped | null>(null);
   const [accepting, setAccepting] = React.useState(false);
-  const retireNotice = React.useCallback(() => {
-    pending.current?.send();
-    pending.current = null;
-    setNotice(null);
-  }, []);
-  const settleDeletion = React.useCallback(() => { retireNotice(); return deleted.current; }, [retireNotice]);
-  const begin = () => { retireNotice(); setBusy(true); setFailure(null); waiting.current = true; return ++changes.current; };
-  const send = <Result,>(write: () => Promise<Result>) => deleted.current.then(() => { waiting.current = false; return write(); });
-  const run = <Result,>(write: () => Promise<Result>, then?: (result: Result) => void, accept = false) => {
+  const beginWrite = () => { setFailure(null); return begin(); };
+  const run = <Result,>(write: () => Promise<Result>, then?: (result: Result, change: number) => void, accept = false) => {
     if (waiting.current) { setAccepting(accept); setFailure(CHANGED); return; }
-    begin(); setAccepting(accept);
+    const change = beginWrite(); setAccepting(accept);
     void send(write).then(result => {
       const stopped = readJobWriteFailure(result);
-      if (stopped === null) then?.(result); else setFailure(stopped);
+      if (stopped === null) then?.(result, change); else setFailure(stopped);
     }, error => setFailure(triageTaskWriteInvocationFailureV1(error))).finally(() => setBusy(false));
   };
   /** One press on a row: the card says what it did, or what did not happen and why. */
   const press = <Result,>(write: () => Promise<Result>, unchanged: string, done?: (result: Result) => TriageJobNotice | null) => {
     if (waiting.current) { setNotice({ title: unchanged, stopped: CHANGED }); return; }
-    const change = begin(); setAccepting(false);
-    const stop = (stopped: Stopped) => setNotice(stopped.kind === 'uncertain'
-      // Nobody knows whether it landed, so nothing is claimed and nothing is sent twice.
-      ? { persistent: true, title: taskWriteMessage(text, { ...stopped, message: undefined }, { sourceName: 'Happier', operation: 'edit' }) }
-      : { title: unchanged, stopped,
-        // A later change may have taken away what this one points at.
-        ...(stopped.kind === 'failed' && changes.current === change ? { press: { kind: 'again', run: () => press(write, unchanged, done) } } : {}) });
+    const change = beginWrite(); setAccepting(false);
+    const stop = async (stopped: Stopped) => {
+      const context = { sourceName: 'Happier', operation: 'edit' } as const;
+      const uncertain = stopped.kind === 'uncertain'
+        ? taskWriteMessage(text, { ...stopped, message: undefined }, context) : undefined;
+      if (changes.current !== change) {
+        const message = uncertain ?? [unchanged, await taskWriteNoticeMessage(host, text, stopped, context)].join('\n');
+        await host.notify(message).catch(() => {});
+        return;
+      }
+      setNotice(uncertain !== undefined ? { persistent: true, title: uncertain }
+        : { title: unchanged, stopped,
+          ...(stopped.kind === 'failed' ? { press: { kind: 'again', run: () => press(write, unchanged, done) } } : {}) });
+    };
     void send(write).then(result => {
       const stopped = readJobWriteFailure(result);
-      if (stopped !== null) stop(stopped);
+      if (stopped !== null) return stop(stopped);
       // A later change has the card, and may have taken away what this one's Undo leads back to.
-      else if (changes.current === change) setNotice(done?.(result) ?? null);
-    }, error => stop(triageTaskWriteInvocationFailureV1(error))).finally(() => setBusy(false));
-  };
-  const remove: TriageJobEditing['remove'] = task => {
-    const unchanged = text('plugins.triage.tasks.job.stillThere', '“{name}” is still there', { name: task.title });
-    if (waiting.current) { setNotice({ title: unchanged, stopped: CHANGED }); return; }
-    const change = begin(); setNaming(null);
-    let held: PluginUiHeldAction | undefined;
-    const restore = () => { if (leaving.current?.phase.key === task.key) leaving.current = null; setRemoved(keys => keys.filter(key => key !== task.key)); };
-    const context = { sourceName: 'Happier', operation: 'edit' } as const;
-    const phase = job.phases.find(candidate => candidate.key === task.key);
-    const answer: ReturnType<typeof edits.remove> = deleted.current.then(() => edits.remove(task, (admitted, expected) => {
-      held = admitted;
-      waiting.current = false;
-      if (!active.current) {
-        admitted.send();
-        return;
-      }
-      pending.current = admitted;
-      if (phase !== undefined) leaving.current = { phase, kept: answer.then(result => result.kind !== 'deleted') };
-      setRemoved(keys => [...keys, task.key]);
-      setBusy(false);
-      const waiterCount = Math.max(lastRead === undefined ? 0 : countJobTaskWaiters(lastRead, task.key), expected.released.length);
-      const detail = expected.group || expected.children > 0
-        ? triageTaskDeletedDetail(text, count, { ...expected, group: expected.group === true })
-        : waiterCount === 0 ? '' : count('tasks.job.notWaiting', waiterCount, {
-          one: 'One Task doesn’t wait for it any more.', other: '{count} Tasks don’t wait for it any more.',
-        });
-      setNotice({
-        title: text('plugins.triage.tasks.job.deleted', '“{name}” is deleted', { name: task.title }),
-        ...(detail === '' ? {} : { detail }),
-        press: { kind: 'undo', run: admitted.drop },
-      });
-      void admitted.decision.then(decision => {
-        if (pending.current === admitted) {
-          pending.current = null;
-          setNotice(null);
-        }
-        if (decision === 'dropped') restore();
-      });
-    }));
-    deleted.current = answer;
-    void answer.then(async result => {
-      if (held === undefined) { waiting.current = false; setBusy(false); }
-      if (result.kind === 'deleted') return;
-      if (held !== undefined && await held.decision === 'dropped') return;
-      if (held !== undefined) restore();
-      const stopped = readJobWriteFailure(result);
-      if (stopped === null) return;
-      if (!active.current || changes.current !== change) {
-        if (held !== undefined) {
-          const reason = await taskWriteNoticeMessage(held, text, stopped, context);
-          held.notify([unchanged, reason].join('\n'));
-        }
-        return;
-      }
-      setNotice(stopped.kind === 'uncertain'
-        ? { persistent: true, title: taskWriteMessage(text, { ...stopped, message: undefined }, context) }
-        : { title: unchanged, stopped, ...(held === undefined && stopped.kind === 'failed'
-          ? { press: { kind: 'again', run: () => remove(task) } } : {}) });
+      if (changes.current === change) setNotice(done?.(result) ?? null);
+    }, error => stop(triageTaskWriteInvocationFailureV1(error))).finally(() => {
+      if (changes.current === change) setBusy(false);
     });
   };
-  // The Tasks were read again, so the Home answers: that it could not be reached is no longer true.
-  React.useEffect(() => {
-    setNotice(shown => shown?.stopped !== undefined && isHomeUnreachable(shown.stopped) ? null : shown);
-    if (lastRead !== undefined) setRemoved(keys => {
-      if (keys.length === 0) return keys;
-      const present = new Set(lastRead.todos.map(task => jobInventoryTaskKey(task, lastRead.scope.accountId)));
-      const remaining = keys.filter(key => present.has(key));
-      return remaining.length === keys.length ? keys : remaining;
-    });
-  }, [lastRead, setRemoved]);
-  const accepted = (yes: TriageJobYes) => setNotice({
-    yes, accepted: true, title: yes.title, ...(yes.waitsForMerge ? {} : { press: { kind: 'undo', run: () => press(() => edits.takeBackAccept(yes.task),
+  const remove: TriageJobEditing['remove'] = task => deletion.remove(task, job.phases.find(phase => phase.key === task.key), () => {
+    setFailure(null);
+    setNaming(null);
+  });
+  const accepted = (yes: TriageJobYes, refresh?: TriageDetailRefresh) => setNotice({
+    yes, accepted: true, title: yes.title, ...(yes.waitsForMerge ? {} : { press: { kind: 'undo', run: () => press(() => edits.takeBackAccept(yes.task, refresh),
       text('plugins.triage.tasks.job.staysDone', '“{name}” stays done', { name: yes.task.title })) } }),
   });
-  const shown = React.useMemo(() => {
-    if (notice?.yes === undefined) return notice;
-    const detail = triageJobAfterYes(text, job, notice.yes, page.activity);
-    return { ...notice, title: triageJobAfterYesTitle(text, job, notice.yes), ...(detail === undefined ? {} : { detail }) };
-  }, [job, notice, page.activity, text]);
-  const card = React.useMemo(() => shown === null ? null
-    : <TriageJobNoticeCard text={text} notice={shown} busy={busy} onClose={retireNotice} />, [busy, retireNotice, shown, text]);
+  const prepareOwnAccept: TriageJobEditing['prepareOwnAccept'] = async (yes, signal) => {
+    if (signal.aborted) return null;
+    if (waiting.current) {
+      void host.notify(taskWriteMessage(text, CHANGED)).catch(() => {});
+      return null;
+    }
+    const change = beginWrite();
+    setAccepting(false);
+    return send(async () => {
+      setBusy(false);
+      if (signal.aborted) return null;
+      return () => { if (yes !== undefined && changes.current === change) accepted(yes, page.refreshOwnYes); };
+    });
+  };
   useTriageJobNoticeSeat(card);
   const notMoved = (name: string) => text('plugins.triage.tasks.job.notMoved', '“{name}” didn’t move', { name });
   const start = (next: Naming) => { retireNotice(); setFailure(null); setNaming(next); };
@@ -234,12 +168,13 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
       text('plugins.triage.tasks.job.nothingChanged', 'Nothing changed for “{name}”', { name: task.title })),
     remove,
     settleDeletion,
-    accepted,
+    prepareOwnAccept,
     accept: { press: task => {
       const yes = readTriageJobYes(text, job, task);
       // A later change has the card.
-      run(() => edits.accept(task), () => { if (changes.current === change) accepted(yes); }, true);
-      const change = changes.current;
+      run(() => edits.accept(task), (result, change) => {
+        if (result.kind === 'applied' && changes.current === change) accepted(yes);
+      }, true);
     }, busy: accepting && busy,
       notice: accepting && failure !== null ? <TaskWriteNotice result={failure} context={{ sourceName: 'Happier', operation: 'edit' }} /> : null },
     adding: naming !== null && naming.kind !== 'rename',
@@ -267,9 +202,7 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
   };
 }
 
-const SETTLED: Promise<unknown> = Promise.resolve();
 const NOT_KEPT = Promise.resolve(false);
-const CHANGED = { kind: 'refused', reason: 'task_graph_changed' } as const satisfies Stopped;
 
 /** `null` when the write landed or the person declined its confirmation; otherwise what stopped it. */
 function readJobWriteFailure(result: unknown): Stopped | null {

@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
+import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
+import type { TriageJobEditing } from './job/JobEditing.js';
 import { isPluginError, readPluginErrorRequestIdV1, type PluginError } from '@happier-dev/plugin-sdk';
 import { PendingApprovalLine } from '../../sessions/pullRequestGlance/PendingApprovalLine.js';
 import { useShownReviewFactsV1 } from '../../reviews/decisionPending.js';
@@ -33,7 +35,9 @@ import {
   Text,
   useSessionStates,
   usePluginHostApi,
+  usePluginSurfaceVisible,
   usePluginUiFocusTarget,
+  usePluginUiEphemeralSharedScope,
   usePluginTranslation,
   useSurfaceContext,
   useDetailPageLead,
@@ -152,8 +156,10 @@ import { createTriageTaskPersonTake } from './taskPersonTake.js';
 import type { TriageJobMenuItem } from './job/useJobStory.js';
 import { TriageTaskPauseBanner, TriageTaskPauseShareHint } from './taskPause.js';
 import { useTriageTaskPause } from './useTaskPause.js';
-import { useTriageTaskDeletion, TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle } from './useTaskLifecycle.js';
-import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
+import { TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle } from './useTaskLifecycle.js';
+import { openTriageLinkedEntry, openTriageTasksList } from '../navigation/openLinkedEntry.js';
+import { stageTriageOwnTaskDelete, type TriageOwnTaskDeleteArrival } from '../taskDraftHandoff.js';
+import { jobInventoryTaskKey } from './job/jobModel.js';
 import { TaskWriteNotice } from './TaskWriteNotice.js';
 import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
@@ -164,8 +170,7 @@ import { TriageJobStartScope, useTriageJobLead } from './job/JobStart.js';
 import { useTriageJob } from './job/useTriageJob.js';
 import { readTriageStartedTaskGroup, selectAgentState } from '../list/useListSessionActivity.js';
 import { TriageJobNoticeSeat } from './job/JobNotice.js';
-import { readTriageJobYes, type TriageJobYes } from './job/jobYes.js';
-import { TriageTaskYesNotice } from './job/TaskYesNotice.js';
+import { readTriageJobYes } from './job/jobYes.js';
 import type { TriageTaskInventory } from './job/useTriageTaskInventory.js';
 import { useHostTaskOwnWork, useHostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
 import { TriageSourceMark } from '../list/sourceMark.js';
@@ -226,6 +231,7 @@ export type TriageDetailRegionProps = Readonly<{
   /** Reobserves the shell-owned selected snapshot used by both identity and body. */
   completePostMutation: TriageDetailRefresh;
   onTaskGraphChanged?: TriageDetailRefresh;
+  ownDelete?: TriageOwnTaskDeleteArrival | undefined;
   /** Bumped once per press of the page's refresh; the open entry's Activity re-reads its source on each bump. */
   refreshGeneration?: number;
   onFixPullRequestsRetryChange?: (retry: (() => void) | null) => void;
@@ -921,7 +927,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
             disabled: false,
             onPress: props.sourceChangesOpen ? props.actionsNavigation.close : props.actionsNavigation.open,
           }]),
-          ...(props.deleteTask === undefined ? [] : [{ id: TASK_DELETE_ACTION, ...props.deleteTask }]),
+          ...(props.deleteTask === undefined ? [] : [{ id: TASK_DELETE_ACTION, apart: true as const, ...props.deleteTask }]),
         ]}
         {...(props.onAgentEntry === undefined ? {} : { onAgentEntry: props.onAgentEntry })}
         {...(props.onReviewEntry === undefined ? {} : { onReviewEntry: props.onReviewEntry })}
@@ -1261,6 +1267,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // as this detail is: it binds the retained origin address and owns the single
   // revision-checked transaction the disclosed candidate becomes.
   const insertion = useTriageTierBEvidenceInsertion(props.originComposer);
+  const sharedScope = usePluginUiEphemeralSharedScope();
   const row = props.row;
   const rowKey = triageEntryRowKey(row.entryRef);
   const sessionSelection = props.sessionSelection;
@@ -1413,11 +1420,11 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const snapshot = observation?.snapshot;
   const job = useTriageJob({ entryRef: isInternalTaskReferenceV1(row.entryRef) ? row.entryRef : null,
     inventory: props.taskInventory });
-  // The yes given on this page, with what the job looked like then: its card says what it did there.
-  const [yes, setYes] = React.useState<TriageJobYes | null>(null);
-  const accepted = () => {
+  const prepareJobAccept = React.useRef<TriageJobEditing['prepareOwnAccept']>(undefined);
+  const prepareAccept = (signal: AbortSignal) => {
     const piece = job.job?.pieces.find(({ key }) => key === job.key);
-    if (job.job !== null && piece !== undefined) setYes(readTriageJobYes(text, job.job, piece));
+    const yes = job.job !== null && piece !== undefined ? readTriageJobYes(text, job.job, piece) : undefined;
+    return prepareJobAccept.current?.(yes, signal);
   };
   const locator = observation?.locator;
   // Which tabs this entry's kind declares, joined with its linked fix PR's
@@ -1540,19 +1547,54 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     || taskReview?.pauseAccess === 'edit' || taskReview?.pauseAccess === 'admin');
   const terminalTask = snapshot?.state.presentation === 'resolved' || snapshot?.state.presentation === 'closed'
     || (snapshot?.taskReadiness?.ready === false && snapshot.taskReadiness.reason === 'task_terminal');
-  const settleJobDeletion = React.useRef<() => Promise<unknown>>(async () => {});
+  const settleJobDeletion = React.useRef<TriageJobEditing['settleDeletion']>(undefined);
   const taskPause = useTriageTaskPause({
-    before: () => settleJobDeletion.current(),
+    before: async () => settleJobDeletion.current?.(),
     entryRef: row.entryRef, taskId: pause?.taskId ?? row.entryRef.entryId,
     ...(snapshot?.version === undefined ? {} : { version: snapshot.version }),
     onApplied: refreshTask,
   });
-  const taskDeletion = useTriageTaskDeletion(row.entryRef, snapshot?.title ?? '', async parent => {
-    const opened = parent !== undefined
-      && (await openTriageLinkedEntry(hostApi, { ...row.entryRef, entryId: parent.taskId })).kind === 'opened';
-    if (!opened) props.onClose?.();
-    await props.onTaskGraphChanged?.();
-  });
+  const openingDelete = React.useRef<AbortController | null>(null);
+  const [deleteOpening, setDeleteOpening] = React.useState(false);
+  const visible = usePluginSurfaceVisible();
+  React.useLayoutEffect(() => {
+    setDeleteOpening(false);
+    return () => {
+      openingDelete.current?.abort();
+      openingDelete.current = null;
+    };
+  }, [rowKey, context.accountScope?.accountId, context.accountScope?.serverId, visible]);
+  const stepBackForDelete = async () => {
+    const { accountScope } = context;
+    const { lastRead, key, path } = job;
+    if (openingDelete.current !== null || !visible || accountScope == null || lastRead === undefined || key === null) return;
+    const read = lastRead.todos.find(task => jobInventoryTaskKey(task, lastRead.scope.accountId) === key);
+    const parent = path.at(-1)?.ref ?? null;
+    // An unreadable parent is not the Tasks list.
+    if (read === undefined || (read.parentId !== undefined && parent?.entryId !== read.parentId)) return;
+    const attempt = new AbortController();
+    openingDelete.current = attempt;
+    setDeleteOpening(true);
+    let discard: (() => void) | null = null;
+    try {
+      if (await settleJobDeletion.current?.(read.title) === false || attempt.signal.aborted) return;
+      discard = stageTriageOwnTaskDelete(sharedScope, { account: accountScope, task: row.entryRef, parent, title: read.title });
+      if (discard === null) return;
+      const result = await (parent === null ? openTriageTasksList(hostApi, row.entryRef) : openTriageLinkedEntry(hostApi, parent));
+      if (result.kind !== 'opened') discard();
+      if (result.kind === 'refused') {
+        void presentTriageMountedUiActionFailure(hostApi, result.reason === 'unavailable' ? result.error : result, text);
+      }
+    } catch (error) {
+      discard?.();
+      void presentTriageMountedUiActionFailure(hostApi, error, text);
+    } finally {
+      if (openingDelete.current === attempt) {
+        openingDelete.current = null;
+        setDeleteOpening(false);
+      }
+    }
+  };
   const allowControl = {
     action: taskPause.action, disabled: taskPause.busy,
     controller: {
@@ -1572,7 +1614,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(canAllowTask ? { allow: allowControl } : {})} />}
       {pause !== undefined && pausedHereKey === rowKey && taskReview.access === 'owner' ? <TriageTaskPauseShareHint
         unfinishedDescendantIds={props.taskInventory?.failed || props.taskInventory?.list === undefined ? undefined : job.unfinishedDescendantIds} /> : null}
-      <TaskWriteNotice result={taskPause.failure ?? taskDeletion.failure} />
+      <TaskWriteNotice result={taskPause.failure} />
     </>
   );
   const claimRelease = claimedSessionId === undefined || taskReview?.claim === undefined ? null
@@ -1807,6 +1849,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         jobRead={job}
         narrow={props.pushed === true}
         onJobMenu={setJobMenu}
+        ownDelete={props.ownDelete}
+        prepareOwnAccept={prepareJobAccept}
+        refreshOwnYes={refreshTask}
         settleJobDeletion={settleJobDeletion}
         onApplied={completePostMutation}
         review={taskReview}
@@ -2128,8 +2173,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   ) : (
     <Stack gap="none" style={DETAIL_FILL_STYLE_V1}>
     <TriageJobNoticeSeat foot={answering && openTask === null ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{personFoot}</DetailsPaneFooter> : pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
-    {job.job === null || job.key === null || selected === null ? null : <TriageTaskYesNotice key={job.key} entryKey={job.key} job={job.job} activity={job.activity} yes={yes?.task.key === job.key ? yes : null}
-      lastRead={job.lastRead} sourceInstanceId={selected.sourceInstanceId} onApplied={refreshTask} />}
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
     <Stack gap="medium" style={footed && sessionFocus && openTask === null ? DETAIL_ABOVE_FOOT_STYLE_V1 : DETAIL_FILL_STYLE_V1}>
       {headerInStory || headerInTask ? null : (
@@ -2171,7 +2214,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {...(assignedAgentBrand === undefined ? {} : { assignedAgentMark: <BrandMark pluginId={assignedAgentBrand} size="small" externallyLabelled /> })}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
-      taskInventory={props.taskInventory} readParentKeys={job.readParentKeys} parentNamed={job.path.length > 0} onAccepted={accepted}
+      taskInventory={props.taskInventory} readParentKeys={job.readParentKeys} parentNamed={job.path.length > 0} prepareAccept={prepareAccept}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       const detailBody = renderDetailBody(task);
       const inJobStart = (page: React.ReactNode) => (
@@ -2243,8 +2286,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           jobMenu={jobMenu}
           {...(ownsTask ? { deleteTask: { ...(job.model?.root.groupTask === true || job.parent?.phases.some(phase => phase.task !== null && phase.key === job.key)
             ? { label: job.path.length > 0 ? text('plugins.triage.tasks.job.deletePhase', 'Delete the phase') : text('plugins.triage.tasks.job.deleteJob', 'Delete the job'), subtitle: text('plugins.triage.tasks.job.tasksStay', 'Its Tasks stay') }
-            : { label: taskLifecycleLabel(text, TASK_DELETE_ACTION) }), disabled: taskDeletion.busy,
-            onPress: () => { void taskDeletion.remove(); } } } : {})}
+            : { label: taskLifecycleLabel(text, TASK_DELETE_ACTION) }), disabled: deleteOpening || job.key === null || job.pending || sharedScope === null,
+            onPress: () => { void stepBackForDelete(); } } } : {})}
           onAgentEntry={setAgentEntry}
           onReviewEntry={setManualReviewStart}
           {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}

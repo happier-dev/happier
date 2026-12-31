@@ -7,7 +7,9 @@ import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
 import { buildTriageJobContext, phaseNeighbours, projectJobInventoryRemoval, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
-import { useTriageJobEditing } from './JobEditing.js';
+import type { TriageOwnTaskDeleteArrival } from '../../taskDraftHandoff.js';
+import { useArrivedTaskDeletion } from './useHeldTaskDeletion.js';
+import { useTriageJobEditing, type TriageJobEditing } from './JobEditing.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { TriageJobSubTasks, TriageJobViewSwitch, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
 import { TriageJobQuietRow } from './JobRows.js';
@@ -51,7 +53,10 @@ type StoryProps = Readonly<{
   /** Receives the menu entries of the opened Task; empty once it has none. */
   onMenu?: (items: readonly TriageJobMenuItem[]) => void;
   /** Receives what sends a deletion the page still holds back, for the page's own writes beside the job. */
-  settleDeletion?: React.MutableRefObject<() => Promise<unknown>>;
+  settleDeletion?: React.RefObject<((nextDeleteTitle?: string) => Promise<unknown>) | undefined>;
+  prepareOwnAccept?: React.RefObject<TriageJobEditing['prepareOwnAccept'] | undefined> | undefined;
+  refreshOwnYes?: TriageDetailRefresh | undefined;
+  ownDelete?: TriageOwnTaskDeleteArrival | undefined;
   children: (job: TriageJobStoryParts | null) => React.ReactNode;
 }>;
 
@@ -67,6 +72,9 @@ export function TriageJobStory(props: StoryProps): React.ReactElement {
     return read.model ?? (phase === undefined || phase.task === null ? null : emptyPhaseModel(phase.task, parent!));
   }, [key, parent, read.model]);
   const shown = model ?? job;
+  const showStory = shown !== null && key !== null;
+  const { ownDelete, entryRef } = props;
+  useArrivedTaskDeletion(showStory ? undefined : ownDelete, entryRef, read, undefined);
   return shown === null || key === null ? <>{props.children(null)}</>
     : <JobStory {...props} shown={shown} model={model} around={parent} path={path} activity={read.activity} entryKey={key} />;
 }
@@ -128,9 +136,21 @@ function JobStory(props: StoryProps & Readonly<{
   const around = projected?.parent ?? props.around;
   const whole = around ?? projected?.job ?? props.read.job ?? shown;
   const edits = useTriageJobEdits(model, sourceInstanceId, props.onApplied);
-  const editing = useTriageJobEditing(edits, words, around ?? shown, { entryKey, lastRead, setRemoved, activity });
-  const { settleDeletion } = props;
-  React.useLayoutEffect(() => { if (settleDeletion !== undefined) settleDeletion.current = editing.settleDeletion; }, [editing.settleDeletion, settleDeletion]);
+  const editing = useTriageJobEditing(edits, words, around ?? shown, {
+    entryKey, lastRead, onApplied: props.onApplied, setRemoved, activity, ownYesJob: props.read.job, refreshOwnYes: props.refreshOwnYes,
+  });
+  useArrivedTaskDeletion(props.ownDelete, props.entryRef, props.read, props.canEdit ? editing.remove : undefined);
+  const { settleDeletion, prepareOwnAccept } = props;
+  React.useLayoutEffect(() => {
+    if (prepareOwnAccept === undefined) return;
+    prepareOwnAccept.current = editing.prepareOwnAccept;
+    return () => { prepareOwnAccept.current = undefined; };
+  });
+  React.useLayoutEffect(() => {
+    if (settleDeletion === undefined) return;
+    settleDeletion.current = editing.settleDeletion;
+    return () => { settleDeletion.current = undefined; };
+  }, [editing.settleDeletion, settleDeletion]);
   const openedPhase = whole.phases.find(candidate => candidate.key === entryKey)?.task ?? null;
   const neighbour = openedPhase === null ? null : phaseNeighbours(whole, entryKey).before?.task ?? null;
   const openedPiece = whole.pieces.find(candidate => candidate.key === entryKey);

@@ -3,11 +3,13 @@ import { Button, HappierStatusDot, Icon, IconButton, Row, Stack, Surface, Text, 
 import { isHomeUnreachable, taskWriteNoticeMessage, type TaskWritePresentationResult } from '../../taskWriteMessage.js';
 import { TaskWriteFailureDetails } from '../TaskWriteNotice.js';
 
+import type { TriageJobYes } from './jobYes.js';
+
 export const TRIAGE_JOB_NOTICE_TEST_ID_V1 = 'triage-job-notice';
 
 type Stopped = Exclude<TaskWritePresentationResult, { kind: 'applied' }>;
 /** What a change of the job did, or what did not happen and why, with the one press that answers it. */
-export type TriageJobNotice = Readonly<{ title: string; detail?: string; /** Stands until it is closed. */ persistent?: true; /** A person's yes has landed. */ accepted?: true; stopped?: Stopped; press?: Readonly<{ kind: 'undo' | 'again'; run: () => void }> }>;
+export type TriageJobNotice = Readonly<{ title: string; detail?: string; /** Stands until it is closed. */ persistent?: true; /** A person's yes has landed. */ accepted?: true; yes?: TriageJobYes; stopped?: Stopped; press?: Readonly<{ kind: 'undo' | 'again'; run: () => void }> }>;
 
 type Seat = (notice: React.ReactNode) => void;
 const SeatContext = React.createContext<Seat | null>(null);
@@ -17,9 +19,13 @@ export function TriageJobNoticeSeat(props: Readonly<{ children: React.ReactNode;
   const [notice, setNotice] = React.useState<React.ReactNode>(null);
   return <SeatContext.Provider value={setNotice}>
     {props.children}
-    {notice === null ? null : <Stack style={SEAT_STYLE}><Stack align="center" style={props.foot === null ? CARD_PLACE_STYLE : CARD_OVER_FOOT_STYLE}><Stack style={CARD_STYLE}>{notice}</Stack></Stack></Stack>}
+    <TriageJobNoticePlacement notice={notice} overFoot={props.foot !== null} />
     {props.foot}
   </SeatContext.Provider>;
+}
+
+export function TriageJobNoticePlacement({ notice, overFoot = false }: Readonly<{ notice: React.ReactNode; overFoot?: boolean }>): React.ReactElement | null {
+  return notice == null ? null : <Stack style={SEAT_STYLE}><Stack align="center" style={overFoot ? CARD_OVER_FOOT_STYLE : CARD_PLACE_STYLE}><Stack style={CARD_STYLE}>{notice}</Stack></Stack></Stack>;
 }
 
 /** Puts the notice in the page's seat; a page without one shows nothing. */

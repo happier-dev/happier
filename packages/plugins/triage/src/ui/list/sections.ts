@@ -213,6 +213,8 @@ export function planTriageListItemsV1(input: Readonly<{
    * display. They never join the window's own groups. A window row for the same entry wins.
    */
   readRows?: readonly TriageListRowV1[];
+  /** Suppress these rows while deletion is held or an older list still contains them. */
+  removedKeys?: readonly string[];
   lens?: Pick<TriageListLensV1, 'query' | 'filters' | 'sort'>;
   groupOf?: (item: TriageListItemV1) => TriageListGroupIdV1;
   locale?: string;
@@ -313,7 +315,9 @@ export function planTriageListItemsV1(input: Readonly<{
     };
   };
   const items: TriageListItemV1[] = input.pins.filter((pin) => {
-    const projected = projectedByKey.get(triageEntryRowKey(pin.entryRef)) ?? null;
+    const key = triageEntryRowKey(pin.entryRef);
+    if (input.removedKeys?.includes(key)) return false;
+    const projected = projectedByKey.get(key) ?? null;
     return included(pin.entryRef, projected) && (matchesLens?.(projected ?? pin) ?? true);
   }).map((pin) => {
     const projected = projectedByKey.get(triageEntryRowKey(pin.entryRef)) ?? null;
@@ -334,7 +338,7 @@ export function planTriageListItemsV1(input: Readonly<{
   for (const windowRow of input.rows) {
     if (!included(windowRow.entryRef, windowRow)) continue;
     const row = projectTriageWindowRow(windowRow, pinIndex, input.display);
-    if (row.pinned || standsInListedJob(row.key)) continue;
+    if (row.pinned || standsInListedJob(row.key) || input.removedKeys?.includes(row.key)) continue;
     const shown = projectTaskRow(row, windowRow);
     const statusGroup = statusGroupOf(windowRow, row.key);
     items.push(Object.freeze({

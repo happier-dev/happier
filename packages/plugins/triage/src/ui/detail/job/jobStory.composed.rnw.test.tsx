@@ -20,8 +20,7 @@ import { TriageTaskStory } from '../taskStory.js';
 import { TriageJobNoticeSeat } from './JobNotice.js';
 import { useTriageJob, type TriageJobRead } from './useTriageJob.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
-import { readTriageJobYes, type TriageJobYes } from './jobYes.js';
-import { TriageTaskYesNotice } from './TaskYesNotice.js';
+import { readTriageJobYes } from './jobYes.js';
 import { useTriageTaskInventory } from './useTriageTaskInventory.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -40,15 +39,21 @@ function task(id: string, title: string, fields: Partial<Task> = {}): Task {
 }
 
 /** The Task's own page says yes through its status control; here the same write stands behind one button. */
-function TaskPageYes({ job, onApplied }: { job: TriageJobRead; onApplied: () => Promise<void> }) {
+type OwnAccept = NonNullable<React.ComponentProps<typeof TriageTaskStory>['prepareOwnAccept']>;
+function TaskPageYes({ job, prepare, onApplied }: { job: TriageJobRead; prepare: OwnAccept; onApplied: () => Promise<void> }) {
   const text = usePluginTranslation();
-  const [yes, setYes] = React.useState<TriageJobYes | null>(null);
   const edits = useTriageJobEdits(job.job, sourceInstanceId, onApplied);
   const piece = job.job?.pieces.find(({ key }) => key === job.key);
   if (job.job === null || piece === undefined) return null;
   const given = readTriageJobYes(text, job.job, piece);
-  return <><TriageTaskYesNotice entryKey={piece.key} job={job.job} activity={job.activity} yes={yes} lastRead={job.lastRead} sourceInstanceId={sourceInstanceId} onApplied={onApplied} />
-    <Button title="Yes on its own page" onPress={() => { void edits.accept(piece).then(() => setYes(given)); }} /></>;
+  return <Button title="Yes on its own page" onPress={() => {
+    void (async () => {
+      const accepted = await prepare.current?.(given, new AbortController().signal);
+      if (accepted === null) return;
+      const result = await edits.accept(piece);
+      if (result.kind === 'applied') accepted?.();
+    })();
+  }} />;
 }
 
 const waitsForAnother: Task['readiness'] = { ready: false, reason: 'blocker_not_terminal' };
@@ -79,7 +84,10 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   let refuseDelete: 'task_graph_changed' | 'task_content_unavailable' | null = null;
   let refuseDeleteOf: string | undefined;
   let answering: Promise<void> | undefined;
-  const settleDeletion = { current: async (): Promise<unknown> => undefined };
+  let answeringTransition: Promise<void> | undefined;
+  const settleDeletion: NonNullable<React.ComponentProps<typeof TriageTaskStory>['settleJobDeletion']> = {
+    current: async () => true,
+  };
   let sendOnDeparture: (() => void) | undefined;
   const sends: unknown[] = [];
   const expected = { children: 1, released: [], revision: 'phase-preview', group: true,
@@ -135,7 +143,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
-    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion}
+    const prepareOwnAccept: OwnAccept = React.useRef(undefined);
+    return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: () => <Text value="Task blockers" /> }, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
@@ -218,6 +227,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
           services: { actions: { execute: async (id: string, input: { taskId: string; state?: Task['state']; claim?: { returnVersion: number }; expectedVersion?: number }) => {
             expect(id).toBe('tasks.internal.transition');
             accepts.push(input);
+            await answeringTransition;
             if (refuseAccept) return { status: 'refused', reason: 'task_version_conflict' };
             const entry = todos.find(item => item.id === input.taskId)!;
             const state = input.state ?? 'completed';
@@ -273,6 +283,11 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     } },
   }); });
   return { listReads: () => lists, opens, edits, accepts, creates, expected, notifications, reorders, sends, refuseDelete: (reason: NonNullable<typeof refuseDelete> = 'task_graph_changed', of?: string) => { refuseDelete = reason; refuseDeleteOf = of; },
+    holdTransition: () => {
+      const answer = Promise.withResolvers<void>();
+      answeringTransition = answer.promise;
+      return () => act(async () => { answer.resolve(); });
+    },
     holdAnswer: () => { let answer!: () => void; answering = new Promise<void>(resolve => { answer = resolve; }); return () => act(async () => { answer(); }); }, settleDeletion,
     leave: () => act(async () => { await fixture.dispose(); sendOnDeparture?.(); }), getMenu: () => jobMenu,
     // The connection is back: the watch reports it without naming a change.
@@ -443,6 +458,62 @@ it('says that a phase is done after its last yes, what can start now, and takes 
     await pressLabel('Accept');
     expect(notice()).toContain('You accepted “Check the build”');
   } finally { await guest.dispose(); }
+});
+
+it('shares one Undo card between Accept and Delete in either order', async () => {
+  const first = task('first-delete', 'Remove the old draft', { parentId: build.id });
+  const second = task('second-delete', 'Remove the spare draft', { parentId: build.id });
+  const ui = await openStory(build, [job, build, review, first, second]);
+  const answer = ui.holdAnswer();
+  const notice = () => {
+    const cards = document.querySelectorAll('[data-testid="triage-job-notice"]');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.textContent).toContain('Undo');
+    return cards[0]!.textContent;
+  };
+  try {
+    await pressLabel(`More for ${first.title}`);
+    await pressMenuItem('Delete');
+    expect(notice()).toContain(`“${first.title}” is deleted`);
+    expect(ui.sends).toHaveLength(0);
+
+    await pressLabel('Accept');
+    expect(ui.accepts).toHaveLength(0);
+    await answer();
+    expect(ui.sends).toEqual([expect.objectContaining({ taskId: first.id })]);
+    expect(ui.accepts).toEqual([expect.objectContaining({ taskId: review.id })]);
+    expect(notice()).toContain(`You accepted “${review.title}”`);
+
+    await pressLabel(`More for ${second.title}`);
+    await pressMenuItem('Delete');
+    expect(notice()).toContain(`“${second.title}” is deleted`);
+    await pressLabel('Undo');
+    expect(document.querySelector('[data-testid="triage-job-notice"]')).toBeNull();
+    expect(section('triage-job-sub-tasks').textContent).toContain(second.title);
+    expect(section('triage-job-sub-tasks').textContent).not.toContain(first.title);
+    expect(ui.sends).toHaveLength(1);
+    expect(ui.accepts).toHaveLength(1);
+  } finally { await answer(); await ui.dispose(); }
+});
+
+it('own-page delete repair keeps the newer Delete undo when an earlier Accept undo is refused', async () => {
+  const spare = task('spare', 'Spare task', { parentId: build.id });
+  const ui = await openStory(build, [job, build, review, spare]);
+  await pressLabel('Accept');
+  const answer = ui.holdTransition();
+  try {
+    ui.refuseAccept(true);
+    await pressLabel('Undo');
+    await pressLabel('More for Spare task');
+    await pressMenuItem('Delete');
+    expect(section('triage-job-notice').textContent).toContain('“Spare task” is deleted');
+    await answer();
+    expect(section('triage-job-notice').textContent).toContain('“Spare task” is deleted');
+    expect(ui.notifications).toEqual([expect.stringContaining('“Check the build” stays done')]);
+    await pressLabel('Undo');
+    expect(ui.sends).toHaveLength(0);
+    expect(section('triage-job-sub-tasks').textContent).toContain(spare.title);
+  } finally { await answer(); await ui.dispose(); }
 });
 
 it('says the same on the Task’s own page after its yes, and says when the way back was refused', async () => {
@@ -701,7 +772,7 @@ it('doesn’t move a Task that was chosen outside a phase the Home then kept', a
   } finally { await ui.dispose(); }
 });
 
-it('offers no second try into a phase that was deleted while the first was on its way', async () => {
+it('reports a late move failure and keeps the newer phase deletion undo', async () => {
   const ui = await openStory(job, [job, build, { ...review, version: 3 }, empty, ...EXTRA_WORK]);
   try {
     const fail = ui.failNextLater();
@@ -713,8 +784,10 @@ it('offers no second try into a phase that was deleted while the first was on it
     await findTask('');
     await deletePhase(empty.title);
     await fail();
-    expect(section('triage-job-notice').textContent).toContain(`“${review.title}” didn’t move`);
-    expect(section('triage-job-notice').textContent).not.toContain('Try again');
+    expect(ui.notifications).toEqual([expect.stringContaining(`“${review.title}” didn’t move`)]);
+    expect(section('triage-job-notice').textContent).toContain(`“${empty.title}” is deleted`);
+    await pressLabel('Undo');
+    expect(ui.sends).toHaveLength(0);
   } finally { await ui.dispose(); }
 });
 

@@ -106,6 +106,8 @@ export type TriageEntryOverflowItemV1 = Readonly<{
   /** What the press leaves as it is, or why it can't be pressed. */
   subtitle?: string;
   disabled?: boolean;
+  /** Stands behind a line at the menu's end: what takes something away. */
+  apart?: true;
   onPress: () => void;
 }>;
 
@@ -640,6 +642,12 @@ export function TriageEntryActionControls(
       ...(blocked && sourceCannotPrepare ? { subtitle: preparationReasonLabel } : {}),
     };
   };
+  const extraMenuItem = (item: TriageEntryOverflowItemV1) => ({
+    id: `${EXTRA_ITEM_PREFIX}${item.id}`,
+    label: item.label,
+    ...(item.subtitle === undefined ? {} : { subtitle: item.subtitle }),
+    ...(item.disabled === true ? { disabled: true } : {}),
+  });
   const menuItems = [
     // Ask that left the band is the menu's first row: it is still the one quiet question beside the primary.
     ...(askYields && asking !== null ? [actionMenuItem(asking)] : []),
@@ -658,12 +666,7 @@ export function TriageEntryActionControls(
       id: MAKE_TASK_ITEM_ID, label: makeTask.label, ...(makeTask.busy ? { disabled: true } : {}),
     }] : []),
     ...overflowActions.filter((action) => action !== asking).map(actionMenuItem),
-    ...extraItems.map((item) => ({
-      id: `${EXTRA_ITEM_PREFIX}${item.id}`,
-      label: item.label,
-      ...(item.subtitle === undefined ? {} : { subtitle: item.subtitle }),
-      ...(item.disabled === true ? { disabled: true } : {}),
-    })),
+    ...extraItems.filter((item) => item.apart !== true).map(extraMenuItem),
     ...(mergeChoices === null ? [] : mergeChoices.items),
   ];
   // The source's merge alternatives follow the entry's own actions in the same ⋯; a merge method choice keeps its group.
@@ -677,6 +680,9 @@ export function TriageEntryActionControls(
       }, method.id)),
     }]),
     ...(mergeChoices === null ? [] : mergeChoices.groups),
+    ...extraItems.filter((item) => item.apart === true).map((item) => ({
+      id: `${EXTRA_ITEM_PREFIX}${item.id}:apart`, showLabel: false, accessibilityLabel: item.label, items: [extraMenuItem(item)],
+    })),
   ];
   const selectMenuItem = (id: string) => {
     if (id !== TRIAGE_MERGE_MESSAGE_ITEM_ID_V1) setMoreOpen(false);

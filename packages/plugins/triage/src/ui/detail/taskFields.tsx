@@ -1238,7 +1238,7 @@ export function TriageEditTaskScope(props: Readonly<{
   /** The page already names what the Task stands inside: its parent waits behind the properties' menu. */
   parentNamed?: boolean;
   /** The person's yes to the work that came back has landed. */
-  onAccepted?: () => void;
+  prepareAccept?: (signal: AbortSignal) => Promise<(() => void) | null> | undefined;
   children(placement: TriageEditTaskPlacementV1): React.ReactElement;
 }>): React.ReactElement {
   const context = useSurfaceContext();
@@ -1609,10 +1609,11 @@ export function TriageEditTaskScope(props: Readonly<{
   const hasReviewStep = acceptance === undefined || acceptance.asked === true || acceptance.mergeOnly === true || acceptance.by !== undefined;
   const completeTransition = readyForReview && hasReviewStep ? transitions.find(transition => transition.state !== undefined
     && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0) : undefined;
-  const completeController = completeTransition === undefined ? null
+  let publishAccepted: (() => void) | null | undefined;
+  const completion: PluginUiActionControlController | null = completeTransition === undefined ? null
     : acceptance?.asked !== true ? workflow.control(completeTransition,
       // Inside a job this step is an Accept too; on its own the Task is only ticked off, and its status says so.
-      () => { if (props.parentNamed) props.onAccepted?.(); }) : {
+      () => { if (props.parentNamed) publishAccepted?.(); }) : {
       // The yes is for the edition on screen, so it names it; the same transition write carries it.
       prepare: () => {
         setChangedSincePress(false);
@@ -1624,13 +1625,22 @@ export function TriageEditTaskScope(props: Readonly<{
       },
       onSettled: (execution: PluginUiActionControlExecution) => {
         const result = write.settle(execution) ?? null;
-        if (result?.kind === 'applied') props.onAccepted?.();
+        if (result?.kind === 'applied') publishAccepted?.();
         if (!isTaskVersionConflict(result)) return;
         // Nothing was accepted: show what is there now, and let the person say yes to that.
         setChangedSincePress(true);
         write.dismissConflict();
       },
     };
+  const isAccept = props.parentNamed === true || acceptance?.asked === true;
+  const completeController: PluginUiActionControlController | null = completion === null || !isAccept ? completion : {
+    prepare: async options => {
+      publishAccepted = await props.prepareAccept?.(options.signal);
+      if (publishAccepted === null || options.signal.aborted) return null;
+      return completion.prepare(options);
+    },
+    onSettled: completion.onSettled,
+  };
   const complete = completeTransition === undefined || completeController === null ? null
     : { label: presentTriageStatusWordV1(completeTransition.label, text), action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       controller: completeController, disabled: statusDisabled, changed: changedSincePress };
