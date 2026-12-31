@@ -4,18 +4,19 @@ import { test } from 'node:test';
 
 import '../../../packages/cli-common/registerSourceRuntime.mjs';
 import { loadPublicShareViewerBrowserFixture } from './publicShareViewerBrowserFixture.mjs';
-import { renderPublicShareViewerLandingHtml } from '../sources/app/api/routes/share/publicShareViewerLanding.ts';
 
 const [
     { ARTIFACT_HTML_SHELL_CSP_V1 },
     { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 },
     { encodePlainArtifactStoredContent },
     { WorkflowDefinitionArtifactBodyV1Schema },
+    { renderPublicShareViewerLandingHtml },
 ] = await Promise.all([
     import('../../../packages/protocol/src/artifacts/artifactHtmlDocumentV1.ts'),
     import('../../../packages/protocol/src/artifacts/artifactKindV1.ts'),
     import('../../../packages/protocol/src/storage/artifactStoredContent.ts'),
     import('../../../packages/protocol/src/workflows/workflowDefinitionV1.ts'),
+    import('../sources/app/api/routes/share/publicShareViewerLanding.ts'),
 ]);
 
 const requireTests = createRequire(new URL('../../../packages/tests/package.json', import.meta.url));
