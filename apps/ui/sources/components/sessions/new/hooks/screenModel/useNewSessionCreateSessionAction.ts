@@ -13,27 +13,7 @@ type UseNewSessionCreateSessionActionParams = Readonly<
     }
 >;
 
-export function useNewSessionCreateSessionAction(params: UseNewSessionCreateSessionActionParams): Readonly<{
-    handleCreateSession: UseCreateNewSessionResult['handleCreateSession'];
-    newSessionAfterSendMode: UseCreateNewSessionResult['newSessionAfterSendMode'];
-    handOffLaunchToBackground: UseCreateNewSessionResult['handOffLaunchToBackground'];
-    launchPreparationFailure: UseCreateNewSessionResult['launchPreparationFailure'];
-    providerLaunchError: UseCreateNewSessionResult['providerLaunchError'];
-    agentLaunchRefusal: UseCreateNewSessionResult['agentLaunchRefusal'];
-    botStartRefusal: UseCreateNewSessionResult['botStartRefusal'];
-    startFailureLine: UseCreateNewSessionResult['startFailureLine'];
-    profileLaunchFailure: UseCreateNewSessionResult['profileLaunchFailure'];
-    retryProviderLaunch: UseCreateNewSessionResult['retryProviderLaunch'];
-    useOwnAccountForThisStart: UseCreateNewSessionResult['useOwnAccountForThisStart'];
-    managedMachineCreationProgress: UseCreateNewSessionResult['managedMachineCreationProgress'];
-    preparingManagedPreset: UseCreateNewSessionResult['preparingManagedPreset'];
-    retainedManagedMachine: UseCreateNewSessionResult['retainedManagedMachine'];
-    retryManagedMachineCreation: UseCreateNewSessionResult['retryManagedMachineCreation'];
-    retryManagedMachineSetup: UseCreateNewSessionResult['retryManagedMachineSetup'];
-    continueWithoutManagedMachineSetup: UseCreateNewSessionResult['continueWithoutManagedMachineSetup'];
-    releaseFailedCreationThen: UseCreateNewSessionResult['releaseFailedCreationThen'];
-    cancelManagedMachineCreation: UseCreateNewSessionResult['cancelManagedMachineCreation'];
-}> {
+export function useNewSessionCreateSessionAction(params: UseNewSessionCreateSessionActionParams): UseCreateNewSessionResult {
     const {
         currentAuthoringDraft,
         allowedTargetServerIds,

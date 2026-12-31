@@ -1,4 +1,4 @@
-import { LEVELED_SETTINGS_V1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { LEVELED_SETTINGS_V1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readLeveledSettingStartRefusalV1, type LeveledSettingStartRefusalV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { WorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
@@ -34,8 +34,10 @@ export function readRefusedStartSetting(failure: ActionExecuteFailure | undefine
 
 type Notice = NonNullable<WorkStartPreferencesV1['notices']>[number];
 
+const ORDINARY: { readonly [Id in LeveledSettingIdV1]: Readonly<{ defaultValue: LeveledSettingValueV1<Id> }> } = LEVELED_SETTINGS_V1;
+
 function ordinaryWords<Id extends Notice['id']>(id: Id): string {
-    return OFFERED_LEVELED_SETTINGS[id].words.field(LEVELED_SETTINGS_V1[id].defaultValue);
+    return OFFERED_LEVELED_SETTINGS[id].words.field(ORDINARY[id].defaultValue);
 }
 
 /** What an accepted request says about choices that couldn't be read, from what was kept with it. */

@@ -88,7 +88,8 @@ export function describeUnreadLeveledSettingChoice(source: Source | null, names:
 /** The review Action says only that a choice couldn't be read, not whose. Happier's own rounds count then. */
 export function describeUnreadReviewRounds(): string {
     const { maxRounds } = LEVELED_SETTINGS_V1.automaticFixRounds.defaultValue;
-    return `${t('leveledSettings.unread.somewhere')} ${t('leveledSettings.unread.reviewRounds', { count: maxRounds })}`;
+    return `${t('leveledSettings.unread.somewhere')} ${maxRounds === null
+        ? t('leveledSettings.rounds.noLimit') : t('leveledSettings.unread.reviewRounds', { count: maxRounds })}`;
 }
 
 /** A Fixed number of rounds that can't be read: the review can't start, and what helps. */
