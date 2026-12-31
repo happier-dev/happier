@@ -956,15 +956,12 @@ export function createTriageBulkEntrySessionsController(
                         ? await (directAgent ??= readTriageAgentExecutionTargetV1(host, preferredAgentKey, { signal: controller.signal })) : undefined;
                     const settlement = explicitSettlement ?? (agent?.status === 'resolved' && exactPlacement !== null && directory !== undefined
                         ? { executionTarget: exactPlacement.executionTarget, agentTarget: agent.agentTarget, directory } : undefined);
-                    // The returning selector settles an explicit directory. Leave it empty when a
-                    // saved preference calls for a checkout decision.
-                    const draftPlacement = exactPlacement !== null && (unitCheckout === 'ask' || unitCheckout === 'createWorktree')
-                        ? { executionTarget: exactPlacement.executionTarget } : exactPlacement ?? undefined;
                     const draft: Draft = answered ?? (settlement === undefined ? await requestTriageNewSessionDraft(
                         host,
                         {
                             preference: {},
-                            placement: draftPlacement,
+                            // The folder these entries belong to stands in the question; without it the last used one would.
+                            placement: exactPlacement ?? undefined,
                             subjectLabel: label !== undefined && others > 0 ? `${label} +${others}` : label,
                             actionContext: {
                                 ...(action.profileId === null ? {} : { profileId: action.profileId }),

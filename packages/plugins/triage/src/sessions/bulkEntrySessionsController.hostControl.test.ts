@@ -52,6 +52,8 @@ describe('bulk host Action control preparation', () => {
             } });
             expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled' });
             expect(selectActionInput).toHaveBeenCalledTimes(1);
+            expect(selectActionInput).toHaveBeenCalledWith(expect.objectContaining({
+                draft: expect.objectContaining({ directory: '/workspaces/0' }) }), expect.anything());
             expect(starts.map(start => start.destination)).toMatchObject(entries.map(() => ({
                 materialization: { kind: 'selectedProject', directory: '/chosen' } })));
             // The answer stands: no saved choice may move or refuse it afterwards.
