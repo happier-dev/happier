@@ -1262,9 +1262,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           await input.executeAction('artifact.public_link.comments.list', { ...link, messageSeq }, { signal }))));
         failedRead = reads.find(read => read.status === 'rejected');
         comments = reads.flatMap(read => read.status === 'fulfilled' && read.value.discussionId === discussionId ? read.value.comments : []);
+        const changedRetained = retained?.comments.filter(comment => comment.seq !== undefined && sequences.includes(comment.seq)) ?? [];
         if (!comments.length) {
           if (failedRead) throw failedRead.reason;
+          if (changedRetained.length > 0) return refreshLinkReviewComments(link, discussionId, undefined, signal);
           return;
+        }
+        if (!failedRead && changedRetained.some(previous => !comments.some(comment => comment.seq === previous.seq || comment.id === previous.id))) {
+          return refreshLinkReviewComments(link, discussionId, undefined, signal);
         }
       }
       if (!root || signal.aborted) return;

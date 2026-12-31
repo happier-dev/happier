@@ -250,6 +250,7 @@ export const PublicShareReviewOwnerCommentsV1Schema = lazyZodSchema(() => z.stri
   matchedLocalId: z.optional(DiscussionLocalIdSchema),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
   comments: z.array(z.extend(PublicShareReviewCommentV1Schema, {
+    seq: z.optional(z.number().check(z.int(), z.positive())),
     email: z.optional(PublicShareReviewEmailV1Schema), hidden: z.boolean(), author: PublicShareReviewAuthorV1Schema,
     guestActorId: z.optional(PublicShareGuestActorIdV1Schema),
   })),
@@ -264,6 +265,7 @@ export const PublicShareReviewOwnerOpenedCommentsV1Schema = lazyZodSchema(() => 
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
   comments: z.array(z.strictObject({
     id: DiscussionMessageIdSchema,
+    seq: z.optional(z.number().check(z.int(), z.positive())),
     replyTo: z.optional(DiscussionMessageIdSchema),
     createdAt: z.number().check(z.nonnegative(), z.int()),
     hidden: z.boolean(),

@@ -329,7 +329,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactRe
         return {
             discussionId: share.reviewDiscussionId, nextBeforeSeq: null,
             ...(row ? { matchedLocalId: localId } : {}),
-            comments: row ? [{ ...projectReviewComment(row), hidden: row.publicReviewHidden, author: 'owner' as const }] : [],
+            comments: row ? [{ ...projectReviewComment(row), seq: row.seq, hidden: row.publicReviewHidden, author: 'owner' as const }] : [],
         };
     }
     const rows = share.reviewDiscussionId ? await tx.discussionMessage.findMany({
@@ -355,6 +355,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactRe
             const guestActorId = row.publicReviewGuestHash ? guestActorIds?.get(row.publicReviewGuestHash) : undefined;
             return {
                 ...comment,
+                seq: row.seq,
                 ...projectPublicShareReviewReactions({
                     accountFacts: accountFactsByTarget.get(comment.id),
                     guestFacts: guestFactsByTarget.get(comment.id),

@@ -280,6 +280,7 @@ type OwnerOpenedReviewComment = ReturnType<typeof PublicShareReviewOwnerOpenedCo
 /** One owner-opened guest review comment on a preview link (`artifact.public_link.comments.list`); content null = unreadable. */
 export type DesignLinkReviewComment = Readonly<{
     id: string;
+    seq?: number;
     replyTo?: string;
     createdAt: number;
     hidden: boolean;

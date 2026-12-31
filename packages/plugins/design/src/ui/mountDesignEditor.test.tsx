@@ -2748,13 +2748,13 @@ describe('hosted Design editor mounted observation', () => {
         const share = { id: 'share-1', subject: { kind: 'artifact', id: 'preview-1' }, expiresAt: null, maxUses: null, useCount: 3,
             isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' };
         const approval = { kind: 'unicode', emoji: '👍' } as const;
-        const guest = { id: 'c1', createdAt: 1, hidden: false, author: 'guest', guestActorId: 'guest:jules', email: 'jules@example.test', content: { v: 1,
+        const guest = { id: 'c1', seq: 1, createdAt: 1, hidden: false, author: 'guest', guestActorId: 'guest:jules', email: 'jules@example.test', content: { v: 1,
             parts: [{ t: 'text', text: 'Show the yearly price?' }], publicReview: { name: 'Jules Roche', pin: { frameId: 'pricing-page', nodeId: cta, x: 0.5, y: 0.5 } } },
             reactions: [
                 { actorId: 'guest:jules', equalityToken: 'A'.repeat(43), reaction: approval, mine: false },
                 { actorId: 'mika', equalityToken: 'B'.repeat(42) + 'A', reaction: approval, mine: true },
             ] };
-        const otherGuest = { ...guest, id: 'c2', guestActorId: 'guest:another', createdAt: 2, content: { ...guest.content,
+        const otherGuest = { ...guest, id: 'c2', seq: 2, guestActorId: 'guest:another', createdAt: 2, content: { ...guest.content,
             publicReview: { ...guest.content.publicReview, name: 'Another guest' } },
             reactions: [{ ...guest.reactions[1], reaction: { kind: 'unicode', emoji: '🔥' } }] };
         let comments: unknown[] = [];
@@ -2899,6 +2899,27 @@ describe('hosted Design editor mounted observation', () => {
         // Guests' comments follow the order of everybody's: the newest thread first.
         expect([...host.querySelectorAll('.dce-cms .dce-cm b')].map(name => name.textContent)).toEqual(['Another guest', 'Jules Roche']);
         expect(host.querySelector('.dce-railhead [role=tab][aria-selected=true]')?.textContent).toBe('Comments 2');
+        const callsBeforeUnrelatedSequence = executeAction.mock.calls.length;
+        reviewReads.set(99, Promise.resolve([]));
+        await act(async () => pushReviewChange?.([99]));
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Jules Roche');
+        expect(executeAction.mock.calls.slice(callsBeforeUnrelatedSequence).map(([id, input]) => [id, input])).toEqual([
+            ['artifact.public_link.comments.list', { artifactId: 'preview-1', shareId: 'share-1', messageSeq: 99 }],
+        ]);
+        reviewReads.clear();
+        comments = [otherGuest];
+        const callsBeforeDeletedSequence = executeAction.mock.calls.length;
+        reviewReads.set(1, Promise.resolve([]));
+        await act(async () => pushReviewChange?.([1]));
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Jules Roche');
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Another guest');
+        expect(executeAction.mock.calls.slice(callsBeforeDeletedSequence).map(([id, input]) => [id, input])).toEqual([
+            ['artifact.public_link.comments.list', { artifactId: 'preview-1', shareId: 'share-1', messageSeq: 1 }],
+            ['artifact.public_link.comments.list', { artifactId: 'preview-1', shareId: 'share-1' }],
+        ]);
+        reviewReads.clear();
+        comments = [guest, otherGuest];
+        await act(async () => pushReviewChange?.());
         const chosenState = () => [...host.querySelectorAll('.dce-cms [aria-label="Discussion state"] button.on')].map(button => button.textContent);
         expect(chosenState()).toEqual(['Open 2']);
         const pin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')].find(button => button.getAttribute('aria-label')?.includes('Jules Roche'));
