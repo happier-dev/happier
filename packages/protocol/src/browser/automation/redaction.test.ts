@@ -190,3 +190,25 @@ describe('redactBrowserAutomationActionResultDetails — locator preservation st
     expect(serialized(out)).not.toContain(PATH_TOKEN);
   });
 });
+
+describe('a saved picture in an action result', () => {
+  it('keeps the place of the picture so it can be opened, and still redacts the page beside it', () => {
+    const file = {
+      sessionId: 'cmy4x1q0s0001mb3zr8k2v7ha',
+      storage: 'daemon' as const,
+      path: '.happier/uploads/artifacts/browser-screenshot-6f1d2c9ab83e4f70a5d1c2e3f4a5b6c7/shot.png',
+      sha256: 'a'.repeat(64),
+      mimeType: 'image/png' as const,
+    };
+    const details = {
+      url: SEEDED_URL,
+      media: { mediaId: 'm1', mediaKind: 'image', width: 10, height: 10, sizeBytes: 5, file },
+    };
+    for (const redact of [redactBrowserAutomationActionResultDetails, redactBrowserAutomationTimelineDetails]) {
+      const out = redact(details);
+      expect(out).toMatchObject({ media: { file } });
+      expect(serialized(out)).not.toContain(PATH_TOKEN);
+      expect(serialized(out)).not.toContain(QUERY_TOKEN);
+    }
+  });
+});
