@@ -31,7 +31,7 @@ import {
 import { CaptureQueryDetail, formatHappierDuration, mergeCaptureHistory } from '@happier-dev/plugin-ui/components';
 import { isPluginUiAccessDeniedCode } from '@happier-dev/plugin-ui/actionSettlement';
 import { HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
-import type { PluginUiResourceError, PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
+import type { PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -54,6 +54,7 @@ import { DeploymentTelemetryComparison } from './DeploymentTelemetryComparison';
 import { useDeploymentTelemetryBrief, type TelemetryBriefCheckout } from './useDeploymentTelemetryBrief';
 import { TelemetryAppLlmCalls } from './TelemetryAppLlmCalls';
 import { useTelemetryCaptureLogFilters } from './useTelemetryCaptureLogFilters';
+import { captureResourceFailure, useTelemetryCaptureStatus } from './useTelemetryCaptureStatus';
 import { ProductAnalyticsTab } from './productAnalytics/ProductAnalyticsTab';
 import { readProductEventsEndpoint, type ProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { TelemetryExceptionSummary } from './TelemetryExceptionSummary';
@@ -86,7 +87,6 @@ import {
   useTelemetryCaptureEndpointSelection,
   createTelemetryCaptureTransport,
   readTelemetryCaptureListSnapshot,
-  readTelemetryCaptureStatusSnapshot,
   type TelemetryCaptureListPage,
   type TelemetryCaptureListSnapshot,
   telemetryCaptureFailure,
@@ -376,36 +376,6 @@ const CAPTURE_PROJECTIONS = {
   logs: captureProjection('logs'),
   queries: captureProjection('queries'),
 } satisfies Record<TelemetryCaptureList, PluginUiResourceProjection<TelemetryCaptureListSnapshot>>;
-const CAPTURE_STATUS_PROJECTION = {
-  decode: ({ bytes }: Readonly<{ bytes: Uint8Array }>) => readTelemetryCaptureStatusSnapshot(bytes),
-};
-
-function captureResourceFailure(error: PluginUiResourceError | undefined) {
-  return error ? telemetryCaptureFailure({ ...error, ok: false,
-    errorCode: error.code ?? 'telemetry_unavailable', error: error.message }) : null;
-}
-
-export function useTelemetryCaptureStatus(
-  lifetime: ServerAccountScopeLifetime | null,
-  reads: TelemetryCaptureReads | null,
-  active: boolean,
-  options?: Readonly<{ follow?: boolean; admissionKey?: string; refreshOnReveal?: boolean }>,
-) {
-  const { createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
-  const reference = React.useMemo(() => reads?.statusReference() ?? null, [reads]);
-  const resource = useMachineServiceResource({
-    accountLifetime: lifetime,
-    reference,
-    targetMachineId: reads?.targetMachineId,
-    active,
-    follow: options?.follow ?? false,
-    retainSettledFinite: !options?.follow && !options?.refreshOnReveal,
-    admissionKey: options?.admissionKey,
-    projection: CAPTURE_STATUS_PROJECTION,
-    createClient: createResourceClient,
-  });
-  return { resource, failure: captureResourceFailure(resource?.error) };
-}
 
 const endpointKey = (item: DatabaseCaptureEndpointV1) => JSON.stringify([item.serviceName, item.method, item.route]);
 const summaryKey = (item: DatabaseCaptureSummaryV1) => item.id;

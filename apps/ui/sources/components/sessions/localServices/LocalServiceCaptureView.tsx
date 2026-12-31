@@ -33,8 +33,8 @@ import {
   WINDOW_MS as ENVIRONMENT_WINDOW_MS,
   type TelemetryWindowId,
   useTelemetryCaptureList,
-  useTelemetryCaptureStatus,
 } from '@/components/projects/deployments/DeploymentTelemetryPanel';
+import { useTelemetryCaptureStatus } from '@/components/projects/deployments/useTelemetryCaptureStatus';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import {
   TelemetryCaptureTransportContext,

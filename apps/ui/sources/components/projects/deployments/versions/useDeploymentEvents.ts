@@ -21,13 +21,13 @@ import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRun
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { HappyError } from '@/utils/errors/errors';
 
-import { useTelemetryCaptureStatus } from '../DeploymentTelemetryPanel';
 import {
     createHostedAnalyticsReads, createTelemetryCaptureReads, createTelemetryCaptureTransport,
     telemetryCaptureFailure, TelemetryCaptureTransportContext, type TelemetryCaptureReads,
 } from '../telemetryCaptureReads';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentChangesRead, useDeploymentEnvironmentRecord } from '../useDeploymentReads';
+import { useTelemetryCaptureStatus } from '../useTelemetryCaptureStatus';
 import {
     deploymentProductViewEventNames, deploymentVersionEvents, hasDeploymentEventArrival, projectDeploymentEvents,
     type DeploymentEventArrival, type DeploymentEventReference,
