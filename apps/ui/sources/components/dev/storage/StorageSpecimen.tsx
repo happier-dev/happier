@@ -14,6 +14,11 @@ import { useDetailNavigationItems } from '@/components/appShell/rightSidebar/use
 import { DiscussionStorageView, type DiscussionStorageFile } from '@/components/storage/discussion/DiscussionStorageView';
 import { SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { useStorageCollect } from '@/components/machines/storage/StorageCollectToggle';
+import { repositoryOf, WorktreeGroup } from '@/components/machines/storage/StorageWorktreesPage';
+import type { StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { confirmRemoveDiscussionFile, confirmTrimOldVersions } from '@/components/storage/storageConfirmations';
 import {
@@ -50,6 +55,7 @@ export const STORAGE_SPECIMEN_STATES = [
   'discussionRecovery',
   'deleteVersions',
   'deleteAttachment',
+  'worktrees',
 ] as const;
 export type StorageSpecimenState = (typeof STORAGE_SPECIMEN_STATES)[number];
 
@@ -233,6 +239,27 @@ function SpecimenBody(props: Omit<React.ComponentProps<typeof AccountStorageBody
   return <AccountStorageBody {...rest} filter={filter} onFilter={setFilter} onMore={onMore ?? null} />;
 }
 
+/** A computer's Worktrees (lab `rs` W): [folder, branch, gigabytes, gigabytes freed, days unused, reason, its count]. */
+const WORKTREES: readonly (readonly [string, string, number, number, number, StorageItemV1['reason']['code'], number?])[] = [
+  ['', 'v0.3', 21.6, 0, 0, 'main_checkout'], ['issues-282-309-pi-contract', 'issues/282-pi-contract', 2.9, 2.4, 21, 'merged_clean'],
+  ['pr-115-refactor-qa', 'pr-115-refactor', 2.4, 0, 0, 'in_use'], ['dev-post-snapshot', 'happier-bot/dev-post-snapshot', 2.1, 1.9, 35, 'merged_clean'],
+  ['materialized-corrected', 'happier-bot/materialized-corrected', 1.6, 0, 1, 'changed_files', 3], ['tidy-fixtures', 'tidy-fixtures', 1.4, 1.1, 42, 'branch_gone'],
+  ['pr-212-sync-watermarks', 'pr-212-sync', 1.2, 0, 4, 'unpushed_commits', 2], ['channel-bridges', 'pr-331-channel-bridges', 1, 0, 2, 'open_pr', 331],
+  ['glass-tokens-v2', 'glass-tokens-v2', 0.94, 0, 0, 'unsaved_edits'], ['relay-retry-spike', 'spike/relay-retry', 0.51, 0.41, 60, 'clean_pushed'],
+];
+const CAN_GO: ReadonlySet<string> = new Set(['merged_clean', 'branch_gone', 'clean_pushed']);
+
+function WorktreesSpecimen(props: Readonly<{ now: number }>) {
+  const collect = useStorageCollect({ serverId: 'specimen', machineId: 'specimen-machine' });
+  const rows = WORKTREES.map(([folder, branch, size, frees, days, code, count]): StorageItemV1 => ({ itemId: branch, kind: 'worktree', categoryId: 'worktrees',
+    title: folder || 'dev', evidence: ['scm_registered_worktree'], path: `/Users/sam/dev/happier${folder && `/.dev/worktree/${folder}`}`, worktreeBranch: branch,
+    size: { allocatedBytes: size * 1000 * MB, freesBytes: frees * 1000 * MB, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false },
+    lastUsedAt: props.now - days * DAY, verdict: CAN_GO.has(code) ? 'safe' : 'keep', reason: { code, ...(count ? { detail: code === 'open_pr' ? { number: count } : { count } } : {}) },
+    collectable: CAN_GO.has(code) }));
+  return <ItemList><WorktreeGroup repo={repositoryOf(rows[0]!.path)} rows={rows} bytes={44.1 * 1000 * MB} largest={rows[0]!.size.allocatedBytes} collect={collect}
+    compact={useDeviceType() === 'phone'} expanded onExpand={NOOP} onCheckNow={async () => undefined} machineName="studio-laptop" homeDir="/Users/sam" /></ItemList>;
+}
+
 export function StorageSpecimen(
   props: Readonly<{ state: StorageSpecimenState }>,
 ): React.ReactElement {
@@ -321,6 +348,8 @@ export function StorageSpecimen(
         moreFailure={SPECIMEN_MORE_FAILURE} namesFailure={SPECIMEN_NAMES_FAILURE} onRetryNames={NOOP} />;
     case 'deleteVersions':
       return <>{body(LAB)}<ConfirmOnMount open={OPEN_TRIM} /></>;
+    case 'worktrees':
+      return <WorktreesSpecimen now={now} />;
     case 'deleteAttachment':
       return <>{body(LAB)}<ConfirmOnMount open={OPEN_REMOVE} /></>;
   }

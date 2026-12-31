@@ -243,7 +243,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
   );
 });
 
-const WorktreeGroup = React.memo(function WorktreeGroup(
+export const WorktreeGroup = React.memo(function WorktreeGroup(
   props: Readonly<{
     repo: string;
     rows: readonly StorageItemV1[];

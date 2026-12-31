@@ -13,7 +13,13 @@ import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolve
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import type { UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import { Text } from '@/components/ui/text/Text';
+import { UsagePageCaptionHost } from '@/components/settings/usage/widgets/usageBodyKit';
 import { UsageCapacityWidget } from '@/components/settings/usage/widgets/UsageCapacityWidget';
+import { UsageCoachWidget } from '@/components/settings/usage/widgets/UsageCoachWidget';
+import { UsageOutcomesWidget } from '@/components/settings/usage/widgets/UsageOutcomesWidget';
+import { UsagePlanFitWidget } from '@/components/settings/usage/widgets/UsagePlanFitWidget';
+import { UsageProjectLedgerWidget } from '@/components/settings/usage/widgets/UsageProjectLedgerWidget';
+import { UsageSessionValueWidget } from '@/components/settings/usage/widgets/UsageSessionValueWidget';
 import { UsageProjectionsWidget } from '@/components/settings/usage/widgets/UsageProjectionsWidget';
 import { UsageParallelWidget } from '@/components/settings/usage/widgets/UsageParallelWidget';
 import { UsageResetPlannerWidget } from '@/components/settings/usage/widgets/UsageResetPlannerWidget';
@@ -21,6 +27,8 @@ import { UsageSourcesMachines } from '@/components/settings/usage/widgets/UsageS
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { UsageWidgetPageHeaderContext } from '@/components/settings/usage/widgets/usageWidgetPageContext';
 import { createUsageChartHarnessSlice } from '@/dev/usage/usageChartHarnessSlice';
+import { createUsageCoachHarnessSlice, createUsageWorkHarnessSlice } from '@/dev/usage/usageWorkCoachHarnessSlice';
+import { useWindowDimensions } from 'react-native';
 
 /** Development harness: the real Limits, Projections, Resets and Sources bodies in states a healthy Account never shows. */
 const query = normalizeUsageQuery({});
@@ -77,6 +85,35 @@ const runs = createUsageChartHarnessSlice(1);
 const HOME_CARDS = [['small', 1, 1, 520, 144], ['medium', 1, 2, 520, 300], ['wide', 2, 1, 1040, 144], ['full', 2, 2, 1040, 300]] as const;
 
 const model = { refresh: async () => {} };
+
+/** The Work, Coach and Plans views as their presets arrange them on the Usage page: [view, title, widget, slice, style, half width]. */
+const work = createUsageWorkHarnessSlice();
+const VIEWS = [
+  ['work', 'What it bought', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'bought', false],
+  ['work', 'Projects', 'usage_project_ledger', UsageProjectLedgerWidget, work.slice, work.query, null, false],
+  ['work', 'Which sessions were worth it', 'usage_session_value', UsageSessionValueWidget, work.slice, work.query, null, true],
+  ['work', 'Outcomes', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, null, true],
+  ['costs', 'Cost per PR', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'perPr', true],
+  ['coach', 'Coach', 'usage_coach', UsageCoachWidget, createUsageCoachHarnessSlice(empty), query, null, false],
+  ['plans', 'Limits', 'usage_capacity', UsageCapacityWidget, plansAtRisk, query, null, false],
+  ['plans', 'Projections', 'usage_projections', UsageProjectionsWidget, plansAtRisk, query, null, true],
+  ['plans', 'Plan fit', 'usage_plan_fit', UsagePlanFitWidget, plansAtRisk, query, null, true],
+  ['plans', 'Resets', 'usage_resets', UsageResetPlannerWidget, plansAtRisk, query, null, false],
+] as const;
+
+function PageViews() {
+  const phone = useWindowDimensions().width < 700;
+  return <View style={styles.views}>{VIEWS.map(([view, title, id, Body, slice, asked, style, half]) => {
+    const presentation = { size: half ? 'tall' as const : 'large' as const, footprint: { columns: 2 as const, columnSpan: half ? 1 as const : 2 as const, rowSpan: 2 as const,
+      width: half ? 'half' as const : 'full' as const, height: 'regular' as const }, geometry: { width: phone ? 340 : half ? 480 : 1000, height: 480 } };
+    return <View key={`${view}.${title}`} testID={`h.${view}.${title}`} style={phone || !half ? styles.whole : styles.half}>
+      <UsagePageCaptionHost layoutId={view} metric="cost" basisSaid costBasisKind={null}>
+        <WidgetFrame testID={`h.frame.${view}.${title}`} frameStyle="card" placement="board" mark="squares-four" title={title} widgetPresentation={presentation} pageSection
+          body={{ kind: 'content', children: <Body id={id} slice={slice as typeof empty} query={asked} serverId="harness" testID={`h.body.${view}.${title}`} model={model}
+            {...(style === null ? {} : { presentation: { style } })} /> }} />
+      </UsagePageCaptionHost></View>;
+  })}</View>;
+}
 const footprint = { size: 'medium' as const, footprint: { columns: 2 as const, columnSpan: 1 as const, rowSpan: 2 as const, width: 'half' as const, height: 'regular' as const },
   geometry: { width: 520, height: 320 } };
 
@@ -110,6 +147,7 @@ export function UsageStatesHarness() {
   </WidgetPresentationProvider>;
   return <ScrollView contentContainerStyle={styles.page}>
     <Text style={styles.note}>Development harness · made-up states · not product data</Text>
+    <PageViews />
     {card('Limits, nothing read · Usage page', <UsageWidgetPageHeaderContext.Provider value>{limits('h.limits-page')}</UsageWidgetPageHeaderContext.Provider>)}
     {card('Limits, nothing read · Home', limits('h.limits-home'))}
     {[['connected plan', connectedPlans], ['plan reports nothing', quietPlans]].flatMap(([state, slice]) => PLAN_WIDGETS.map(([id, name, Body]) =>
@@ -131,5 +169,8 @@ export function UsageStatesHarness() {
 
 const styles = StyleSheet.create((theme) => ({
   page: { padding: theme.space.s16, gap: theme.space.s16, maxWidth: 1080, width: '100%', alignSelf: 'center' },
+  views: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },
+  whole: { width: '100%' },
+  half: { width: '48%' },
   note: { color: theme.colors.text.secondary },
 }));
