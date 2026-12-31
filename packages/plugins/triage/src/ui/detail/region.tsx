@@ -155,8 +155,9 @@ import { readTaskSteps } from './taskSteps.js';
 import { TriageTaskStory, TriageTaskTopScope, type TriageTaskTopV1 } from './taskStory.js';
 import { createTriageTaskPersonTake } from './taskPersonTake.js';
 import type { TriageJobMenuItem } from './job/useJobStory.js';
-import { TriageTaskPauseBanner, TriageTaskPauseShareHint } from './taskPause.js';
+import { TriageTaskLeadNotice, TriageTaskPauseBanner, TriageTaskPauseShareHint } from './taskPause.js';
 import { useTriageTaskPause } from './useTaskPause.js';
+import { useTriageTaskLeadNotice } from './useTaskLeadNotice.js';
 import { TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle } from './useTaskLifecycle.js';
 import { openTriageLinkedEntry, openTriageTasksList } from '../navigation/openLinkedEntry.js';
 import { stageTriageOwnTaskDelete, type TriageOwnTaskDeleteArrival } from '../taskDraftHandoff.js';
@@ -1685,11 +1686,12 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const terminalTask = snapshot?.state.presentation === 'resolved' || snapshot?.state.presentation === 'closed'
     || (snapshot?.taskReadiness?.ready === false && snapshot.taskReadiness.reason === 'task_terminal');
   const settleJobDeletion = React.useRef<TriageJobEditing['settleDeletion']>(undefined);
+  const taskLeadNotice = useTriageTaskLeadNotice(rowKey);
   const taskPause = useTriageTaskPause({
     before: async () => settleJobDeletion.current?.(),
     entryRef: row.entryRef, taskId: pause?.taskId ?? row.entryRef.entryId,
     ...(snapshot?.version === undefined ? {} : { version: snapshot.version }),
-    onApplied: refreshTask,
+    onApplied: result => { void taskLeadNotice.onApplied(result); return refreshTask(); },
   });
   const openingDelete = React.useRef<AbortController | null>(null);
   const [deleteOpening, setDeleteOpening] = React.useState(false);
@@ -1751,6 +1753,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(canAllowTask ? { allow: allowControl } : {})} />}
       {pause !== undefined && pausedHereKey === rowKey && taskReview.access === 'owner' ? <TriageTaskPauseShareHint
         unfinishedDescendantIds={props.taskInventory?.failed || props.taskInventory?.list === undefined ? undefined : job.unfinishedDescendantIds} /> : null}
+      {taskLeadNotice.failure === null ? null : <TriageTaskLeadNotice failure={taskLeadNotice.failure}
+        leadName={linkedSessionStates.get(taskLeadNotice.failure.leadSessionId)?.state?.title?.trim()} busy={taskLeadNotice.busy} />}
       <TaskWriteNotice result={taskPause.failure} />
     </>
   );

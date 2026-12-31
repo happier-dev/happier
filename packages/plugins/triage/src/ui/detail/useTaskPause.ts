@@ -32,7 +32,7 @@ export function useTriageTaskPause({ entryRef, taskId, version, before, onApplie
   version?: number;
   /** Settles what the page still holds back, so the pause meets the job as it then is. */
   before?: () => Promise<unknown>;
-  onApplied: () => void | Promise<void>;
+  onApplied: (result: Extract<PluginActionResultById['tasks.internal.edit'], { status: 'applied' }>) => void | Promise<void>;
 }>) {
   const host = usePluginHostApi();
   const action = 'tasks.internal.edit';
@@ -60,7 +60,7 @@ export function useTriageTaskPause({ entryRef, taskId, version, before, onApplie
       setFailure(refusal);
       return refusal;
     }
-    reread.current = Promise.resolve().then(onApplied).catch(() => {
+    reread.current = Promise.resolve().then(() => onApplied(result)).catch(() => {
       host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
         message: 'The task write settled, but its authoritative reread was unavailable.' });
     });

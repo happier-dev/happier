@@ -75,8 +75,14 @@ export async function taskWriteNoticeMessage(host: PluginUiHostApi | Pick<Plugin
     ...(result.message === undefined ? {} : { message: result.message }),
     ...((result.requestId ?? requestId) === undefined ? {} : { requestId: result.requestId ?? requestId }),
   };
+  return await presentedFailureWords(host, failure) ?? fallback;
+}
+
+/** The host's sentence for a failure and what to do about it; null when it has only a code. */
+export async function presentedFailureWords(host: PluginUiHostApi | Pick<PluginUiHeldAction, 'presentActionFailure'>,
+  failure: PluginUiActionFailureV1): Promise<string | null> {
   const presentation = await ('version' in host ? presentActionFailure(host, failure) : host.presentActionFailure(failure)).catch(() => null);
-  if (presentation?.reason == null || presentation.reason === code) return fallback;
+  if (presentation?.reason == null || presentation.reason === failure.errorCode) return null;
   return [presentation.reason, presentation.nextStep].filter(line => line != null).join(' ');
 }
 

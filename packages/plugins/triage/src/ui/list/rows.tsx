@@ -39,6 +39,7 @@ import { readTriageTaskBlockerNameV1, type TriageListGroupIdV1, type TriageListI
 import { TriageTaskRowStatusControl, TriageTaskStatusDropEditor, useTriageTaskStatusLabel } from '../detail/taskFields.js';
 import { TriageTaskStopped } from '../detail/TaskStopped.js';
 import { useTriageTaskPause } from '../detail/useTaskPause.js';
+import { taskLeadNoticeTitle, useTriageTaskLeadNotice } from '../detail/useTaskLeadNotice.js';
 import { TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle, useTriageTaskDeletion } from '../detail/useTaskLifecycle.js';
 import { taskWriteMessage } from '../taskWriteMessage.js';
 import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
@@ -329,15 +330,20 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
     || (readiness?.ready === false && readiness.reason === 'task_terminal');
   const pauseAction = !writable ? null
     : paused ? owner || holder === row.entryRef.entryId ? TASK_ALLOW_ACTION : null : terminal ? null : TASK_PAUSE_ACTION;
+  // `{title}` interpolation is why these cannot go through `secondaryActions[].labelKey`: those resolve without
+  // a values argument, so a placeholder would reach the reader verbatim.
+  const text = usePluginTranslation();
+  const leadNotice = useTriageTaskLeadNotice(row.key);
   const taskPause = useTriageTaskPause({
-    entryRef: row.entryRef, taskId: holder, onApplied: onTaskApplied ?? NO_TASK_REREAD,
+    entryRef: row.entryRef, taskId: holder, onApplied: result => {
+      void leadNotice.onApplied(result).then(failed => failed === null ? undefined
+        : host.notify([taskLeadNoticeTitle(text), failed.reason].filter(Boolean).join(' '), { severity: 'warning' })).catch(() => undefined);
+      return onTaskApplied?.();
+    },
   });
   const taskDeletion = useTriageTaskDeletion(row.entryRef, row.title, () => onTaskDeleted?.(row.key), beforeTaskDelete);
   const onTake = take?.canTake(item) === true ? take.onTake : undefined;
   const takeDisabled = take?.disabled === true;
-  // `{title}` interpolation is why these cannot go through `secondaryActions[].labelKey`: those resolve without
-  // a values argument, so a placeholder would reach the reader verbatim.
-  const text = usePluginTranslation();
   const busy = useTriageRowBusy(handlers, row.key);
   const disabled = handlers.unavailableReason !== null;
   const onSecondaryAction = React.useCallback((actionId: string) => {

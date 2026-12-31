@@ -1,10 +1,12 @@
 import * as React from 'react';
-import { Action, Banner, Form, Icon, Row, Stack, Text, usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Action, Banner, Button, Form, Icon, Row, Stack, Text, usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
 import { useTriagePluralCount } from '../pluralCount.js';
+import { taskLeadNoticeTitle, type TriageTaskLeadNoticeFailure } from './useTaskLeadNotice.js';
 
 export const TRIAGE_TASK_PAUSE_TEST_ID_V1 = 'triage-task-pause';
+export const TRIAGE_TASK_LEAD_NOTICE_TEST_ID_V1 = 'triage-task-lead-notice';
 
 type PauseControl = Readonly<{
   action: React.ComponentProps<typeof Action.Control>['action'];
@@ -65,6 +67,20 @@ export function TriageTaskPauseBanner(props: Readonly<{
       description={facts.join(' · ')}
       {...(allow === null ? {} : { action: allow })} />
   );
+}
+
+export function TriageTaskLeadNotice(props: Readonly<{
+  failure: TriageTaskLeadNoticeFailure;
+  /** The lead's chat, when the page has read it. */
+  leadName?: string;
+  busy: boolean;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  return <Banner tone="info" testID={TRIAGE_TASK_LEAD_NOTICE_TEST_ID_V1}
+    title={taskLeadNoticeTitle(text, props.leadName)}
+    {...(props.failure.reason === null ? {} : { description: props.failure.reason })}
+    action={<Button variant="secondary" busy={props.busy} disabled={props.busy}
+      title={text('plugins.triage.tasks.hold.notifyLead', 'Notify lead')} onPress={props.failure.retry} />} />;
 }
 
 /** One line of words, never a page-wide box. */
