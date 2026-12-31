@@ -2508,12 +2508,9 @@ export class ConnectedServiceRefreshCoordinator {
     if (!shouldReadCredentialHealthForRefresh(options.reason)) {
       return { status: 'not_eligible' };
     }
-    if (
-      this.credentialHealthReprobeState.has(bindingKey(binding))
-      && this.shouldDeferCredentialHealthReprobe(binding, now, options)
-    ) {
-      return { status: 'deferred' };
-    }
+    const deferred = this.credentialHealthReprobeState.has(bindingKey(binding))
+      && this.shouldDeferCredentialHealthReprobe(binding, now, options);
+    if (deferred && options.force !== true) return { status: 'deferred' };
 
     const compatibility =
       BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[
@@ -2530,10 +2527,12 @@ export class ConnectedServiceRefreshCoordinator {
       return { status: 'unavailable' };
     }
     try {
+      // A forced renewal still reports recorded rejection during provider probe backoff.
       if (await this.isQualifiedReconnectRequired(account, options.expectedCredentialRevision, signal)) {
-        this.armCredentialHealthReprobeBackoff(binding);
+        if (!deferred) this.armCredentialHealthReprobeBackoff(binding);
         return { status: 'settled', reconnectRequired: true };
       }
+      if (deferred) return { status: 'deferred' };
       const invocation = options.scheduledStatus ? await options.scheduledStatus() : await runtime.establishedRuntimeOwner.invokeWithReceipt({ ...(signal ? { signal } : {}),
         account,
         operation: Object.freeze({ kind: 'status' as const }),
@@ -2580,7 +2579,7 @@ export class ConnectedServiceRefreshCoordinator {
       ) {
         throw error;
       }
-      this.armCredentialHealthReprobeBackoff(binding);
+      if (!deferred) this.armCredentialHealthReprobeBackoff(binding);
       logger.warn(
         '[DAEMON RUN] Qualified Connected Account status probe did not settle',
         {

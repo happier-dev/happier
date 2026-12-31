@@ -1738,6 +1738,7 @@ export function createCodexAppServerRuntime(
     // An auth transition inside one native attempt can combine accounts.
     // No end-state comparison (including A -> B -> A) restores that proof.
     invalidatePendingProviderOperationIdentity();
+    const refreshTurn = pendingTurn;
     const selection = activeChatGptAuthTokensRefreshSelection;
     if (!selection) {
       throw new Error('connected_service_chatgpt_refresh_selection_unavailable');
@@ -1775,10 +1776,9 @@ export function createCodexAppServerRuntime(
       });
     } while (isCodexChatGptAuthTokensRefreshPending(refreshServiceResult, refreshAttempt.refreshAttemptId));
     const refreshed = readCodexChatGptAuthTokensRefreshResult(refreshServiceResult);
-    if (pendingTurn && refreshed) pendingTurn.refusedRenewal = undefined;
     if (!refreshed) {
-      // Codex requests refresh after the provider refuses its token. A host that
-      // cannot renew this profile must preserve that native evidence on turn/completed.
+      const reason = 'reason' in refreshServiceResult ? refreshServiceResult.reason : null;
+      // Preserve direct-profile withdrawal evidence when the host cannot renew it.
       const nativeRefusedProfile = refreshServiceResult.status === 'unavailable'
         && refreshServiceResult.reason === 'connected_service_session_refresh_forbidden'
         && readRecord(requestParams)?.reason === 'unauthorized' && refusedAccount?.groupId === null;
@@ -1791,13 +1791,32 @@ export function createCodexAppServerRuntime(
             expectedCredentialRevision, providerAccessWithdrawn: true, connectedServiceRecovery: 'unavailable',
           },
         }, refusedAccount)
-        : refreshServiceResult.status === 'failed'
-          ? createErrorFromAppServerNotification({ error: { code: refreshServiceResult.reason } }, refusedAccount) : null;
-      if (pendingTurn && refusal && readCodexAppServerRuntimeIssueSource(refusal) === 'auth_error') pendingTurn.refusedRenewal = refusal;
+        : reason ? createErrorFromAppServerNotification({
+          error: { code: reason },
+          ...(refreshServiceResult.status === 'failed' && refreshServiceResult.runtimeAuthClassification
+            ? { runtimeAuthClassification: refreshServiceResult.runtimeAuthClassification }
+            : {}),
+        }, refusedAccount) : null;
+      // A retry can lose access to the Home after it already reported a sign-in rejection.
+      if (refreshTurn && refreshTurn === pendingTurn && refusal
+        && (readCodexAppServerRuntimeIssueSource(refreshTurn.refusedRenewal) !== 'auth_error'
+          || readCodexAppServerRuntimeIssueSource(refusal) === 'auth_error')) {
+        const code = readCodexAppServerSafeErrorCode({ code: reason });
+        if (code) {
+          // Keep the host reason on the cause. The turn category comes from its account classification.
+          const details = readRecord(readRecord(refusal)?.details);
+          Object.assign(refusal, { details: {
+            ...details,
+            failureCause: { ...readCodexAppServerFailureCause(refusal), code },
+          } });
+        }
+        refreshTurn.refusedRenewal = refusal;
+      }
       params.host.logger.warn('Codex sign-in could not be renewed', refreshServiceResult.status === 'refreshed'
-        ? { status: 'invalid_result' } : { status: refreshServiceResult.status, reason: 'reason' in refreshServiceResult ? refreshServiceResult.reason : null });
+        ? { status: 'invalid_result' } : { status: refreshServiceResult.status, reason });
       throw new Error('connected_service_chatgpt_refresh_invalid_result');
     }
+    if (refreshTurn && refreshTurn === pendingTurn) refreshTurn.refusedRenewal = undefined;
     pendingChatGptRefreshAttempt = null;
     recordAppliedChatGptAccessTokens(refreshed.accessToken, refreshed.chatgptAccountId);
     if (

@@ -4498,18 +4498,21 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
     } },
     { what: 'could not be renewed for now', reason: 'connected_service_credential_refresh_unavailable', classification: null },
+    { what: 'could not reach the renewal service', reason: 'connected_service_daemon_auth_bridge_unavailable', classification: null },
     { what: 'was refused by the provider', reason: 'connected_service_session_refresh_forbidden', classification: {
       kind: 'auth_expired', profileId: 'target', groupId: null, providerAccessWithdrawn: true,
       connectedServiceRecovery: 'unavailable', expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
     } },
     { what: 'cannot be refreshed for an unknown reason', reason: 'connected_service_session_refresh_forbidden', classification: null },
-  ])('names the account whose sign-in $what when Codex reports only a failed request', async ({ what, reason, classification }) => {
+  ])('retains the renewal reason when sign-in $what and Codex ends with HTTP 403', async ({ what, reason, classification }) => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-refused-renewal-'));
     try {
       await writeFile(join(codexHome, 'auth.json'), JSON.stringify({
         auth_mode: 'chatgptAuthTokens', tokens: { access_token: buildJwt({ exp: 4_102_444_800 }), account_id: 'acct_target' },
       }), 'utf8');
       const forbidden = reason === 'connected_service_session_refresh_forbidden';
+      const unavailable = forbidden || reason === 'connected_service_daemon_auth_bridge_unavailable';
+      let replyReason: string = reason;
       const runtime = createRuntime({
         initialModelId: 'gpt-5.4',
         processEnv: { CODEX_HOME: codexHome, HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -4518,22 +4521,31 @@ describe('Codex app-server temporary recoverable turn failures', () => {
             : { kind: 'group', groupId: 'team', activeProfileId: 'target', fallbackProfileId: 'backup', generation: 12 }),
         }]) },
         ctx: { auth: { services: { refreshRuntimeAuth: async () => ({
-          status: forbidden ? 'unavailable' : 'failed', reason,
+          status: unavailable ? 'unavailable' : 'failed', reason: replyReason,
         }) } } },
       });
       await runtime.send({ v: 1, text: 'refused turn' }, { turnId: 'refused-turn' });
-      await expect(clientState.invokeRequestHandler('account/chatgptAuthTokens/refresh',
-        what === 'was refused by the provider' ? { reason: 'unauthorized' } : {})).rejects.toThrow();
-      emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: true, error: {
-        message: 'Reconnecting... 1/5', codexErrorInfo: 'other',
-      } });
-      emitNotification('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error: {
-        message: forbidden ? 'auth refresh request failed: code=-32000' : 'auth refresh request failed: code=-32603',
-        codexErrorInfo: 'other',
-      } } });
-      await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toMatchObject({
-        runtimeAuthClassification: classification === null ? null : expect.objectContaining(classification),
-      });
+      const askForRenewal = () => clientState.invokeRequestHandler('account/chatgptAuthTokens/refresh',
+        forbidden && classification === null ? {} : { reason: 'unauthorized' });
+      await expect(askForRenewal()).rejects.toThrow();
+      const error = {
+        message: 'auth refresh request failed: code=-32000',
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } },
+      };
+      emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: true, error });
+      if (reason === 'connected_service_credential_reconnect_required') {
+        replyReason = 'connected_service_credential_refresh_unavailable';
+      }
+      await expect(askForRenewal()).rejects.toThrow();
+      emitNotification('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error } });
+      const completion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
+      await expect(completion).rejects.toHaveProperty(
+        'runtimeAuthClassification', classification === null ? null : expect.objectContaining(classification),
+      );
+      await expect(completion).rejects.toHaveProperty('runtimeIssueV1.failureCause.code', reason);
+      if (classification === null) {
+        await expect(completion).rejects.toHaveProperty('runtimeIssueV1.source', 'agent_session_error');
+      }
     } finally {
       await rm(codexHome, { recursive: true, force: true });
     }

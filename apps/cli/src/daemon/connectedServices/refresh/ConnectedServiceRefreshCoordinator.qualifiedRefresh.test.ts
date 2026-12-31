@@ -96,6 +96,21 @@ afterEach(async () => {
 });
 
 describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () => {
+  it('keeps the recorded sign-in refusal for a second Session during probe backoff', async () => {
+    const harness = await createBuiltInQualifiedRefreshHarness();
+    createdRegistries.push(harness);
+    const exchange = vi.fn(async () => Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    vi.stubGlobal('fetch', exchange);
+    const renew = (sessionId: string) => harness.coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
+      serviceId: 'openai-codex', profileId: harness.account.accountId, sessionId,
+    });
+
+    await expect(renew('first-session')).resolves.toMatchObject({ status: 'blocked_by_credential_health' });
+    expect((await harness.readCredential()).health).toMatchObject({ status: 'needs_reauth' });
+    await expect(renew('second-session')).resolves.toMatchObject({ status: 'blocked_by_credential_health' });
+    expect(exchange).toHaveBeenCalledOnce();
+  });
+
   it('delivers a retained rotation from the refresh loop even when the previous credential needs reconnect', async () => {
     const updated = vi.fn(async () => {});
     const harness = await createBuiltInQualifiedRefreshHarness({
