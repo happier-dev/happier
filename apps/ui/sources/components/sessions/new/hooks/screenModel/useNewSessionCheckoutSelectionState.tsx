@@ -110,7 +110,8 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
 
     React.useEffect(() => {
         const autoOpenKey = params.autoOpenWorktreePickerKey ?? null;
-        if (!autoOpenKey) {
+        // A Preset that says "New worktree" has answered this already.
+        if (!autoOpenKey || (decided?.source === 'preset' && decided.value === 'create_worktree')) {
             return;
         }
         if (!(
@@ -124,7 +125,7 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
         }
         lastAutoOpenWorktreePickerKeyRef.current = autoOpenKey;
         params.setCheckoutPickerOpen(true);
-    }, [params.autoOpenWorktreePickerKey, params.repoScmSnapshot, params.setCheckoutPickerOpen]);
+    }, [decided?.source, decided?.value, params.autoOpenWorktreePickerKey, params.repoScmSnapshot, params.setCheckoutPickerOpen]);
 
     return {
         checkoutCreationDraft,
