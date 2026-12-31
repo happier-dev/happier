@@ -84,24 +84,27 @@ function useTaskReadinessNotes(
   const [read, setRead] = React.useState<TaskRoster | null>(null);
   const [execute] = React.useState(() => createFrontDoorActionExecute());
   const context = React.useMemo(() => ({ surface: 'ui' as const, serverId, expectedAccountId: accountId }), [serverId, accountId]);
+  const readRoster = React.useCallback(async (): Promise<TaskRoster | null> => {
+    if (taskId === undefined || ownerAccountId === undefined) return null;
+    const result = await execute('tasks.internal.grants', { taskId, ownerAccountId }, context).catch(() => null);
+    const parsed = result?.ok ? InternalTaskAccessOutputSchema.safeParse(result.result) : null;
+    if (!parsed?.success || parsed.data.status !== 'access' || parsed.data.access === null
+      || parsed.data.taskId !== taskId || parsed.data.ownerAccountId !== ownerAccountId) return null;
+    const { access, grants } = parsed.data;
+    const accounts = new Map<string, TaskRosterGrant>();
+    let hasGroupAudience = false;
+    for (const grant of grants) {
+      if (grant.principal.kind === 'account') accounts.set(grant.principal.accountId, grant);
+      else hasGroupAudience = true;
+    }
+    return { key, access, accounts, hasGroupAudience };
+  }, [context, execute, key, ownerAccountId, taskId]);
   React.useEffect(() => {
-    if (opened === 0 || taskId === undefined || ownerAccountId === undefined) return undefined;
+    if (opened === 0) return undefined;
     let shown = true;
-    void execute('tasks.internal.grants', { taskId, ownerAccountId }, context).then((result) => {
-      const parsed = result.ok ? InternalTaskAccessOutputSchema.safeParse(result.result) : null;
-      if (!shown || !parsed?.success || parsed.data.status !== 'access' || parsed.data.access === null
-        || parsed.data.taskId !== taskId || parsed.data.ownerAccountId !== ownerAccountId) return;
-      const { access, grants } = parsed.data;
-      const accounts = new Map<string, TaskRosterGrant>();
-      let hasGroupAudience = false;
-      for (const grant of grants) {
-        if (grant.principal.kind === 'account') accounts.set(grant.principal.accountId, grant);
-        else hasGroupAudience = true;
-      }
-      setRead({ key, access, accounts, hasGroupAudience });
-    }, () => {});
+    void readRoster().then((next) => { if (shown && next) setRead(next); });
     return () => { shown = false; };
-  }, [context, execute, key, opened, ownerAccountId, taskId]);
+  }, [opened, readRoster]);
 
   const roster = read?.key === key ? read : null;
   const current = React.useRef(roster);
@@ -133,10 +136,11 @@ function useTaskReadinessNotes(
     const ask = asked?.ok ? InternalTaskMutationOutputSchema.safeParse(asked.result) : null;
     if (ask?.success && ask.data.status === 'applied') return null;
     const code = failureCode(asked, ask?.success ? ask.data : null);
-    const latest = current.current;
-    const note = code === 'task_share_required' && latest?.key === key ? readinessNote(latest.accounts.get(recipient)) : undefined;
-    return note ?? presentTaskShareFailure(code).message;
-  }, [context, execute, key, ownerAccountId, scope, taskId]);
+    // The access was given. Only the Home knows why they still can't open the Task.
+    const latest = code === 'task_share_required' ? await readRoster() : null;
+    if (latest && current.current?.key === key) setRead(latest);
+    return readinessNote(latest?.accounts.get(recipient)) ?? presentTaskShareFailure(code).message;
+  }, [context, execute, key, ownerAccountId, readRoster, scope, taskId]);
   return { roster, giveTask };
 }
 

@@ -83,7 +83,9 @@ it.each([
             if (pathname === `${path}/grants` && init?.method !== 'PUT') {
                 if ('failed' in scenario) return Response.json({ error: 'task_access_forbidden' }, { status: 403 });
                 const grants: TaskAccessGrantRowV1[] = grant
-                    ? [{ ...grantFacts, principal: { kind: 'account', accountId: peer }, accessLevel: grant }]
+                    ? [{ ...grantFacts, principal: { kind: 'account', accountId: peer }, accessLevel: grant,
+                        ...('refuse' in scenario ? { readiness: { readyCount: 0, pendingCount: 0,
+                            unavailableCounts: { plain_account: 1, encryption_setup_required: 0, encryption_inconsistent: 0 } } } : {}) }]
                     : 'team' in scenario ? [{ ...grantFacts, principal: { kind: 'team', teamId: 'team' }, accessLevel: 'view' }] : [];
                 return Response.json(TaskAccessGrantsListResponseV1Schema.parse({ ownerAccountId: owner, taskId, access: scenario.access, grants }));
             }
@@ -139,7 +141,7 @@ it.each([
     let warning: string | null | undefined;
     await act(async () => { warning = await hook.getCurrent().giveTask?.(peer); });
     expect(warning).toBe('refuse' in scenario
-        ? t(scenario.refuse === 'share' ? 'shareSheet.tasks.errors.ownerOnly' : 'shareSheet.tasks.errors.failed') : null);
+        ? t(scenario.refuse === 'share' ? 'shareSheet.tasks.errors.ownerOnly' : 'shareSheet.tasks.readiness.homeManaged') : null);
     expect(mutations.map(mutation => mutation.path)).toEqual(gainsAccess
         ? 'superseded' in scenario || ('refuse' in scenario && scenario.refuse === 'share') ? [`${path}/grants`] : [`${path}/grants`, path] : []);
     if (gainsAccess) {
@@ -151,9 +153,11 @@ it.each([
         await waitForHomeGovernance(() => expect(person()).toBeDefined());
     }
     const shared = gainsAccess && !('refuse' in scenario && scenario.refuse === 'share');
-    expect(person()?.note).toBe(shared || key === undefined ? undefined : t(key));
+    // Given access the person still can't use: the reason stands at them too, not "try again".
+    const askRefused = 'refuse' in scenario && scenario.refuse === 'ask';
+    expect(person()?.note).toBe(askRefused ? t('shareSheet.tasks.readiness.homeManaged') : shared || key === undefined ? undefined : t(key));
     expect(person()?.gainsAccess).toBe(gainsAccess && !shared ? true : undefined);
-    expect(store.requests.filter(request => request.path === `${path}/grants` && request.method === 'GET')).toHaveLength(1);
+    expect(store.requests.filter(request => request.path === `${path}/grants` && request.method === 'GET')).toHaveLength(askRefused ? 2 : 1);
     if (shared) {
         const writes = mutations.length;
         await act(async () => { await hook.getCurrent().giveTask?.(peer); });
