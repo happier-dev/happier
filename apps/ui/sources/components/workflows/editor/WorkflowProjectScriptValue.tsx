@@ -4,6 +4,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
+import { readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -15,12 +16,6 @@ import { useSuiteStartingStateSources } from '../suite/useSuiteStartingStateSour
 import { FieldSelect } from '../triggers/TriggerPopover';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { WorkflowLiteralInput } from './WorkflowStepDataEditor';
-
-/** The script a step names, or null when it holds something else (another tool's command, words typed earlier). */
-export function readProjectScriptName(value: unknown): string | null {
-    const parsed = ProjectScriptSelectionV1Schema.safeParse(value);
-    return parsed.success && parsed.data.kind === 'named' ? parsed.data.name : null;
-}
 
 const isUnset = (binding: WorkflowActionFieldBindingV1 | undefined) =>
     binding === undefined || (binding.kind === 'literal' && binding.value === '');
@@ -50,7 +45,10 @@ export function WorkflowProjectScriptValue(props: Readonly<{
     const lifetime = editorLifetime === undefined ? activeLifetime : editorLifetime;
     const sources = useSuiteStartingStateSources(readStepPlace(checkout, props.composerScope, lifetime?.scope.serverId), null, false);
     const scripts = useSuiteRead(sources?.readScripts ?? null);
-    const saved = readProjectScriptName(value) ?? value as JsonValue;
+    const selection = ProjectScriptSelectionV1Schema.safeParse(value);
+    // A script of the project's own files is stored with its file; typed over as a name, it would be another script.
+    const fromFile = selection.success && selection.data.kind === 'native';
+    const saved = fromFile ? value as JsonValue : readProjectScriptName(value) ?? value as JsonValue;
 
     if (sources === null || scripts.error !== null || scripts.value?.length === 0) return (
         <WorkflowLiteralInput rowId={`${props.testID}-input-0`} value={saved} onChange={next => onChange({
@@ -58,12 +56,12 @@ export function WorkflowProjectScriptValue(props: Readonly<{
             selection: next === '' || (typeof next === 'object' && next !== null) ? next : { kind: 'named', name: String(next) },
         })} />
     );
-    const savedText = typeof saved === 'string' ? saved : JSON.stringify(saved);
+    const savedText = readProjectScriptName(value) ?? (typeof saved === 'string' ? saved : JSON.stringify(saved));
     const listed = scripts.value?.some(script => script.name === savedText) === true;
     return (
         <FieldSelect testID={`${props.testID}-script`} title={t('common.choose')} search listsNames
             selectedId={savedText === '' ? null : `script:${savedText}`}
-            invalid={scripts.value !== null && savedText !== '' && !listed}
+            invalid={!fromFile && scripts.value !== null && savedText !== '' && !listed}
             emptyLabel={scripts.value === null ? null : undefined}
             footerNote={scripts.value === null ? { icon: 'clock', text: t('common.loading') } : undefined}
             items={[

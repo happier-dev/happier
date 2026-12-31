@@ -38,6 +38,15 @@ describe('what a built-in Action step was given and what came of it', () => {
     expect(readCheck(expect_, { met: false, expected: 'raw', observed }, locator)?.check).toEqual({ met: false, expected, observed: shown });
   });
 
+  it.each([
+    [{ kind: 'named', name: 'db:reset' }, 'db:reset'],
+    [{ kind: 'native', source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'test' } }, 'package.json#test'],
+  ])('names the project script a step ran: %j', (selection, name) => {
+    const reading = readWorkflowActionStep({ execution: { kind: 'action', actionId: 'projects.script.run', localInputId: 'script-input', actionRequestId: 'request-3',
+      input: { workspace: { serverId: 'home', workspaceId: 'checkout', machineId: 'machine', rootPath: '/repo' }, selection } }, result: undefined });
+    expect(reading?.inputRows.find(row => row.key === 'selection')?.text, JSON.stringify(reading)).toBe(name);
+  });
+
   it('leaves a plugin Action to its own contract', () => {
     expect(readWorkflowActionStep({ execution: { kind: 'action', actionId: 'acme.tracker/issues.read', localInputId: 'lookup-input', actionRequestId: 'request-2', input: { id: '7' } }, result: { title: 'Broken' } })).toBeNull();
   });

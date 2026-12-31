@@ -137,3 +137,22 @@ it('keeps a saved name the project no longer has', async () => {
     expect(step.onChange).not.toHaveBeenCalled();
     expect(step.savedStep()).toMatchObject({ input: { selection: named('old:seed') } });
 });
+
+it.each([
+    [{ kind: 'named', name: 'db:reset' }, 'db:reset'],
+    [{ kind: 'native', source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'test' } }, 'package.json#test'],
+] as const)('names the script in a Workflow that is only read: %j', async (selection, name) => {
+    const block: WorkflowActionLeafV1 = { kind: 'action', id: 'check', actionId: 'projects.script.run', input: { selection: { kind: 'literal', value: selection } } };
+    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'script', name: 'Check', definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+    const screen = await renderScreen(<WorkflowActionBlockEditor block={block} draft={draft} editable={false}
+        ordinal={1} total={1} actions={[]} onSelect={() => {}} testIDPrefix="editor" onChangeBlock={() => {}} />);
+    expect(screen.getTextContent(screen.findByTestId(`${FIELD}-value`)!)).toBe(name);
+});
+
+it('lists a script chosen from the project\'s own files by its name', async () => {
+    answerProjects();
+    const selection = { kind: 'native', source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'test' } };
+    const step = await openStep({ workspace: checkout('checkout-a', '/repo'), selection: { kind: 'literal', value: selection } });
+    await vi.waitFor(() => expect(step.titles()).toEqual(['package.json#test', 'db:reset']));
+    expect(step.onChange).not.toHaveBeenCalled();
+});

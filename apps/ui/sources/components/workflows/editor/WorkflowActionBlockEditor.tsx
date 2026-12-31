@@ -61,7 +61,8 @@ import { formatNotificationSendTo, useNotificationSendToChoice } from '../trigge
 import { choosesWorkflowSeriesView, WORKFLOW_SERIES_VIEW_FIELDS, WorkflowSeriesViewField } from './WorkflowSeriesViewField';
 import { WorkflowDataViewValue } from './WorkflowDataViewValue';
 import { WorkflowDatabaseTargetValue } from './WorkflowDatabaseTargetValue';
-import { readProjectScriptName, WorkflowProjectScriptValue } from './WorkflowProjectScriptValue';
+import { WorkflowProjectScriptValue } from './WorkflowProjectScriptValue';
+import { readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
 
 const NO_ROWS: readonly ActionFieldRow[] = Object.freeze([]);
 const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
