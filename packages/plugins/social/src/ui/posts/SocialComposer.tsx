@@ -356,11 +356,11 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const initialDraft = props.initialDraft?.draft;
   const [slot] = useState<SocialDraftSlot>(() => props.initialDraft?.slot ?? props.slot ?? { id: globalThis.crypto.randomUUID() });
   const [text, setText] = useState(initialDraft?.text ?? props.initialText ?? '');
+  // An account that connects later does not make an untouched post a draft.
+  const [defaultAudience] = useState(() => props.accounts.filter(account => !account.reconnectRequired).map(targetKey));
   const [selected, setSelected] = useState<readonly string[]>(() =>
     initialDraft ? initialDraft.accounts.map(({ accountId, service }) => accountKey(accountId, service.localId, service.pluginId))
-    : props.accounts
-      .filter((account) => !account.reconnectRequired)
-      .map(targetKey),
+      : defaultAudience,
   );
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [images, setImages] = useState<ReadonlyMap<string, string>>(new Map());
@@ -495,7 +495,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   };
   const accountRefs = new Map([...initialDraft?.accounts ?? [], ...props.accounts.map(targetAccount)].map(ref =>
     [accountKey(ref.accountId, ref.service.localId, ref.service.pluginId), ref] as const));
-  const written = text.trim() !== '' || tag !== '' || media.length > 0 || Object.keys(overrides).length > 0;
+  const audienceChanged = selected.length !== defaultAudience.length || defaultAudience.some(key => !selected.includes(key));
+  const written = audienceChanged || text.trim() !== '' || tag !== '' || media.length > 0 || Object.keys(overrides).length > 0;
   // Reopened, the draft addresses only accounts that surely have not got the post, so posting again cannot repeat it.
   const keptFor = (outcomes: SocialComposerSubmission['settled']): SocialDraftContent | null => !written ? null : {
     text,
@@ -784,7 +785,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     disabled={busy}
                     onPress={async () => {
                       // The draft has to be there when Design brings the image back.
-                      await autosave.flush();
+                      if (!await autosave.flush()) return;
                       await props.intents.designVisual(project ? { ...draft, project } : draft, kept ? slot.id : undefined);
                     }}
                     testID="social.compose.designVisual"

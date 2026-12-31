@@ -4457,6 +4457,10 @@ describe('Social surface: Send to Social', () => {
   it('keeps the typed post text across Design visual: it goes to Design and comes back with the images', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const opened: unknown[] = [];
+    const { collection } = createInMemoryAccountCollection({ definition: socialDrafts, pluginId: social.manifest.id });
+    const host = await createPluginTestkit({ manifest: social.manifest, module: social.plugin,
+      services: { storage: { account: { collection: () => collection } } } as never });
+    onTestFinished(() => host.dispose());
     const handlers: PluginUiTestkitHostHandlers = {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
@@ -4465,6 +4469,7 @@ describe('Social surface: Send to Social', () => {
           throw new Error('unknown_action');
         }
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id.startsWith('drafts/')) return host.invokeAction(id, (input ?? {}) as JsonValue, { surface: 'ui' });
         if (id === 'account-info/list') return null;
         if (id === 'media/prepare') return { path: 'attachment.png', ...(input as object) } as never;
         return { items: [], nextCursor: null };
@@ -4850,6 +4855,36 @@ describe('Social surface: drafts', () => {
     read.mockRestore();
     await page.press(await page.findByRole('button', { name: 'Retry' }));
     await vi.waitFor(() => expect(fieldValue('Post text')).toBe('The real text'));
+    expect(byTestId('social.compose.media.0')).not.toBeNull();
+  });
+
+  it.each([undefined, 'draft-without-copy'])('keeps an empty audience through Design visual from %s', async draftId => {
+    const account = await draftAccount();
+    if (draftId) await account.store.put({ id: draftId, text: '', accounts: [alice, bob] }, { expectedRevision: 'absent' });
+    const page = await account.open();
+    await page.press(draftId ? await buttonNamed(page, 'No text yet') : await page.findByRole('button', { name: 'New post' }));
+    await page.press(await page.findByRole('switch', { name: 'Include alice' }));
+    await page.press(await page.findByRole('switch', { name: 'Include bob' }));
+    // The existing draft-save error leaves the composer open for retry.
+    account.put.mockRejectedValueOnce(new Error('Draft unavailable'));
+    await page.press(await page.getByRole('button', { name: 'Design visual' }));
+    expect(account.opened).toHaveLength(0);
+    await page.press(await page.getByRole('button', { name: 'Design visual' }));
+    await vi.waitFor(() => expect(account.opened).toHaveLength(1));
+    const launch = readDesignSocialDraft(account.opened[0]![1]);
+    expect(launch?.draftId).toEqual(draftId ?? expect.any(String));
+    expect(await account.saved()).toEqual([expect.objectContaining({ id: launch!.draftId, text: '', accounts: [] })]);
+
+    await account.present(false);
+    await account.present(true);
+    expect((await page.getByRole('switch', { name: 'Include alice' })).state?.checked).toBe(false);
+    await account.leave(page);
+    const returned = designSocialLaunch([{ altText: 'Card', result: {
+      artifactRef: { artifactId: 'card', revision: capture.artifactRevision },
+      mime: 'image/png', byteSize: 10, digest: 'c'.repeat(64) } }], launch);
+    const back = await account.open(returned!);
+    expect((await back.getByRole('switch', { name: 'Include alice' })).state?.checked).toBe(false);
+    expect((await back.getByRole('switch', { name: 'Include bob' })).state?.checked).toBe(false);
     expect(byTestId('social.compose.media.0')).not.toBeNull();
   });
 

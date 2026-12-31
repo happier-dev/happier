@@ -28,7 +28,7 @@ export function useDraftAutosave(slot: SocialDraftSlot, draft: SocialDraftConten
   useEffect(() => { latest.current = { draft, store }; });
   const [initialKey] = useState(saved ? key : 'null');
   const written = useRef<string | undefined>(initialKey);
-  const writing = useRef<Promise<void>>(Promise.resolve());
+  const writing = useRef(Promise.resolve(true));
   const finished = useRef(false);
   const [state, setState] = useState<'empty' | 'saved' | 'failed'>(saved ? 'saved' : 'empty');
 
@@ -37,17 +37,18 @@ export function useDraftAutosave(slot: SocialDraftSlot, draft: SocialDraftConten
       const { draft: current, store } = latest.current;
       const next = finished.current ? null : current;
       const nextKey = JSON.stringify(next);
-      if (!store) return;
+      if (!store) return true;
       if (nextKey === written.current) {
         // Sent before its first save: nothing is stored, and nothing is left to ask about.
         if (finished.current) await store.edit(slot, false);
-        return;
+        return true;
       }
       const done = await store.write(slot, next);
       // After a failed write nobody knows what is stored, and the list still shows the text: a sent post must delete it.
       written.current = done ? nextKey : undefined;
       if (!finished.current && JSON.stringify(latest.current.draft) !== nextKey) await store.edit(slot, true);
       setState(!done ? 'failed' : next ? 'saved' : 'empty');
+      return done;
     });
     return writing.current;
   }, [slot]);
