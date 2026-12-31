@@ -84,7 +84,7 @@ import {
     PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1,
     PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { encodePluginCollectionLogicalValueV1, type PluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import type { PluginCollectionRowV1 } from '@happier-dev/protocol/plugins/data/collectionRowV1';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
@@ -2811,7 +2811,8 @@ describe('DocumentShareSheet', () => {
         }
     });
 
-    it.each([
+    it.each<{ association: string; source: PluginCollectionLogicalValueV1 | null; workOwner?: string; expectedSource?: string;
+        installDesign?: boolean; associationUnavailable?: boolean }>([
         { association: 'Home Work', source: { workArtifactId: 'garden-work' }, workOwner: 'owner', expectedSource: 'garden-work' },
         { association: 'deleted Work', source: { workArtifactId: 'garden-work' } },
         { association: 'foreign Work', source: { workArtifactId: 'garden-work' }, workOwner: 'another-account' },
