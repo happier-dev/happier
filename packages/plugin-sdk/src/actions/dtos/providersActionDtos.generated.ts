@@ -65,8 +65,8 @@ export type ProvidersActionInputById = {
         displayName: null | string;
         action: 'createContribution';
         connectionId: string;
-        contributionKey: string;
         savedSecretId: null | string;
+        contributionKey: string;
         enable: boolean;
         authoringReview?: undefined | {
             candidateId: null | string;
@@ -74,17 +74,17 @@ export type ProvidersActionInputById = {
             revision: number;
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
-        roleModels?: Record<string, string> | null | undefined;
         deployment?: ActionDtoShape_8a38464082810d9b;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        roleModels?: Record<string, string> | null | undefined;
     };
     readonly "providers.connections.create_custom": {
         action: 'createCustom';
         connectionId: string;
         savedSecretId: null | string;
         template: ActionDtoShape_606eac3cdd2b56d4;
-        manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         enable: boolean;
+        manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         machineId?: string | undefined;
     };
     readonly "providers.connections.enable_detected": {
@@ -105,13 +105,13 @@ export type ProvidersActionInputById = {
         expectedRevision: number;
         displayName?: string | undefined;
         action: 'update';
-        connectionId: string;
-        roleModels?: Record<string, string> | null | undefined;
         deployment?: ActionDtoShape_8a38464082810d9b;
+        connectionId: string;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         displayNameMode?: 'automatic' | 'custom' | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        roleModels?: Record<string, string> | null | undefined;
+        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {

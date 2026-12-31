@@ -71,8 +71,8 @@ export type SessionControlActionInputById = {
         keep: 'list_pin' | 'none';
         ruleSuggestions: {
             source: ActionDtoShape_a752e472bea1605d;
-            ruleDefinition: ActionDtoShape_5d6fc6be48cad23e;
             expectedVersion: number;
+            ruleDefinition: ActionDtoShape_5d6fc6be48cad23e;
         }[];
         sessionId: SessionTargetV1<true>;
         answersWorkerQuestions?: boolean | undefined;
@@ -305,9 +305,9 @@ export type SessionControlActionInputById = {
                 kind: 'command';
                 input: {
                     command: string;
-                    env?: Record<string, string> | undefined;
                     successExitCodes?: number[] | undefined;
                     stdin?: unknown;
+                    env?: Record<string, string> | undefined;
                 };
                 report: ActionDtoShape_e98680b07cce2ebb;
             } | {
