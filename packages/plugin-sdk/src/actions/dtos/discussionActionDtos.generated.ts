@@ -368,6 +368,7 @@ export type DiscussionActionResultById = {
             participant: ActionDtoShape_07cf7febdec961ca;
             answerPolicy: 'drafts_for_approval' | 'every_message' | 'reads_only' | 'watches_and_speaks_up' | 'when_addressed' | 'when_mentioned';
             createdAt: number;
+            hasKey?: true | undefined;
         })[];
         accountActors?: ActionDtoShape_b3d733a1b3f5507f;
         audiencePreview?: undefined | {

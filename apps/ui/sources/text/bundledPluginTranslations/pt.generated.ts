@@ -12297,6 +12297,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.progress.paused": "Em pausa",
   "plugins.triage.tasks.progress.subtask": "Subtarefa",
   "plugins.triage.tasks.progress.subtasks": "{total} subtarefas",
+  "plugins.triage.tasks.progress.subtasks.one": "1 subtarefa",
   "plugins.triage.tasks.properties": "Propriedades da tarefa",
   "plugins.triage.tasks.ready.hidden.one": "{count} não pronta: {reasons}",
   "plugins.triage.tasks.ready.hidden.other": "{count} não prontas: {reasons}",
