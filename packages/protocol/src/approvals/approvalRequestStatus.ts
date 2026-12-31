@@ -10,6 +10,11 @@ export const ApprovalRequestV2StatusSchema = lazyZodSchema(() => z.enum([
   'open', 'approved', 'executing', 'rejected', 'executed', 'failed', 'canceled', 'outcome_unknown',
 ]));
 
+/** Only these settlements can produce a deferred result for a Session. */
+export function isApprovalResultPublicationStatusV1(status: unknown): boolean {
+  return status === 'executed' || status === 'failed' || status === 'rejected';
+}
+
 const IN_FLIGHT_V2_STATUSES: ReadonlySet<string> = new Set(['open', 'approved', 'executing']);
 
 /** The request can still change: awaiting a decision or an effect settlement. Every other V2 status is terminal. */

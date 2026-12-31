@@ -747,6 +747,8 @@ it.each([
   { name: 'encrypted Account good control', mode: 'e2ee', fault: 200 },
   { name: '429 on the third of fifty reads stops until Retry-After', mode: 'plain', fault: 429, largePage: true },
   { name: '429 on an encrypted Account', mode: 'e2ee', fault: 429 },
+  { name: 'batch 429 retains an owed result and skips one owed to another Machine', mode: 'e2ee', fault: 200, batchLimited: true },
+  { name: 'batch body 503 falls back to healthy exact reads and acknowledges a later row', mode: 'plain', fault: 200, batchBodyUnavailable: true, twoResults: true },
   { name: '502 gateway on the second result in a page', mode: 'plain', fault: 502, twoResults: true },
   { name: '504 gateway on the second result in a page', mode: 'plain', fault: 504, twoResults: true },
   { name: '503 on the second result in a page', mode: 'plain', fault: 503, twoResults: true },
@@ -774,6 +776,10 @@ it.each([
     const { APPROVAL_ARTIFACT_KINDS_V1 } = await import('@happier-dev/protocol/approvals/approvalArtifactKindV1');
     const { mode, fault } = scenario;
     const publishFault = 'publishFault' in scenario ? scenario.publishFault : null;
+    const batchLimited = 'batchLimited' in scenario;
+    const batchBodyUnavailable = 'batchBodyUnavailable' in scenario;
+    const usesBatch = batchLimited || batchBodyUnavailable;
+    const batchReads: Array<'headers' | 'bodies'> = [];
     vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'true');
     const serverId = mode === 'e2ee' ? 'srv_approval_home' : configuration.activeServerId;
     const accountId = 'owner', machineId = 'machine', sessionId = 'cmv3approvaldeliveryaaaa';
@@ -806,6 +812,7 @@ it.each([
     const previousCursor = 37;
     const faultArtifactIds = new Set<string>();
     let observeFeed = false;
+    let sourceSessionMachineId = machineId;
     let baseUrl: string | undefined;
     if (fault !== null) {
       // Account setup and Machine input reuse this fixture’s existing boundaries.
@@ -826,6 +833,23 @@ it.each([
               hint: { artifactKinds: [`v1:other:${APPROVAL_ARTIFACT_KINDS_V1.builtIn}`] } };
           }).filter(change => change.cursor > after);
           response.end(JSON.stringify({ changes, nextCursor: changes.at(-1)?.cursor ?? after }));
+          return;
+        }
+        if (usesBatch && request.method === 'POST' && url.pathname === '/v1/artifacts/read') {
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) chunks.push(chunk);
+          const input = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { projection?: string };
+          batchReads.push(input.projection === 'headers' ? 'headers' : 'bodies');
+          if (batchBodyUnavailable && input.projection !== 'headers') {
+            response.writeHead(503).end(JSON.stringify({ error: 'transaction-unavailable' }));
+            return;
+          }
+          if (batchLimited && batchReads.length === 1) {
+            rateLimitedAt = performance.now();
+            response.writeHead(429, { 'retry-after': '1' }).end(JSON.stringify({ error: 'rate_limited' }));
+            return;
+          }
+          response.end(JSON.stringify(artifactReadResponse(input, id => artifacts.get(id) ?? null).data));
           return;
         }
         if (publishFault && request.method === 'POST' && url.pathname === pendingPath) {
@@ -923,14 +947,14 @@ it.each([
         throw Object.assign(new axios.AxiosError('Message not found'), { response: { status: 404, data: { error: 'Message not found' } } });
       }
       if (path.startsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-        id: sessionId, active: true, encryptionMode: mode, machineId,
-        metadata: sessionCrypto.mode === 'plain' ? JSON.stringify({ machineId })
-          : encryptSessionPayload({ ctx: sessionCrypto.ctx, payload: { machineId } }) }) } };
+        id: sessionId, active: true, encryptionMode: mode, machineId: sourceSessionMachineId,
+        metadata: sessionCrypto.mode === 'plain' ? JSON.stringify({ machineId: sourceSessionMachineId })
+          : encryptSessionPayload({ ctx: sessionCrypto.ctx, payload: { machineId: sourceSessionMachineId } }) }) } };
       unexpected.push(path); throw new Error(`Unexpected HTTP path: ${path}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const path = new URL(url).pathname;
-      if (observeFeed && publishFault && baseUrl && path === pendingPath) {
+      if (observeFeed && baseUrl && ((publishFault && path === pendingPath) || (usesBatch && path === '/v1/artifacts/read'))) {
         return await realPost(`${baseUrl}${path}`, body, { ...config, proxy: false });
       }
       if (path === '/v1/artifacts') {
@@ -967,10 +991,10 @@ it.each([
     let computer = createActionExecutor(deps);
     const home = { serverId, serverIdentityId: serverId, runtimeAccountId: accountId } as const;
     const read = async (artifactId: string) => ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId, serverId }));
-    const settle = async (requestId: string) => {
+    const settle = async (requestId: string, requesterMachineId = machineId) => {
       const asked = await computer.execute('session.title.set', { title: `Review ${requestId}` }, { ...home,
         surface: 'agent', authority: 'account_automation', actionRequestId: requestId,
-        defaultSessionId: sessionId, defaultSessionMachineId: machineId,
+        defaultSessionId: sessionId, defaultSessionMachineId: requesterMachineId,
         actionRequestAttributionV1: { requestRef: requestId, requester: { serverId, accountId },
           persona: { serverId, sessionId }, origin: null },
         actionsSettings: { v: 1, actions: { 'session.title.set': { enabled: true, approvalRequiredSurfaces: ['agent'] } } } as never,
@@ -981,12 +1005,15 @@ it.each([
       await createActionExecutor({ ...deps, sessionSendMessage: undefined, approvalRequestOutcomePublication: async () => null })
         .execute('approval.request.decide', { artifactId, decision: 'reject' }, { ...home, surface: 'ui', authority: 'present_user' });
       const request = await read(artifactId);
-      expect(request).toMatchObject({ status: 'rejected', executionOriginV1: { requesterSessionMachineId: machineId } });
+      expect(request).toMatchObject({ status: 'rejected', executionOriginV1: { requesterSessionMachineId: requesterMachineId } });
       expect(request.delivery).toBeUndefined();
       return artifactId;
     };
     const artifactId = await settle('first-approval');
     const otherId = 'twoResults' in scenario ? await settle('second-approval') : undefined;
+    if (batchLimited) sourceSessionMachineId = 'other-machine';
+    const otherMachineId = batchLimited ? await settle('different-origin', 'other-machine') : undefined;
+    sourceSessionMachineId = machineId;
     const readBlocksFeed = fault === 429 || fault === 502 || fault === 503 || fault === 504 || fault === 'cut';
     faultArtifactIds.add(readBlocksFeed ? (otherId ?? artifactId) : artifactId);
     if ('twoRefusals' in scenario) {
@@ -1045,6 +1072,9 @@ it.each([
       if (previousSettings) setActiveAccountSettingsSnapshot(previousSettings);
     });
 
+    const batchStore = usesBatch
+      ? (await import('./artifactStore')).createCliApprovalsArtifactStore({ credentials, serverId, serverIdentityId: serverId })
+      : undefined;
     const newClient = () => {
       const client = new ApiMachineClient(token, {
         id: machineId, ...(mode === 'plain' ? { encryptionMode: mode } : {
@@ -1053,7 +1083,8 @@ it.each([
         metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
       }, undefined, { resolveCurrentServerIdentityId: () => serverId });
       client.onConnectedServicesProjection(async () => {});
-      Object.assign(client, { externalActionIngressOwner: { executor: computer, currentServerId: serverId } });
+      Object.assign(client, { externalActionIngressOwner: { executor: computer, currentServerId: serverId,
+        screenApprovalReplayPage: batchStore?.screenApprovalReplayPage } });
       const feed = client as unknown as {
         syncChangesOnConnect(demand: { reason: 'live' | 'reconnect' }): Promise<void>;
         startChangesSyncWithRetry(demand: { reason: 'live' | 'reconnect' }): void;
@@ -1078,6 +1109,10 @@ it.each([
         computer = createActionExecutor(createDeps());
         ({ client, feed } = newClient());
         feed.startChangesSyncWithRetry({ reason: 'reconnect' });
+      } else if (batchBodyUnavailable) {
+        await feed.syncChangesOnConnect({ reason: 'live' });
+        expect(batchReads).toEqual(['headers', 'bodies']);
+        expect(exactGets).toEqual(ids.map(id => ({ id, reply: 200 })));
       } else if ('twoRefusals' in scenario) {
         await expect(feed.syncChangesOnConnect({ reason: 'live' })).rejects.toMatchObject({
           status: 503,
@@ -1090,7 +1125,13 @@ it.each([
       }
       await feed.connectedServicesProjectionRetry.waitForIdle();
       expect(exactGets[0]).toEqual({ id: artifactId, reply: faultArtifactIds.has(artifactId) ? fault : 200 });
-      expect(feedPositions).toEqual(readBlocksFeed || publishRetries ? [previousCursor, prefix] : [previousCursor]);
+      expect(feedPositions).toEqual(readBlocksFeed || publishRetries || batchLimited ? [previousCursor, prefix] : [previousCursor]);
+      if (batchLimited) {
+        expect(batchReads).toEqual(['headers', 'headers', 'bodies']);
+        expect(exactReadsAtEachFeedRead).toEqual([0, 0]);
+        expect(exactGets).toEqual([{ id: artifactId, reply: 200 }]);
+        expect(feedReadTimes[1] - rateLimitedAt).toBeGreaterThanOrEqual(1_000);
+      }
       if (largePage) {
         expect(exactReadsAtEachFeedRead).toEqual([0, 3]);
         expect(feedReadTimes[1] - rateLimitedAt).toBeGreaterThanOrEqual(1_000);
@@ -1110,7 +1151,8 @@ it.each([
       expect(await readAccountChangesCursor(accountId)).toBe(previousCursor + (artifacts.size - 1) * 2 + 1);
       observeFeed = false;
       const missesOneRow = fault === 404 || fault === 403 || fault === 500 || fault === 'no key';
-      const deliveredIds = missesOneRow ? [otherId!] : ids;
+      const deliveredIds = missesOneRow ? [otherId!] : ids.filter(id => id !== otherMachineId);
+      if (otherMachineId) expect((await read(otherMachineId)).delivery).toBeUndefined();
       const localIds = deliveredIds.map(id => `approval-result:${id}`);
       for (const [index, id] of deliveredIds.entries()) {
         const delivery = (await read(id)).delivery;

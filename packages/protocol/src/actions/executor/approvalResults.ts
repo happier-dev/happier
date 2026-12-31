@@ -14,7 +14,8 @@ import { isTargetApproval, resolveApprovalExecutor } from '../../approvals/resol
 import type { ActionExecuteFailure } from './types.js';
 import { normalizeId } from './inputReading.js';
 import { readApprovalExecutionFailure, ApprovalStaleFailureDetailsSchema, projectApprovalExecutionFailureV2 } from '../../approvals/approvalExecutionFailure.js';
-import { settleApprovalRequestReplayInputs } from '../../approvals/approvalRequestTransition.js';
+import type { ParsedApprovalArtifactBodyV1 } from '../../approvals/approvalArtifactHeaderV1.js';
+import { canReplayApprovalResultDeliveryV1, settleApprovalRequestReplayInputs } from '../../approvals/approvalRequestTransition.js';
 import { projectApprovalExecutionForObservation } from '../actionApprovalPresentation.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
@@ -30,6 +31,7 @@ import { rejectUnavailableSessionInputV1, SessionInputAdmissionResultV1Schema, S
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '../../sessions/spawnSession.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { isApprovalResultPublicationStatusV1 } from '../../approvals/approvalRequestStatus.js';
 
 /** Deferred requests formed by a Session send their settlement back to that Session. */
 export function hasDeferredApprovalSessionResult(request: ApprovalRequest): request is ApprovalRequestV2 & {
@@ -55,6 +57,21 @@ export function hasDeferredTargetApprovalSessionResult(request: TargetActionAppr
   return resolveApprovalExecutor(request).kind === 'daemon'
     && (request.executionOriginV1?.surface === 'agent' || request.executionOriginV1?.surface === 'mcp')
     && request.executionOriginV1.caller.kind === 'session';
+}
+
+/** Both the feed and the executor ask the same question about an admitted body. */
+export function needsMachineApprovalResultPublicationV1(approval: ParsedApprovalArtifactBodyV1, machineId: string): boolean {
+  let request: ApprovalSessionResultRequest;
+  if (approval.family === 'built_in') {
+    if (!hasDeferredApprovalSessionResult(approval.request)) return false;
+    request = approval.request;
+  } else {
+    if (!hasDeferredTargetApprovalSessionResult(approval.request)) return false;
+    request = approval.request;
+  }
+  return isApprovalResultPublicationStatusV1(request.status)
+    && (request.delivery === undefined || canReplayApprovalResultDeliveryV1(request.delivery))
+    && request.executionOriginV1.requesterSessionMachineId === machineId;
 }
 
 /** What the asking Session reads: the public observation of the finished request. */

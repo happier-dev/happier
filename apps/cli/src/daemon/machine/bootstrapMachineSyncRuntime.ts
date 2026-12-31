@@ -75,7 +75,6 @@ import { createWorkspaceMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/work
 import { readSessionHandoffRuntimeConfig, resolveSessionHandoffTransferTimeoutMs } from '@/api/machine/sessionHandoff/runtimeConfig';
 import type { ApiClient } from '@/api/api';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
-import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
 import { openScopedDiscussionReceiver, readScopedSessionFollowObservations } from '../agentRuntime/createScopedSessionFollowTransport';
@@ -658,7 +657,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
   spawnSessionForInternalResume: PendingSessionResumePort;
   onActivationRejected?: (event: PendingInactiveSessionActivationRejected) => Promise<void>;
-  stopSession: (sessionId: string) => Promise<StopSessionResult>;
+  stopSession: Parameters<typeof subscribeManagedSessionDirectoryRemoval>[0]['stopSession'];
   purgeBrowserStorageForSessionDeleted?: (sessionId: string) => Promise<void>;
   sessionRunnerStatus?: MachineRpcHandlerDeps['sessionRunnerStatus'];
   awaitAgentSessionOpen?: SessionLifecycleMachineDeps['awaitAgentSessionOpen'];
@@ -1116,6 +1115,7 @@ export async function bootstrapMachineSyncRuntime(
         token: storedCredentials.token,
         machineId: params.machineId,
         stopSession: params.stopSession,
+        readBoundHomeId: params.resolveCurrentServerIdentityId,
         purgeBrowserStorageForSessionDeleted: params.purgeBrowserStorageForSessionDeleted,
         onSessionDeletedChange: listener => connectedApiMachine.onSessionDeletedChange(async change => {
           await listener(change);

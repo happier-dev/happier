@@ -2844,6 +2844,15 @@ describe('createAccountArtifactStore', () => {
     expect(await store.list({ sort: 'title_asc' })).toMatchObject({ coverage: 'partial', items: [{ artifactId: 'doc' }] });
   });
 
+  it.each([503, 429])('keeps named artifact_content_unavailable from either selected projection at HTTP %i', async status => {
+    const store = createCredentialedAccountArtifactStore({ token: 'named-selected-refusal', encryption: null });
+    mockPost.mockResolvedValue({ status, data: { error: 'artifact_content_unavailable' } });
+    const namedRefusal = [{ status: 'rejected', reason: expect.any(ArtifactEncryptionMaterialUnavailableError) }];
+    const options = { prepareRecipients: false } as const;
+    expect(await store.readHeaders(['approval'], options)).toMatchObject(namedRefusal);
+    expect(await store.readMany(['approval'])).toMatchObject(namedRefusal);
+  });
+
   it('reads a selected body batch with one Account mode request and observes retirement on the next batch', async () => {
     const store = createCredentialedAccountArtifactStore({ token: 'selected-body-batch-token', encryption: null });
     // Match the populated Inbox selection observed in READY228; HTTP is the only mocked boundary.

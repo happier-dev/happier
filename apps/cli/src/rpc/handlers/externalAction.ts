@@ -74,6 +74,10 @@ export type ExternalActionIngressOwner = Readonly<Pick<
   | 'invokeResource'
   | 'approvalAcknowledgement'
 > & {
+  screenApprovalReplayPage?: (
+    input: Parameters<ReturnType<typeof import('@/session/actions/approvals/artifactStore').createCliApprovalsArtifactStore>['screenApprovalReplayPage']>[0]
+      & Readonly<{ serverIdentityId: string }>,
+  ) => Promise<PromiseSettledResult<boolean>[]>;
   createSessionApprovalExecutor?: (
     runtime: import('@/daemon/sessionEncryption/requesterSessionCredentials').RequesterSessionRuntimeContext,
     isCurrent: () => Promise<boolean>,

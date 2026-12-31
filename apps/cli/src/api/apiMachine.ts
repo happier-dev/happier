@@ -9797,10 +9797,22 @@ export class ApiMachineClient {
                 const approvalReplay = approvalIngress?.executor.replayApprovedApprovalRequest;
                 const serverIdentityId = approvalReplay ? this.lifecycleDependencies.resolveCurrentServerIdentityId?.() : null;
                 if (approvalIngress && approvalReplay && serverIdentityId) {
-                    for (const change of changes) {
-                        if (change.kind !== 'artifact' || !artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint),
-                            Object.values(APPROVAL_ARTIFACT_KINDS_V1))) continue;
+                    const approvalChanges = changes.filter(change => change.kind === 'artifact'
+                        && artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint),
+                            Object.values(APPROVAL_ARTIFACT_KINDS_V1)));
+                    const screened = approvalChanges.length === 0 ? undefined : await approvalIngress.screenApprovalReplayPage?.({
+                        changes: approvalChanges, machineId: this.machine.id, serverIdentityId, signal,
+                    });
+                    for (const [index, change] of approvalChanges.entries()) {
                         signal.throwIfAborted();
+                        const observed = screened?.[index];
+                        if (observed?.status === 'fulfilled' && !observed.value) continue;
+                        if (observed?.status === 'rejected' && classifyServerEndpointError(observed.reason, {
+                            allowMessageHeuristics: false, allowRetryableHint: false,
+                        }).kind === 'rate_limited') {
+                            onRowFailure(observed.reason, change.cursor);
+                            break;
+                        }
                         let homeUnavailable = false;
                         const replayed = await approvalReplay({ artifactId: change.entityId, signal,
                             publishRecordedResultForMachineId: this.machine.id,

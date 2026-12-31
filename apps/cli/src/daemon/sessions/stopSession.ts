@@ -81,6 +81,8 @@ export type StopSessionOptions = SessionStopRequestDiagnostics & SessionHostStop
   /** Captured authenticated metadata authority for this Stop; never transported. */
   metadataContext?: Pick<Parameters<typeof retireExactTerminalControlServiceability>[0],
     'credentials' | 'currentness' | 'resolveAuthorizationHeaders'>;
+  /** The bound Home reported physical deletion. Other Stops still consult its Session metadata. */
+  deletedFromBoundHome?: true;
   expectedTrackedRunner?: ExactTrackedRunnerStopWitness;
   beforeSignalExactTrackedRunner?: (
     tracked: TrackedSession,
@@ -721,7 +723,10 @@ export function createStopSession(params: Readonly<{
       const livingHerdrPane = predecessorAttachmentInfo?.terminal.mode === 'herdr'
         && legacyRetirement?.status === 'incomplete' && legacyRetirement.reason === 'legacy_attachment';
       if (legacyRetirement && !livingHerdrPane) return legacyRetirement;
-      if (!isPidFallback && params.recoverStrandedTerminalControlServiceability) {
+      // A physically deleted row cannot supply recovery metadata. Still retire any
+      // locally known topology and, above, fence and stop any tracked runner.
+      const needsStrandedRecovery = !options?.deletedFromBoundHome || attachmentInfo || predecessorAttachmentInfo;
+      if (!isPidFallback && needsStrandedRecovery && params.recoverStrandedTerminalControlServiceability) {
         try {
           const recovered = await params.recoverStrandedTerminalControlServiceability({
             sessionId: normalizedSessionId,

@@ -10,9 +10,8 @@ import { TargetActionApprovalRequestV1Schema } from '../../approvals/targetActio
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '../decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actionApprovalPresentation.js';
 import { isApprovalActionId, isBlockingApprovalRequest } from './approvalOrigins.js';
-import { buildApprovalDecisionResult, hasDeferredApprovalSessionResult, hasDeferredTargetApprovalSessionResult,
-  withApprovalResultDeliveryV1, type ApprovalSessionResultRequest } from './approvalResults.js';
-import { canReplayApprovalResultDeliveryV1 } from '../../approvals/approvalRequestTransition.js';
+import { buildApprovalDecisionResult, hasDeferredApprovalSessionResult, needsMachineApprovalResultPublicationV1,
+  withApprovalResultDeliveryV1 } from './approvalResults.js';
 import { isApprovalRequestV2TerminalStatus } from '../../approvals/approvalRequestStatus.js';
 import type { SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { normalizeId } from './inputReading.js';
@@ -39,12 +38,6 @@ export type ApprovalResultPublicationContext = ActionExecutorContext & Readonly<
 }>;
 
 type Replay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];
-
-function needsMachineResultPublication(request: ApprovalSessionResultRequest, machineId: string): boolean {
-  return (request.status === 'executed' || request.status === 'failed' || request.status === 'rejected')
-    && (request.delivery === undefined || canReplayApprovalResultDeliveryV1(request.delivery))
-    && request.executionOriginV1.requesterSessionMachineId === machineId;
-}
 
 /** Admission and effect-entry facts for the existing canonical approval execution owner. */
 export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGet' | 'approvalsUpdate' | 'targetActionApprovalReplay'> & Readonly<{
@@ -93,8 +86,8 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
       };
       if (target?.success && deps.targetActionApprovalReplay && isApprovalRequestV2TerminalStatus(target.data.status)) {
         // A finished plugin Action only sends its recorded answer; its decision owner never runs it again.
-        if (publishOnMachine !== undefined && (!hasDeferredTargetApprovalSessionResult(target.data)
-          || !needsMachineResultPublication(target.data, publishOnMachine))) return { ok: true, result: null };
+        if (publishOnMachine !== undefined
+          && !needsMachineApprovalResultPublicationV1({ family: 'target_action', request: target.data }, publishOnMachine)) return { ok: true, result: null };
         return await deps.targetActionApprovalReplay({ artifactId, context: publicationContext, initialRead: { request: target.data },
           decision: target.data.status === 'canceled' ? 'cancel' : target.data.decision?.kind ?? 'approve',
           publishResult: deps.publishTargetApprovalResult(publicationContext) })
@@ -107,7 +100,7 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
       }
       if (publishOnMachine !== undefined) {
         // The Account feed observes an existing outcome. It carries no authority to decide or execute a request.
-        return hasDeferredApprovalSessionResult(request) && needsMachineResultPublication(request, publishOnMachine)
+        return needsMachineApprovalResultPublicationV1({ family: 'built_in', request }, publishOnMachine)
           ? await deps.publishApprovalDecisionResult(artifactId, request, publicationContext)
           : { ok: true, result: null };
       }

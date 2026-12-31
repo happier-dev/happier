@@ -7754,6 +7754,8 @@ export {
   settleApprovalRequestActionArgs,
   type ApprovalRequestTransitionDecision,
 } from './approvals/approvalRequestTransition.js';
+export { needsMachineApprovalResultPublicationV1 } from './actions/executor/approvalResults.js';
+export { isApprovalResultPublicationStatusV1 } from './approvals/approvalRequestStatus.js';
 export {
   approvalRequestArtifactHeaderMatches,
   approvalArtifactBodyMatchesHeaderV1,

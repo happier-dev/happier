@@ -185,6 +185,18 @@ function artifactReadHttpError(status: number, payload?: unknown, authorizationH
   });
 }
 
+function assertArtifactReadHttpAvailable(
+  response: Readonly<{ status: number; data: unknown; headers: unknown }>,
+  authorizationHeaders?: Readonly<Record<string, string>>,
+): void {
+  if (response.data && typeof response.data === 'object' && Reflect.get(response.data, 'error') === 'artifact_content_unavailable') {
+    throw new ArtifactEncryptionMaterialUnavailableError();
+  }
+  if (response.status < 200 || response.status >= 300) {
+    throw carryServerRetryAfter(artifactReadHttpError(response.status, response.data, authorizationHeaders), response);
+  }
+}
+
 export type AccountArtifactRevision = Readonly<{ headerVersion: number; bodyVersion: number }>;
 export type ArtifactAssociatedStoredContent = Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>;
 /** Ephemeral acknowledged output, never a stored delivery queue or grant. */
@@ -1077,11 +1089,7 @@ export function createAccountArtifactStore(params: Readonly<{
       if (waiting.success) throw new ArtifactEncryptionMaterialUnavailableError({ phase: 'artifacts.read', errorClass: 'Error',
         errorCode: ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE, httpStatus: response.status, nativeErrorReason: waiting.data.reason });
     }
-    if (response.data && typeof response.data === 'object' && Reflect.get(response.data, 'error') === 'artifact_content_unavailable') {
-      throw new ArtifactEncryptionMaterialUnavailableError();
-    }
-    if (response.status < 200 || response.status >= 300) throw carryServerRetryAfter(
-      artifactReadHttpError(response.status, response.data, authorizationHeaders ? config.headers : undefined), response);
+    assertArtifactReadHttpAvailable(response, authorizationHeaders ? config.headers : undefined);
     if (!response.data || typeof response.data !== 'object' || Reflect.get(response.data, 'id') !== artifactId) {
       throw Object.assign(new Error('artifact_read_invalid'), { code: 'artifact_read_invalid' });
     }
@@ -1844,10 +1852,7 @@ export function createAccountArtifactStore(params: Readonly<{
       ...(options?.signal ? { signal: options.signal } : {}), validateStatus: () => true };
     const response = await axios.post<unknown>(`${resolveServerHttpBaseUrl()}${path}`, body, config);
     options?.signal?.throwIfAborted();
-    if (response.data && typeof response.data === 'object' && Reflect.get(response.data, 'error') === 'artifact_content_unavailable')
-      throw new ArtifactEncryptionMaterialUnavailableError();
-    if (response.status < 200 || response.status >= 300) throw artifactReadHttpError(response.status, response.data,
-      options?.authorizationHeaders ? config.headers : undefined);
+    assertArtifactReadHttpAvailable(response, options?.authorizationHeaders ? config.headers : undefined);
     const parsed = ArtifactReadHeadersBatchResponseV1Schema.safeParse(response.data);
     if (!parsed.success || parsed.data.items.length !== artifactIds.length
       || parsed.data.items.some((item, index) => item.artifactId !== artifactIds[index]))
@@ -3433,9 +3438,7 @@ export function createAccountArtifactStore(params: Readonly<{
       ...(signal ? { signal } : {}), validateStatus: () => true };
     const response = await axios.post(`${resolveServerHttpBaseUrl()}${path}`, input, config);
     signal?.throwIfAborted();
-    if (response.status < 200 || response.status >= 300) {
-      throw artifactReadHttpError(response.status, response.data, authorizationHeaders ? config.headers : undefined);
-    }
+    assertArtifactReadHttpAvailable(response, authorizationHeaders ? config.headers : undefined);
     const parsed = ArtifactReadBatchResponseV1Schema.safeParse(response.data);
     if (!parsed.success || parsed.data.items.length !== artifactIds.length
       || parsed.data.items.some((item, index) => item.artifactId !== artifactIds[index])) {
@@ -3444,7 +3447,8 @@ export function createAccountArtifactStore(params: Readonly<{
     return parsed.data.items;
   };
   const readArtifactContents = async (artifactIds: readonly string[],
-    access?: Pick<NonNullable<ReadOptions>, 'signal' | 'authorizationHeaders' | 'ownerOnly' | 'expectedOwner' | 'allowHostedDeploymentRead' | 'admitOpened'>):
+    access?: Pick<NonNullable<ReadOptions>, 'signal' | 'authorizationHeaders' | 'ownerOnly' | 'expectedOwner' | 'allowHostedDeploymentRead' | 'admitOpened'>
+      & Readonly<{ fallbackToExact?: false }>):
     Promise<PromiseSettledResult<AccountArtifact | null>[]> => {
     if (artifactIds.length === 0) return [];
     const options = { ...access, prepareRecipients: false, includeSharedAudience: false };
@@ -3464,7 +3468,7 @@ export function createAccountArtifactStore(params: Readonly<{
           ? projectStoredArtifact(stored, options, undefined, history, undefined, readAdmittedAccountMode) : null;
       })));
     } catch (reason) {
-      if (reason instanceof Error && 'status' in reason && reason.status === 404)
+      if (access?.fallbackToExact !== false && reason instanceof Error && 'status' in reason && reason.status === 404)
         return Promise.allSettled(artifactIds.map(id => read(id, options)));
       return artifactIds.map(() => ({ status: 'rejected', reason }));
     }

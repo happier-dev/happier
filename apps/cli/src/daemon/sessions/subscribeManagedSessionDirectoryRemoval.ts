@@ -1,4 +1,5 @@
 import type { ManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
+import type { StopSessionOptions } from './stopSession';
 import type { StopSessionResult } from './stopSessionContract';
 import { logger } from '@/ui/logger';
 import { removeGitTurnIdentity } from '@/scm/gitTurnIdentity';
@@ -22,9 +23,10 @@ type ManagedSessionDirectoryRemovalParams = Readonly<{
     'listRecords' | 'bind'>;
   token: string;
   machineId?: string;
-  stopSession: (sessionId: string) => Promise<StopSessionResult>;
+  stopSession: (sessionId: string, options?: Pick<StopSessionOptions, 'deletedFromBoundHome'>) => Promise<StopSessionResult>;
+  readBoundHomeId?: () => string | null;
   purgeBrowserStorageForSessionDeleted?: (sessionId: string) => Promise<void>;
-  onSessionDeletedChange: Subscribe<Readonly<{ sessionId: string }>>;
+  onSessionDeletedChange: Subscribe<Readonly<{ sessionId: string; deletedFromHomeId?: string }>>;
   onSessionAccessReset: Subscribe<Readonly<{ cursor: number }>>;
   lookupCreationSessions?: CreationSessionLookup;
   requesterCustody?: Readonly<{
@@ -44,12 +46,14 @@ export async function subscribeManagedSessionDirectoryRemoval(
 
   const respawnEnvironmentOwner = projectSessionRespawnEnvironmentOwner(readAccountIdFromToken(params.token), params.machineId);
   const unsubscribes = [
-    params.onSessionDeletedChange(async ({ sessionId }) => {
+    params.onSessionDeletedChange(async ({ sessionId, deletedFromHomeId }) => {
       // Home inactivity is not physical death: an automatic successor can still
       // own this Session, including one with an ordinary (unmanaged) directory.
       // Stop fences pending launches as well as retiring every tracked runner.
       // Keep failed runner retirement inside the deletion cursor's replay custody.
-      const stopped = await params.stopSession(sessionId);
+      const stopped = deletedFromHomeId && deletedFromHomeId === params.readBoundHomeId?.()
+        ? await params.stopSession(sessionId, { deletedFromBoundHome: true })
+        : await params.stopSession(sessionId);
       if (stopped.status !== 'stopped' && stopped.status !== 'not_found') {
         throw new Error('deleted_session_runner_retirement_incomplete');
       }

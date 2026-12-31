@@ -9529,6 +9529,7 @@ export async function startDaemonSessionControlRuntime(
           temporaryThrottleResumeSnapshotsBySessionId.delete(sessionId);
           // Only the Session's own Account can open its wait, whoever's computer runs it.
           if (!holdJournaledLocally) await withSessionAccountContext(sessionId, async (accountContext) => {
+            if (options?.deletedFromBoundHome && !accountContext) return;
             const stage = (accountContext?.daemonSessionMutationCustody ?? params.daemonSessionMutationCustody).stage;
             if (!stage) return;
             await withSessionAccountHome(accountContext, () => cancelStoredSessionUsageLimitWait({
@@ -14730,6 +14731,13 @@ export async function startDaemonSessionControlRuntime(
           // its credentialed executor at the request boundary so every native
           // adapter belongs to the current Machine lifecycle.
           executor: externalActionIngressExecutor,
+          screenApprovalReplayPage: async (input) => {
+            const { createCliApprovalsArtifactStore } = await import('@/session/actions/approvals/artifactStore');
+            return await runWithServerHttpBaseUrl(params.serverBaseUrl, () => createCliApprovalsArtifactStore({
+              credentials: params.credentials, serverId: params.serverId,
+              serverIdentityId: input.serverIdentityId, serverHttpBaseUrl: params.serverBaseUrl,
+            }).screenApprovalReplayPage(input));
+          },
           createSessionApprovalExecutor: (runtime, isCurrent) =>
             createExternalActionExecutor(runtime.bootstrap.credentials, undefined, isCurrent, undefined, runtime),
           ...(externalActionInstallationIdentity
