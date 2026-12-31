@@ -2799,7 +2799,7 @@ export function createAccountArtifactStore(params: Readonly<{
       const openBuild = (codec: Codec, build: ReturnType<typeof ArtifactDesignBuildStoredV1Schema.parse>) => ({
         number: build.number, createdAt: build.createdAt, bytes: build.bytes, manifest: openArtifactAssociatedContent(codec, build.manifest),
       });
-      const service: Required<NonNullable<PluginAccountActionContext['services']['designBuilds']>> & Readonly<{
+      const service: Required<Omit<NonNullable<PluginAccountActionContext['services']['designBuilds']>, 'savePicked'>> & Readonly<{
         admit(input: Pick<DesignBuildSaveInput, 'design' | 'requestId' | 'sessionId'>): Promise<DesignBuildAdmission>;
       }> = {
         async admit({ design, requestId, sessionId }) {
