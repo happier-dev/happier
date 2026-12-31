@@ -15,6 +15,7 @@ import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-d
 import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
 import { expandHomeDirPath, isHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import type { ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
+import { admitAgentIsolationLaunchForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
 import { readAdmittedHelperQuietInterval, resolveAttachedRunQuietInterval } from './resolveHelperQuietInterval';
 import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/controls/nativeForkEligibility';
@@ -5333,7 +5334,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         const homeIntent = params.cwd !== undefined && isHomeDirPath(params.cwd) ? params.cwd : undefined;
         const launch = params.projectLaunchContext;
         let native: ExecutionRunNativeOperation | undefined;
-        if ((params.cwd === undefined || homeIntent !== undefined) && launch?.prepareNativeOperation) {
+        const folderNamed = params.cwd !== undefined;
+        if (launch?.prepareNativeOperation) {
           const identity = resolveExecutionRunStartIdentity(params);
           if (identity.requestBoundRunId) {
             if (!retained && identity.requestBoundRunId !== recoveredRunId) {
@@ -5352,8 +5354,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const memberHome = native?.memberIdentity?.home;
           const environment = memberHome ? { HOME: memberHome, USERPROFILE: memberHome } : undefined;
           params = { ...params, cwd: expandHomeDirPath(homeIntent, environment) };
-        } else if (nativeStart) {
+        } else if (nativeStart && !folderNamed) {
           params = { ...params, cwd: native?.memberIdentity ? native.workingDirectory : this.cwd };
+        }
+        // Profiles read the named folder before the Agent launches, so the launch owner's
+        // decision whether the member's OS user can enter it comes first.
+        if (folderNamed && native?.memberIdentity) {
+          await admitAgentIsolationLaunchForHost({ context: native.agentIsolation, requesterIdentity: native.requesterIdentity,
+            cwd: params.cwd, agentLaunchKind: 'exec', signal: native.signal });
         }
       }
       const roleSessionMetadata = this.sessionInteractionHost?.session.getMetadataSnapshot();
