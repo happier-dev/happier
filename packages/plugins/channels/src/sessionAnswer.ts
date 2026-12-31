@@ -27,6 +27,8 @@ import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 
 import {
   asChannelStateRow,
+  isChannelStateJsonRecord,
+  ownChannelStateValue,
   projectConversationConnectionManagementRow,
   readConversationBindingEndpointName,
   readConversationBindingParentEligibility,
@@ -162,8 +164,12 @@ async function prepareSessionAnswerRoute(
     : null;
   const question = await readSessionQuestion(context, sessionId, replyToLocalId, relationQuestion);
   const ownerName = requesterAccount.displayName?.trim() || null;
+  // Shown to the person who answers for it; the connection's own projection keeps this identity out.
+  const { payload } = connectionRow.value;
+  const principal = isChannelStateJsonRecord(payload) ? ownChannelStateValue(payload, 'integrationPrincipal') : undefined;
+  const principalId = isChannelStateJsonRecord(principal) ? ownChannelStateValue(principal, 'id') : undefined;
   const accountName = connection.integrationPrincipalLabel?.trim()
-    || connection.integrationPrincipalId?.trim()
+    || (typeof principalId === 'string' ? principalId.trim() : null)
     || await readCurrentConversationProviderDisplayName({
       targetedContributions: context.services.targetedContributions, signal: context.signal,
     }, connection.providerPluginId)

@@ -599,8 +599,8 @@ describe('Channels core manifest', () => {
     });
     expect(collections?.find(({ id }) => id === CHANNEL_DELIVERIES_COLLECTION_ID)).toMatchObject({
       id: CHANNEL_DELIVERIES_COLLECTION_ID,
-      schemaVersion: 8,
-      readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
+      schemaVersion: 9,
+      readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8],
       rowIdField: CHANNEL_DELIVERIES_FIELD.id,
       serverReadable: [
         CHANNEL_DELIVERIES_FIELD.recordKind,

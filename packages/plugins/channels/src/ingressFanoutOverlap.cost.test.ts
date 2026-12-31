@@ -16,6 +16,7 @@ import {
   signLengthPrefixedUtf8HmacSha256Base64Url,
   tryDecodeBase64Url,
 } from './privateRowIdentity.js';
+import { boundSessionIngressFixture } from './testkit/channelsJourney.js';
 import {
   createCurrentConversationConnectionFixture,
   type ConversationConnectionFixtureAuthority,
@@ -331,6 +332,7 @@ async function createFanoutFixture(input: Readonly<{
         : null,
     },
   } as unknown as PluginServices;
+  services.sessions.forChannelIngress = boundSessionIngressFixture(services.sessions.get);
 
   const context: PluginInvocationContext = {
     invokedAtMs: 1_700_000_000_000,

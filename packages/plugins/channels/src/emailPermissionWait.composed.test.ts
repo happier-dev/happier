@@ -6,7 +6,7 @@ import type { SessionSendRequest, SessionSummary } from '@happier-dev/plugin-sdk
 import { emailPlugin } from '../../channel-email/src/plugin.js';
 import { config, createEmailTransportFixture, mailbox } from '../../channel-email/testkit/emailTransportFixture.js';
 import { withChannelStateSessionIdentity } from './collectionMigrations.js';
-import { createChannelsJourneyFixture } from './testkit/channelsJourney.js';
+import { boundSessionIngressFixture, createChannelsJourneyFixture } from './testkit/channelsJourney.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 
 it('answers the email that started a pending turn, including choices, without mailing App turns', async () => {
@@ -42,6 +42,7 @@ it('answers the email that started a pending turn, including choices, without ma
       return { status: 'accepted', localId: `input-${admitted.length}` };
     } };
   } } as unknown as PluginServices['sessions'];
+  sessions.forChannelIngress = boundSessionIngressFixture(sessions.get);
   const pending = [
     { kind: 'permission', turnId: 'mail-turn', startingInputId: 'input-1', requestId: 'approval-1', createdAtMs: 1,
       allowedScopes: ['request'], agentRequestSummary: { kind: 'permission', toolLabel: 'Edit', title: 'Edit file', detail: 'Allow the proposed edit?' } },

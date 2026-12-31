@@ -166,7 +166,6 @@ export type ConversationConnectionManagementRow = Readonly<{
   webhookEndpointId?: string;
   cloudEmail?: ConversationCloudEmailConnectionV1;
   integrationPrincipalLabel?: string;
-  integrationPrincipalId?: string;
   /**
    * The input modes this connection's provider proved it can deliver on a
    * shared endpoint. Absent means the provider declared no restriction.
@@ -606,17 +605,13 @@ export function projectConversationConnectionManagementRow(
   const integrationPrincipalLabel = isChannelStateJsonRecord(integrationPrincipal)
     ? ownChannelStateValue(integrationPrincipal, 'label')
     : undefined;
-  const integrationPrincipalId = isChannelStateJsonRecord(integrationPrincipal)
-    ? ownChannelStateValue(integrationPrincipal, 'id')
-    : undefined;
   if ((selectedTransport !== 'checkpointedPull'
       && selectedTransport !== 'socket'
       && selectedTransport !== 'durablePush')
     || (replayContinuity !== 'checkpointed'
       && replayContinuity !== 'sessionBound'
       && replayContinuity !== 'none')
-    || (integrationPrincipalLabel !== undefined && typeof integrationPrincipalLabel !== 'string')
-    || (integrationPrincipalId !== undefined && typeof integrationPrincipalId !== 'string')) {
+    || (integrationPrincipalLabel !== undefined && typeof integrationPrincipalLabel !== 'string')) {
     throw policyError(
       'channels_connection_management_row_invalid',
       'The Channels connection index received an invalid management projection.',
@@ -646,7 +641,6 @@ export function projectConversationConnectionManagementRow(
     ...(typeof webhookEndpointId === 'string' ? { webhookEndpointId } : {}),
     ...(includeEmailConsentEndpoint ? projectConversationCloudEmail(current.payload) : {}),
     ...(integrationPrincipalLabel === undefined ? {} : { integrationPrincipalLabel }),
-    ...(integrationPrincipalId === undefined ? {} : { integrationPrincipalId }),
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     // The provider's own link into a private chat carries the code; its webhook admits only that chat.
     ...(ownChannelStateValue(current.payload, 'pairingDeepLinkTemplate') === undefined
