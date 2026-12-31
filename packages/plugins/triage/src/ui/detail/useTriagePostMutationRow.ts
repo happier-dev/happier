@@ -36,8 +36,8 @@ export function useTriagePostMutationRow(
   selection?: TriageSurfaceSelectionV1 | null,
   publication?: TriageListWindowStoreV1 | null,
   sourceInstanceRowId?: string,
-  { includeTaskFieldChoices = true, observeTaskInventory = false, onTaskReadWake }: Readonly<{
-    includeTaskFieldChoices?: boolean; observeTaskInventory?: boolean; onTaskReadWake?: () => void;
+  { includeTaskFieldChoices = true, observeTaskInventory = false, onTaskReadWake, carryTaskInventory = false }: Readonly<{
+    includeTaskFieldChoices?: boolean; observeTaskInventory?: boolean; onTaskReadWake?: () => void; carryTaskInventory?: boolean;
   }> = {},
 ) {
   const hostApi = usePluginHostApi();
@@ -172,7 +172,7 @@ export function useTriagePostMutationRow(
     reobserveOnHostChange();
   }, [hostApi]);
   const taskInventory = useTriageTaskInventory(
-    observeTaskInventory && entryRef !== undefined && isInternalTaskReferenceV1(entryRef) ? ownerKey : null,
+    observeTaskInventory && entryRef !== undefined && isInternalTaskReferenceV1(entryRef) ? sourceInstanceId ?? null : null,
     true,
     () => {
       // A Home wake has invalidated read joins. Bypass the old opening lease,
@@ -180,9 +180,11 @@ export function useTriagePostMutationRow(
       reobserveUnanswered(false);
       onTaskReadWake?.();
     },
+    true,
+    carryTaskInventory,
   );
   const inventoryRevision = React.useMemo(() => readInventoryRevision(taskInventory.list, entryRef), [taskInventory.list, entryRef]);
-  const previousInventory = React.useRef<{ authority: typeof taskInventory.authority; revision: TaskRevision }>(undefined);
+  const previousInventory = React.useRef<{ authority: typeof taskInventory.authority; ownerKey: string; revision: TaskRevision }>(undefined);
   // An open entry that leaves the list (deleted elsewhere, closed, filtered out) is asked for once more by itself: its
   // last listed facts stay until that read says whether it changed or is gone, as a reload would.
   const lastListed = React.useRef<Readonly<{ ownerKey: string | null; row: TriageListRowV1 }> | null>(null);
@@ -201,10 +203,10 @@ export function useTriagePostMutationRow(
     // Keep an inventory change pending while an exact read is in flight. Its answer may already cover the change.
     const previous = previousInventory.current;
     let taskChanged = false;
-    if (inventoryRevision !== undefined && previous?.authority !== taskInventory.authority) {
-      previousInventory.current = { authority: taskInventory.authority, revision: inventoryRevision };
+    if (inventoryRevision !== undefined && (previous?.authority !== taskInventory.authority || previous.ownerKey !== ownerKey)) {
+      previousInventory.current = { authority: taskInventory.authority, ownerKey, revision: inventoryRevision };
     } else if (inventoryRevision !== undefined && previous !== undefined && reobservation.current === null) {
-      previousInventory.current = { authority: taskInventory.authority, revision: inventoryRevision };
+      previousInventory.current = { authority: taskInventory.authority, ownerKey, revision: inventoryRevision };
       if (previous.revision.version !== inventoryRevision.version || previous.revision.readiness !== inventoryRevision.readiness) {
         const exact = state.taskRevision;
         taskChanged = exact === undefined

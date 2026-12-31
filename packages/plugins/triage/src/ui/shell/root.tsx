@@ -10,7 +10,7 @@ import type { TriageListWindowSnapshotV1, TriageListWindowStoreV1 } from '../../
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type { CurrentUiCommandDeclarationV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { TriageLinkedSessionProjectionV1, TriageEntryRefV1, TriageSourceInstanceIdV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
-import { buildTriageActionEditorLaunchInputV1, formatTriageTimestampV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageActionEditorLaunchInputV1 } from '@happier-dev/triage-protocol/v1';
+import { buildTriageActionEditorLaunchInputV1, formatTriageTimestampV1, presentTriageStatusWordV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageActionEditorLaunchInputV1 } from '@happier-dev/triage-protocol/v1';
 import { openTriageActionEditorV1 } from '../actions/openActionEditor.js';
 import {
   Banner,
@@ -33,6 +33,7 @@ import {
   Select,
   Stack,
   Status,
+  TaskStatusGlyph,
   Text,
   useHappierCollection,
   useListMultiSelectionController,
@@ -86,6 +87,11 @@ import { planTriageDetailTabsV1 } from '../detail/tabs.js';
 import type { TriageDetailAvailableTabV1 } from '../detail/body.js';
 import { projectTriageDetailHeaderV1, readTriageDetailReadingLineV1, readTriageDetailRouteIdentityV1 } from '../detail/header.js';
 import { useTriagePostMutationRow } from '../detail/useTriagePostMutationRow.js';
+import { TriageTaskJobReading } from '../detail/taskStory.js';
+import { useTriageJob } from '../detail/job/useTriageJob.js';
+import { triageJobTaskStatus } from '../detail/job/jobWords.js';
+import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from '../../internalTasks/failure.js';
+import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import { readTriageEntryGlyphV1 } from '../window/entryDisplay.js';
 import {
   renderTriageDetailHeaderV1,
@@ -671,7 +677,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   // The location owns which detail is visible before the read owns its connection.
   const detailSubPath = route.observed === pageLocation ? route.intent.subPath : pageLocation;
   const routedEntry = React.useMemo(() => parseTriageRouteSubPathV1(detailSubPath).selection, [detailSubPath]);
-  const openEntry = surface.selection?.entryRef ?? routedEntry;
+  const selectedEntry = surface.selection?.entryRef;
+  const movedWithinTasks = route.observed !== pageLocation && selectedEntry !== undefined && routedEntry !== null
+    && isInternalTaskReferenceV1(selectedEntry) && isInternalTaskReferenceV1(routedEntry);
+  const openEntry = movedWithinTasks ? routedEntry : selectedEntry ?? routedEntry;
+  const openInternalTask = openEntry !== null && isInternalTaskReferenceV1(openEntry);
   const selectedKey = surface.selection === null ? null : triageEntryRowKey(surface.selection.entryRef);
   const adoptedLaunchRef = React.useRef<TriageEntryDetailLaunchInputV1 | undefined>(undefined);
   if (props.launch !== undefined && surface.selection !== null
@@ -1481,7 +1491,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     surface.selection,
     window.readOwner,
     selectedSourceSummary?.configurationRowId,
-    { observeTaskInventory: true, onTaskReadWake: () => setDetailRefreshGeneration(generation => generation + 1) },
+    { observeTaskInventory: true, carryTaskInventory: openInternalTask, onTaskReadWake: () => setDetailRefreshGeneration(generation => generation + 1) },
   );
   // On direct detail open (before get-entry settles into selectedRow), overlap
   // entries/read-detail-v1 (session links) with get-entry so they do not serialize.
@@ -2812,7 +2822,17 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * like", and they would diverge the first time either changed. The Collection
    * tells it when the host already supplies the identity band and Close.
    */
-  const detailRow = selectedRow ?? lastKnown?.row ?? null;
+  const heldDetailRow = selectedRow ?? lastKnown?.row ?? null;
+  const detailRow = movedWithinTasks && heldDetailRow !== null && !sameTriageEntryRefV1(heldDetailRow.entryRef, routedEntry)
+    ? null : heldDetailRow;
+  const readingTaskGraph = useTriageJob({
+    entryRef: detailRow === null && openInternalTask && absentRoute === null
+      && (!readFailed || selectedReadFailure?.code === INTERNAL_TASK_DATA_UNAVAILABLE_V1.code
+        || selectedReadFailure?.code === 'task_storage_unavailable') ? openEntry : null,
+    inventory: taskInventory,
+    presented: false,
+  });
+  const taskWhileReading = readingTaskGraph.task;
   const detailRowKey = detailRow === null ? null : triageEntryRowKey(detailRow.entryRef);
   const listedAgent = detailRowKey === null ? undefined : sessionActivity.agentStates.get(detailRowKey)?.[0]?.agent;
   const listedReadyForReview = detailRowKey !== null && sessionActivity.readStartedTaskGroup(detailRowKey,
@@ -2885,12 +2905,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const { kind, sourceLabel, title } = routedIdentity
       ?? readTriageDetailRouteIdentityV1(entryRef, readSourceDescriptor(entryRef.source), text);
     return {
-      title: pin?.title === entryRef.entryId ? title : pin?.title ?? title,
+      title: taskWhileReading?.title ?? (pin?.title === entryRef.entryId ? title : pin?.title ?? title),
       subtitle: sourceLabel ?? text('plugins.triage.surface.detail.source', 'Source'),
       subtitleLeading: <TriageSourceMark source={entryRef.source} />,
-      leading: <Icon name={readTriageEntryGlyphV1(null, kind?.workflowSubject ?? null, kind?.glyph ?? null)} />,
+      leading: taskWhileReading === null
+        ? <Icon name={readTriageEntryGlyphV1(null, kind?.workflowSubject ?? null, kind?.glyph ?? null)} />
+        : <TaskStatusGlyph category={triageJobTaskStatus(taskWhileReading)}
+          accessibilityLabel={presentTriageStatusWordV1(internalTaskStateV1(taskWhileReading.state).nativeLabel, text)} />,
     };
-  }, [pinsByEntry, readSourceDescriptor, routedIdentity, text]);
+  }, [pinsByEntry, readSourceDescriptor, routedIdentity, taskWhileReading, text]);
   const routedRosterFailure = routedEntry !== null && surface.selection === null && !configuredSourcesReady
     && window.snapshot.pending === 'idle' ? window.snapshot.error : undefined;
   const manageSourcesFromDetail = React.useCallback(() => {
@@ -2963,6 +2986,17 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         pin={detailPinAction!}
         onClose={dismissDetail}
       />
+    ) : taskWhileReading !== null ? (
+      <Stack gap="small">
+        {headerHosted ? null : <TriageInlineDetailIdentity identity={routeDetailHeader(openEntry)}
+          controls={<IconButton icon={<Icon name="close" tone="secondary" />}
+            accessibilityLabel={text('plugins.triage.surface.close', 'Close')} onPress={dismissDetail} />} />}
+        {surface.selection === null || !sameTriageEntryRefV1(surface.selection.entryRef, openEntry) ? null
+          : <TriageTaskJobReading entryRef={openEntry} sourceInstanceId={surface.selection.sourceInstanceId}
+            read={readingTaskGraph} narrow={pushed} />}
+        {readFailed ? <TriageDetailReadFailure failure={selectedReadFailure}
+          retry={completePostMutation} manageSources={manageSourcesFromDetail} /> : null}
+      </Stack>
     ) : headerHosted && absentRoute === null && !readFailed && routedRosterFailure === undefined && routedIdentity?.kind !== undefined ? (
       // A deep link the list has not listed yet keeps the listed detail's geometry from its route (F10).
       <TriageDetailRouteReading
@@ -3034,7 +3068,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         else void opened.then(outcome => { if (outcome === null) discardStart?.(); });
       }} />
     : detailContent(headerHosted, pushed);
-  const selectedHeader = selectedRow === null ? lastKnownHeader : projectTriageDetailHeaderV1({
+  const selectedHeader = detailRow === null ? null : selectedRow === null ? lastKnownHeader : projectTriageDetailHeaderV1({
     row: selectedRow,
     lanes: listWindow?.window.lanes ?? [],
     connectionLabel: selectedConnectionLabel,

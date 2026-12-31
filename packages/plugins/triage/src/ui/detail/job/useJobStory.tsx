@@ -47,6 +47,8 @@ type StoryProps = Readonly<{
   read: TriageJobRead;
   /** The Task's own page may be changed by this person. */
   canEdit: boolean;
+  /** Only the already-read graph can be shown while the entry is being read. */
+  readingEntry?: boolean;
   /** The page is a phone's column. */
   narrow?: boolean;
   onApplied: TriageDetailRefresh;
@@ -198,8 +200,8 @@ function JobStory(props: StoryProps & Readonly<{
       ...(phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total - phaseTally.done !== 1 ? {} : { lastOf: phase.task.title }),
     },
     top: model === null ? null
-      : <TriageJobTop narrow={narrow} model={model} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={start} renderWho={renderWho} doerOf={doerOf}
-        questionSessionId={questionSessionId} accept={props.canEdit ? editing.accept : null} />,
+      : <TriageJobTop narrow={narrow} model={model} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={props.readingEntry ? null : start} renderWho={renderWho} doerOf={doerOf}
+        readingEntry={props.readingEntry} questionSessionId={props.readingEntry ? undefined : questionSessionId} accept={props.canEdit ? editing.accept : null} />,
     subTasks: model === null ? null
       : <TriageJobSubTasks narrow={narrow} onViewChange={setView} model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
         nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} doerOf={doerOf} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,

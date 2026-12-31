@@ -33,6 +33,7 @@ export type TriageJobTopProps = Readonly<{
   onSeeCanStart: () => void;
   /** `null` where this person may not start work. */
   start: ReturnType<typeof useTriageJobStart>;
+  readingEntry?: boolean;
   /** The Session that works on a piece, where a question of its agent would wait. */
   questionSessionId?: (piece: TriageJobPiece) => string | undefined;
   /** The page is a phone's column: what matters now stands under how far it is. */
@@ -97,7 +98,7 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
       model={model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} doerOf={props.doerOf} /></Shown> }];
   });
   // The Session that planned the job asks for what no Task's agent asks for; an agent at work comes first.
-  const lead = around == null ? model.root.leadSessionId : undefined;
+  const lead = around == null && !props.readingEntry ? model.root.leadSessionId : undefined;
   if (lead !== undefined && !seenSessions.has(lead)) asks.push({ sessionId: lead, detail: <Shown onShown={setAsked}>{null}</Shown> });
   const free = byHeld('can_start');
   const returned = byHeld('ready_for_review');

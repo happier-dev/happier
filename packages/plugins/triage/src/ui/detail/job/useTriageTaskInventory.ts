@@ -4,14 +4,15 @@ import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-s
 import type { PluginUiActionFailureV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TaskList } from '../../../internalTasks/source.js';
 
-/** The open Task's one authorized list and Account change subscription. */
-export function useTriageTaskInventory(key: string | null, presented = true, onBroadChange?: () => void, watchChanges = true) {
+/** The admitted open Task's Account list and change subscription. */
+export function useTriageTaskInventory(key: string | null, presented = true, onBroadChange?: () => void, watchChanges = true, carry = false) {
   const host = usePluginHostApi();
   const data = usePluginUiDataClientOrNull();
   const visible = usePluginSurfaceVisible() && presented;
   const { accountScope } = useSurfaceContext();
   const accountKey = JSON.stringify([accountScope?.serverId, accountScope?.accountId]);
-  const authority = useMemo(() => ({ host, accountKey, key }), [host, accountKey, key]);
+  const listKey = carry ? null : key;
+  const authority = useMemo(() => ({ host, accountKey, key: listKey }), [host, accountKey, listKey]);
   const [retained, setRetained] = useState<Readonly<{
     authority: typeof authority;
     list?: TaskList;
@@ -19,7 +20,8 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
     failed: boolean;
     firstReadFailure?: PluginUiActionFailureV1;
   }>>();
-  const active = key !== null && visible;
+  const current = retained?.authority === authority ? retained : undefined;
+  const active = visible && (key !== null || (carry && current !== undefined));
   const refreshCurrent = useRef<() => Promise<void>>(undefined);
   const retry = useCallback(() => { void refreshCurrent.current?.(); }, []);
   const refreshUnansweredEntry = useEffectEvent(() => onBroadChange?.());
@@ -76,8 +78,7 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
     return () => { refreshCurrent.current = undefined; controller.abort(); reading?.abort(); subscription?.dispose(); };
   }, [active, authority, data, host, watchChanges]);
 
-  const current = retained?.authority === authority ? retained : undefined;
-  const list = current?.list;
+  const list = key !== null || carry ? current?.list : undefined;
   const pending = active && (current?.pending ?? true);
   const failed = current?.failed === true;
   const firstReadFailure = current?.firstReadFailure;

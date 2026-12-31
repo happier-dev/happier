@@ -25,6 +25,7 @@ import type { TriageTaskClaimReleaseReasonV1 } from '../../internalTasks/claimRe
 
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageJobStory } from './job/useJobStory.js';
+import { TriageJobPath } from './job/JobPath.js';
 import type { TriageJobRead } from './job/useTriageJob.js';
 import { TriageTaskCompletion, TriageTaskReturned } from './taskReturned.js';
 import type { TaskStep } from './taskSteps.js';
@@ -96,6 +97,23 @@ export function TriageTaskStory(
       {job => <TaskStoryBody {...props} job={job} />}
     </TriageJobStory>
   );
+}
+
+/** The already-read graph provides navigation while the exact Task is unavailable. */
+export function TriageTaskJobReading({ entryRef, sourceInstanceId, read, narrow }: Readonly<{
+  entryRef: TriageEntryRefV1;
+  sourceInstanceId: string;
+  read: TriageJobRead;
+  narrow: boolean;
+}>): React.ReactElement {
+  return <TriageJobStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} read={read}
+    canEdit={false} readingEntry narrow={narrow} onApplied={NO_REFRESH}>
+    {job => <>
+      <TriageJobPath path={read.path} job={job?.top != null} fallback />
+      {job?.top}
+      {job?.subTasks}
+    </>}
+  </TriageJobStory>;
 }
 
 function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Readonly<{

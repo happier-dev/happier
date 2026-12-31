@@ -6733,6 +6733,66 @@ it('own-page delete repair reads the arrival once without a list inventory watch
     } finally { await graph.kit.dispose(); }
 });
 
+it('opens a phase, its Task and its job from the picture while Home cannot answer', async () => {
+    const graph = await graphFixture();
+    const releaseReads: (() => void)[] = [];
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), title: 'New checkout', group: true };
+        const task = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, parentId: 'build' };
+        graph.rows.set('todo.build', { version: 1, value: { ...task, id: 'build', title: 'Build', group: true } });
+        graph.rows.set('todo.move', { version: 1, value: { ...task, id: 'move', title: 'Move', group: true } });
+        graph.rows.set('todo.pack', { version: 1, value: { ...task, id: 'pack', title: 'Pack the boxes', parentId: 'move' } });
+        const destinations: string[] = [];
+        const page = await openGraphPage(graph, 'build', {
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath),
+        });
+        await page.findByRole('heading', { name: 'Build' });
+        const picture = await vi.waitFor(() => {
+            const node = document.querySelector<HTMLElement>('[data-testid="triage-job-picture"]');
+            expect(node).not.toBeNull();
+            return node!;
+        });
+        const layout: LayoutHandler = Reflect.get(picture, '__reactLayoutHandler');
+        await act(async () => { layout({ nativeEvent: { layout: { x: 0, y: 0, width: 1100, height: 900 } } }); });
+        const move = picture.querySelector<HTMLElement>('[role="button"][aria-label^="Move,"]');
+        expect(move).not.toBeNull();
+        graph.network.down = true;
+        const pressAndArrive = async (control: HTMLElement, entryId: string, title: string) => {
+            releaseReads.push(currentHarness!.blockNextReobservation(entryId));
+            await act(async () => { control.click(); });
+            const subPath = destinations.at(-1);
+            expect(parseTriageRouteSubPathV1(subPath).selection?.entryId).toBe(entryId);
+            const window = readTriageListWindowSnapshot(page.context.hostApi, currentHarness!.ephemeralSharedScope);
+            expect(window.window?.rows.some(row => row.entryRef.entryId === entryId) ?? false).toBe(false);
+            await act(async () => { await page.updatePageLocation(subPath!); });
+            expect(currentHarness!.exactReads.some(read => read.entryRef.entryId === entryId)).toBe(true);
+            await expect(page.queryByRole('heading', { name: title })).resolves.toBeDefined();
+            await expect(page.queryByRole('button', { name: 'More actions' })).resolves.toBeUndefined();
+            expect((await page.queryAllByRole('button')).some(button => /^Start(?: with .+)?$/.test(button.name ?? ''))).toBe(false);
+        };
+        await pressAndArrive(move!, 'move', 'Move');
+        await expect(page.queryByRole('heading', { name: 'Build' })).resolves.toBeUndefined();
+        await expect(page.getByText('0 of 1 done')).resolves.toBeDefined();
+        expect(document.querySelector('[role="img"][aria-label="To do"]')).not.toBeNull();
+        const movedPicture = document.querySelector<HTMLElement>('[data-testid="triage-job-picture"]')!;
+        await act(async () => { Reflect.get(movedPicture, '__reactLayoutHandler')({ nativeEvent: { layout: { x: 0, y: 0, width: 1100, height: 900 } } }); });
+        expect(movedPicture.querySelector('[aria-label^="Move,"][aria-current="true"]')).not.toBeNull();
+        const pack = document.querySelector<HTMLElement>('[aria-label^="Pack the boxes,"]');
+        expect(pack, document.body.textContent ?? '').not.toBeNull();
+        await pressAndArrive(pack!, 'pack', 'Pack the boxes');
+        const backToJob = document.querySelector<HTMLElement>('[role="link"][aria-label="New checkout"]');
+        expect(backToJob).not.toBeNull();
+        await pressAndArrive(backToJob!, 'other', 'New checkout');
+        await act(async () => { releaseReads.pop()!(); });
+        await vi.waitFor(() => page.getByRole('button', { name: 'Retry' }));
+        await expect(page.getByRole('heading', { name: 'New checkout' })).resolves.toBeDefined();
+    } finally {
+        for (const release of releaseReads) release();
+        await graph.kit.dispose();
+    }
+});
+
 it('moves a task found by search to a job outside the window with one detail inventory read', async () => {
     const graph = await graphFixture();
     try {

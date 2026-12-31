@@ -80,6 +80,7 @@ type JobOptions = Readonly<{ previous?: TriageJobModel; activity?: ReadonlyMap<s
 export type TriageJobContext = Readonly<{
   /** The opened Task as these models name it: a shared link addresses the same Task by its owner's Account. */
   key: string | null;
+  task: TriageJobTask | null;
   model: TriageJobModel | null;
   parent: TriageJobModel | null;
   /** The whole job this Task is a piece of, for what waits for it; `null` for a job, a phase or a Task of its own. */
@@ -90,7 +91,7 @@ export type TriageJobContext = Readonly<{
 }>;
 
 export const EMPTY_TRIAGE_JOB_CONTEXT: TriageJobContext = {
-  key: null, model: null, parent: null, job: null, path: [], readParentKeys: null, unfinishedDescendantIds: [],
+  key: null, task: null, model: null, parent: null, job: null, path: [], readParentKeys: null, unfinishedDescendantIds: [],
 };
 
 /** So few Tasks, and no phase between them, that the list below already says everything at a glance. */
@@ -287,6 +288,7 @@ export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
   }
   return {
     key: root.key,
+    task: projectRoot(root, viewer),
     model: projectJob(list, rows, root, { previous: options.previous?.model ?? undefined, activity: options.activity }),
     parent: root.group === true && root.parent !== undefined
       ? projectJob(list, rows, root.parent, { previous: options.previous?.parent ?? undefined, activity: options.activity })
