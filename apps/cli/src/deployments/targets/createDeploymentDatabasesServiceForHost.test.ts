@@ -6,7 +6,7 @@ import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecre
 import { execFileSync, spawn } from 'node:child_process';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { logger } from '@/ui/logger';
 import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -851,7 +851,7 @@ describe('managed database attachment at the deployment owner', () => {
                 credentials: host.credentials, serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
                 snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
                     settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [],
-                    scopeKey: resolveAccountSettingsScopeKeyForToken(host.credentials.token) },
+                    scopeKey: resolveAccountSettingsScopeKey({ token: host.credentials.token }) },
             });
             const observeCatalog = vi.mocked(axios.get);
             const originalRead = observeCatalog.getMockImplementation()!;

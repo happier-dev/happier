@@ -29,7 +29,7 @@ import { proveManagedProviderRequestBinding } from '@/plugins/runtime/invocation
 import { configuration } from '@/configuration';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { AgentRuntimeDaemonServiceRequestV1Schema, type AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { RunnerDaemonManagedProviderBootstrapV1Schema, decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { createRunnerManagedProviderConsumerAccess } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
@@ -122,7 +122,7 @@ it.each([
         connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
         endpointSetFingerprint: resolved.record.endpointSetFingerprint,
       })) });
-      const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: token }),
         providerConnectionsCatalog: { status: 'ready' as const, revision: 2, catalog: splitProviderSettingsV1(settings).catalog } };
       const emptyCatalog = { status: 'ready' as const, revision: 2,
         catalog: splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...settings, connections: [], machineGrants: [] })).catalog };

@@ -21,7 +21,7 @@ import { createPeerMediationLoopbackApp } from '@/daemon/peer/mediation/loopback
 import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyRouteGrantSignature';
 import type { DaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
 import * as persistence from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
   type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -31,7 +31,7 @@ export function installBrokerSavedSecretHome(
   readSnapshot: () => ActiveAccountSettingsSnapshot,
 ): void {
   const { publicKey, secretKey: machineKey } = tweetnacl.box.keyPair();
-  const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+  const scopeKey = resolveAccountSettingsScopeKey({ token: token });
   const initial = readSnapshot();
   if (initial.scopeKey !== scopeKey) throw new Error('Saved Secret fixture scope must match its credentials');
   setActiveAccountSettingsSnapshot({ ...initial, savedSecretResources: [] });

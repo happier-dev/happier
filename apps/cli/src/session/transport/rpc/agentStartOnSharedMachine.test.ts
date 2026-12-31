@@ -36,7 +36,7 @@ import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creat
 import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -166,7 +166,7 @@ it.each([
   if (delivery) {
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: server.serverHttpBaseUrl,
       isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token) } });
+        loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: token }) } });
     const prepare = createPrepareSessionSpawnInput({ ...server, credentials, token, mode, sessionId: agent.sessionId,
       ctx: null, savedSecretOperationContext: operation,
     }, server, {

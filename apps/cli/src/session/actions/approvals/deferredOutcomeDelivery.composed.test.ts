@@ -507,7 +507,7 @@ it.each(['same', 'cross', 'offline', 'legacy', 'approve',
     const { emptyAccountSettingsHistoryCaptureResponse } = await import('@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit');
     const { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, clearActiveAccountSettingsSnapshot } =
       await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
-    const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
     const { APPROVAL_ARTIFACT_KINDS_V1 } = await import('@happier-dev/protocol/approvals/approvalArtifactKindV1');
     vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'true');
     const reconnecting = placement === 'reject-machine-reconnected';
@@ -521,7 +521,7 @@ it.each(['same', 'cross', 'offline', 'legacy', 'approve',
     const reads: string[] = [];
     const previousSettings = getActiveAccountSettingsSnapshot();
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
     onTestFinished(() => {
       clearActiveAccountSettingsSnapshot();
       if (previousSettings) setActiveAccountSettingsSnapshot(previousSettings);

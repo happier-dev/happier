@@ -40,7 +40,7 @@ import { createApiSessionClientFixture, createMutableApiSessionClientFixture, cr
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -421,7 +421,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
       const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({ resolveAgentIdentity: () => agent });
       const settings = accountSettingsParse({});
       const snapshot = { source: 'network' as const, settings, rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
-        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) };
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
       const session = createMutableApiSessionClientFixture({ sessionId: canApprove ? 'cmwec73r300gamcvijq3b0p9z' : 'cmwec73r300gbmcvijq3b0p9z',
         serverBinding: { serverId, serverUrl: account.endpointUrl }, metadata: createTestMetadata({ path: home, machineId: 'voice-machine' }),
         overrides: { enqueueSessionEventCommitted: createApiSessionClientFixture().enqueueSessionEventCommitted } });

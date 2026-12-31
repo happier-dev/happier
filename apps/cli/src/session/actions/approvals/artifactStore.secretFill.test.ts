@@ -27,7 +27,7 @@ import { createCliActionExecutorFromCredentials } from '../createCliActionExecut
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { createConfidentialActionInputsExecutor, createConfidentialSecretFillExecutor } from '@/daemon/surfaces/confidentialSecretFill';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { removeStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -82,7 +82,7 @@ describe('confidential continuation Artifact custody', () => {
         await writeStoredCredentialsForServerId(serverId, credentials);
         await updateMachineRegistration(() => ({ machineId: 'machine' }), serverId);
         expect(await readActiveMachineId()).toBe('machine');
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(token)!;
+        const scopeKey = resolveAccountSettingsScopeKey({ token: token })!;
         const settings = AccountSettingsSchema.parse({});
         setActiveAccountSettingsSnapshot({ source: 'network', scopeKey, loadedAtMs: 1,
           settingsVersion: 1, settingsSecretsReadKeys: [], settings });
@@ -272,7 +272,7 @@ describe('confidential continuation Artifact custody', () => {
       fixture: `${localHome}-${mode}-${hostIdentity}`,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null,
       credentialProvenance: 'stored_session' as const };
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token)!;
+    const scopeKey = resolveAccountSettingsScopeKey(credentials)!;
     const settings = AccountSettingsSchema.parse({});
     setActiveAccountSettingsSnapshot({ source: 'network', scopeKey, loadedAtMs: 1,
       settingsVersion: 1, settingsSecretsReadKeys: [], settings });
@@ -384,7 +384,7 @@ describe('confidential continuation Artifact custody', () => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'alice',
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token)!;
+    const scopeKey = resolveAccountSettingsScopeKey(credentials)!;
     const settings = AccountSettingsSchema.parse({});
     setActiveAccountSettingsSnapshot({ source: 'network', scopeKey, loadedAtMs: 1,
       settingsVersion: 1, settingsSecretsReadKeys: [], settings });
@@ -577,7 +577,7 @@ describe('confidential continuation Artifact custody', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
       features: { sharing: { enabled: true, savedSecrets: { enabled: true } } } })));
     onTestFinished(() => { vi.mocked(globalThis.fetch).mockRestore(); });
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token)!;
+    const scopeKey = resolveAccountSettingsScopeKey(credentials)!;
     setActiveAccountSettingsSnapshot({ source: 'network', scopeKey, loadedAtMs: 1,
       settingsVersion: 1, settingsSecretsReadKeys: [], settings: AccountSettingsSchema.parse({}) });
     let effects = 0;

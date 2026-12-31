@@ -10,7 +10,7 @@ import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { resolveCliFeatureDecisionEnvironment } from '@/features/featureDecisionInputs';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { StoredCredentials } from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { isSessionToolsBootstrapAction } from '@/agent/tools/happierTools/actionToolCatalog';
 
 import {
@@ -36,7 +36,7 @@ export function createMcpActionSettingsProvider(params: NonNullable<Parameters<t
     // Legacy host callbacks read ambient focus and cannot prove that scope;
     // explicitly scoped invocation getters retain their admitted authority.
     getAccountSettings: credentials && !params.scopeKey ? undefined : params.getAccountSettings,
-    scopeKey: params.scopeKey ?? (credentials ? resolveAccountSettingsScopeKeyForToken(credentials.token) : null),
+    scopeKey: params.scopeKey !== undefined ? params.scopeKey : credentials ? resolveAccountSettingsScopeKey(credentials) : undefined,
   });
 }
 

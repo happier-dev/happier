@@ -42,7 +42,7 @@ import * as persistence from '@/persistence';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { formatSavedSecretCatalogFingerprintV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 function controlAdapter(overrides: Partial<BrowserDaemonControlAdapter> = {}): BrowserDaemonControlAdapter {
@@ -909,7 +909,7 @@ describe('control adapter automation transport bridge', () => {
     const value = 'fixture-acquired-material';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.fixture`;
     const signedIn = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const row = (revision: number, material: string) => homeSavedSecretFixture({ resourceId: 'personal', name: 'Password', value: material, revision });
     let homeMaterials = row(1, value).materials;
     // The Home answers with the row as it is at that moment; encrypted rows are covered by confidentialSecretFill.test.ts.

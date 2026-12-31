@@ -22,7 +22,7 @@ import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../quali
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { logger } from '@/utils/logger';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { refreshSavedSecretCatalogForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
 // Stored credentials are a disk boundary; every other test keeps the real reader.
@@ -689,7 +689,7 @@ describe('daemon Team credential direct-material wake economy', () => {
   it('runs one pass per source wake while that pass admits several Saved Secret batches concurrently', async () => {
     resetActiveAccountSettingsSnapshotForTests();
     const token = 'wake-economy-token';
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
     const secretIds = ['secret-a', 'secret-b'];
     const values = new Map(secretIds.map(id => [id, `value-${id}`]));

@@ -51,7 +51,7 @@ import { bindCallerInput } from '@happier-dev/protocol/actions/executor/callerIn
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { bindAdmittedApprovalProfile, createActionSettingsProvider, createSnapshotActionSettingsProvider, SESSION_APPROVAL_PROFILE_UNAVAILABLE } from '@/settings/actionsSettingsProvider';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
@@ -202,7 +202,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   const actionSettingsProvider = requester
     ? createSnapshotActionSettingsProvider(() => requester.readAccountSettingsSnapshot(), requester.bootstrap.savedSecretOperationContext)
     : runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => createActionSettingsProvider({
-        scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
+        scopeKey: params.credentials ? resolveAccountSettingsScopeKey(params.credentials) : null,
       }));
   const execute = (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string,
     pluginInvocation?: ChildPluginInvocation): Promise<ActionExecuteResult> => {

@@ -74,7 +74,7 @@ import {
     refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority,
 } from '@/daemon/agentRuntime/refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { startDaemonControlServer } from '@/daemon/controlServer';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { writePrivateBearerFile } from '@/daemon/privateBearerFile';
@@ -973,7 +973,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
             settingsVersion: 1,
             loadedAtMs: 1,
             settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKeyForToken(ACCOUNT_TOKEN),
+            scopeKey: resolveAccountSettingsScopeKey({ token: ACCOUNT_TOKEN }),
         });
 
         const selection = Object.freeze({
@@ -996,7 +996,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
                     settingsVersion: 1,
                     loadedAtMs: 1,
                     settingsSecretsReadKeys: [],
-                    scopeKey: resolveAccountSettingsScopeKeyForToken(ACCOUNT_TOKEN),
+                    scopeKey: resolveAccountSettingsScopeKey({ token: ACCOUNT_TOKEN }),
                 }),
                 materializationBaseDir: join(
                     happyHomeDir,
@@ -2259,7 +2259,7 @@ describe('representative public Provider-to-SVC09 handoff', () => {
         expect(providerChild?.disposed).not.toHaveBeenCalled();
 
         composedPhase = 'B admitted invocation after grant withdrawal';
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(ACCOUNT_TOKEN);
+        const scopeKey = resolveAccountSettingsScopeKey({ token: ACCOUNT_TOKEN });
         const publishProviderConnections = (settings: typeof providerSettings, revision: number) => {
             expect(commitActiveProviderConnectionsCatalog({
                 scopeKey,

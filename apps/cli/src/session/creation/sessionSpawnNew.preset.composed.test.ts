@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { executeLegacyDaemonPresetStart } from '@/daemon/startup/executeLegacyDaemonPresetStart';
 import { createPrepareSessionSpawnInput } from './prepareSessionSpawnInput';
@@ -252,7 +252,7 @@ describe('Session start from a Preset', () => {
         const operation = createInvocationSavedSecretOperationContextV1({ credentials,
             serverHttpBaseUrl: home.serverHttpBaseUrl, isCurrent: async () => true,
             snapshot: { settings: accountSettingsParse({}), settingsVersion: 0, loadedAtMs: 1,
-                settingsSecretsReadKeys: [], source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) },
+                settingsSecretsReadKeys: [], source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials) },
         });
         // Only the Home request is substituted. CLI placement, managed defaults and Agent admission stay real.
         vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });

@@ -35,7 +35,7 @@ import { admitDeploymentArchiveChildForHost, retainLocalDeploymentChildContext }
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse, API_TOKEN_FULL_GRANT_V1, decodePlainArtifactStoredContent, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import * as childProcess from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { basename, dirname } from 'node:path';
@@ -1319,7 +1319,7 @@ describe('exact-machine filesystem Actions', () => {
     const fullOwner = createCliActionExecutor({ token, credentials: { token, encryption: null },
       sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'http://localhost:1',
       pluginActionExecutionOwner: 'current_process', filesystemActionExecute: client.createFilesystemActionExecutor('home'),
-      actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey({ token: token }),
         accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
           approvalWaivedSurfaces: { 'daemon.filesystem.copy': ['rpc', 'api'] } } }),
       }),

@@ -47,7 +47,7 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
@@ -110,7 +110,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
     });
     onTestFinished(() => { http.mockRestore(); });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
 
     const lifetime = new AbortController();
     const productEvents = view === 'live' || view === 'trend';

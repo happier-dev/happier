@@ -35,7 +35,7 @@ import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourc
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 import { PLUGIN_MANIFEST as claudeManifest } from '../../../../../packages/plugins/claude/src/manifest';
 import { activate as activateClaude } from '../../../../../packages/plugins/claude/src/activate';
@@ -190,7 +190,7 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
       const resolveSelection = vi.fn(purposeBindings.resolveBindingIntentSelection);
       const { catalog, defaults } = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1);
       const snapshot = {
-        source: 'cache' as const, scopeKey: resolveAccountSettingsScopeKeyForToken('gateway-signin-fixture'),
+        source: 'cache' as const, scopeKey: resolveAccountSettingsScopeKey({ token: 'gateway-signin-fixture' }),
         settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: defaults }),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
         providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog },

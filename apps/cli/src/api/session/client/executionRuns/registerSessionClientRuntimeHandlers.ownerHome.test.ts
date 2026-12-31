@@ -955,18 +955,22 @@ describe('Session RPC owner Home Settings custody', () => {
     }, { permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1 },
     { workDepth, workDepthLimit: 4, roleOverrides: { planner: { roleId: 'planner', runsAs: { kind: 'background_run', intent: 'delegate' }, workspaceWrites: 'allow' } } });
   });
-  it('sets a live Session role from its private owner without borrowing the focused Account catalog', async () => {
+  it.each([false, true])('sets a live Session role without borrowing the focused Account catalog (requester Home: %s)', async (requesterHome) => {
     const diagnostics = vi.spyOn(logger, 'infoFile');
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_TTL_MS', '0');
-    const ownerCredentials = { token: accountToken('role-owner-account'), encryption: null } as const;
     let ownerCurrent = true;
     const focusedCredentials = { token: accountToken('role-focused-account'), encryption: null } as const;
-    const owner = await home(11, { schemaVersion: 6 }, true);
-    const focused = await home(99, { schemaVersion: 6 });
+    const owner = await home(11, { schemaVersion: 6, workDepthLimit: 4 }, true);
+    const ownerCredentials = { token: accountToken('role-owner-account'), encryption: null,
+      ...(requesterHome ? { requesterSessionCredentialScope: {
+        serverId: 'role-owner-home', serverHttpBaseUrl: owner.url,
+      } } : {}) } as const;
+    const focusedSettings = { schemaVersion: 6, workDepthLimit: 0 };
+    const focused = await home(99, focusedSettings);
     await withTempDir('happier-session-role-owner-', async directory => {
       await runWithServerHttpBaseUrl(focused.url, async () => {
-        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(focusedSettings), rawSettings: focusedSettings,
           settingsVersion: 99, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(focusedCredentials),
           promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
         const incumbent = getActiveAccountSettingsSnapshot();

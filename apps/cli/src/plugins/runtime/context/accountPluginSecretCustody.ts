@@ -19,7 +19,7 @@ import {
 import { readStoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { AccountSettingsMutationResult } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createSavedSecretMaterializerFromSnapshotV1, savedSecretOperationAdmissionStatus } from '@/settings/secrets/savedSecretCatalog';
 import { refreshSavedSecretCatalogForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -324,7 +324,7 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
         assertCurrent();
         const credentials = await readCredentials();
         assertCurrent();
-        if (!credentials || resolveAccountSettingsScopeKeyForToken(credentials.token) !== requireSnapshot().scopeKey) {
+        if (!credentials || resolveAccountSettingsScopeKey(credentials) !== requireSnapshot().scopeKey) {
             throw custodyError('plugin_secret_custody_unavailable', 'Account credentials are unavailable for this custody');
         }
         const isCredentialCurrent = () => { assertCurrent(); return true; };

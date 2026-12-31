@@ -23,10 +23,12 @@ import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { writeStoredCredentialsForServerId } from '@/persistence';
+import { bindRequesterSessionCredentialScope, writeStoredCredentialsForServerId } from '@/persistence';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createExternalMcpServer } from './createExternalMcpServer';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
@@ -92,6 +94,59 @@ describe('standalone MCP stdio startup', () => {
       await client.close();
       await mcp.close();
     }
+  });
+
+  it('uses the admitted Home for standalone MCP Action policy when both Homes have the same subject', async () => {
+    const accountId = 'mcp-local-subject';
+    const payload = Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url');
+    const installed = { token: `header.${payload}.installed`, encryption: null };
+    const openHome = async (version: number, disabled: boolean) => {
+      const home = fastify();
+      onTestFinished(() => home.close());
+      registerAccountHomeHttp(home, { accountId, serverId: `srv_stdio_scope_${version}`, settings: {
+        actionsSettingsV1: { v: 1, actions: {
+          'localServices.actions.openPreview': { enabled: !disabled, toolExposureModes: { mcp: 'direct' } },
+        } },
+      } });
+      return await home.listen({ port: 0, host: '127.0.0.1' });
+    };
+    const installedUrl = await openHome(1, true);
+    const requesterUrl = await openHome(2, false);
+    const requester = bindRequesterSessionCredentialScope({
+      token: `header.${payload}.requester`, encryption: null,
+    }, { serverId: 'srv_stdio_scope_2', serverHttpBaseUrl: requesterUrl });
+    const load = (credentials: typeof requester) => bootstrapAccountSettingsContext({
+      credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false,
+      expectedAccountEncryptionMode: 'plain',
+    });
+    const listed = async (credentials: typeof requester) => {
+      const { mcp } = createExternalMcpServer({
+        credentials, daemonControlTarget: null, machineId: 'scope-machine',
+        serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+          localServices: { enabled: true, inventory: { enabled: true }, launcher: { enabled: true },
+            actions: { enabled: true }, managed: { enabled: true } },
+          browser: { enabled: true, viewTargets: { enabled: true } },
+        }, capabilities: {} }) },
+      });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: 'scope-policy-stdio', version: '1' });
+      try {
+        await mcp.connect(serverTransport);
+        await client.connect(clientTransport);
+        return (await client.listTools()).tools.map(tool => tool.name);
+      } finally {
+        await client.close();
+        await mcp.close();
+      }
+    };
+    const toolName = getActionSpec('localServices.actions.openPreview').bindings?.mcpToolName;
+    await runWithServerHttpBaseUrl(installedUrl, async () => {
+      expect((await load(installed)).source).toBe('network');
+      expect(await listed(installed)).not.toContain(toolName);
+      const snapshot = await runWithServerHttpBaseUrl(requesterUrl, () => load(requester));
+      expect(snapshot.source).toBe('network');
+      expect(await listed(requester)).toContain(toolName);
+    });
   });
 
   it('initializes and discovers Local Service tools after their shared input has been parsed', async () => {

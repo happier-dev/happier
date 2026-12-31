@@ -22,7 +22,7 @@ import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import * as providerRegistryResolve from '@/providers/registry/resolve';
 import * as providerSpawnResolve from '@/providers/spawn/resolve';
 import * as providerRuntimeCredential from '@/providers/spawn/runtimeCredential';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 
@@ -113,7 +113,7 @@ function buildSnapshot(providerSettings: ProviderSettingsV1): ActiveAccountSetti
     settingsVersion: 1,
     loadedAtMs: 1,
     settingsSecretsReadKeys: [],
-    scopeKey: resolveAccountSettingsScopeKeyForToken('provider-resolution-cost-account'),
+    scopeKey: resolveAccountSettingsScopeKey({ token: 'provider-resolution-cost-account' }),
   };
 }
 

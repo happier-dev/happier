@@ -41,7 +41,7 @@ import { resolveProviderContributionRegistryView } from '@/providers/registry/co
 import type { ProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import packageJson from '../../package.json';
 
 import { acquireReviewedRunnerPluginRuntimeLease } from './runnerPluginRuntimeLease';
@@ -338,7 +338,7 @@ describe('production Runner broker readiness', () => {
           storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'fixture-secret', mode: 'plain',
             content: { v: 1, name: 'Fixture', kind: 'apiKey', value: 'fixture-upstream-key' } }) }],
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken('broker-account'),
+        scopeKey: resolveAccountSettingsScopeKey({ token: 'broker-account' }),
       };
       // Account settings, DNS and persisted observation storage are boundaries;
       // catalog assembly, compatibility, registry lookup and eligibility are real.

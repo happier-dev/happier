@@ -3,7 +3,7 @@ import { afterEach, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { createAccountPluginSecretCustodyRouter } from '../context/accountPluginSecretCustody';
 import { createStableDeclaredPluginSecretsHost } from '../context/secrets';
@@ -46,7 +46,7 @@ export function fixture(mode: 'plain' | 'e2ee', options: Readonly<{ keyless?: bo
         throw new Error('Unexpected authenticated Home read');
     });
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: {} })));
-    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token), settings: accountSettingsParse({}),
+    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: token }), settings: accountSettingsParse({}),
         rawSettings: {}, settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials),
         savedSecretResources: [], savedSecretCatalogState: 'ready' });
     const controller = new AbortController();

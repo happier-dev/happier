@@ -63,7 +63,7 @@ import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createRuntimeProviderServices } from '../../src/providers/probe/runtimeServices';
 import { createProviderProbeHttpClient, type ProviderProbeTransportRequest } from '../../src/providers/probe/client';
 import { parseOpenRouterKeyUsage, parseOpenRouterCredits } from '../../../../packages/plugins/openrouter/src/provider/usage/parsers';
-import { resolveAccountSettingsScopeKeyForToken } from '../../src/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '../../src/settings/accountSettings/accountSettingsScopeKey';
 import { homeSavedSecretFixture, publishHomeSavedSecrets } from '../../src/settings/secrets/savedSecretCatalog.testkit';
 
 const generatorSource = readFileSync(new URL('./generateBundledPluginEntries.ts', import.meta.url), 'utf8');
@@ -1292,7 +1292,7 @@ describe('CLI bundled plugin registry projection', () => {
         savedSecretResources: [secret.resource], savedSecretCatalogState: 'ready' as const,
         providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog },
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken('openrouter-fixture-account'),
+        scopeKey: resolveAccountSettingsScopeKey({ token: 'openrouter-fixture-account' }),
       };
       const services = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir: join(repoRoot, 'runtime'),
         registry: readDaemonRegistry(), getAccountSettingsSnapshot: () => snapshot,

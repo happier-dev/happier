@@ -21,7 +21,7 @@ import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAc
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveRunnerSkills, type ResolveRunnerSkillsInput } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SkillArtifactStore } from '@/prompts/skills/library/readSkillLibraryContent';
 import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
@@ -352,7 +352,7 @@ it.each(['registered', 'untracked index parent'] as const)('does not recreate an
         const serverHttpBaseUrl = `http://127.0.0.1:${forwardingAddress.port}`;
         const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
             credentials: runCredentials, serverHttpBaseUrl, isCurrent: async () => true,
-            snapshot: { ...accountSnapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(runCredentials.token) } }));
+            snapshot: { ...accountSnapshot, scopeKey: resolveAccountSettingsScopeKey({ token: runCredentials.token }) } }));
         const resolveRun = (ownerKey: string) => resolveRunnerSkills({ ...runInput, ownerKey, run: { kind: 'requester', operationContext } }, transports);
         const live = await resolveRun('late-parent/runs/live-run');
         expect(live.unavailable).toBeUndefined();

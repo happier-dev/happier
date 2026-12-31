@@ -46,7 +46,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { emptyPromptLibraryRecordV1, loadPromptLibraryCatalogV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import tweetnacl from 'tweetnacl';
@@ -1541,7 +1541,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], promptLibraryCatalog,
-      scopeKey: runWithServerHttpBaseUrl(baseUrl, () => resolveAccountSettingsScopeKeyForToken(token)) });
+      scopeKey: runWithServerHttpBaseUrl(baseUrl, () => resolveAccountSettingsScopeKey({ token: token })) });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'template-delete', serverHttpBaseUrl: baseUrl }));
     expect(await executor.execute('artifact.delete', { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 } },
@@ -1600,7 +1600,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], promptLibraryCatalog,
-      scopeKey: runWithServerHttpBaseUrl('https://retained-guidance-deletion.test', () => resolveAccountSettingsScopeKeyForToken(token)) });
+      scopeKey: runWithServerHttpBaseUrl('https://retained-guidance-deletion.test', () => resolveAccountSettingsScopeKey({ token: token })) });
     const hostDeps = createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'retained-guidance-deletion',
       serverHttpBaseUrl: 'https://retained-guidance-deletion.test' });

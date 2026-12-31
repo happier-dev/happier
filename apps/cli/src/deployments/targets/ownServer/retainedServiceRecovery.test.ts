@@ -60,7 +60,7 @@ import type { RequesterEnvironmentAccessObservation } from '@/api/client/account
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createDaemonDeploymentActionDeps } from '../../createDaemonDeploymentActionDeps';
 import { createOwnServerDeploymentRuntimeForHost } from './ownServerDeploymentHostRuntime';
@@ -553,7 +553,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         async prepareBindings() {
             const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: serverUrl,
                 snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                    settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) }, async isCurrent() { return true; } });
+                    settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) }, async isCurrent() { return true; } });
             const requesterIdentity = selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: identity.homeServerIdentityId,
                 hostAccountAutomation: { accountId: 'owner', custodianAccountId: 'owner', machineId: target.machineId,
                     installationId: installation.installationId } });

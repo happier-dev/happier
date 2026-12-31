@@ -122,7 +122,7 @@ import {
     runWithServerHttpBaseUrl,
 } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 
@@ -935,7 +935,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
         const credentials = { token: 'retained-list-alice', encryption: null } as const;
         const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
         const publishPolicy = (token: string, enabled: boolean, version: number) => setActiveAccountSettingsSnapshot({
-            scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+            scopeKey: resolveAccountSettingsScopeKey({ token: token }),
             settingsVersion: version,
             loadedAtMs: version,
             source: 'network',

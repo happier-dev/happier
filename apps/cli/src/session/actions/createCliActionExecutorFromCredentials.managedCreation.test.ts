@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
@@ -25,7 +25,7 @@ const input = { enrollmentIdentity: { kind: 'existingUser', role: 'personal' },
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } } as const;
 
 function publishPreference(token: string, enabled: boolean) {
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ managedMachineCreationEnabled: enabled }),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
     return createActionSettingsProvider({ scopeKey });
@@ -64,7 +64,7 @@ describe('managed creation preference at CLI Action origination', () => {
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', provenance: {
             v: 1, kind: 'account', authority: 'present_user',
         } })).toString('base64url')}.signature`;
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+        const scopeKey = resolveAccountSettingsScopeKey({ token: token });
         setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ actionsSettingsV1: {
             v: 1, actions: { 'action.invoke': { approvalRequiredSurfaces: ['cli'] } },
         } }), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });

@@ -5,7 +5,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import * as bootstrapModule from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import * as accountServerDepsModule from '@/api/accountServerActionDeps';
 import * as projectSourceDepsModule from '@/session/actions/projectSourceActionDeps';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 import { createCliManagedSessionDefaultsContextLoader } from './cliManagedSessionDefaultsContext';
 import { createPrepareSessionSpawnInput } from './prepareSessionSpawnInput';
@@ -41,7 +41,7 @@ describe('W50-D Session creation hot-path cost contracts', () => {
         loadedAtMs: 1,
         settingsSecretsReadKeys: [],
         source: 'network',
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        scopeKey: resolveAccountSettingsScopeKey(credentials),
         get whenRefreshed() {
           return Promise.resolve(snapshot);
         },

@@ -1,12 +1,12 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createActiveAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from './qualifiedConnectedAccountDaemonPersistence';
 
 const token = 'connected-catalog-account';
-const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+const scopeKey = resolveAccountSettingsScopeKey({ token: token });
 const service = { pluginId: 'happier.connected-account.test', localId: 'api' };
 
 function mockHomeConfigurationRow(row: unknown, status = 200) {

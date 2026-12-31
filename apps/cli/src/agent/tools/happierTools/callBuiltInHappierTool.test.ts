@@ -96,7 +96,7 @@ import {
   commitActiveAccountSettingsSnapshot,
   resetActiveAccountSettingsSnapshotForTests,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 const env = process.env;
 
@@ -364,7 +364,7 @@ describe('callBuiltInHappierTool', () => {
         settingsVersion: 1,
         loadedAtMs: 1,
         settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        scopeKey: resolveAccountSettingsScopeKey(credentials),
       });
     });
 

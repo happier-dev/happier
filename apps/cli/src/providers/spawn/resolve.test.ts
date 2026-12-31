@@ -60,7 +60,7 @@ import {
   setActiveAccountSettingsSnapshot,
   type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SavedSecretCatalogResourceInputV1 } from '@/settings/secrets/savedSecretCatalog';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -751,7 +751,7 @@ describe('provider spawn authorization resolver', () => {
       }] });
     }
     const initial: ActiveAccountSettingsSnapshot = { source: 'network', settings: AccountSettingsSchema.parse({}),
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [key], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [key], scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog } };
     setActiveAccountSettingsSnapshot(initial);
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
@@ -910,7 +910,7 @@ describe('provider spawn authorization resolver', () => {
     const after = makeSettings(true);
     const snapshot = (settings: ProviderSettingsV1, revision: number): ActiveAccountSettingsSnapshot => ({ source: 'network',
       settings: AccountSettingsSchema.parse({}), settingsVersion: revision, loadedAtMs: revision,
-      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       providerConnectionsCatalog: { status: 'ready', revision, catalog: splitProviderSettingsV1(settings).catalog } });
     setActiveAccountSettingsSnapshot(snapshot(before, 1));
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
@@ -1006,7 +1006,7 @@ describe('provider spawn authorization resolver', () => {
       setActiveAccountSettingsSnapshot({
         source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
         providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(providerSettings).catalog },
-        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       });
       const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} });
       vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });

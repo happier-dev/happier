@@ -167,7 +167,7 @@ import {
   setActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { registerSessionSpawnNewRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import {
@@ -301,7 +301,7 @@ function setAccountSettingsBoundary(input: Readonly<{ settings: Readonly<Record<
   const { acpCatalogSettingsV1: _retiredAcpSource, ...rawSettings } = input.settings;
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
     settingsVersion, loadedAtMs: input.loadedAtMs, settingsSecretsReadKeys: [],
-    scopeKey: resolveAccountSettingsScopeKeyForToken(input.token ?? 'token') });
+    scopeKey: resolveAccountSettingsScopeKey({ token: input.token ?? 'token' }) });
   mockAxiosGet.mockImplementation(async (url: string) => {
     const path = new URL(url).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
@@ -588,7 +588,7 @@ describe('Account custody transport compatibility', () => {
     // selection, manifest parsing and Action admission beneath them stay real.
     mockAxiosPost.mockRejectedValue(failure);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-      loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('token') });
+      loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'token' }) });
     const definition = ActionDiscoveryDefinitionV1Schema.parse({ id: 'acme.machine-source/actions/read', kindVersion: 1,
       title: 'Read', description: null, safety: 'safe', placements: [], slash: null, bindings: null, examples: null,
       surfaces: { ui: false, voice: false, agent: false, mcp: false, cli: true, rpc: false, api: false, plugin: false },

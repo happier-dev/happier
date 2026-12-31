@@ -350,12 +350,12 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       const { createCliProfileStoreForOperation } = await import('@/settings/profiles/profileStore');
       const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
       const { promoteSavedSecretWithProviderConnectionsCatalog } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-      const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+      const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
       const { AccountSettingsSchema } = await import('@happier-dev/protocol');
       const old = { material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(f.account.original) },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: getRandomBytes };
       const raw = { retainedFixture: 'before replacement' };
-      const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+      const scopeKey = resolveAccountSettingsScopeKey({ token: token });
       const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: f.credentials,
         serverHttpBaseUrl: f.home.origin, isCurrent: async () => true, snapshot: { source: 'network',
           settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0, loadedAtMs: 1, scopeKey,
@@ -801,7 +801,7 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       const { buildItemSharesKvKeyV1, createItemShareStoreV1 } = await import('@happier-dev/protocol/teams/itemShareRecordV1');
       const { createCliAccountKvJsonTransport } = await import('@/api/client/accountKvJsonTransport');
       const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
-      const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+      const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
       const { repairSavedSecretResourceEnvelopesForOperation } = await import('@/settings/secrets/repairSavedSecretResourceEnvelopes');
       const { AccountSettingsSchema } = await import('@happier-dev/protocol/account/settings/accountSettings');
       const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
@@ -855,7 +855,7 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       await createItemShareStoreV1('saved_secret', createCliAccountKvJsonTransport({ credentials, key: keyName, serverBaseUrl,
         resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }) }))
         .set([{ id: resourceId, audience: { accountIds: [], teamIds: [teamId], groupIds: [] } }]);
-      const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+      const expectedScopeKey = resolveAccountSettingsScopeKey({ token: token });
       const readContext = (serverHttpBaseUrl: string) => createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
         isCurrent: async () => true, snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
           loadedAtMs: 1, scopeKey: expectedScopeKey, settingsSecretsReadKeys: [], savedSecretResources: [] } });

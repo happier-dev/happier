@@ -55,7 +55,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
     readHostAgentExecutionContext?: NonNullable<AccountSettingsSnapshotResolver['readAgentExecutionContext']>;
     installedMcpRequester?: Readonly<{ accountId: string; homeServerIdentityId: Promise<string | null> }>;
     bindMcpRequestAuth?: (requester: Parameters<typeof bindDetachedMcpRequestAuth>[1]) => ReturnType<typeof bindDetachedMcpRequestAuth>;
-    onSettings: (settings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'] | null) => void;
+    onSettings?: (settings: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>['settings'] | null) => void;
 }>) {
     const machineId = input.machineId.trim();
     const authorizationChanged = (phase: AccountSnapshotRefusalPhase) => createProviderErrorV1('provider_authorization_changed', {
@@ -72,7 +72,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
     const resolveSnapshot: AccountSettingsSnapshotResolver = async demand => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
         demand?.signal?.throwIfAborted();
         const unavailable = (phase: AccountSnapshotRefusalPhase) => {
-            input.onSettings(null);
+            input.onSettings?.(null);
             return authorizationChanged(phase);
         };
         const credentials = await input.readCredentials();
@@ -110,7 +110,7 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
         if (!await operation.isCurrent()) throw unavailable('machine_operation_retired_during_refresh');
         const admitted = operation.readSnapshot();
         if (!admitted) throw unavailable('machine_snapshot_unavailable');
-        input.onSettings(admitted.settings);
+        input.onSettings?.(admitted.settings);
         return admitted;
     });
     const installed = input.installedMcpRequester;

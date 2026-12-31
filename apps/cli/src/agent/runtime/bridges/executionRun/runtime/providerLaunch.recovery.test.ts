@@ -52,7 +52,7 @@ import * as persistence from '@/persistence';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 import { buildOpenCodeProviderErrorIssue, projectOpenCodeRuntimeIssueDiagnostic } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents';
 
@@ -115,7 +115,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     const nativeRequests: (AgentSessionOpenRequest | AgentExecutionRunOpenRequest)[] = [];
     const keyRef = formatSharedSavedSecretRefV1('app-provider-key');
     const credentials = { token: 'provider-recovery-test-account', encryption: null };
-    const scopeKey = options.appCredential ? resolveAccountSettingsScopeKeyForToken(credentials.token) : 'recovery-account';
+    const scopeKey = options.appCredential ? resolveAccountSettingsScopeKey(credentials) : 'recovery-account';
     const nativeTurnCredentials: boolean[] = [];
     const nativeInputs: string[][] = [];
     const acceptedNativeInputs: string[][] = [];

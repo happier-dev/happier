@@ -41,7 +41,7 @@ import { resolveProviderSpawnAuthorization } from '@/providers/spawn/resolve';
 import { resolveProviderConnectionForMachine, resolveProviderContributionRegistryView } from '@/providers/registry';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -285,7 +285,7 @@ it.each([
       ...fixture.providerSettings, connections: fixture.providerSettings.connections.map(connection => ({ ...connection,
         displayName: 'Private B source', displayNameMode: 'custom' })),
     })).catalog;
-  const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
+  const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: custodianToken }),
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: custodianCatalog } };
   setActiveAccountSettingsSnapshot(ambient);
   const profileFor = (authorization: unknown) => authorization === `Bearer ${outsiderToken}` ? 'outsider-c' : 'requester-a';
@@ -633,7 +633,7 @@ it.each([
           machineAdmission: { actorAccountId: 'requester-a', custodianAccountId: 'worker-b', role: 'use' },
           // Load needs the list that this same sent connection and key observed.
           selectedProviderConnection,
-          snapshot: { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(requesterToken),
+          snapshot: { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: requesterToken }),
             providerConnectionsCatalog: { status: 'ready', revision: catalogRevision, catalog: requesterCatalog } },
         });
         try {

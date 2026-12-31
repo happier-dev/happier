@@ -65,7 +65,7 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
       if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
       return { status: 404, data: {} };
     });
-    await refreshDemandedActivePromptLibraryCatalog({ token: credentials.token });
+    await refreshDemandedActivePromptLibraryCatalog({ token: credentials.token, scopeKey: resolveAccountSettingsScopeKey(credentials) });
     expect(readPublishedRole()).toMatchObject({ status: 'ready', record: { value: { overrides: {
       builder: { workspaceWrites: 'deny' } } } } });
     expect(reads.filter(path => path !== '/v1/account/entity-rows/prompt-library'
@@ -192,7 +192,7 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
     setActiveAccountSettingsSnapshot({ ...snapshot, source: 'cache', rawSettings: undefined, promptLibraryCatalog: undefined });
     expect(getActiveAccountSettingsSnapshot()?.rawSettings).toBeUndefined();
     expect(getActiveAccountSettingsSnapshot()?.promptLibraryCatalog).toBeUndefined();
-    expect(readActiveMachineSkillInstallArtifactIds({ token: credentials.token,
+    expect(readActiveMachineSkillInstallArtifactIds({ scopeKey: resolveAccountSettingsScopeKey(credentials),
       machineInstallDemand: { target: { serverIdentityId: 'a'.repeat(64), machineId: 'machine-a' },
         libraryServerIdentityId: 'a'.repeat(64) } })).toEqual([]);
   });

@@ -362,7 +362,7 @@ import {
 } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { resolveAccountSettingsScopeKey, resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
@@ -2173,6 +2173,13 @@ export class ApiMachineClient {
         return `${this.machine.id}:${unprefixedMethod}`;
     }
 
+    private get settingsScopeKey(): string | null {
+        const credentials = this.lifecycleDependencies.installedCredentials;
+        return credentials ? runWithServerHttpBaseUrl({
+            serverId: this.machineRuntimeServerId, serverApiUrl: this.machineRuntimeServerHttpBaseUrl,
+        }, () => resolveAccountSettingsScopeKey(credentials)) : null;
+    }
+
     constructor(
         private token: string,
         private machine: Machine,
@@ -3235,7 +3242,7 @@ export class ApiMachineClient {
             return credentials?.token === this.token ? credentials : null;
         } });
         const actionsSettingsProvider = deps?.actionsSettingsProvider ?? createActionSettingsProvider({
-            scopeKey: resolveAccountSettingsScopeKeyForToken(this.token),
+            scopeKey: this.settingsScopeKey,
         });
         this.sessionSpawnV1OutcomeRequired = sessionSpawnV1OutcomeRequired === true;
         this.sessionPendingResetStartInstalled = deps?.sessionPendingResetStartInstalled === true;
@@ -3472,7 +3479,7 @@ export class ApiMachineClient {
                         } : {}),
                     } : {}),
                     actionsSettingsProvider: createActionSettingsProvider({
-                        scopeKey: resolveAccountSettingsScopeKeyForToken(this.token),
+                        scopeKey: this.settingsScopeKey,
                         getAccountSettings: () => executionRunAccountSettings,
                     }),
                 },
@@ -8616,7 +8623,8 @@ export class ApiMachineClient {
         // Socket reconnects retain this Account scope; process-terminal
         // shutdown is the canonical point that retires its Collection cursor
         // retention and active local observers.
-        retirePluginAccountCollectionWatchScope(resolveAccountSettingsScopeKeyForToken(this.token));
+        const scopeKey = this.settingsScopeKey;
+        if (scopeKey) retirePluginAccountCollectionWatchScope(scopeKey);
         this.projectionSchedulingClosed = true;
         this.stopAgentIsolationRootsSubscription?.();
         this.localServiceStartObservationCleanup?.();
@@ -9008,10 +9016,11 @@ export class ApiMachineClient {
         const transportGeneration = this.activeTransportGeneration;
         // A new daemon must observe the existing receipt row before it can know
         // which installs demand the catalog. This is the same key-demand owner.
+        const scopeKey = this.settingsScopeKey;
         let prepared = false;
         if (machineInstallDemand && input.initializeMachineInstallDemand && captured
             && active?.promptLibraryCatalog === undefined
-            && captured.scopeKey === resolveAccountSettingsScopeKeyForToken(this.token)) {
+            && captured.scopeKey === scopeKey) {
             const credentials = await readStoredCredentials();
             input.signal.throwIfAborted();
             if (credentials?.token === this.token) {
@@ -9020,13 +9029,13 @@ export class ApiMachineClient {
             }
         }
         const catalog = prepared ? getActiveAccountSettingsSnapshot()?.promptLibraryCatalog
-            : await refreshDemandedActivePromptLibraryCatalog({ token: this.token, signal: input.signal,
+            : await refreshDemandedActivePromptLibraryCatalog({ token: this.token, scopeKey, signal: input.signal,
                 ...(machineInstallDemand ? { machineInstallDemand } : {}) });
         input.signal.throwIfAborted();
         if (!machineInstallDemand || !captured || !isActiveAccountSettingsSnapshotLifetimeCurrent(captured)
             || !this.isActiveTransportGeneration(transportGeneration)
             || (catalog?.status !== 'ready' && catalog?.status !== 'partial')
-            || readActiveMachineSkillInstallArtifactIds({ token: this.token, machineInstallDemand }).length === 0) return;
+            || readActiveMachineSkillInstallArtifactIds({ scopeKey, machineInstallDemand }).length === 0) return;
         await machineInstallDemand.refresh({ signal: input.signal,
             ...(input.artifactIds ? { artifactIds: input.artifactIds } : {}) });
         input.signal.throwIfAborted();
@@ -9111,7 +9120,7 @@ export class ApiMachineClient {
         const accountId = await this.getAccountId(signal);
         signal.throwIfAborted();
         if (!accountId) throw new Error('account_changes_account_id_unavailable');
-        const accountScopeKey = resolveAccountSettingsScopeKeyForToken(this.token);
+        const accountScopeKey = this.settingsScopeKey;
         if (opts.reason !== 'live' && !transportRecovered && peekObservedAccountEncryptionCurrentness({
             token: this.token, serverBaseUrl: this.machineRuntimeServerHttpBaseUrl,
         })?.pqEnrollmentAvailable) {
@@ -9168,7 +9177,7 @@ export class ApiMachineClient {
                     await this.refreshAllDemandedAccountCatalogs({ token: this.token, signal, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
                     signal.throwIfAborted();
                     publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
-                    publishPluginAccountCollectionWatchInvalidation({
+                    if (accountScopeKey) publishPluginAccountCollectionWatchInvalidation({
                         accountScopeKey,
                         kind: 'reset',
                         changeCursor: result.currentCursor,
@@ -9247,7 +9256,7 @@ export class ApiMachineClient {
                 if (pageFull && nextCursor <= after) {
                     throw new Error('account_changes_cursor_not_advanced');
                 }
-                publishPluginAccountKvChanges(accountScopeKey, changes);
+                if (accountScopeKey) publishPluginAccountKvChanges(accountScopeKey, changes);
                 const followSourcesFull = reason !== 'live' || changes.some(change => change.kind === 'account'
                     && asRecord(change.hint)?.sessionFollows === true);
                 const workflowRunIds = changes.flatMap(change => {
@@ -9400,7 +9409,7 @@ export class ApiMachineClient {
                 const hasPromptLibraryRowChange = catalogPlan.includes('promptLibrary');
                 const machineSkillInstalls = this.lifecycleDependencies.machineSkillInstalls;
                 const installedArtifactIds = new Set(machineSkillInstalls?.target.machineId === this.machine.id
-                    ? readActiveMachineSkillInstallArtifactIds({ token: this.token, machineInstallDemand: machineSkillInstalls }) : []);
+                    ? readActiveMachineSkillInstallArtifactIds({ scopeKey: this.settingsScopeKey, machineInstallDemand: machineSkillInstalls }) : []);
                 const changedInstalledArtifactIds = [...new Set(changes.filter(change => change.kind === 'artifact'
                     && installedArtifactIds.has(change.entityId)).map(change => change.entityId))];
                 const hasPromptLibraryChange = hasPromptLibraryRowChange || changedInstalledArtifactIds.length > 0;

@@ -22,7 +22,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { deriveSettingsSecretsReadKeysForCredentials } from './settingsSecretsKey';
 import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalog';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -129,7 +129,7 @@ describe('Saved Secret reads and current writes beside released Settings', () =>
     });
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://older-home.example',
       machineAdmission: options.machineAdmission, isCurrent: async () => true, snapshot: { source: 'network', settings: AccountSettingsSchema.parse(raw), rawSettings: raw, settingsVersion: version,
-        loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials) } });
+        loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials) } });
     const execute = createCliPersonalSavedSecretActionExecute({ credentials, operationContext,
       home: async () => { throw new Error('A list changes nothing itself'); } });
     return { lost, promoted, readRaw: () => raw, credentials, operationContext,
@@ -169,7 +169,7 @@ describe('Saved Secret reads and current writes beside released Settings', () =>
 
   it.each(['plain', 'e2ee'] as const)('never opens a retained personal secret through the ordinary %s operation', async mode => {
     const home = await olderSecretsHome(mode);
-    const snapshot = await refreshSavedSecretCatalogForOperation({ expectedScopeKey: resolveAccountSettingsScopeKeyForToken(home.credentials.token),
+    const snapshot = await refreshSavedSecretCatalogForOperation({ expectedScopeKey: resolveAccountSettingsScopeKey({ token: home.credentials.token }),
       operationContext: home.operationContext, references: [{ ref: 'second' }] });
     const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot);
     expect(materializer.resolve('second')).toEqual({ status: 'missing' });
@@ -182,7 +182,7 @@ describe('Saved Secret reads and current writes beside released Settings', () =>
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
     const material = resolveCliAccountScopedPredecessorMaterial(credentials);
     const ownerRecipient = material?.type === 'legacy' ? await createEnrolledAccountFixture({ homeId: 'srv_batch_home', accountId: 'batch-account', recoverySecret: material.secret }) : null;
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const raw = { preferredLanguage: 'fr', futureSibling: { preserved: true } };
     const context = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://batch-home.example',
       snapshot: { source: 'network', settings: AccountSettingsSchema.parse(raw), rawSettings: raw, settingsVersion: 4,
@@ -281,7 +281,7 @@ describe('Saved Secret reads and current writes beside released Settings', () =>
 
   it('retains available resource material without discarding an uncharacterized legacy source', async () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'import-account' })).toString('base64url')}.signature`;
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const credentials: StoredCredentials = { token, encryption: null };
     const raw = { secrets: [{ id: 'future-material', name: 'Future', kind: 'token', createdAt: 1, updatedAt: 1,
       encryptedValue: { _isSecretValue: true, encryptedValue: { t: 'future-secret-envelope', c: 'opaque' } } }] };

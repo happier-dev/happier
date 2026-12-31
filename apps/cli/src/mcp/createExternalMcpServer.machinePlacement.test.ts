@@ -12,7 +12,7 @@ import { ACTION_IDS, accountSettingsParse, getActionSpec, isApprovalRequiredByAc
 import { createExternalMcpServer } from './createExternalMcpServer';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV1Schema,
@@ -47,7 +47,7 @@ describe('standalone MCP machine placement', () => {
   let settingsVersion = 0;
   function publishAccountPolicy(token: string, actionsSettingsV1: unknown) {
     const rawSettings = { actionsSettingsV1 };
-    setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(token), source: 'network',
+    setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: token }), source: 'network',
       settingsVersion: ++settingsVersion, settings: accountSettingsParse(rawSettings), rawSettings,
       settingsSecretsReadKeys: [], approvalProfileCatalog: [], loadedAtMs: 1 });
   }

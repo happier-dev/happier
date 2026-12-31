@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 import {
@@ -157,7 +157,7 @@ describe('Voice credential resolver', () => {
     const token = 'cold-voice-account';
     const resourceId = 'cold-voice-key';
     const ref = `happier:shared-secret:v1:${resourceId}`;
-    publishQualified({ scopeKey: resolveAccountSettingsScopeKeyForToken(token), accountValue: 'unused',
+    publishQualified({ scopeKey: resolveAccountSettingsScopeKey({ token: token }), accountValue: 'unused',
       contribution: GOOGLE_STT_CONTRIBUTION, includeSecret: false, secretId: ref });
     const snapshot = getActiveAccountSettingsSnapshot()!;
     const context = createInvocationSavedSecretOperationContextV1({

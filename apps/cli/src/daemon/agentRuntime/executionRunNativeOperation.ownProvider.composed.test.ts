@@ -18,7 +18,7 @@ import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/provide
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { resolveProviderConnectionForMachine } from '@/providers/registry/resolve';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createClaudeAgentRuntime } from '../../../../../packages/plugins/claude/src/agent/runtime/factory';
@@ -90,7 +90,7 @@ it.each(providers.flatMap(provider => (['detached', 'session_owned'] as const).m
             const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
             const snapshot: ActiveAccountSettingsSnapshot = {
                 source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-                scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                scopeKey: resolveAccountSettingsScopeKey(credentials),
                 providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(granted).catalog },
             };
             const selected = selectProviderConnectionForActionV1({ snapshot: snapshot.providerConnectionsCatalog!, connectionId, machineId });

@@ -96,7 +96,7 @@ import { createDeclaredPluginSecretsService } from '@/plugins/runtime/context/se
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -518,7 +518,7 @@ describe('runner daemon PluginServices host', () => {
         const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'external-field' });
         const ownRef = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'own-key' });
         let snapshot: ActiveAccountSettingsSnapshot = {
-            source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken('fixture-token'), settingsVersion: 1, loadedAtMs: 1,
+            source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: 'fixture-token' }), settingsVersion: 1, loadedAtMs: 1,
             settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
             settings: accountSettingsParse(applyAccountSettingsSavedSecretMutation({}, { kind: 'replacePluginSecret', target: { pluginId: 'fixture.plugin', localId: 'token' },
                 expectedSecretId: null, expectedSecretUpdatedAt: null, secretId: ref }).settings),

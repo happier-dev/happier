@@ -13,7 +13,7 @@ import {
   resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 
 import { createDaemonConnectedAccountPurposeBindingRuntime } from './purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
@@ -99,7 +99,7 @@ describe('Account Settings publication consumers', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       connectedPurposeCatalog: { status: 'ready', revision: 1,
         record: { key: 'purposes', value: { v: 1, bindings: [] } } },
     });
@@ -144,7 +144,7 @@ describe('Account Settings publication consumers', () => {
       // The Connected Services projection reaches purpose watches through the
       // runtime's own invalidation, paired with this publication at its one
       // producer; the Account Settings store must not deliver it a second time.
-      notifyActiveAccountConnectedServicesProjection(resolveAccountSettingsScopeKeyForToken(token));
+      notifyActiveAccountConnectedServicesProjection(resolveAccountSettingsScopeKey({ token: token }));
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(resync).not.toHaveBeenCalled();
 
@@ -171,14 +171,14 @@ describe('Account Settings publication consumers', () => {
       vi.mocked(axios.get).mockImplementation(async () => {
         // The transport response races a projection notification. The settled
         // catalog stays in force until this read settles.
-        notifyActiveAccountConnectedServicesProjection(resolveAccountSettingsScopeKeyForToken(token));
+        notifyActiveAccountConnectedServicesProjection(resolveAccountSettingsScopeKey({ token: token }));
         expect(getActiveAccountSettingsSnapshot()?.savedSecretCatalogState).toBe('ready');
         return { status: 200, data: { resources: [sharedRow] } };
       });
       for (let index = 0; index < 25; index++) {
         await hydrateSavedSecretCatalog({ token });
       }
-      notifyActiveAccountConnectedServicesProjection(resolveAccountSettingsScopeKeyForToken(token));
+      notifyActiveAccountConnectedServicesProjection(resolveAccountSettingsScopeKey({ token: token }));
       expect(reconcile).not.toHaveBeenCalled();
 
       vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [] } });

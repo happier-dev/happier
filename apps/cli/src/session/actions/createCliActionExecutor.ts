@@ -36,7 +36,7 @@ import type {
 } from './externalSessions/pluginExternalSessionAdmissionOwner';
 import type { AccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
@@ -312,9 +312,10 @@ export function createCliActionHost(params: CliActionExecutorParams):
           ?? { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
       }
     : invokeHostContributedAction;
-  const actionSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
-    scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
-  });
+  const actionSettingsProvider = params.actionsSettingsProvider ?? runWithServerHttpBaseUrl(
+    params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+    () => createActionSettingsProvider({ scopeKey: params.credentials ? resolveAccountSettingsScopeKey(params.credentials) : null }),
+  );
   const runtimeAccountId = readAccountIdFromToken(params.token) ?? undefined;
   const unreadSettingsFailure = (actionId: ActionId, context: ActionExecutorContext) =>
     actionSettingsProvider.areAccountSettingsUnread?.() && !readExternalActionRequesterPolicy(actionId, context)

@@ -21,7 +21,7 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { accountSettingsParse, createActionExecutor, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createMachineSessionDirectTargetTransport, createMachineSessionTargetPreparation } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
@@ -211,7 +211,7 @@ describe('fresh native Session directory preflight', () => {
       savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials,
       serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
       snapshot: { settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-        scopeKey: resolveAccountSettingsScopeKeyForToken(token), whenRefreshed: null,
+        scopeKey: resolveAccountSettingsScopeKey({ token: token }), whenRefreshed: null,
         connectedPurposeCatalog: { status: 'ready', revision: 1, record: { key: 'purposes',
           value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }) } } } }),
       sessionSpawnDirectTargetTransport: createMachineSessionDirectTargetTransport({ machineId: 'fresh-guest',

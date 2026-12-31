@@ -18,7 +18,7 @@ import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessio
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { writeMemorySettingsToDisk } from '@/settings/memorySettings';
 
@@ -612,7 +612,7 @@ describe('resolveEffectiveCodingPromptText', () => {
             MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS.map(actionId => [actionId, { disabledSurfaces: [disabledSurface] }]),
           ) } };
           const settings = accountSettingsParse(rawSettings);
-          setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken('coding-memory-policy'),
+          setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: 'coding-memory-policy' }),
             source: 'network', settingsVersion: disabledSurface === 'agent' ? 1 : 2, settings, rawSettings,
             settingsSecretsReadKeys: [], loadedAtMs: 1 });
           const text = await resolveEffectiveCodingPromptText({ agentId, toolDelivery, settings, profileId: null });

@@ -9,7 +9,7 @@ import { HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI } from '@/mcp/resources/registerH
 import { createExternalMcpServer as createExternalMcpServerStatic } from '@/mcp/createExternalMcpServer';
 
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -112,7 +112,7 @@ describe('createExternalMcpServer', () => {
       return reset;
     });
     const rawSettings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { [PLANS_RESET_REDEEM_ACTION_ID]: ['mcp'] } } };
-    setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(token), source: 'network',
+    setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: token }), source: 'network',
       settingsVersion: 1, settings: accountSettingsParse(rawSettings), rawSettings,
       settingsSecretsReadKeys: [], approvalProfileCatalog: [], loadedAtMs: 1 });
     const { mcp } = runWithServerHttpBaseUrl(origin, () => createExternalMcpServerStatic({

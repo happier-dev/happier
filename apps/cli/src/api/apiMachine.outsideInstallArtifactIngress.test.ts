@@ -10,7 +10,7 @@ import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@h
 import type { PromptExternalLinkEntryV1 } from '@happier-dev/protocol/prompts/library/promptExternalLinksV1';
 import * as persistence from '@/persistence';
 import type { Machine } from '@/api/types';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -58,7 +58,7 @@ describe('outside-install demand and Artifact Account-change ingress', () => {
             const record = { key: 'external-links' as const, value: { v: 1 as const, links: [...receipts] } };
             clearActiveAccountSettingsSnapshot();
             setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-                loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(scenario === 'other-account' ? 'another-account-token' : credentials.token),
+                loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: scenario === 'other-account' ? 'another-account-token' : credentials.token }),
                 ...(scenario === 'startup' ? {} : {
                     promptLibraryCatalog: { status: 'ready' as const, rows: [{ record, revision: 1 }], tombstones: [], diagnostics: [] },
                 }) });
@@ -79,7 +79,7 @@ describe('outside-install demand and Artifact Account-change ingress', () => {
                     if (scenario === 'lifetime-retired') {
                         clearActiveAccountSettingsSnapshot();
                         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-                            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('replacement-account') });
+                            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'replacement-account' }) });
                     }
                     return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key,
                         revision: key === 'external-links' ? 1 : 2,
@@ -92,7 +92,7 @@ describe('outside-install demand and Artifact Account-change ingress', () => {
                 throw new Error(`Unexpected outside-install request: ${requestPath}`);
             });
             let results: readonly MachineSkillInstallResult[] = [];
-            const client = new ApiMachineClient(credentials.token, machine, undefined, { machineSkillInstalls: {
+            const client = new ApiMachineClient(credentials.token, machine, undefined, { installedCredentials: credentials, machineSkillInstalls: {
                 target: { machineId: machine.id, serverIdentityId: 'srv_install-home' }, libraryServerIdentityId: 'srv_install-home',
                 refresh: async () => {
                     const catalog = getActiveAccountSettingsSnapshot()?.promptLibraryCatalog;
@@ -131,7 +131,7 @@ describe('outside-install demand and Artifact Account-change ingress', () => {
             ...(scenario.startsWith('legacy-') ? {} : { serverIdentityId: scenario === 'other-home' ? 'srv_elsewhere' : 'srv_home' }) }] };
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: { promptExternalLinksV1: links }, settingsVersion: 1,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(scenario === 'other-account' ? 'replacement-account' : credentials.token) });
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: scenario === 'other-account' ? 'replacement-account' : credentials.token }) });
         let catalogReads = 0;
         axiosGet.mockImplementation(async (url: string) => {
             const path = new URL(url).pathname;
@@ -146,7 +146,7 @@ describe('outside-install demand and Artifact Account-change ingress', () => {
             throw new Error(`Unexpected demand request: ${path}`);
         });
         try {
-            await refreshDemandedActivePromptLibraryCatalog({ token: credentials.token, machineInstallDemand: {
+            await refreshDemandedActivePromptLibraryCatalog({ token: credentials.token, scopeKey: resolveAccountSettingsScopeKey(credentials), machineInstallDemand: {
                 target: { machineId: 'machine', serverIdentityId: 'srv_home' }, libraryServerIdentityId: scenario === 'legacy-other-home' ? 'srv_elsewhere' : 'srv_home',
             } });
             const demanded = scenario === 'current' || scenario === 'legacy-current-home';

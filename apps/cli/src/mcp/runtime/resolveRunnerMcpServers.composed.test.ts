@@ -19,7 +19,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareSessionEventMessageViaPort } from '@/api/session/client/transcript/sendMessages';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { prepareActiveMcpServerCatalog, refreshActiveMcpServerCatalogAfterChange } from '@/settings/mcp/hydrateMcpServerCatalog';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
   type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -131,7 +131,7 @@ async function listNativeMcpTools(config: Awaited<ReturnType<typeof resolveRunne
 function snapshot(servers: McpServerCatalogEntryV1[] = []): ActiveAccountSettingsSnapshot {
   return { source: 'network', settings: accountSettingsParse({ mcpServersStrictMode: true }),
     rawSettings: {}, settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [],
-    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+    scopeKey: resolveAccountSettingsScopeKey(credentials),
     mcpServerCatalog: { status: 'ready', authority: 'active', revision: 2, diagnostics: [],
       catalog: { v: 1, servers, bindings: servers.map(entry => ({ id: `binding-${entry.id}`, serverId: entry.id,
         enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 })) } } };
@@ -172,7 +172,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       });
       holdExactHomeProfileAtStorageBoundary();
       await runWithServerHttpBaseUrl(serverUrl, async () => {
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(guest.token);
+        const scopeKey = resolveAccountSettingsScopeKey({ token: guest.token });
         const account = { ...snapshot(), scopeKey, mcpServerCatalog: undefined };
         setActiveAccountSettingsSnapshot(account);
         const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
@@ -525,7 +525,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     let materialReads = 0;
     const configured = { ...server('requester-tools'), env: { FIXTURE_VALUE: { t: 'literal' as const, v: '${PROTECTED_MATERIAL}' } } };
     const selected = { ...snapshot([configured]), scopeKey:
-      runWithServerHttpBaseUrl('https://test-home.example.test', () => resolveAccountSettingsScopeKeyForToken(requesterCredentials.token)) };
+      runWithServerHttpBaseUrl('https://test-home.example.test', () => resolveAccountSettingsScopeKey({ token: requesterCredentials.token })) };
     setActiveAccountSettingsSnapshot(selected);
     const processEnv: NodeJS.ProcessEnv = {};
     Object.defineProperty(processEnv, 'PROTECTED_MATERIAL', { enumerable: true, get() { materialReads += 1; return 'fixture-value'; } });
@@ -1042,7 +1042,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     const serverHttpBaseUrl = session().getServerBinding().serverUrl;
     const captured = { ...base, mcpServerCatalog: { ...base.mcpServerCatalog, catalog: { ...base.mcpServerCatalog.catalog,
       bindings: base.mcpServerCatalog.catalog.bindings.map(rule => ({ ...rule, target: { t: 'project' as const, projectKey: 'project' } })),
-    } }, scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(projectCredentials.token)) };
+    } }, scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey({ token: projectCredentials.token })) };
     const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
       credentials: projectCredentials, snapshot: captured, serverHttpBaseUrl, isCurrent: async () => true,
     }));
@@ -1943,7 +1943,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       isCurrent: async () => true,
     }));
     setActiveAccountSettingsSnapshot({ ...snapshot([server('unrelated-ambient-server')]),
-      scopeKey: resolveAccountSettingsScopeKeyForToken('unrelated-ambient-account') });
+      scopeKey: resolveAccountSettingsScopeKey({ token: 'unrelated-ambient-account' }) });
     const ambient = getActiveAccountSettingsSnapshot();
     const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true, credentialResources: { enabled: true } } }, capabilities: {} });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(features), { status: 200 })));

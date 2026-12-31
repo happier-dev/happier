@@ -17,7 +17,7 @@ import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/prot
 import { createSharedGatewayRegistryTestkit } from '@/plugins/runtime/sharedGatewayRegistry.testkit';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAccountConnectionBrokerSourceOpen } from './accountConnectionSource';
 import { projectProviderBrokerApplication } from './applicationProjection';
@@ -59,7 +59,7 @@ it.each(['own gateway', 'unobserved catalog', 'observed empty catalog', 'catalog
       agentTargetKey: 'agent:happier.agent.claude/claude', protocol: 'openai-responses' });
     if (!application) throw new Error('Expected declared own-source application');
     const { catalog, defaults } = splitProviderSettingsV1(settings);
-    let snapshot: ActiveAccountSettingsSnapshot = { source: 'cache', scopeKey: resolveAccountSettingsScopeKeyForToken('account'),
+    let snapshot: ActiveAccountSettingsSnapshot = { source: 'cache', scopeKey: resolveAccountSettingsScopeKey({ token: 'account' }),
       settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: defaults }), settingsVersion: 1,
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog }, loadedAtMs: 1, settingsSecretsReadKeys: [] };
     const authority: SignedProviderBrokerRouteGrantV2 = { payload: { v: 2, grantId: 'grant', aud: 'happier-provider-broker-route-v2',
@@ -180,13 +180,13 @@ it.each(['own gateway', 'unobserved catalog', 'observed empty catalog', 'catalog
       expect(deniedAccess).toBeNull();
     }
     projectionKind = 'own';
-    snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('different-account') };
+    snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'different-account' }) };
     const changedAccount = await open({ authority: { ...authority, payload: { ...authority.payload,
       consumer: { kind: 'execution_run', executionRunId: 'run-other-account' }, executionRunOccurrenceId: 'occurrence-other-account' } }, signal });
     if (changedAccount) accesses.push(changedAccount);
     expect(changedAccount).toBeNull();
     expect(await positive.revalidate(signal)).toBe(false);
-    snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('account') };
+    snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'account' }) };
     expect(await positive.revalidate(signal)).toBe(true);
     // Missing Home liveness refuses the request. The source handle owns its lifetime.
     consumerAdmitted = false;

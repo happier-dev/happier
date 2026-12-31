@@ -37,7 +37,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { StoredCredentials } from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { canUseLocalRuntimeAccount, isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
@@ -421,7 +421,7 @@ export async function withAccountPluginActionRuntime<T extends CurrentProcessPlu
           && !params.context?.externalActionCredential && !sharedSessionCall)
         || sameAccountSignedAuthorization
         || sameAccountApiTokenAuthorization)
-      && snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
+      && snapshot?.scopeKey === resolveAccountSettingsScopeKey(credentials)
       ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
         isCurrent: async () => isCurrent()
           && (!sameAccountApiTokenAuthorization

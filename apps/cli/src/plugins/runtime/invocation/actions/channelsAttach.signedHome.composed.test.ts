@@ -37,7 +37,7 @@ import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -101,7 +101,7 @@ async function fixture(options: Readonly<{ signingBinding?: boolean }> = {}) {
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+        scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     home.addHook('preHandler', async (request, reply) => {
         paths.push(request.url);

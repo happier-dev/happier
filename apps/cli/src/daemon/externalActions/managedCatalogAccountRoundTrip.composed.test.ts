@@ -3602,7 +3602,7 @@ describe('managed catalog original Account transport', () => {
     const { DATABASE_CONNECTION_RESOURCE_ID_V1 } = await import('@happier-dev/protocol/databases/databaseResourceIdentityV1');
     const { accountSettingsParse } = await import('@happier-dev/protocol/account/settings/accountSettings');
     const { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
-    const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
     const persistence = await import('@/persistence');
     const secret = new Uint8Array(32).fill(mode === 'plain' ? 81 : 82);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
@@ -3637,7 +3637,7 @@ describe('managed catalog original Account transport', () => {
     });
     await persistence.writeStoredCredentialsForServerId(target.serverId, installedCredentials);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(installedCredentials.token) });
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: installedCredentials.token }) });
     await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [target.serverId]: {
       id: target.serverId, name: 'Database Resource', serverUrl, webappUrl: serverUrl, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
       homeConnectionDescriptorAuthority: 'exact', homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId,

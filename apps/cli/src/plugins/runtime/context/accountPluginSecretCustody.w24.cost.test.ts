@@ -9,7 +9,7 @@ import {
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createAccountPluginSecretCustodyRouter } from './accountPluginSecretCustody';
@@ -69,7 +69,7 @@ function createBoundCustodyFixture() {
   const accountId = 'plugin-bound-owner-w24';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null };
-  const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+  const scopeKey = resolveAccountSettingsScopeKey({ token: token });
   const resourceIds = ['bound-0', 'bound-1', 'bound-2', 'bound-3', 'bound-4'] as const;
   const refs = resourceIds.map((id) => formatSharedSavedSecretRefV1(id));
 

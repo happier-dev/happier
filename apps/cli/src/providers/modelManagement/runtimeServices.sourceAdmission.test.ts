@@ -14,7 +14,7 @@ import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunL
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
   withdrawActiveSavedSecretCatalog,
   getActiveAccountSettingsSnapshot,
@@ -84,7 +84,7 @@ it('reads a Team Provider source whose Saved Secret catalog an overlapping refre
     });
     const catalog = splitProviderSettingsV1(settings).catalog;
     const token = 'provider-source-admission-account';
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const resource = {
       resourceId: 'source-key',
       ownerAccountId: 'owner',

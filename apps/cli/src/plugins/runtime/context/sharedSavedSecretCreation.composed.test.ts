@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSharedSavedSecretForPlugin } from './sharedSavedSecretCreation';
 
 it('awaits asynchronous parent admission before creating a shared resource', async () => {
@@ -12,7 +12,7 @@ it('awaits asynchronous parent admission before creating a shared resource', asy
         const rejection = new Error('template_admission_retired');
         await expect(fixture.inHome(() => createSharedSavedSecretForPlugin({
             name: 'Database password', value: 'must-not-be-created', audience: { teamGrants: ['team-reviewed'] },
-            expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
             signal: new AbortController().signal, readCredentials: async () => credentials,
             assertCurrent() {
                 const rejected = Promise.reject(rejection);
@@ -33,7 +33,7 @@ it('retains the opaque candidate reference after a lost create acknowledgement, 
         if (!credentials) throw new Error('Fixture credentials unavailable');
         const result = fixture.inHome(() => createSharedSavedSecretForPlugin({
             name: 'Database password', value: 'lost-acknowledgement-fixture', audience: { teamGrants: ['team-reviewed'] },
-            expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
             signal: new AbortController().signal, readCredentials: async () => credentials, assertCurrent() {},
         }));
         await expect(result).rejects.toMatchObject({ code: 'outcome_unknown', details: {

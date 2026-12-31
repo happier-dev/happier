@@ -14,7 +14,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { AccountSettingsSchema, MachineSetupApplyInputV1Schema } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { prepareExternalActionRequesterAccountAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -59,7 +59,7 @@ describe('original CLI Account finite Project admission', () => {
       : { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey }, credentialProvenance: 'stored_session' };
     const currentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     // This is ordinary Account custody, not a runtime-only policy override:
     // the receiving Account retains the same default Ask requirement.
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({

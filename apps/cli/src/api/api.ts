@@ -104,7 +104,7 @@ import type { ComputerRoutes } from '@/daemon/computer/routes';
 import { createConfidentialActionInputsExecutor, createConfidentialSecretFillExecutor } from '@/daemon/surfaces/confidentialSecretFill';
 import type { CurrentMachineExecutionOriginContext } from './machine/resolveCurrentMachineExecutionOriginContext';
 import { fetchAccountEncryptionCurrentness } from './client/connectedServiceCredentialApi';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { BrowserAutomationRoutes } from '@/daemon/browser/automation/routes';
 import type { ProvisionBrowserAutomationRuntime } from '@/daemon/browser/actions/runtimeActionExecutor';
 import type { BrowserDiagnosticsActionRoutes } from '@/daemon/browser/diagnostics/actionRoutes';
@@ -581,7 +581,7 @@ export class ApiClient {
   }>) {
     return createConfidentialActionInputsExecutor({
       ...(input.secretSources ? { secretSources: input.secretSources } : {}),
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(this.credential.token),
+      expectedScopeKey: resolveAccountSettingsScopeKey(this.credential),
       expectedAccountId: readAccountIdFromToken(this.credential.token),
       serverId: configuration.activeServerId,
       machineId: input.machineId,
@@ -599,7 +599,7 @@ export class ApiClient {
   }>) {
     return createConfidentialSecretFillExecutor({
       ...(input.secretSources ? { secretSources: input.secretSources } : {}),
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(this.credential.token),
+      expectedScopeKey: resolveAccountSettingsScopeKey(this.credential),
       expectedAccountId: readAccountIdFromToken(this.credential.token),
       serverId: configuration.activeServerId,
       machineId: input.machineId,

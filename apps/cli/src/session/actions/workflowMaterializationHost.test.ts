@@ -35,7 +35,7 @@ import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/reque
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderConnectionV1Schema } from '@happier-dev/protocol';
@@ -416,7 +416,7 @@ describe('exact-machine workflow materialization effects', () => {
     const connectionId = connection.id;
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
     const grant = { v: 1 as const, connectionId, connectionSecurityFingerprint: 'sha256:' + 'a'.repeat(64), confirmedAt: 1 };
-    const snapshot = { source: 'network' as const, scopeKey: runWithServerHttpBaseUrl('http://127.0.0.1:41371', () => resolveAccountSettingsScopeKeyForToken(token)),
+    const snapshot = { source: 'network' as const, scopeKey: runWithServerHttpBaseUrl('http://127.0.0.1:41371', () => resolveAccountSettingsScopeKey({ token: token })),
       settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
       providerConnectionsCatalog: { status: 'ready', catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
         accountGrants: enabledOn === 'account' ? [grant] : [],
@@ -445,7 +445,7 @@ describe('exact-machine workflow materialization effects', () => {
     const guest = login('workflow-quiet-guest');
     const installed = login('workflow-quiet-machine-owner');
     const snapshot = (token: string, afterMinutes: number | null) => ({
-      source: 'network' as const, scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      source: 'network' as const, scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       settings: accountSettingsParse({}), rawSettings: { coordinationHelperQuietReport: { afterMinutes } },
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
     });

@@ -15,7 +15,7 @@ import { readDaemonPluginCatalog } from '@/daemon/controlClient';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import type { ActionId, ActionsSettingsV1, FeatureId } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readMcpExecutionSource, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { configuration } from '@/configuration';
 import { readAgentShellSignInRefusal } from '@/session/actions/agentShellAction';
@@ -334,7 +334,7 @@ export async function listAccountTools(request: ToolsRequestContext, overrides?:
   try {
     const actionsSettingsProvider = createActionSettingsProvider({
       accountSettings: context.accountSettings,
-      scopeKey: resolveAccountSettingsScopeKeyForToken(context.credentials.token),
+      scopeKey: resolveAccountSettingsScopeKey(context.credentials),
     });
     const actionsSettings = actionsSettingsProvider.getActionsSettings();
     const [builtInTools, { tools: customTools, warnings }] = await Promise.all([

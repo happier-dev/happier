@@ -20,7 +20,7 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { notificationChannelSettingFieldId } from '@/plugins/settings/notificationChannelSettings';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -106,7 +106,7 @@ it('delivers with the admitted requester’s Account secret and refuses delivery
         const contributes = createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external', existingAgentIds: new Set(),
         }));
-        setActiveAccountSettingsSnapshot(snapshotFor('installed-credential', resolveAccountSettingsScopeKeyForToken(installedToken)));
+        setActiveAccountSettingsSnapshot(snapshotFor('installed-credential', resolveAccountSettingsScopeKey({ token: installedToken })));
         runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority });
         const owner = runtime.pluginNotifications;
         if (!owner) throw new Error('Expected the real notification owner');
@@ -126,7 +126,7 @@ it('delivers with the admitted requester’s Account secret and refuses delivery
             },
         });
         if (!projected) throw new Error('Expected admitted notification requester custody');
-        const snapshot = snapshotFor('requester-credential', resolveAccountSettingsScopeKeyForToken(token));
+        const snapshot = snapshotFor('requester-credential', resolveAccountSettingsScopeKey({ token: token }));
         const requesterAuthorization = rebindRequesterAccountActionContext(projected, projected, {
             authorization: projected, credentials, serverHttpBaseUrl, isCurrent,
             savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl, isCurrent }),

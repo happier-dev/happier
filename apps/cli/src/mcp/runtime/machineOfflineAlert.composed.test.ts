@@ -39,7 +39,7 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDa
 import { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -254,7 +254,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
       externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'alert-installation',
       isApprovalExecutionOriginCurrent: currentness,
       getCurrentTurnWorkDepth, readCredentials: async () => credentials, pluginActionExecutionOwner: 'current_process',
-      actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(credentials),
         getAccountSettings: () => accountSettingsParse(content.t === 'plain' ? content.v : {}) }) });
       return accountExecutor;
     },
@@ -391,7 +391,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
           getServerProfileFn: async () => ({ id: serverId, name: 'Alert Home', serverUrl, createdAt: 1, updatedAt: 1 }),
           createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
             pluginActionExecutionOwner: 'current_process',
-            actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            actionsSettingsProvider: createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(credentials),
               getAccountSettings: () => accountSettingsParse(content.t === 'plain' ? content.v : {}) }) }),
         }));
         return output.json();

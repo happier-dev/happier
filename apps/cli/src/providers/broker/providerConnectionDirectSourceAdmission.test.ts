@@ -29,7 +29,7 @@ import {
   setActiveAccountSettingsSnapshot,
   subscribeActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import { sameProviderConnectionsDirectMaterial } from '@/providers/lifecycle/currentAccountSettingsSnapshot';
@@ -69,7 +69,7 @@ vi.mock('@/persistence', async (importOriginal) => ({
 }));
 
 const token = 'source-account-token';
-const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+const scopeKey = resolveAccountSettingsScopeKey({ token: token });
 const teamsEnabled = FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} });
 const connectionId = ProviderConnectionIdSchema.parse('pc_team_direct_source');
 const contributionKey = 'acme.gateway/gateway';

@@ -6,7 +6,7 @@ import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_AC
 import * as persistence from '@/persistence';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { Machine } from '@/api/types';
 import { ApiMachineClient } from './apiMachine';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -25,7 +25,7 @@ describe('ApiMachine connected metadata demand lifecycle', () => {
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
       clearActiveAccountSettingsSnapshot();
       setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
         connectedPresentationCatalog: { status: 'ready', revision: 1, entries: [], diagnostics: [] },
         connectedAcknowledgementsCatalog: { status: 'ready', revision: 1, entries: [], diagnostics: [] } });
       // Only HTTP and device-local credential/cursor persistence are substituted.

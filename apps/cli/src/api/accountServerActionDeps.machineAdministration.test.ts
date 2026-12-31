@@ -5,7 +5,7 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 const policy = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
     'machines.replacement.set': ['cli', 'agent', 'mcp'],
@@ -23,7 +23,7 @@ describe('ordinary Machine administration through CLI, Agent and MCP', () => {
     beforeEach(() => {
         resetActiveAccountSettingsSnapshotForTests();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ actionsSettingsV1: policy }),
-            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('bound') });
+            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'bound' }) });
         app = fastify();
         app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
         restore = installAxiosFastifyAdapter({ app, origin: 'http://home.test' });

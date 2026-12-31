@@ -16,7 +16,7 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import type { PluginInvocationServicesSeed } from './types';
 import { bindHomeMedia } from './homeMedia';
@@ -33,7 +33,7 @@ it('preserves the real reviewed KLIPY child purpose through Home media HTTP with
     const isCurrent = async () => true;
     const requesterAccount = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, isCurrent,
         snapshot: { source: 'network', settings: AccountSettingsSchema.parse({ askBeforeLoadingExternalGifs: false }),
-            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) } });
+            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) } });
     const target = { kind: 'machine' as const, machineId: 'custodian-machine' };
     const parentInput = { action: { pluginId: 'com.example.parent', localId: 'read' }, input: {} };
     const source = manifest.contributes.mediaSource![0]!;

@@ -16,7 +16,6 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
     resolveAccountSettingsScopeKey,
-    resolveAccountSettingsScopeKeyForToken,
 } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
     clearActiveAccountSettingsSnapshot,
@@ -537,7 +536,7 @@ describe('createAccountPluginSecretCustodyRouter', () => {
                 settingsVersion: 4,
                 loadedAtMs: 1,
                 settingsSecretsReadKeys: [],
-                scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+                scopeKey: resolveAccountSettingsScopeKey({ token: token }),
                 savedSecretCatalogState: 'ready',
                 // Hydrated before the owner removed the grant; the
                 // AccountChange that would have said so never arrived.
@@ -1408,7 +1407,7 @@ describe('createAccountPluginSecretCustodyRouter', () => {
         onTestFinished(() => { axiosGetMock.mockReset(); });
         const snapshot: ActiveAccountSettingsSnapshot = {
             source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-            scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
+            scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
             savedSecretResources: [{ resourceId: 'vault-field', ownerAccountId: machineAdmission.actorAccountId, relationship: 'owner',
                 displayName: 'Vault field', kind: 'password', encryptionMode: 'plain', revision: 1, materialStatus: 'ready', storedContent }],
         };

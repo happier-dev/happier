@@ -26,7 +26,7 @@ import { logger } from '@/ui/logger';
 import { createManagedGuestActivityTransport } from '@/machines/managed/managedActivityTransport';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { commitActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 // Only the socket transport is substituted. Real RPC decoding produces the
@@ -158,7 +158,7 @@ it('wakes a requester guest activity wait only from its exact existing managed-r
     // feed changes also refresh unrelated Saved Secrets through their real owner.
     commitActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken('fixture-token') });
+        scopeKey: resolveAccountSettingsScopeKey({ token: 'fixture-token' }) });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         homeReads.push(new URL(String(url)).pathname);
         if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: {

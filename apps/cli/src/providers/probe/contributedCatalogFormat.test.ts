@@ -33,7 +33,7 @@ import {
 } from './client';
 import { homeSavedSecretFixture, publishHomeSavedSecrets } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 /**
  * A synthetic third-party Provider plugin: it declares a catalog wire format
@@ -212,7 +212,7 @@ describe('externally contributed Provider catalog format', () => {
         const parsersByFormat = plugin.registration('providers', provider.id)?.catalogParsers;
         publishHomeSavedSecrets({ token: 'openrouter-preset-fixture', secrets: [savedKey],
           snapshot: { source: 'network', settings, settingsSecretsReadKeys: [], settingsVersion: 1, loadedAtMs: 1,
-            savedSecretResources: [savedKey.resource], scopeKey: resolveAccountSettingsScopeKeyForToken('openrouter-preset-fixture'),
+            savedSecretResources: [savedKey.resource], scopeKey: resolveAccountSettingsScopeKey({ token: 'openrouter-preset-fixture' }),
             providerConnectionsCatalog: { status: 'ready', revision: 1, catalog } } });
         const service = createRuntimeProviderServices({ machineId, happyHomeDir, registry, client, resolveAddresses,
           getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,

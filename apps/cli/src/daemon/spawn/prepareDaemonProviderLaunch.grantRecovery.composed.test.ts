@@ -11,7 +11,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
@@ -95,7 +95,7 @@ it('continues a stopped Session at the address its connection has now, with the 
     const after = await saveNewAddress({ surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
     const snapshot = (settings: typeof before): ActiveAccountSettingsSnapshot => ({ source: 'network',
       settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
-      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
       providerConnectionsCatalog: { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(settings).catalog } });
     const executable = await writeExecutableShim({ dir: runtime.happyHomeDir,
       fileName: process.platform === 'win32' ? 'codex.cmd' : 'codex',

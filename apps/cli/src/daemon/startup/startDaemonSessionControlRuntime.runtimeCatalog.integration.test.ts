@@ -292,7 +292,7 @@ import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { readCurrentAccountSettingsContentFingerprint } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { verifyRunnerAgentBindingAgainstGeneration } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
@@ -2289,7 +2289,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect((await readStoredCredentials())?.token).toBe(controllerCredentials.token);
         if (finiteRpc) {
             const rawSettings = { actionsSettingsV1: { v: 1, actions: { 'machines.managed.power.set': { enabled: false } } } };
-            setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(alice.token), settingsVersion: 1,
+            setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: alice.token }), settingsVersion: 1,
                 source: 'network', loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
                 settings: AccountSettingsSchema.parse(rawSettings), rawSettings });
         }
@@ -3295,7 +3295,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     : policy === 'deferred-acquire' ? { 'machines.managed.acquire': { approvalRequiredSurfaces: ['cli'] } } : {},
                     ...(policy === 'explicit-delete-waiver' ? { approvalWaivedSurfaces: { 'machines.managed.delete': ['cli'] } } : {}) },
             });
-            return setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsVersion,
+            return setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsVersion,
                 source: 'network', loadedAtMs: Date.now(), settingsSecretsReadKeys: [], settings, rawSettings: settings });
         };
         publishPolicy(1, policy === 'disabled');
@@ -4211,7 +4211,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 .mock.calls.at(-1)?.[0];
             // A change needs the person's own choices: the daemon has read them once.
             getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
-            setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(daemonToken), settingsVersion: 1,
+            setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: daemonToken }), settingsVersion: 1,
                 source: 'network', loadedAtMs: Date.now(), ...readAccountSettingsSecretReadCustody(startParams.credentials),
                 settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(startParams.credentials),
                 settings: AccountSettingsSchema.parse({}), rawSettings: {} });
@@ -22159,7 +22159,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 onTestFinished(resetInMemoryAccountSettingsContextForTests);
                 getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
                 setActiveAccountSettingsSnapshot({
-                    scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                    scopeKey: resolveAccountSettingsScopeKey({ token: 'token-daemon' }), source: 'network', settingsVersion: 1,
                     loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
                 });
                 const client = new ApiMachineClient('token-daemon', {
@@ -22346,7 +22346,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     onTestFinished(resetInMemoryAccountSettingsContextForTests);
                     getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
                     setActiveAccountSettingsSnapshot({
-                        scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                        scopeKey: resolveAccountSettingsScopeKey({ token: 'token-daemon' }), source: 'network', settingsVersion: 1,
                         loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
                     });
                     const client = new ApiMachineClient('token-daemon', {
@@ -22866,7 +22866,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
                 getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
                 setActiveAccountSettingsSnapshot({
-                    scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                    scopeKey: resolveAccountSettingsScopeKey({ token: 'token-daemon' }), source: 'network', settingsVersion: 1,
                     loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
                 });
                 const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');

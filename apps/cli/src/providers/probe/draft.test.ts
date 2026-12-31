@@ -12,7 +12,7 @@ import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/provide
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { resolveProviderAddresses } from '../registry/dnsEvidence';
@@ -507,7 +507,7 @@ describe('draft provider probe service', () => {
       body: Buffer.from(JSON.stringify({ data: [{ id: 'shared-model' }] }), 'utf8'),
     }));
     const ref = 'happier:shared-secret:v1:resource-draft-probe';
-    const currentSnapshot = { ...sharedSecretSnapshot(), scopeKey: resolveAccountSettingsScopeKeyForToken('draft-token') };
+    const currentSnapshot = { ...sharedSecretSnapshot(), scopeKey: resolveAccountSettingsScopeKey({ token: 'draft-token' }) };
     setActiveAccountSettingsSnapshot(currentSnapshot);
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token: 'draft-token', encryption: null });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(

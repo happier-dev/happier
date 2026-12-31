@@ -6,7 +6,7 @@ import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protoco
 import * as persistence from '@/persistence';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { Machine } from '@/api/types';
 import { ApiMachineClient } from './apiMachine';
 import { createExecutionRunAccountSettingsSnapshotResolver } from './machine/resolveExecutionRunAccountSettingsSnapshot';
@@ -72,7 +72,7 @@ describe('ApiMachine notification catalog lifecycle', () => {
       Reflect.set(client, 'executionRunAccountSnapshots', resolver);
       clearActiveAccountSettingsSnapshot();
       setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: runWithServerHttpBaseUrl('https://machine-mcp.test', () => resolveAccountSettingsScopeKeyForToken(credentials.token)),
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: runWithServerHttpBaseUrl('https://machine-mcp.test', () => resolveAccountSettingsScopeKey(credentials)),
         notificationChannelCatalog: { status: 'ready', revision: 1, channels: [], diagnostics: [] } });
       failed = true;
       const sync = () => runWithServerHttpBaseUrl('https://machine-mcp.test', () =>
@@ -111,7 +111,7 @@ describe('ApiMachine notification catalog lifecycle', () => {
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     clearActiveAccountSettingsSnapshot();
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
       notificationChannelCatalog: { status: 'ready', revision: 1, channels: [], diagnostics: [] } });
     // Only HTTP and device-local credential/cursor persistence are substituted.
     // The Machine catch-up, catalog loader, mode admission and publication stay real.

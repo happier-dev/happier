@@ -37,7 +37,7 @@ import {
   subscribeActiveAccountSettingsSnapshot,
   type ActiveAccountSettingsSnapshotListener,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
@@ -70,7 +70,7 @@ vi.mock('@/persistence', async (importOriginal) => ({
 }));
 
 const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner-account' })).toString('base64url')}.signature`;
-const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+const scopeKey = resolveAccountSettingsScopeKey({ token: token });
 const service = Object.freeze({ pluginId: 'acme.accounts', localId: 'work' });
 const generation = Object.freeze({
   occurrenceId: 'occurrence-1',

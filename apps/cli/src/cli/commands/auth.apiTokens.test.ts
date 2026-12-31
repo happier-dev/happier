@@ -19,7 +19,7 @@ import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed/buildEmbedP
 import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { reloadConfiguration } from '@/configuration';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readAccountSettingsReadCustodyIdentity } from '@/settings/secrets/settingsSecretsKey';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -56,7 +56,7 @@ async function saveCliApprovalWaiver(actionId: string): Promise<void> {
   if (!credentials) throw new Error('Expected the stored sign-in for the approval settings fixture');
   setActiveAccountSettingsSnapshot({
     source: 'network',
-    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+    scopeKey: resolveAccountSettingsScopeKey(credentials),
     loadedAtMs: Date.now(),
     settingsVersion: 1,
     // Bootstrap reuses this saved preference only under the same Settings custody.

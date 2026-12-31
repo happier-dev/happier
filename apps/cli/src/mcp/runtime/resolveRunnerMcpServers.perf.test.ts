@@ -12,7 +12,7 @@ import { resolveRunnerMcpServers } from './resolveRunnerMcpServers';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 const capabilityResolutionCounts = vi.hoisted(() => ({ calls: 0 }));
@@ -248,7 +248,7 @@ describe('resolveRunnerMcpServers startup cost contracts (CM-B1 / CM-B2)', () =>
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: runWithServerHttpBaseUrl(serverUrl, () => resolveAccountSettingsScopeKeyForToken(credentials.token)),
+      scopeKey: runWithServerHttpBaseUrl(serverUrl, () => resolveAccountSettingsScopeKey(credentials)),
       mcpServerCatalog: {
         status: 'ready',
         authority: 'active',

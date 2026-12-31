@@ -46,7 +46,7 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import type { MachineWorkSummaryV1 } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -91,7 +91,7 @@ describe('managed inventory CLI Home adapter', () => {
   beforeEach(() => {
     resetActiveAccountSettingsSnapshotForTests();
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ actionsSettingsV1: policy }),
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('bound') });
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'bound' }) });
     socketBoundary.respond = undefined;
     socketBoundary.connections.length = 0;
     app = fastify();
@@ -676,7 +676,7 @@ describe('managed inventory CLI Home adapter', () => {
     const factoryToken = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     if (factory) setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ actionsSettingsV1: policy }),
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(factoryToken) });
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: factoryToken }) });
     const factoryResult = factory ? await createCliActionExecutorFromCredentials({
       credentials: { token: factoryToken, encryption: null, credentialProvenance: 'stored_session' }, serverId: 'route-home', serverIdentityId: 'srv_home',
       serverApiUrl: 'http://home.test', pluginActionExecutionOwner: 'current_process',
@@ -1156,7 +1156,7 @@ describe('managed inventory CLI Home adapter', () => {
       return resolvedPool;
     });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ actionsSettingsV1: policy }),
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
     const cli = executor({ credentials: decodeStoredCredentials({ token }) ?? undefined }, token);
     await expect(invoke(cli, surface, 'machines.managed.get', { homeId: 'srv_home', managedId: machine.id }))
       .resolves.toEqual({ ok: true, result: machine });
@@ -1195,7 +1195,7 @@ describe('managed inventory CLI Home adapter', () => {
     });
     const settings = AccountSettingsSchema.parse({ actionsSettingsV1: setupPolicy });
     setActiveAccountSettingsSnapshot({ source: 'network', settings,
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
     const environment = MachineSetupApplyInputV1Schema.parse({ homeId: 'srv_home', machineId: 'controller-1', targets: [{
       homeId: 'srv_home', machineId: 'controller-1', desiredRevision: 0, exclusions: [], recipePlans: [], sources: [
       { kind: 'accountPresetOpaque', presetId: 'preset-1', presetRevision: 2, contentEncryptionMode: 'plain' },

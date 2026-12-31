@@ -119,7 +119,7 @@ import {
   resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
@@ -392,7 +392,7 @@ it(
           settingsVersion: 1,
           loadedAtMs: 1,
           settingsSecretsReadKeys: [],
-          scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+          scopeKey: resolveAccountSettingsScopeKey({ token: token }),
         });
         publishAccountSettings();
         const actionsSettingsProvider = createActionSettingsProvider({

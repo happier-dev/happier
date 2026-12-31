@@ -3,7 +3,7 @@ import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnection
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { withdrawSavedSecretCatalogInSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalog';
 import { createInvocationSavedSecretOperationContextV1 } from './savedSecretOperationContext';
 
@@ -14,7 +14,7 @@ function sourceSnapshot(version: number): ActiveAccountSettingsSnapshot {
   const resourceDataKey = new Uint8Array(32).fill(version);
   return {
     source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: version,
-    loadedAtMs: version, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [],
+    loadedAtMs: version, scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [],
     savedSecretCatalogState: 'ready', savedSecretResources: [{
       resourceId: 'provider-key', ownerAccountId: 'owner', relationship: 'owner', displayName: 'Provider key',
       kind: 'apiKey', revision: version, encryptionMode: 'e2ee', materialStatus: 'ready', resourceDataKey,

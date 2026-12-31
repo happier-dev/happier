@@ -16,7 +16,7 @@ import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridge
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { readSessionTeamCredentialApplications } from '@/session/services/sessionTeamCredentialProviderCatalog';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 import {
@@ -153,7 +153,7 @@ it.each([
       : { status: 403, data: {} });
     const operation = requester === 'guest' ? createInvocationSavedSecretOperationContextV1({
       credentials: identities.atHop.credentials, serverHttpBaseUrl,
-      snapshot: { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(identities.atHop.credentials.token) },
+      snapshot: { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: identities.atHop.credentials.token }) },
       isCurrent: async () => true,
     }) : undefined;
     const { accountId, credentials } = identities.installed;

@@ -27,7 +27,6 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { readProtectedSessionDataKeyScope } from '../client/openSessionDataEncryptionKey';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveUsageLimitRecoveryEnabled } from '@/features/usageLimitRecoveryFeatureGate';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSessionTurnBeginPublication } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { SessionTurnPublicationRejectedError } from './client/transport/mutations/deliverSessionTurnMutation';
 import { logger } from '@/ui/logger'
@@ -2306,6 +2305,14 @@ export class ApiSessionClient extends EventEmitter {
             isSignalReady: () => this.isDaemonPluginCatalogSignalReady(),
             getLifetimeSignal: () => this.terminalPendingSettlementOperationAbortController.signal,
         }).read;
+        const readSessionAccountSettings = () => {
+            const admitted = options.actionsSettingsProvider?.getAccountSettings;
+            if (admitted) return admitted();
+            const credentials = this.runtimePrincipalCredentials ?? this.ownerCredentials;
+            if (!credentials) return null;
+            const snapshot = getActiveAccountSettingsSnapshot();
+            return snapshot?.scopeKey === resolveAccountSettingsScopeKey(credentials) ? snapshot.settings : null;
+        };
         this.usageLimitRecoveryRuntime = createSessionUsageLimitRecoveryRuntime({
             sessionId: this.sessionId,
             currentMachineId: options.localMachineId ?? null,
@@ -2329,10 +2336,7 @@ export class ApiSessionClient extends EventEmitter {
             }),
             getAccountSettings: () => this.runSessionRequest(() => {
                 if (!this.hasOwnerMetadataAuthority()) return null;
-                const admitted = options.actionsSettingsProvider?.getAccountSettings;
-                if (admitted) return admitted();
-                const snapshot = getActiveAccountSettingsSnapshot();
-                return snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(this.token) ? snapshot.settings : null;
+                return readSessionAccountSettings();
             }),
             isFeatureEnabled: () => resolveUsageLimitRecoveryEnabled({ serverUrl: this.transport.serverUrl }),
             daemonOwner: {
@@ -2630,9 +2634,7 @@ export class ApiSessionClient extends EventEmitter {
             allowTogetherPendingDrain: () => {
                 const protectedSettings = this.getProtectedSessionSettings();
                 if (protectedSettings !== undefined) return protectedSettings?.sessionPendingQueueDrainMode === 'drain_all';
-                const snapshot = getActiveAccountSettingsSnapshot();
-                return snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(this.token)
-                    && snapshot.settings.sessionPendingQueueDrainMode === 'drain_all';
+                return this.runSessionRequest(() => readSessionAccountSettings()?.sessionPendingQueueDrainMode === 'drain_all');
             },
             resolvePendingClaimDeliveryTiming: (requested) => {
                 if (this.protectedSettingsCarrier === 'observed' && !this.getProtectedSessionSettings()) {

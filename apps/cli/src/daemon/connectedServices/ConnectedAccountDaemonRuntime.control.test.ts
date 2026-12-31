@@ -26,7 +26,7 @@ import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { PluginError, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import {
@@ -173,7 +173,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       onTestFinished(() => fixture.dispose());
       const actor = 'requester';
       const token = `e30.${Buffer.from(JSON.stringify({ sub: actor })).toString('base64url')}.signature`;
-      const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+      const expectedScopeKey = resolveAccountSettingsScopeKey({ token: token });
       const operationContext = createInvocationSavedSecretOperationContextV1({
         credentials: { token, encryption: null }, serverHttpBaseUrl: 'http://127.0.0.1:1',
         isCurrent: async () => true, secretSources: fixture.host,

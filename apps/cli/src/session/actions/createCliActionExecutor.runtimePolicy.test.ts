@@ -12,7 +12,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
@@ -235,7 +235,7 @@ describe('runtime Actions policy binding', () => {
         v: 1, actions: { 'action.spec.get': { enabled } },
       } }),
     });
-    const aliceScopeKey = resolveAccountSettingsScopeKeyForToken('runtime-alice');
+    const aliceScopeKey = resolveAccountSettingsScopeKey({ token: 'runtime-alice' });
     publishToolPolicy(aliceScopeKey, false);
     const aliceSettings = getActiveAccountSettingsSnapshot()!.settings;
     const serverBinding = Object.freeze({
@@ -269,7 +269,7 @@ describe('runtime Actions policy binding', () => {
     await expect(invoke()).resolves.toMatchObject({ ok: true });
     publishToolPolicy(aliceScopeKey, false, 3);
     await expect(invoke()).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
-    publishToolPolicy(resolveAccountSettingsScopeKeyForToken('runtime-bob'), true);
+    publishToolPolicy(resolveAccountSettingsScopeKey({ token: 'runtime-bob' }), true);
     await expect(invoke()).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
   });
 

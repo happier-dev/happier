@@ -39,7 +39,7 @@ import {
   getActiveAccountSettingsSnapshot,
   setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { logger } from '@/ui/logger';
 
 import { admitProviderBrokerTestStream, createBrokerProviderRegistry } from './providerBroker.testkit';
@@ -69,7 +69,7 @@ it('keeps admitted Team custody through a missing Home resource on wakes and clo
   const previousSnapshot = getActiveAccountSettingsSnapshot();
   clearActiveAccountSettingsSnapshot();
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('token') });
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'token' }) });
   const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
     Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} })));
   onTestFinished(() => {

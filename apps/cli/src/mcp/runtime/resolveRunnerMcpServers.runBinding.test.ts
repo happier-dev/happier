@@ -22,7 +22,7 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createNativeAgentSessionInteractionHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { startExecutionRun } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
 import { executeBoundedBackendRun } from '@/agent/runtime/bridges/executionRun/bounded/loop';
@@ -104,7 +104,7 @@ describe('Session-owned Run MCP binding', () => {
     const { token } = credentials;
     const settings = accountSettingsParse({});
     const accountSettingsSnapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token), mcpServerCatalog: { status: 'ready' as const,
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }), mcpServerCatalog: { status: 'ready' as const,
         authority: 'active' as const, revision: 1, diagnostics: [], catalog: { v: 1 as const, servers: [], bindings: [] } } };
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: accountSettingsSnapshot,
       serverHttpBaseUrl: home.serverUrl, isCurrent: async () => !lifetime.signal.aborted });
@@ -170,7 +170,7 @@ describe('Session-owned Run MCP binding', () => {
     onTestFinished(() => authority.close());
 
     const accountSettingsSnapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1,
-      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
       mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, diagnostics: [],
         catalog: { v: 1 as const, servers: [], bindings: [] } } };
     const mcpOptions = { session: parent, credentials, accountSettings: settings, accountSettingsSnapshot,
@@ -358,7 +358,7 @@ describe('Session-owned Run MCP binding', () => {
     if (admitted) parent.getServerBinding = () => admitted.home;
     const settings = accountSettingsParse({ mcpServersStrictMode: false });
     const runCatalogSnapshot = { source: 'network' as const, settings, rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      scopeKey: resolveAccountSettingsScopeKey(credentials),
       mcpServerCatalog: { status: 'unavailable' as const, reason: 'unreachable' as const } };
     const operationContext = admitted ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot: runCatalogSnapshot,
       serverHttpBaseUrl: admitted.home.serverUrl, isCurrent: async () => !lifetime.signal.aborted }) : null;
@@ -472,7 +472,7 @@ describe('Session-owned Run MCP binding', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       savedSecretCatalogState: 'ready',
       savedSecretResources: [staleResource],
       mcpServerCatalog: { status: 'ready', authority: 'active', revision: 3, diagnostics: [], catalog },
@@ -584,7 +584,7 @@ describe('Session-owned Run MCP binding', () => {
       v: 1, actions: { 'session.terminalComposer.clear': { approvalRequiredSurfaces: ['agent'] } },
     } });
     const accountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
       mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
         catalog: { v: 1, servers: [], bindings: [] } } } satisfies import('@/settings/accountSettings/activeAccountSettingsSnapshot').ActiveAccountSettingsSnapshot;
     const binding = await resolveRunnerMcpServers({

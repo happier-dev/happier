@@ -42,7 +42,7 @@ import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/cus
 import { selectRequesterMcpEnvironment } from '@/mcp/runtime/requesterMcpEnvironment';
 import { startTestMcpHttpServer } from '@/mcp/bridges/remoteMcpBridge.testkit';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createWorkflowCodeModeConnection, type WorkflowCodeMcpBrokerOpener } from './createWorkflowCodeModeConnection';
@@ -141,7 +141,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     };
     const catalog = makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } });
     const snapshot = makeSnapshot({
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      scopeKey: resolveAccountSettingsScopeKey(credentials),
       revision: 1,
       catalog: {
         ...catalog,
@@ -263,7 +263,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       credentialProvenance: 'stored_session' as const,
     };
     const ready = makeSnapshot({
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      scopeKey: resolveAccountSettingsScopeKey(credentials),
       revision: 1,
       catalog: { v: 1, servers: [], bindings: [] },
     });
@@ -429,7 +429,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       return originalFetch(resource, init);
     });
     cleanups.push(() => fetchSpy.mockRestore());
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
     let currentSnapshot = makeSnapshot({
       scopeKey,
       revision: 1,
@@ -750,7 +750,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       encryption: null,
       credentialProvenance: 'stored_session',
     } as never;
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
     const catalog = makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } });
     const selected = { ...catalog.servers[0]!, name: 'fixture-source' };
     catalog.servers[0] = selected;
@@ -979,7 +979,7 @@ describe('openWorkflowCodeModeMcpBroker requester environment', () => {
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
     const { catalog, requests, childEnvironment } = await referencingCatalog(directory);
     const credentials = { token: makeToken(accountId), encryption: null, credentialProvenance: 'stored_session' as const };
-    const snapshot = makeSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), revision: 1, catalog });
+    const snapshot = makeSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), revision: 1, catalog });
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       snapshot, readSourceSnapshot: () => snapshot, isCurrent: async () => true, ...(machineAdmission ? { machineAdmission } : {}) });
     // Without an operation context the broker reads Account settings from the Home boundary; it is offline here.

@@ -74,7 +74,7 @@ import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secret
 import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, computeExternalActionRequestEnvelopeDigestV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
@@ -1366,7 +1366,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const accountSettings = AccountSettingsSchema.parse({ sessionAgentSpawnPolicyV1: { allowModelOverride: false } });
     if (surface === 'agent') setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettings,
       rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: runWithServerHttpBaseUrl(homeUrl, () => resolveAccountSettingsScopeKeyForToken(token)),
+      scopeKey: runWithServerHttpBaseUrl(homeUrl, () => resolveAccountSettingsScopeKey({ token: token })),
       promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1, record: emptyPromptLibraryRecordV1('role-overrides') }],
         tombstones: [], diagnostics: [] },
     });
@@ -1759,7 +1759,7 @@ describe('createCliActionDeps workflow boundary', () => {
     } : undefined;
     const guestStat = vi.fn(async () => localWorkspaceSource.stat(tmpdir()));
     const rawSettings = { workDepthLimit: 2 };
-    const source = { source: 'network' as const, scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+    const source = { source: 'network' as const, scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       settings: AccountSettingsSchema.parse(rawSettings), rawSettings, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1 };
     // Account currentness and HTTP are external boundaries. The captured holder,
     // factory, catalog hydration and fresh materializer remain real.
@@ -2210,7 +2210,7 @@ describe('createCliActionDeps workflow boundary', () => {
     });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(workflowAccountPersonToken),
+      scopeKey: resolveAccountSettingsScopeKey({ token: workflowAccountPersonToken }),
       promptLibraryCatalog: { status: 'ready', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
         record: PromptLibraryRecordV1Schema.parse(emptyPromptLibraryRecordV1(key)) })), tombstones: [], diagnostics: [] },
     });
@@ -3050,7 +3050,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const invocationHome = { serverId: 'profile', serverApiUrl: 'https://session-home.test' };
     if (viaSession) setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}),
       rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: runWithServerHttpBaseUrl(invocationHome, () => resolveAccountSettingsScopeKeyForToken(credentials.token)),
+      scopeKey: runWithServerHttpBaseUrl(invocationHome, () => resolveAccountSettingsScopeKey(credentials)),
       promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1,
         record: PromptLibraryRecordV1Schema.parse({ key: 'role-overrides', value: { v: 1, overrides: {} } }) }],
         tombstones: [], diagnostics: [] },

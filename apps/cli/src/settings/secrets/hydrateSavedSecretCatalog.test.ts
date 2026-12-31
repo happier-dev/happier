@@ -16,7 +16,7 @@ import {
   setActiveAccountSettingsSnapshot,
   subscribeActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalog';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -89,7 +89,7 @@ function plainSavedSecretMaterialFixture() {
 describe('Saved Secret catalog hydration', () => {
   it('captures reference revisions from metadata without acquiring Secret material', async () => {
     const token = 'reference-only-token';
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), rawSettings: {},
       settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
     const context = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null }, snapshot,
@@ -121,7 +121,7 @@ describe('Saved Secret catalog hydration', () => {
   it('retains one captured holder across source observations and in-flight catalog commits', async () => {
     const token = 'captured-source-token';
     const initial = { source: 'network' as const, settings: AccountSettingsSchema.parse({ preferredLanguage: 'en' }), rawSettings: { preferredLanguage: 'en' },
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       promptLibraryCatalog: { status: 'loading' as const } };
     let source: import('@/settings/accountSettings/activeAccountSettingsSnapshot').ActiveAccountSettingsSnapshot | null = initial;
     const context = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null }, snapshot: initial,
@@ -203,7 +203,7 @@ describe('Saved Secret catalog hydration', () => {
 
   it('retains exact invocation catalog cleanup across preference and data reobservation and retires late writes', async () => {
     const token = 'connected-invocation-token';
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), rawSettings: {},
       settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
     let current = true;
@@ -239,7 +239,7 @@ describe('Saved Secret catalog hydration', () => {
     const token = 'provider-invocation-cleanup-token';
     const admitted = { status: 'ready' as const, revision: 7, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 };
     const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), rawSettings: {},
-      settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       providerConnectionsCatalog: admitted };
     let current = true;
     const context = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null }, snapshot,
@@ -277,7 +277,7 @@ describe('Saved Secret catalog hydration', () => {
     const aliceToken = 'alice-token';
     const bobToken = 'bob-token';
     const alice = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(aliceToken) };
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: aliceToken }) };
     setActiveAccountSettingsSnapshot(alice);
     const activeAlice = getActiveAccountSettingsSnapshot();
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token: aliceToken, encryption: null });
@@ -286,7 +286,7 @@ describe('Saved Secret catalog hydration', () => {
     const resourceDataKey = new Uint8Array(32).fill(11);
     const resourceId = 'requester-resource';
     const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(bobToken);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: bobToken });
     const context = createInvocationSavedSecretOperationContextV1({
       credentials: { token: bobToken, encryption: hasKey ? { type: 'dataKey', machineKey, publicKey } : null },
       snapshot: { ...alice, settings: AccountSettingsSchema.parse({}), scopeKey }, serverHttpBaseUrl: 'https://bob-home.example', isCurrent: async () => true,
@@ -349,7 +349,7 @@ describe('Saved Secret catalog hydration', () => {
 
   it('leaves retained requester material unopened and withdraws captured readers after Settings replacement or retirement', async () => {
     const token = 'bob-token';
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     let current = true;
     const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({ secrets: [{
       id: 'bob-secret', name: 'Bob', kind: 'token', createdAt: 1, updatedAt: 1,
@@ -375,7 +375,7 @@ describe('Saved Secret catalog hydration', () => {
 
   it('retires requester material when admission changes during a catalog response', async () => {
     const token = 'bob-token';
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     let current = true;
     const context = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null },
       snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
@@ -390,7 +390,7 @@ describe('Saved Secret catalog hydration', () => {
 
   it('reports the ended lifetime when saved-secret catalog admission follows retirement of lazy settings', async () => {
     const token = 'bob-token';
-    const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const expectedScopeKey = resolveAccountSettingsScopeKey({ token: token });
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null },
       snapshot: null, serverHttpBaseUrl: 'https://bob-home.example', isCurrent: async () => false,
       loadSettingsSnapshot: async () => ({ source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
@@ -406,7 +406,7 @@ describe('Saved Secret catalog hydration', () => {
 
   it('uses lazy settings that finish loading while catalog admission awaits currentness', async () => {
     const token = 'bob-token';
-    const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const expectedScopeKey = resolveAccountSettingsScopeKey({ token: token });
     const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: expectedScopeKey };
     let settingsPrepared: Promise<void>;
@@ -428,7 +428,7 @@ describe('Saved Secret catalog hydration', () => {
     expect(typeof promote).toBe('function');
     if (typeof promote !== 'function') throw new Error('missing_saved_secret_composite_transport');
     const token = 'account-token';
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 4,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
@@ -461,13 +461,13 @@ describe('Saved Secret catalog hydration', () => {
     const token = 'invocation-token';
     const home = { serverId: 'invocation-home', serverApiUrl: 'https://invocation-home.example' };
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 8,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('ambient-token') });
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'ambient-token' }) });
     const ambient = getActiveAccountSettingsSnapshot();
     let current = true;
     const context = runWithServerHttpBaseUrl(home, () => createInvocationSavedSecretOperationContextV1({
       credentials: { token, encryption: null }, serverHttpBaseUrl: home.serverApiUrl,
       snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 4,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
       isCurrent: async () => current,
     }));
     const scopeKey = context.readSnapshot()!.scopeKey!;
@@ -493,13 +493,13 @@ describe('Saved Secret catalog hydration', () => {
 
   it('refuses another Home scope before reading or writing saved secrets', async () => {
     const token = 'invocation-token';
-    const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const expectedScopeKey = resolveAccountSettingsScopeKey({ token: token });
     const home = { serverId: 'invocation-home', serverApiUrl: 'https://invocation-home.example' };
     const isCurrent = vi.fn(async () => true);
     const operationContext = runWithServerHttpBaseUrl(home, () => createInvocationSavedSecretOperationContextV1({
       credentials: { token, encryption: null }, serverHttpBaseUrl: home.serverApiUrl, isCurrent,
       snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 4,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
     }));
     expect(operationContext.readSnapshot()?.scopeKey).not.toBe(expectedScopeKey);
     const input = SharedSavedSecretPromoteInputV1Schema.parse({ resourceId: 'isolated-import', displayName: 'Imported', kind: 'token',
@@ -533,7 +533,7 @@ describe('Saved Secret catalog hydration', () => {
   it('refuses a value-free Broker Saved Secret at fresh hydration admission', async () => {
     const { ref, inline, broker, value, materialRow } = plainSavedSecretMaterialFixture();
     const token = 'fixture-account-token';
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
@@ -555,7 +555,7 @@ describe('Saved Secret catalog hydration', () => {
       kind: 'bindPluginSecret', target, expectedSecretId: null, expectedSecretUpdatedAt: null, secretId: ref,
     });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse(settings), settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
     const custody = createAccountPluginSecretCustodyRouter().resolve({
       pluginId: target.pluginId, declaration: { id: target.localId, custody: 'account' },
@@ -594,7 +594,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     vi.mocked(axios.get).mockResolvedValue({
       status: 200,
@@ -647,7 +647,7 @@ describe('Saved Secret catalog hydration', () => {
     const name = 'Owner key';
     const key = new Uint8Array(32).fill(8);
     const content = { v: 1 as const, name, kind: 'token' as const, value: 'fixture' };
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
     const context = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
@@ -696,7 +696,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     vi.mocked(axios.get).mockResolvedValue({
       status: 200,
@@ -756,7 +756,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     vi.mocked(axios.get).mockResolvedValue({
       status: 200,
@@ -840,7 +840,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     // The operation read checks the Account's encryption currentness before the materials row.
     const materials = {
@@ -930,7 +930,7 @@ describe('Saved Secret catalog hydration', () => {
       source: 'shared_resource',
     });
     await expect(readSavedSecretMaterializerForOperation({
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       references: [{ ref: encryptedRef, revision: 2 }],
     })).rejects.toMatchObject({
       reason: 'reference_unavailable',
@@ -958,7 +958,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       savedSecretCatalogState: 'ready',
       savedSecretResources: [{
         resourceId,
@@ -995,7 +995,7 @@ describe('Saved Secret catalog hydration', () => {
     const token = 'account-token';
     const resourceId = 'resource-home-away';
     const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const credentials = { token, encryption: null };
     persistenceMocks.readStoredCredentials.mockResolvedValue(credentials);
     const initial = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
@@ -1049,7 +1049,7 @@ describe('Saved Secret catalog hydration', () => {
           encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey,
             recipientPublicKey: publicKey, randomBytes: length => new Uint8Array(length).fill(13) })).toString('base64') } };
     };
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const initial = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
       settingsSecretsReadKeys: [], scopeKey };
     setActiveAccountSettingsSnapshot(initial);
@@ -1108,7 +1108,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       savedSecretCatalogState: 'ready',
       savedSecretResources: [{
         resourceId: 'resource-e2ee',
@@ -1159,7 +1159,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [settingsKey],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       savedSecretCatalogState: 'ready',
       savedSecretResources: [{
         resourceId: 'resource-e2ee',
@@ -1208,7 +1208,7 @@ describe('Saved Secret catalog hydration', () => {
       setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({
         profiles: [profile], secretBindingsByProfileId: { [profile.id]: { PROFILE_SECRET: ref } },
       }), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(token), savedSecretCatalogState: 'ready', savedSecretResources: [resource(1)] });
+        scopeKey: resolveAccountSettingsScopeKey({ token: token }), savedSecretCatalogState: 'ready', savedSecretResources: [resource(1)] });
       persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
       const current = state === 'revoked' || state === 'optional' ? [] : [resource(state === 'rotated' ? 2 : 1)];
       vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: current.map(row => ({
@@ -1230,7 +1230,7 @@ describe('Saved Secret catalog hydration', () => {
       const ambient = getActiveAccountSettingsSnapshot();
       const input = { profile, accountSettings: snapshot.settings, settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
         savedSecretResources: snapshot.savedSecretResources, foregroundSatisfiedSecretRequirementNames: [],
-        expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token), operationContext, secretSources: undefined };
+        expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }), operationContext, secretSources: undefined };
       const launch = Promise.resolve().then(() => resolveLaunchProfileSavedSecretEnvironment(input));
       if (state === 'revoked') {
         await expect(launch).rejects.toMatchObject({ reason: 'reference_forbidden', requirementName: 'PROFILE_SECRET' });
@@ -1260,7 +1260,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       savedSecretCatalogState: 'ready',
       savedSecretResources: [{
         resourceId,
@@ -1285,7 +1285,7 @@ describe('Saved Secret catalog hydration', () => {
     };
 
     await expect(refreshSavedSecretCatalogForOperation({
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       secretReferenceOverlay: overlay,
     })).rejects.toMatchObject({
       reason: 'reference_forbidden',
@@ -1297,7 +1297,7 @@ describe('Saved Secret catalog hydration', () => {
 
   it('acquires only the selected reference batch at operation admission and keeps unselected material', async () => {
     const token = 'account-token';
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const plainRow = (resourceId: string, revision: number, value: string) => ({
       resourceId, ownerAccountId: 'owner-account', displayName: resourceId, kind: 'apiKey' as const,
       encryptionMode: 'plain' as const, revision, materialStatus: 'ready' as const,
@@ -1357,12 +1357,12 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
 
     await expect(refreshSavedSecretCatalogForOperation({
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       secretReferenceOverlay: {
         v: 1,
         bindings: { API_KEY: { ref: 'personal-secret' } },
@@ -1387,11 +1387,11 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
 
     const admission = await refreshSavedSecretCatalogAdmissionForOperation({
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       references: [{ ref }],
     });
     expect(admission.catalogRead).toBe(false);
@@ -1415,11 +1415,11 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
 
     await expect(refreshSavedSecretCatalogForOperation({
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       references: [{ ref, revision: 1 }],
     })).rejects.toMatchObject({
       reason: 'reference_collision_migration_required',
@@ -1451,7 +1451,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     persistenceMocks.readStoredCredentials.mockResolvedValue({
       token,
@@ -1500,7 +1500,7 @@ describe('Saved Secret catalog hydration', () => {
     });
 
     await expect(refreshSavedSecretCatalogForOperation({
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       references: [{ ref, revision: 3 }],
     })).rejects.toMatchObject({
       reason: 'reference_corrupt',
@@ -1518,7 +1518,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
     vi.mocked(axios.get).mockResolvedValue({
@@ -1555,7 +1555,7 @@ describe('Saved Secret catalog hydration', () => {
     });
 
     await expect(refreshSavedSecretCatalogForOperation({
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       references: [{ ref, revision: 5 }],
     })).rejects.toMatchObject({
       reason: 'reference_corrupt',
@@ -1573,7 +1573,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
     vi.mocked(axios.get).mockResolvedValue({
@@ -1610,7 +1610,7 @@ describe('Saved Secret catalog hydration', () => {
     });
 
     const refreshed = await refreshSavedSecretCatalogForOperation({
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       references: [{ ref, revision: 8 }],
     });
 
@@ -1640,7 +1640,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
     vi.mocked(axios.get).mockImplementation(async () => {
@@ -1678,7 +1678,7 @@ describe('Saved Secret catalog hydration', () => {
     });
 
     const refreshed = await refreshSavedSecretCatalogForOperation({
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       references: [{ ref }],
     });
 
@@ -1688,7 +1688,7 @@ describe('Saved Secret catalog hydration', () => {
       profile: { ...AIBackendProfileSchema.parse({ id: 'current-profile', name: 'Current',
         envVarRequirements: [{ name: 'API_KEY', kind: 'secret', required: true }] }), secretBindings: { API_KEY: ref } },
       accountSettings: refreshed.settings, settingsSecretsReadKeys: [], foregroundSatisfiedSecretRequirementNames: [],
-      expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       secretSources: undefined,
     })).resolves.toEqual({ API_KEY: 'current-value' });
     expect(axios.get).toHaveBeenCalledTimes(2);
@@ -1725,7 +1725,7 @@ describe('Saved Secret catalog hydration', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     persistenceMocks.readStoredCredentials.mockResolvedValue({ token, encryption: null });
     const publications = vi.fn();
@@ -1759,7 +1759,7 @@ describe('Saved Secret catalog hydration', () => {
       });
       await hydrateSavedSecretCatalog({ token });
       await refreshSavedSecretCatalogForOperation({
-        expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+        expectedScopeKey: resolveAccountSettingsScopeKey({ token: token }),
         references: [{ ref }],
       });
       expect(axios.get).toHaveBeenCalledTimes(3);

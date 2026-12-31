@@ -41,7 +41,7 @@ import {
 import type { ProviderSettingsV1 } from '@happier-dev/protocol';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createProviderProbeHttpClient } from '@/providers/probe/client';
@@ -124,7 +124,7 @@ async function sourceFixture(sourceMachineId = machineId, encrypted = false, reg
     ? sealSavedSecretResourceStoredContentV1({ resourceId: 'cloudflare-secret', mode: 'e2ee', resourceDataKey,
       randomBytes: length => new Uint8Array(length).fill(19), content: secretContent })
     : sealSavedSecretResourceStoredContentV1({ resourceId: 'cloudflare-secret', mode: 'plain', content: secretContent });
-  const buildSnapshot = (): ActiveAccountSettingsSnapshot => ({ source: 'cache', scopeKey: resolveAccountSettingsScopeKeyForToken(custodianHomeToken),
+  const buildSnapshot = (): ActiveAccountSettingsSnapshot => ({ source: 'cache', scopeKey: resolveAccountSettingsScopeKey({ token: custodianHomeToken }),
     settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
     savedSecretCatalogState: 'ready', savedSecretResources: secretPresent ? [{ resourceId: 'cloudflare-secret',

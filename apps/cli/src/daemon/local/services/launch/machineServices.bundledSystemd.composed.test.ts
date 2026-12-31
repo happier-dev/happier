@@ -18,7 +18,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 async function createSystemdHostFixture(unitCount = 1, listenerInventory?: ListenerInventory) {
     const root = await mkdtemp(join(tmpdir(), 'happier-bundled-systemd-'));
@@ -452,7 +452,7 @@ process.stdout.write(${JSON.stringify(rows.join('\n') + '\n')});
                 machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', ...(role ? { role } : {}) },
                 serverHttpBaseUrl: 'https://home.example.test', isCurrent: async () => true,
                 snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
-                    loadedAtMs: 0, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+                    loadedAtMs: 0, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) } });
             const capturedContext = { ...serviceContext, machineAdmission: undefined };
             for (const role of ['use', undefined] as const) {
                 const callsBeforeDeniedCapturedControl = await readFile(callsPath, 'utf8');

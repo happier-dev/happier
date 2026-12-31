@@ -32,7 +32,6 @@ import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountR
 import { createPrepareSessionSpawnInput } from './prepareSessionSpawnInput';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readSessionCreationAccountSettingsContext } from './cliManagedSessionDefaultsContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -53,7 +52,7 @@ it('does not load fresh defaults while preparing an ordinary attached Session', 
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const prepare = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain',
     sessionId: 'parent-session', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
     savedSecretOperationContext: operation,
@@ -90,7 +89,7 @@ it.each([
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: hasSnapshot ? { settings: accountSettingsParse(rawSettings), rawSettings,
       settingsVersion: 3, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token) } : null });
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }) } : null });
   const get = vi.spyOn(axios, 'get').mockRejectedValue(new Error('retained start must use its captured data'));
   const request = vi.spyOn(axios, 'request').mockRejectedValue(new Error('retained start must use its captured data'));
   const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('retained start must use its captured data'));
@@ -131,7 +130,7 @@ it.each([
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const controllerAccess = { custodian: { accountId: 'owner' },
     installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url') };
   vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
@@ -165,7 +164,7 @@ it('starts a Crew row that names no Agent on the lead\'s Agent and Provider mode
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const prepare = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain',
     sessionId: 'lead', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
     savedSecretOperationContext: operation,
@@ -191,7 +190,7 @@ it('uses the Account Machine selector when a named Project has no placement and 
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
       isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
         loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+        scopeKey: resolveAccountSettingsScopeKey(credentials) } });
     vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
     const machine = (id: string) => ({ id, active: true, activeAt: Date.now(),
       managedMachineRef: null, revokedAt: null, replacedByMachineId: null });
@@ -240,7 +239,7 @@ it.each([true, false])('uses the receiving Machine catalog to prepare a contribu
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const deps = createCliActionDeps({ credentials, token: credentials.token, mode: 'plain',
     sessionId: '', ctx: null, serverId: home.serverId, serverHttpBaseUrl: home.serverHttpBaseUrl,
     serverIdentityId: home.serverId, savedSecretOperationContext: operation });
@@ -292,7 +291,7 @@ it('selects the requester’s Connected Account for an Agent declared only by th
   const operation = createInvocationSavedSecretOperationContextV1({ credentials: requester, serverHttpBaseUrl: home.serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(requester.token) } });
+      scopeKey: resolveAccountSettingsScopeKey({ token: requester.token }) } });
   const deps = createCliActionDeps({ credentials: requester, token: requester.token, mode: 'plain',
     sessionId: '', ctx: null, ...home, serverIdentityId: home.serverId, savedSecretOperationContext: operation });
   const input = { executionTarget, agentTarget, directory: { kind: 'path' as const, path: '/repo' } };
@@ -320,7 +319,7 @@ it.each([
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse(rawSettings), rawSettings, settingsVersion: 987654321,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   vi.spyOn(axios, 'request').mockImplementation(async config =>
     config.url?.endsWith('/v1/teams/get') ? { status: 404, data: { error: 'team_not_found' } }
       : { status: 200, data: { homeDefaults: null } });
@@ -364,7 +363,7 @@ it('preserves the CLI requester’s pool when the receiving Machine has no local
       legs: groupIds.map(groupId => ({ group: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId },
         fallback: { agentTarget, modelId: 'test-model' } })), models: [],
     }] }), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const readDefaults = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
   const inventory = { spawnConnectedServicesList: async () => { throw new Error('Pool admission uses its pinned groups'); } };
   const context = { surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
@@ -408,7 +407,7 @@ it('preserves the auth authoring refusal for a native Codex target with a Muse s
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
   const listInventory = vi.fn(async () => ({ items: [{ serviceId: 'happier.agent.muse/muse-account',
     profiles: [{ profileId: 'muse-contributor' }] }] }));

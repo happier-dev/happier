@@ -51,13 +51,13 @@ await Promise.all([import('./api'), import('./apiMachine')]);
 
 /** The Account feed consumes the active settings snapshot; this suite resets modules per case. */
 async function seedActiveAccountSnapshot(token: string): Promise<void> {
-  const [{ setActiveAccountSettingsSnapshot }, { accountSettingsParse }, { resolveAccountSettingsScopeKeyForToken }] = await Promise.all([
+  const [{ setActiveAccountSettingsSnapshot }, { accountSettingsParse }, { resolveAccountSettingsScopeKey }] = await Promise.all([
     import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
     import('@happier-dev/protocol/account/settings/accountSettings'),
     import('@/settings/accountSettings/accountSettingsScopeKey'),
   ]);
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
 }
 
 type ServedSessionRow = Readonly<{ transferredKey: Uint8Array; metadata: string; metadataLayoutVersion: number }>;

@@ -19,7 +19,7 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { homeSavedSecretFixture, publishHomeSavedSecrets } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import * as vercelGateway from '../../../../../packages/plugins/vercel-ai-gateway/src/manifest';
 
 import { createProviderProbeHttpClient, type ProviderProbeTransportRequest } from './client';
@@ -69,7 +69,7 @@ it('reads Vercel Gateway credits once with the saved API key and the activated p
       source: 'cache' as const,
       providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog },
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], savedSecretResources: [savedKey.resource],
-      scopeKey: resolveAccountSettingsScopeKeyForToken('fixture-vercel-credits-account'),
+      scopeKey: resolveAccountSettingsScopeKey({ token: 'fixture-vercel-credits-account' }),
       settings: AccountSettingsSchema.parse({
         providerDefaultModelSelectionsByAgentTargetKeyV1: defaults,
       }),

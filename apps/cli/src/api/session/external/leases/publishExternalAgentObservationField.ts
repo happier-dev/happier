@@ -23,7 +23,7 @@ import { deepEqual } from '@/utils/deterministicJson';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 export type PublishExternalAgentObservationFieldInput = Readonly<{
     sessionId: string;
@@ -84,26 +84,27 @@ function hasSameDurableObservationLink(
 
 async function dispatchExternalSessionReadyNotification(
     input: ReadyNotificationInput,
-    home: Pick<StoredCredentials, 'token' | 'encryption'> & Readonly<{ serverUrl: string }>,
+    credentials: StoredCredentials,
+    serverUrl: string,
 ): Promise<void> {
     const settings = getActiveAccountSettingsSnapshot();
-    const scopeKey = runWithServerHttpBaseUrl(home.serverUrl, () => resolveAccountSettingsScopeKeyForToken(home.token));
+    const scopeKey = runWithServerHttpBaseUrl(serverUrl, () => resolveAccountSettingsScopeKey(credentials));
     if (!settings || settings.source === 'none' || settings.scopeKey !== scopeKey) {
         return;
     }
     const push = new PushNotificationClient(
-        home.token, { encryption: home.encryption }, home.serverUrl, undefined, configuration.serverUrl,
+        credentials.token, { encryption: credentials.encryption }, serverUrl, undefined, configuration.serverUrl,
     );
     await dispatchActivityNotificationAsync({
         settings: settings.settings,
         settingsSecretsReadKeys: settings.settingsSecretsReadKeys,
         expoPushSender: push,
         readAccountSessionDeliveryMutedScopes: () => readAccountSessionDeliveryMutedScopes({
-            token: home.token, serverHttpBaseUrl: home.serverUrl, accountId: readAccountIdFromToken(home.token) ?? '',
+            token: credentials.token, serverHttpBaseUrl: serverUrl, accountId: readAccountIdFromToken(credentials.token) ?? '',
         }),
         fetchSessionNotificationContext: (sessionId) => fetchSessionById({
             reason: 'session-notification',
-            ...home, sessionId, accessProjectionVersion: 1,
+            token: credentials.token, encryption: credentials.encryption, serverUrl, sessionId, accessProjectionVersion: 1,
         }),
         settledFinished: true,
         event: {
@@ -146,7 +147,7 @@ export function createExternalAgentObservationFieldPublisher(
         }
         const dispatchReadyNotification = params.dispatchReadyNotification
             ?? ((notification: ReadyNotificationInput) => dispatchExternalSessionReadyNotification(
-                notification, { token: credentials.token, encryption: credentials.encryption, serverUrl },
+                notification, credentials, serverUrl,
             ));
 
         let reservedBoundaryId: string | null = null;

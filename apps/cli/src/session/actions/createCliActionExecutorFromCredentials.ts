@@ -162,7 +162,7 @@ import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protoc
 import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { readAdmittedActionRequesterAccountId, readWorkflowReviewVerifierRequester } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCustody';
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
 import { reconcileExternalActionTarget, requiresManagedMachineDaemonIngress, resolveManagedControlControllerTarget, resolveExternalActionMachineTarget, resolveSelectedExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
@@ -866,7 +866,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             isCurrent: async () => !invocationSignal?.aborted })
         : verifierRequester?.savedSecretOperationContext ?? params.savedSecretOperationContext
         ?? params.requesterSessionBootstrap?.savedSecretOperationContext
-        ?? (snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
+        ?? (snapshot?.scopeKey === resolveAccountSettingsScopeKey(credentials)
           ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: approvalServerApiUrl,
               isCurrent: async () => getActiveAccountSettingsSnapshotLifetimeToken() === snapshotLifetime
                 && getActiveAccountSettingsSnapshot()?.scopeKey === snapshot.scopeKey
@@ -965,7 +965,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               pluginIds: [contribution.pluginId],
               scopedActionRuntime: { credentials,
                 actionsSettingsProvider: params.actionsSettingsProvider ?? createActionSettingsProvider({
-                  scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                  scopeKey: resolveAccountSettingsScopeKey(credentials),
                 }),
                 ...(savedSecretOperationContext ? { savedSecretOperationContext } : {}) },
             });
@@ -1654,7 +1654,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       if (actionId !== 'machines.managed.acquire' || context?.externalActionExecutionAuthorization || context?.surface === 'rpc') return null;
       if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
       const provider = params.actionsSettingsProvider ?? createActionSettingsProvider({
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        scopeKey: resolveAccountSettingsScopeKey(credentials),
       });
       return resolveActionOriginationPreferenceFailureV1(actionId, {
         managedMachineCreationEnabled: provider.getAccountSettings?.()?.managedMachineCreationEnabled,
@@ -1873,7 +1873,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
         }
         const policy = params.actionsSettingsProvider ?? createActionSettingsProvider({
-          scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+          scopeKey: resolveAccountSettingsScopeKey(credentials),
         });
         const authority = context.authority === 'account_automation' ? 'account_automation' : resolveInvocationAuthority({
           credential: 'terminal', surface: 'cli',
@@ -2387,7 +2387,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   });
                   if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
                   const policy = params.actionsSettingsProvider ?? createActionSettingsProvider({
-                    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                    scopeKey: resolveAccountSettingsScopeKey(credentials),
                   });
                   if (!isActionEnabledByActionsSettings(actionId, policy.getActionsSettings(), { surface: 'cli', placement: context.placement ?? null })) {
                     return actionFailure('action_disabled');
@@ -2637,7 +2637,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 if (machineProofRequired && !settlesChoicesHere) {
                   if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
                   const policy = params.actionsSettingsProvider ?? createActionSettingsProvider({
-                    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                    scopeKey: resolveAccountSettingsScopeKey(credentials),
                   });
                   const settings = policy.getActionsSettings();
                   if (!isActionEnabledByActionsSettings(parsedActionId.data, settings, { surface: 'cli', placement: context.placement ?? null })) {
@@ -3267,7 +3267,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             // The scoped Account selection already directed this exact declaration to
             // the signed Machine placement owner. Its unresolved fallback still uses the
             // canonical executor, which is also the only path for Account effects.
-            const provider = createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+            const provider = createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(credentials) });
             const pluginExecutor = createDaemonPluginActionExecutor({
               base: { execute: executeWithFullExecutor },
               requestPluginActionExecution: createPluginActionRequestOwner(routeHostChildAction(credentials)),

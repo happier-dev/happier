@@ -38,7 +38,7 @@ import { readControllerDeploymentDispatch, relaysWorkflowDeploymentBackup } from
 import { createActionExecutionHookDeps } from './createActionExecutionHookDeps';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { consumeDeferredCliApprovalResult, subscribeCliApprovalChanges, type CliApprovalRequestedHandler } from './approvals/deferredResult';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { createLiveCliApprovalOrigin } from './approvals/liveOrigin';
@@ -139,10 +139,10 @@ export function createCliActionExecutorHarness(
     } = baseDeps;
     return scopedDeps;
   })();
-  const actionSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider();
-  const originationSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
-    scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
-  });
+  const actionSettingsProvider = params.actionsSettingsProvider ?? runWithServerHttpBaseUrl(
+    params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+    () => createActionSettingsProvider({ scopeKey: params.credentials ? resolveAccountSettingsScopeKey(params.credentials) : null }),
+  );
   // While this computer doesn't know an encrypted person's choices, stand-ins switch off what an Agent does by itself.
   // Their sealed decision already admitted a Workflow step's own Agent, so its start and its later messages use the
   // defaults. Choices their App has sent apply here as on their own computer.
@@ -179,7 +179,7 @@ export function createCliActionExecutorHarness(
     projectAction: async args => {
       if (requiresOriginalCliFiniteAdmission(args.actionId, args.context, args.input)
         && isUnpreservableOriginalCliApproval(args.actionId, args.input, args.context,
-          readHostActionsSettings(args.context), originationSettingsProvider)) {
+          readHostActionsSettings(args.context), actionSettingsProvider)) {
         return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
       }
       return await baseDepsForRuntime.projectAction!(args);
@@ -557,7 +557,7 @@ export function createCliActionExecutorHarness(
   const resolveContext = (context: (ActionExecutorContext & Pick<RpcActionExecutorContext, 'machineAdmission'>) | undefined,
     actionId?: string) => {
     const accountSettings = !context?.externalActionExecutionAuthorization && context?.surface !== 'rpc'
-      ? originationSettingsProvider.getAccountSettings?.() : null;
+      ? actionSettingsProvider.getAccountSettings?.() : null;
     const receivingRequesterDecision = actionId === 'approval.request.decide' && context?.requesterApprovalDecision;
     return {
       ...(context ?? {}),
@@ -627,7 +627,7 @@ export function createCliActionExecutorHarness(
           sessionMemoryEnabled: params.sessionMemoryEnabled }).available)
           return { ok: false, errorCode: 'action_disabled', error: 'action_disabled' };
         if (surface === 'cli' && isUnpreservableOriginalCliApproval(dispatch.actionId, parsed.result.data, context,
-          readHostActionsSettings(context), originationSettingsProvider))
+          readHostActionsSettings(context), actionSettingsProvider))
           return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
       }
       const dispatchContext = context.actionRequestId ? context : { ...context, actionRequestId: randomUUID() };

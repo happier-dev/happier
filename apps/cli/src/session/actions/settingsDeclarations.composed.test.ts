@@ -14,7 +14,7 @@ import { z } from 'zod/mini';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
@@ -796,10 +796,10 @@ describe('CLI declared Account settings', () => {
     const { createCliSettingsDeclarationActionFixture } = await import('./settingsDeclarationAction.test-support');
     const serverHttpBaseUrl = 'https://settings-home.test';
     const credentials = { token: 'admitted-settings-requester', encryption: null };
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ workDepthLimit: 2 }),
       settingsVersion: 13, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken('focused-settings-owner') });
+      scopeKey: resolveAccountSettingsScopeKey({ token: 'focused-settings-owner' }) });
     const incumbent = getActiveAccountSettingsSnapshot();
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, isCurrent: async () => true,
       snapshot: { source: 'network', settings: accountSettingsParse({ workDepthLimit: 3 }),
@@ -834,7 +834,7 @@ describe('CLI declared Account settings', () => {
       machineRetentionDefaultsV1: { v: 1, unknown: siblingPolicy } } };
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(content.v),
       rawSettings: content.v, settingsVersion: version, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
     const createOwner = () => createCliActionExecutor({ token, sessionId: 'settings-parity',
       getCurrentSessionMetadata: () => ({ path: '/repo', machineId: 'machine' }), serverId: 'settings-home',
       serverHttpBaseUrl: 'http://settings.test', mode: 'plain', ctx: null, credentials: { token, encryption: null } });

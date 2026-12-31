@@ -60,7 +60,7 @@ import { configuration } from '@/configuration';
 import { readProjectAccountRows, getActiveProjectAccountRowsSnapshot, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
     clearActiveAccountSettingsSnapshot,
     getActiveAccountSettingsSnapshot,
@@ -253,7 +253,7 @@ function admitAccountSnapshot(token = 'token') {
     clearActiveAccountSettingsSnapshot();
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+        scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
 }
 
 async function createRefreshingMachineClient(token: string, machine: Machine) {
@@ -292,7 +292,7 @@ beforeEach(() => {
     withdrawActiveProjectAccountRowsSnapshot();
     admitAccountSnapshot();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} })));
-    const accountScopeKey = resolveAccountSettingsScopeKeyForToken('token');
+    const accountScopeKey = resolveAccountSettingsScopeKey({ token: 'token' });
     retirePluginAccountCollectionWatchScope(accountScopeKey);
     publishPluginAccountCollectionWatchInvalidation.mockClear();
     publishPluginAccountSettingsWatchInvalidation.mockClear();
@@ -304,7 +304,7 @@ beforeEach(() => {
 afterEach(() => {
     unsubscribeCollection();
     unsubscribeSettings();
-    retirePluginAccountCollectionWatchScope(resolveAccountSettingsScopeKeyForToken('token'));
+    retirePluginAccountCollectionWatchScope(resolveAccountSettingsScopeKey({ token: 'token' }));
     clearActiveAccountSettingsSnapshot();
     vi.mocked(globalThis.fetch).mockRestore();
     vi.useRealTimers();
@@ -1303,7 +1303,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         const stored = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
             providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
         let relevantTail = false;
         let catalogReads = 0;
@@ -1745,7 +1745,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         const account = await db.account.create({ data: { id: `saved-secret-material-cost-${additive}`, encryptionMode: 'plain' } });
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
-            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('token'),
+            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'token' }),
             savedSecretCatalogState: 'ready', savedSecretResources: [] });
         expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: account.id, resourceId: retainedSecretId,
             displayName: 'Existing credential', kind: 'apiKey', encryptionMode: 'plain',
@@ -1803,7 +1803,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             .toMatchObject({ status: 'updated', revision: 0 });
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
             providerConnectionsCatalog: { status: 'ready', revision: 0, catalog } });
         let revision = 1;
         let kind: 'settings' | 'preference' | 'material' | 'read-key' | 'team-read-key' = 'settings';
@@ -1889,7 +1889,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         const stored = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: {} as never, rawSettings: {}, settingsVersion: 7,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         let revision = 1;
         mockAccountGet(async (url: string) => {
             const path = new URL(url).pathname;
@@ -1908,7 +1908,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         });
         const machine: Machine = { id: 'prompt-library-machine', encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
-        const client = new ApiMachineClient(credentials.token, machine);
+        const client = new ApiMachineClient(credentials.token, machine, undefined, { installedCredentials: credentials });
         const settingsHint = vi.fn();
         client.onAccountSettingsVersionHint(settingsHint);
         try {
@@ -1931,7 +1931,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         const stored = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: {} as never, settingsVersion: 7,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         let revision = 1;
         const control = { status: 'present', revision: 1, content: { t: 'plain', v: {
             v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [],
@@ -2026,7 +2026,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             // no daemon-only content key or synthetic empty snapshot substitutes for it.
             await warmActiveAccountSettingsSnapshotBestEffort({ credentials, notificationChannels: 'skip' });
             await vi.waitFor(() => expect(getActiveAccountSettingsSnapshot()).toMatchObject({
-                source: 'network', settingsVersion: 7, scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                source: 'network', settingsVersion: 7, scopeKey: resolveAccountSettingsScopeKey(credentials),
             }));
             const sync = () => (client as unknown as { syncChangesOnConnect(options: { reason: 'live' }): Promise<void> }).syncChangesOnConnect({ reason: 'live' });
             await sync();
@@ -2569,7 +2569,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             settingsVersion: 1,
             loadedAtMs: 1,
             settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKeyForToken('token'),
+            scopeKey: resolveAccountSettingsScopeKey({ token: 'token' }),
         });
         const machine: Machine = {
             id: 'machine-1',
@@ -2600,7 +2600,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             throw new Error(`unexpected url: ${url}`);
         });
         writeAccountChangesCursor.mockClear();
-        const client = new ApiMachineClient('token', machine);
+        const client = new ApiMachineClient('token', machine, undefined, { installedCredentials: { token: 'token', encryption: null } });
         client.onConnectedServicesProjection(async () => {});
         const revalidate = vi.fn(async () => {
             throw new Error('managed_provider_revalidation_failed');
@@ -2695,7 +2695,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         publishPluginAccountCollectionWatchInvalidation.mockClear();
         publishPluginAccountSettingsWatchInvalidation.mockClear();
 
-        const client = new ApiMachineClient('token', machine);
+        const client = new ApiMachineClient('token', machine, undefined, { installedCredentials: { token: 'token', encryption: null } });
         client.onConnectedServicesProjection(async () => {});
         await (client as any).syncChangesOnConnect({ reason: 'reconnect' });
 
@@ -2706,7 +2706,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             revision: 11,
         });
         expect(publishPluginAccountCollectionWatchInvalidation).toHaveBeenCalledWith({
-            accountScopeKey: resolveAccountSettingsScopeKeyForToken('token'),
+            accountScopeKey: resolveAccountSettingsScopeKey({ token: 'token' }),
             kind: 'collection',
             pluginId: 'example.tasks',
             collectionId: 'tasks',
@@ -4603,11 +4603,11 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         publishPluginAccountCollectionWatchInvalidation.mockClear();
 
         writeAccountChangesCursor.mockImplementationOnce(async () => {
-            expect(readPluginAccountAvailabilityChangeKey(resolveAccountSettingsScopeKeyForToken('token'), 'example.tasks')).toBe('9\u0000');
+            expect(readPluginAccountAvailabilityChangeKey(resolveAccountSettingsScopeKey({ token: 'token' }), 'example.tasks')).toBe('9\u0000');
         });
 
         const onAccountSettingsVersionHint = vi.fn(async () => {});
-        const client = new ApiMachineClient('token', machine);
+        const client = new ApiMachineClient('token', machine, undefined, { installedCredentials: { token: 'token', encryption: null } });
         client.onAccountSettingsVersionHint(onAccountSettingsVersionHint);
         client.onConnectedServicesProjection(async () => {});
         const onSessionFollowRulesChanged = vi.fn();
@@ -4621,7 +4621,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             source: 'cursor-gone',
         });
         expect(publishPluginAccountCollectionWatchInvalidation).toHaveBeenCalledExactlyOnceWith({
-            accountScopeKey: resolveAccountSettingsScopeKeyForToken('token'),
+            accountScopeKey: resolveAccountSettingsScopeKey({ token: 'token' }),
             kind: 'reset',
             changeCursor: 9,
         });
@@ -6052,7 +6052,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             throw new Error(`unexpected url: ${url}`);
         });
 
-        const client = new ApiMachineClient('token', machine);
+        const client = new ApiMachineClient('token', machine, undefined, { installedCredentials: { token: 'token', encryption: null } });
         client.onConnectedServicesProjection(async () => {});
         client.connect();
         await vi.waitFor(() => expect(socket.connect).toHaveBeenCalled());
@@ -6087,7 +6087,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             revision: 11,
         });
         expect(publishPluginAccountCollectionWatchInvalidation).toHaveBeenCalledWith({
-            accountScopeKey: resolveAccountSettingsScopeKeyForToken('token'),
+            accountScopeKey: resolveAccountSettingsScopeKey({ token: 'token' }),
             kind: 'collection',
             pluginId: 'example.tasks',
             collectionId: 'tasks',
@@ -6095,7 +6095,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             changeCursor: 8,
             full: true,
         });
-        expect(readPluginAccountAvailabilityChangeKey(resolveAccountSettingsScopeKeyForToken('token'), 'example.tasks')).toBe('\u00009');
+        expect(readPluginAccountAvailabilityChangeKey(resolveAccountSettingsScopeKey({ token: 'token' }), 'example.tasks')).toBe('\u00009');
         await client.shutdown();
     });
 
@@ -6109,10 +6109,10 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             daemonState: null,
             daemonStateVersion: 0,
         };
-        const accountScopeKey = resolveAccountSettingsScopeKeyForToken('account-token-retirement');
+        const accountScopeKey = resolveAccountSettingsScopeKey({ token: 'account-token-retirement' });
         publishCollectionChange({ accountScopeKey, kind: 'reset', changeCursor: 9 });
         expect(readPluginAccountAvailabilityChangeKey(accountScopeKey, 'example.tasks')).toBe('9\u0000');
-        const client = new ApiMachineClient('account-token-retirement', machine);
+        const client = new ApiMachineClient('account-token-retirement', machine, undefined, { installedCredentials: { token: 'account-token-retirement', encryption: null } });
 
         await client.shutdown();
 

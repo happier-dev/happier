@@ -20,7 +20,7 @@ import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture }
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { SessionMessageContentSchema, UserMessageSchema } from '@/api/types';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createCliActionExecutorFromCredentials } from '../createCliActionExecutorFromCredentials';
 import { createCliActionDeps } from '../createCliActionDeps';
 import { createDeferredOutcomeDeliveryBoundary } from './deferredOutcomeDelivery.testkit';
@@ -64,7 +64,7 @@ describe('finished child approval through the credentialed CLI replay owner', ()
           // An Agent's comment edit runs without a question (554bededbe5); this person chose to be asked.
           const settings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {
             'reviews.comments.edit': { approvalRequiredSurfaces: ['agent'] } } } });
-          setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token)!,
+          setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: token })!,
             loadedAtMs: 1, settingsVersion: 1, settingsSecretsReadKeys: [], settings });
           const features = FeaturesResponseSchema.parse({ features: {},
             capabilities: { serverIdentity: { serverIdentityId: 'srv_finished_child' } } });

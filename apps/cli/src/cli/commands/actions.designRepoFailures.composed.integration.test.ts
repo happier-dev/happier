@@ -41,7 +41,7 @@ import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design
 import type { RpcHandler } from '@/api/rpc/types';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -420,7 +420,7 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
             if (!projected) throw new Error('Requester custody did not project');
             // Their own settings decide which tools their work may use here.
             const snapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-                scopeKey: resolveAccountSettingsScopeKeyForToken(credentials(requesterId).token) };
+                scopeKey: resolveAccountSettingsScopeKey({ token: credentials(requesterId).token }) };
             const authorization = rebindRequesterAccountActionContext(projected, projected, {
                 authorization: projected, credentials: credentials(requesterId), serverHttpBaseUrl: origin, isCurrent,
                 savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: credentials(requesterId), snapshot,

@@ -26,7 +26,7 @@ import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testki
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import * as railway from '../../../../../packages/plugins/deploy-railway/src/index';
 
@@ -415,7 +415,7 @@ describe('registered finite Action Machine admission', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     const qualifiedFeatures = FeaturesResponseSchema.parse({
       ...features,

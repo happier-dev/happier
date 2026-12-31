@@ -13,7 +13,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 
 import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createRequesterConnectedAccountPurposeBindingRuntime } from './purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from './requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -37,7 +37,7 @@ it.each([requesterProfile, custodianProfile])('reopens Kilo Cloud only with the 
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, machineAdmission,
         serverHttpBaseUrl, isCurrent: async () => true,
         snapshot: { settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, source: 'network',
-            settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) } });
+            settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) } });
     const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [service.pluginId] } });
     const credentialReads: string[] = [];
     const accountHttp = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {

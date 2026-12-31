@@ -9,12 +9,12 @@ import { buildVoiceAgentBootstrapPrompt, buildVoiceAgentSeededUserTurnPrompt } f
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from './accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from './accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from './accountSettings/accountSettingsScopeKey';
 
 const token = 'advertisement-owner';
 function publish(enabled: boolean) {
   const rawSettings = { actionsSettingsV1: { v: 1, actions: { 'review.start': { enabled }, 'session.list': { enabled, toolExposureModes: { mcp: 'direct' } } } } };
-  setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(token), source: 'network',
+  setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: token }), source: 'network',
     settingsVersion: enabled ? 2 : 1, settings: accountSettingsParse(rawSettings), rawSettings,
     settingsSecretsReadKeys: [], loadedAtMs: 1 });
 }

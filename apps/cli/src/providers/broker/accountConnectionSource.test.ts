@@ -7,7 +7,7 @@ import { createProviderManagedRuntimeBindingFingerprintV1, resolveProviderConnec
 import type { SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAccountConnectionBrokerSourceOpen } from './accountConnectionSource';
 import { createBrokerProviderRegistry, readProviderBrokerResponseBody } from './providerBroker.testkit';
@@ -76,7 +76,7 @@ describe('personal hub source admission', () => {
       settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: defaults }),
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog }, savedSecretResources: [],
       savedSecretCatalogState: 'ready', settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken('personal-account') };
+      scopeKey: resolveAccountSettingsScopeKey({ token: 'personal-account' }) };
     if (authorized.record.source.kind !== 'contribution') throw new Error('Expected contributed source');
     const legacyFingerprint = createProviderConnectionSecurityFingerprintV1({ securityContractVersion: 1, endpoints: [],
       ...readProviderConnectionSourceFactsV1(authorized.record.source.definition),

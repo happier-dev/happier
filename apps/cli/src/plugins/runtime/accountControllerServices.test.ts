@@ -10,7 +10,7 @@ import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionF
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
 import { createSecretUseMaterialFixture } from './fetch/secretUseMaterial.testkit';
@@ -43,7 +43,7 @@ it.each([{ mode: 'plain' as const, keyless: false }, { mode: 'e2ee' as const, ke
     const { pluginId } = release;
     const rawSettings = {};
     const snapshot = { source: 'network' as const, settings: accountSettingsParse(rawSettings), rawSettings,
-        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials), scopeKey: resolveAccountSettingsScopeKeyForToken(token) };
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials), scopeKey: resolveAccountSettingsScopeKey({ token: token }) };
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
         serverHttpBaseUrl: origin, isCurrent: async () => true });
     app.get('/v1/account/encryption/currentness', async () => ({ ...enrolled, mode, version: 1, settingsVersion: 1,

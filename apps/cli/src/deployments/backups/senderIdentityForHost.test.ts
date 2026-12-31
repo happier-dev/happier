@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readManagedBootstrapSshPublicKey } from '@happier-dev/cli-common/machines/managed';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createSavedSecretsCliHttpFixture } from '@/cli/actions/adapters/savedSecretsCliHttpFixture';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createBackupSenderIdentityForHost } from './senderIdentityForHost';
 
 describe('backup sender identity custody', () => {
@@ -12,7 +12,7 @@ describe('backup sender identity custody', () => {
             const credentials = await fixture.deps.readCredentialsFn?.();
             if (!credentials) throw new Error('Fixture credentials unavailable');
             const result = await fixture.inHome(() => createBackupSenderIdentityForHost({
-                name: 'Backup to Home', audience: {}, expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                name: 'Backup to Home', audience: {}, expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
                 signal: new AbortController().signal, readCredentials: async () => credentials,
             }));
             expect(result.status).toBe('ready');
@@ -37,7 +37,7 @@ describe('backup sender identity custody', () => {
             const credentials = await fixture.deps.readCredentialsFn?.();
             if (!credentials) throw new Error('Fixture credentials unavailable');
             let acquisitions = 0;
-            const input = { name: 'Backup to Home', audience: {}, expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            const input = { name: 'Backup to Home', audience: {}, expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
                 signal: new AbortController().signal, readCredentials: async () => ++acquisitions === 1 ? credentials : null };
             const partial = await fixture.inHome(() => createBackupSenderIdentityForHost(input));
             expect(partial).toMatchObject({ status: 'partial', errorCode: 'plugin_secret_custody_unavailable',
@@ -58,7 +58,7 @@ describe('backup sender identity custody', () => {
             const credentials = await fixture.deps.readCredentialsFn?.();
             if (!credentials) throw new Error('Fixture credentials unavailable');
             const failure = await fixture.inHome(() => createBackupSenderIdentityForHost({
-                name: 'Backup to Home', audience: {}, expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+                name: 'Backup to Home', audience: {}, expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
                 signal: new AbortController().signal, readCredentials: async () => credentials,
             })).catch((error: unknown) => error);
             expect(fixture.writes).toHaveLength(1);

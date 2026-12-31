@@ -7,7 +7,7 @@ import { createBrowserAutomationCdpAdapter } from '@/daemon/browser/automation/a
 import { createBrowserAutomationRoutes } from '@/daemon/browser/automation/routes';
 import { createBrowserAutomationDaemonService } from '@/daemon/browser/automation/service';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ApiClient } from './api';
 import { createComputerRoutes } from '@/daemon/computer/routes';
 import { createMachineLiveStreamCaptureRegistry } from '@/daemon/peer/mediation/stream/captureRegistry';
@@ -59,7 +59,7 @@ describe('ApiClient confidential target preparation', () => {
     api.setBrowserDaemonAutomationRoutesProvider(() => createBrowserAutomationRoutes({ service }));
     setActiveAccountSettingsSnapshot({ source: 'network', loadedAtMs: 1, settingsVersion: 1,
       settingsSecretsReadKeys: [], settings: AccountSettingsSchema.parse({}),
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     const preparation = {
       machineId: () => 'machine',

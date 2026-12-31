@@ -12,7 +12,7 @@ import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/r
 import type { StoredCredentials } from '@/persistence';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createExternalActionHeaderRefusalError, refuseExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { assertActionOutputContract } from '@/testkit/actionOutputContract';
@@ -66,7 +66,7 @@ describe('captured Account workspace preference carrier', () => {
     const credentials = { token: 'bob', encryption: null };
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
       snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [] },
+        scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] },
       serverHttpBaseUrl: input.serverHttpBaseUrl, isCurrent: async () => current });
     const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
       expect(config.headers?.['x-requester-proof']).toBe('bob-proof');

@@ -12,7 +12,7 @@ import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
     type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
@@ -51,7 +51,7 @@ function resources(person: Person) {
 
 function snapshotOf(person: Person): ActiveAccountSettingsSnapshot {
     return { source: 'network', settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
-        scopeKey: resolveAccountSettingsScopeKeyForToken(person.credentials.token), savedSecretResources: resources(person),
+        scopeKey: resolveAccountSettingsScopeKey({ token: person.credentials.token }), savedSecretResources: resources(person),
         settings: accountSettingsParse(person.signIn ? applyAccountSettingsSavedSecretMutation({}, { kind: 'replacePluginSecret',
             target: { pluginId, localId: 'token' }, expectedSecretId: null, expectedSecretUpdatedAt: null,
             secretId: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: `${person.id}-sign-in` }) }).settings : {}) };

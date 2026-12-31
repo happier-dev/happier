@@ -22,18 +22,6 @@ export function createAccountSettingsScopeKey(params: Readonly<{
   return `${params.cachePath}::${accountScopeKey(params.token)}`;
 }
 
-/**
- * Shared Account/Home publication scope for settings-backed host consumers
- * that only have the authenticated token available. The active snapshot owner
- * separately fences lifetime and key-material retirement.
- */
-export function resolveAccountSettingsScopeKeyForToken(token: string): string {
-  return createAccountSettingsScopeKey({
-    cachePath: resolveAccountSettingsCachePath({ token }),
-    token,
-  });
-}
-
 /** The scope the Account's own token resolves to, for a request that names its Account without sending a token. */
 export function resolveAccountSettingsScopeKeyForAccount(accountId: string): string {
   return `${resolveAccountSettingsCachePathForAccount(accountId)}::${hashScopeIdentity(`account:${accountId}`)}`;

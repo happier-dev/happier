@@ -102,7 +102,7 @@ import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import * as privateFiles from '@/daemon/privateBearerFile';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createManagedMachinePresetAcquireOverrideV1, createManagedMachinePresetSetupOverrideV1,
@@ -5609,7 +5609,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
             leasePublished = false;
             restartLifetime = new AbortController();
             if (ambient === 'other-account') setActiveAccountSettingsSnapshot({ ...readAccountSettingsSecretReadCustody({ token, encryption }), source: 'network', settings: AccountSettingsSchema.parse({}),
-                settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('other-account') });
+                settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'other-account' }) });
             const before = getActiveAccountSettingsSnapshot();
             const restarted = createManagedMachineAcquisitionDriver({ token, serverUrl: 'https://home.example', homeId: nativeHomeId,
                 controller, runtimeRegistry: native.runtimeRegistry, ...accountInputs, credentials: { token, encryption }, homeTarget });

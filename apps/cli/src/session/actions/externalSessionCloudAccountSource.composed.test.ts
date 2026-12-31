@@ -552,7 +552,7 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
     // The calling Session already holds its own Account policy. The installed
     // plugin runtime still has the distinct custodian credential owner above.
     const { createActionSettingsProvider } = await import('@/settings/actionsSettingsProvider');
-    const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
     const executeFromSession = createDaemonSessionAccountActionExecutor({ serverId, serverHttpBaseUrl,
       token, machineId, credentials, readAccountEncryptionMode: async () => 'plain',
       // Supply the exact admitted Home root at the authorization transport port.
@@ -574,7 +574,7 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
           expect(admittedMcp?.accountSettingsContext!.settings.actionsSettingsV1.approvalWaivedSurfaces?.[modelsActionId])
             .toEqual(['mcp']);
           const actionsSettingsProvider = createActionSettingsProvider({
-            scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            scopeKey: resolveAccountSettingsScopeKey(credentials),
             getAccountSettings: () => admittedMcp?.accountSettingsContext!.settings ?? null,
           });
           const requesterInventory = createCliActionExecutorFromCredentials({ credentials, actionsSettingsProvider,

@@ -45,7 +45,7 @@ import type { DrainPendingOptions, DrainPendingResult } from '@/agent/runtime/se
 import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import { createSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { ApiSessionClient } from '@/api/session/sessionClient';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
@@ -1203,7 +1203,7 @@ export async function startRun(
     mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, diagnostics: [], catalog: { v: 1 as const, servers: [], bindings: [] } } };
   const signIn = homeUrl ? ((credentials: StoredCredentials) => {
     const snapshot = { ...accountSnapshot,
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) };
+      scopeKey: resolveAccountSettingsScopeKey(credentials) };
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: homeUrl, isCurrent: async () => true });
     return { resolveAccountSettingsSnapshot: Object.assign(async () => snapshot, { readOperationContext: () => operation }) };
   })(makeCredentials(accountId)) : {};

@@ -8,7 +8,7 @@ import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@h
 import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import * as persistence from '@/persistence';
 import type { Machine } from '@/api/types';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -40,7 +40,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
             promptLibraryCatalog: { status: 'loading' }, mcpServerCatalog: { status: 'loading' } });
         const machine: Machine = { id: 'current-catalog-machine', encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
@@ -97,7 +97,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         const previous = getActiveAccountSettingsSnapshot();
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         const machine: Machine = { id: 'retry-machine', encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
         bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
@@ -147,7 +147,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             expect(reconciliations).toEqual(['reconnect']);
             // Connecting reads the Machine itself; a failed feed read adds no snapshot.
             expect(machineSnapshots).toBe(0);
-            expect(availability).toHaveBeenCalledExactlyOnceWith(resolveAccountSettingsScopeKeyForToken(credentials.token), []);
+            expect(availability).toHaveBeenCalledExactlyOnceWith(resolveAccountSettingsScopeKey(credentials), []);
 
             // A new transport is the next natural boundary: its reconnect reconciles again,
             // including when it merges into retry work still pending for the old transport.
@@ -176,7 +176,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
             promptLibraryCatalog: { status: 'loading' }, mcpServerCatalog: { status: 'loading' } });
         const machine: Machine = { id: 'fallback-machine', encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
@@ -226,7 +226,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         const acknowledge = vi.spyOn(persistence, 'writeAccountChangesCursor').mockResolvedValue(undefined);
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         const machine: Machine = { id: 'receiver-replay-machine', encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
         bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
@@ -278,7 +278,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         const checkpoint = vi.spyOn(persistence, 'writeAccountChangesCursor').mockResolvedValue(undefined);
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
         axiosGet.mockImplementation(async (url: string) => {
             const { pathname, searchParams } = new URL(url);
@@ -332,7 +332,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         const acknowledge = vi.spyOn(persistence, 'writeAccountChangesCursor').mockImplementation(async (_, next) => { cursor = next; });
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         const machine: Machine = { id: 'pending-receipt-machine', encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
         bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
@@ -376,7 +376,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         const machine: Machine = { id: 'wf-follow-machine', encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
         bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());

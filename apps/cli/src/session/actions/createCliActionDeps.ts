@@ -378,12 +378,13 @@ const withLazyDeploymentRecipientDelivery: typeof withDeploymentEnvironmentRecip
 export function createCliActionDeps(params: CliActionDepsParams,
   readEffectiveDeps?: () => ActionExecutorDeps,
 ): CliActionDeps {
-  const settingsCredentials = params.credentials ?? { token: params.token };
-  const roleAccountScopeKey = params.serverHttpBaseUrl
-    ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(settingsCredentials))
-    : resolveAccountSettingsScopeKey(settingsCredentials);
-  const readRoleAccountIncumbent = params.requesterProviderDescribe
-    ? undefined : captureAccountSettingsBootstrapIncumbent(roleAccountScopeKey);
+  const settingsCredentials = params.credentials ?? params.savedSecretOperationContext?.credentials;
+  const roleAccountScopeKey = settingsCredentials ? runWithServerHttpBaseUrl(
+    params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+    () => resolveAccountSettingsScopeKey(settingsCredentials),
+  ) : null;
+  const readRoleAccountIncumbent = !params.requesterProviderDescribe && roleAccountScopeKey
+    ? captureAccountSettingsBootstrapIncumbent(roleAccountScopeKey) : undefined;
   const initialRoleAccountIncumbent = readRoleAccountIncumbent?.();
   const roleAccountLifetimeToken = initialRoleAccountIncumbent?.lifetimeToken;
   const roleSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
@@ -409,7 +410,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     const sessionRoles = params.getSessionRoleContext?.();
     if (sessionRoles) { await sessionRoles.prepare(signal, true); return; }
     const credentials = params.credentials;
-    if (!credentials || roleAccountLifetimeToken === undefined) return;
+    if (!credentials || !roleAccountScopeKey || roleAccountLifetimeToken === undefined) return;
     const { prepareActiveAccountRoleOverrides } = await import("@/settings/prompts/hydratePromptLibraryCatalog");
     const prepare = () => prepareActiveAccountRoleOverrides({ credentials,
       scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken, signal,
@@ -572,7 +573,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     const mutateRawAccountSettings: RawRoleSettingsMutationV1 | undefined = credentials ? async (mutate, signal) => {
       const shouldSubmit = () => operation
         ? operation.readSnapshot() !== null
-        : roleAccountLifetimeToken !== undefined
+        : roleAccountScopeKey !== null && roleAccountLifetimeToken !== undefined
           && isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken });
       if (!(operation ? await operation.isCurrent(signal) : shouldSubmit())) {
         throw new RoleActionRefusalV1('scope-retired');
@@ -1153,7 +1154,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const homeSettingsSecretsReadKeys = initialRoleAccountIncumbent && homeCredentials
     ? deriveSettingsSecretsReadKeysForCredentials(homeCredentials)
     : undefined;
-  const nativeAccount = readRoleAccountIncumbent && initialRoleAccountIncumbent
+  const nativeAccount = roleAccountScopeKey && readRoleAccountIncumbent && initialRoleAccountIncumbent
     && homeAccountId && hasStoredSessionCredentialProvenance(params.credentials)
     ? { accountId: homeAccountId, serverId: projectHomeId,
       isCurrent: async () => {

@@ -66,7 +66,7 @@ import { executeContributedAction } from '@/plugins/runtime/invocation/actions/e
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -501,7 +501,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       };
       const fallbackActionSettingsProvider = savedSecretOperationContext || pressed
         ? null
-        : createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(params.credentials.token) });
+        : createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(params.credentials) });
       const actionExecutor = createCliActionExecutorFromCredentials({
         credentials: params.credentials,
         serverId,

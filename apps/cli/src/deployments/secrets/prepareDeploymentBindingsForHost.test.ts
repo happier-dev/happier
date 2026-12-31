@@ -26,7 +26,7 @@ import * as machineRegistrationStore from '@/daemon/machineIdentity/machineRegis
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
 import { readEnvironmentSecretLaunchAdmissionForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
@@ -422,7 +422,7 @@ it.each([
         const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
             ...(sourceFixture ? { secretSources: sourceFixture.registry.secretSources } : {}),
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-                loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+                loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
             async isCurrent() { return current; } });
         let replayContext: ActionExecutorContext = {};
         if (replay) {
@@ -1552,7 +1552,7 @@ it.each(['plain', 'e2ee'] as const)(
                 settingsVersion: 1,
                 loadedAtMs: 1,
                 settingsSecretsReadKeys: [],
-                scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+                scopeKey: resolveAccountSettingsScopeKey({ token: token }),
             },
             async isCurrent() { return true; },
         });

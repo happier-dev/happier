@@ -441,8 +441,8 @@ describe("Saved Secret material route (SQLite integration)", () => {
             const { runWithServerHttpBaseUrl } = await importCliTestModule<{
                 runWithServerHttpBaseUrl<T>(baseUrl: string, operation: () => Promise<T>): Promise<T>;
             }>('../../../../../../cli/src/api/client/serverHttpBaseUrl');
-            const { resolveAccountSettingsScopeKeyForToken } = await importCliTestModule<{
-                resolveAccountSettingsScopeKeyForToken(token: string): string;
+            const { resolveAccountSettingsScopeKey } = await importCliTestModule<{
+                resolveAccountSettingsScopeKey(credentials: Readonly<{ token: string }>): string;
             }>('../../../../../../cli/src/settings/accountSettings/accountSettingsScopeKey');
             const { createCliPromptLibraryStore } = await importCliTestModule<{
                 createCliPromptLibraryStore(input: { credentials: { token: string; encryption: null } }): {
@@ -451,7 +451,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             }>('../../../../../../cli/src/settings/prompts/promptLibraryStore');
             await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
                 activeSnapshot.setActiveAccountSettingsSnapshot({ source: 'network',
-                    scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsVersion: 0, loadedAtMs: 1,
+                    scopeKey: resolveAccountSettingsScopeKey({ token }), settingsVersion: 0, loadedAtMs: 1,
                     settingsSecretsReadKeys: [], settings: {}, rawSettings: raw });
                 for (let attempt = 0; attempt < 2; attempt++) {
                     const catalog = await createCliPromptLibraryStore({ credentials: { token, encryption: null } }).readPromptLibraryCatalog();
@@ -1001,8 +1001,8 @@ describe("Saved Secret material route (SQLite integration)", () => {
         try {
             const address = app.server.address();
             if (!address || typeof address === "string") throw new Error("expected TCP test address");
-            const { resolveAccountSettingsScopeKeyForToken } = await importCliTestModule<{
-                resolveAccountSettingsScopeKeyForToken(token: string): string;
+            const { resolveAccountSettingsScopeKey } = await importCliTestModule<{
+                resolveAccountSettingsScopeKey(credentials: Readonly<{ token: string }>): string;
             }>("../../../../../../cli/src/settings/accountSettings/accountSettingsScopeKey");
             const { runWithServerHttpBaseUrl } = await importCliTestModule<{
                 runWithServerHttpBaseUrl<T>(baseUrl: string, operation: () => Promise<T>): Promise<T>;
@@ -1021,7 +1021,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
 
             activeSnapshot.setActiveAccountSettingsSnapshot({
                 source: "network",
-                scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+                scopeKey: resolveAccountSettingsScopeKey({ token }),
                 settingsVersion: 2,
                 loadedAtMs: 1,
                 settingsSecretsReadKeys: [],
@@ -1137,7 +1137,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
                     read(ref: string): Promise<string | null>;
                 }>;
             }>("../../../../../../cli/src/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence");
-            const connectedSecrets = createActiveAccountSettingsConnectedAccountSecrets({ expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+            const connectedSecrets = createActiveAccountSettingsConnectedAccountSecrets({ expectedScopeKey: resolveAccountSettingsScopeKey({ token }) });
             await expect(connectedSecrets.has(sharedRef)).resolves.toBe(true);
             await expect(connectedSecrets.read(sharedRef)).resolves.toBe("shared-provider-secret");
 

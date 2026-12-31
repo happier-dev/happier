@@ -11,7 +11,7 @@ import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/depl
 import { DeploymentBindingsSetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { createPrepareDeploymentBindingsForHost } from '@/deployments/secrets/prepareDeploymentBindingsForHost';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -249,7 +249,7 @@ it.each([
         const installedSettings = createInvocationSavedSecretOperationContextV1({
           credentials: installedCredentials, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
           snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
-            loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(installedCredentials.token), settingsSecretsReadKeys: [] },
+            loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey({ token: installedCredentials.token }), settingsSecretsReadKeys: [] },
         });
         const resolveRequestHeaders = vi.fn(async () => null);
         const prepareBindings = createPrepareDeploymentBindingsForHost({

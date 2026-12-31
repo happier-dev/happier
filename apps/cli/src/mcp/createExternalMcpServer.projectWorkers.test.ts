@@ -11,7 +11,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createExternalMcpServer } from './createExternalMcpServer';
 
 // Home HTTP is the boundary. Standalone exposure, Machine Action admission
@@ -26,7 +26,7 @@ function enableNamedWorkerTools(token: string) {
     'projects.worker.status': { toolExposureModes: { mcp: 'direct' } },
     'projects.worker.copy.inspect': { toolExposureModes: { mcp: 'direct' } },
   } } };
-  setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(token), source: 'network',
+  setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: token }), source: 'network',
     settingsVersion: 1, settings: accountSettingsParse(rawSettings), rawSettings, settingsSecretsReadKeys: [], loadedAtMs: 1 });
 }
 

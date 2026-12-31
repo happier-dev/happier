@@ -33,7 +33,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -340,7 +340,7 @@ async function forwardSessionAction(
       const operationContext = action === 'action.invoke' ? createInvocationSavedSecretOperationContextV1({
         credentials, serverHttpBaseUrl, isCurrent: async () => true,
         snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
-          settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) },
+          settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
       }) : undefined;
       const cliDeps = createCliActionDeps({
         token: credentials.token,

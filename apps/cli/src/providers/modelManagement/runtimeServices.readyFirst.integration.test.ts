@@ -11,7 +11,7 @@ import { createProviderProbeHttpClient } from '@/providers/probe/client';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createRuntimeProviderModelManagementServices } from './runtimeServices';
 
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary,
@@ -104,7 +104,7 @@ async function openPicker(scenario: Scenario, wait: () => Promise<void>, guest =
     return { v: 1, connectionId: id, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 };
   }) });
   const catalog = splitProviderSettingsV1(settings).catalog;
-  const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('ready-picker-test'),
+  const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'ready-picker-test' }),
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog } };
   setActiveAccountSettingsSnapshot(snapshot);
   const resolveAddresses = async (hostname: string) => {

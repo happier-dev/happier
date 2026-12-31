@@ -13,7 +13,7 @@ import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/reque
 import { waitForSessionRunnerChildTurns } from '@/daemon/plannedRunnerRestart/waitForSessionRunnerChildTurns';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
@@ -76,7 +76,7 @@ it.each([
                     const rawSettings = { sessionPendingQueueDrainMode: 'drain_all' };
                     setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
                         settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
-                        scopeKey: resolveAccountSettingsScopeKeyForToken(fixture.token) });
+                        scopeKey: resolveAccountSettingsScopeKey({ token: fixture.token }) });
                 }
                 const pid = process.pid;
                 const trackingKey = legacyPidSessionTrackingKey(pid);

@@ -41,7 +41,7 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { getRandomBytes } from '@/api/encryption';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { consumeDeploymentExecEnvForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import type { StoredCredentials } from '@/persistence';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
@@ -141,7 +141,7 @@ it.each([['plain', 's3', false, 'none'], ['e2ee', 's3', false, 'none'], ['plain'
         const serverHttpBaseUrl = 'https://home.test';
         const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-                loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+                loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
             async isCurrent() { return true; } });
         const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
             destinationRef: { pluginId: plugin.manifest.id, localId: destination }, occurrenceId: 'candidate',
@@ -491,7 +491,7 @@ it.each([
             const serverHttpBaseUrl = 'https://home.test';
             const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
                 snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-                    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+                    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
                 async isCurrent() { return true; } });
             const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
                 destinationRef: { pluginId: plugin.manifest.id, localId: 'local' }, occurrenceId: 'candidate',

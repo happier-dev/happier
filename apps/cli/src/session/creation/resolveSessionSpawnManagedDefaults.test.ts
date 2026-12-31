@@ -27,7 +27,7 @@ import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
@@ -660,7 +660,7 @@ describe('Session spawn defaults at admission', () => {
         ...(testCase.layer === 'recovery' ? { readSourceSnapshot: () => null } : {}),
         serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
         snapshot: { settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-          scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+          scopeKey: resolveAccountSettingsScopeKey({ token: token }),
           connectedPurposeCatalog: { status: 'ready', revision: 1, record: { key: 'purposes',
             value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: testCase.layer === 'explicit-source' || testCase.layer === 'pool-default'
               ? [{ purpose: purpose.purpose, target: { kind: 'group', service, groupId: 'saved-codex-pool' } }]
@@ -765,7 +765,7 @@ describe('Session spawn defaults at admission', () => {
       }) });
       // A distinct daemon snapshot makes accidental fallback observable.
       params.savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials: params.credentials,
-        snapshot: { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
+        snapshot: { ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: custodianToken }),
           settings: params.actionsSettingsProvider.getAccountSettings()! }, serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true });
     }
     const invocationParams = 'cold' in testCase ? { ...params, savedSecretOperationContext: undefined,

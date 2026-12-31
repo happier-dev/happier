@@ -82,19 +82,22 @@ export async function readInvocationApprovalProfile(operation: SavedSecretOperat
   return profile;
 }
 
-/** Invocation-owned policy follows its retained Account reader, never the focused host Account. */
-export function createSnapshotActionSettingsProvider(readSnapshot: () => ActiveAccountSettingsSnapshot,
+/** Invocation-owned policy follows its retained Account reader. */
+export function createSnapshotActionSettingsProvider(readSnapshot: () => ActiveAccountSettingsSnapshot | null,
   operationContext?: SavedSecretOperationContextV1): ActionSettingsProvider {
   return {
-    getActionsSettings: () => readSnapshot().settings.actionsSettingsV1,
-    getAccountSettings: () => readSnapshot().settings,
-    areAccountSettingsUnread: () => readSnapshot().source === 'none',
-    getAccountRoleOverrides: () => readAccountRoleOverridesFromSnapshot(readSnapshot()),
-    getApprovalProfiles: () => { const snapshot = readSnapshot(); return snapshot.source === 'none' ? undefined : snapshot.approvalProfileCatalog; },
+    getActionsSettings: () => readSnapshot()?.settings.actionsSettingsV1 ?? normalizeActionsSettingsV1(undefined),
+    getAccountSettings: () => readSnapshot()?.settings ?? null,
+    areAccountSettingsUnread: () => readSnapshot()?.source === 'none',
+    getAccountRoleOverrides: () => {
+      const snapshot = readSnapshot();
+      return snapshot ? readAccountRoleOverridesFromSnapshot(snapshot) : { status: 'unavailable', reason: 'source-unavailable' };
+    },
+    getApprovalProfiles: () => { const snapshot = readSnapshot(); return snapshot?.source === 'none' ? undefined : snapshot?.approvalProfileCatalog; },
     ...(operationContext ? {
       readApprovalProfile: (id: string, signal?: AbortSignal) => readInvocationApprovalProfile(operationContext, id, signal),
       prepareApprovalProfiles: async (signal?: AbortSignal) => {
-        if (readSnapshot().approvalProfileCatalog !== undefined) return;
+        if (readSnapshot()?.approvalProfileCatalog !== undefined) return;
         const { refreshActiveApprovalProfileCatalog } = await import('./profiles/hydrateProfileCatalog');
         await refreshActiveApprovalProfileCatalog({ credentials: operationContext.credentials, operationContext, signal });
       },
@@ -118,7 +121,7 @@ function readAccountSettingsSafely(getAccountSettings?: (() => AccountSettings |
 export function createActionSettingsProvider(params: Readonly<{
   accountSettings?: AccountSettings | null;
   getAccountSettings?: (() => AccountSettings | null) | null;
-  /** Credential-derived Account scope for long-lived runtime policy. */
+  /** Credential-derived Account scope. Null means this runtime has no Account settings authority. */
   scopeKey?: string | null;
   credentials?: StoredCredentials | null;
   /** The selected policy came with this Session's start. */
@@ -126,7 +129,7 @@ export function createActionSettingsProvider(params: Readonly<{
   getFollowedApprovalProfile?: () => SessionPersonChoicesV1['approvalProfile'];
 }> = {}): ActionSettingsProvider {
   const initialSnapshot = getActiveAccountSettingsSnapshot();
-  const scopeKey = params.scopeKey ?? null;
+  const scopeKey = params.scopeKey;
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   let catalogLifetimeToken = initialSnapshot?.scopeKey === scopeKey ? lifetimeToken : undefined;
   let boundSettings = scopeKey && initialSnapshot?.scopeKey === scopeKey && initialSnapshot.source !== 'none'
@@ -143,6 +146,7 @@ export function createActionSettingsProvider(params: Readonly<{
       if (current?.scopeKey === scopeKey) boundSettings = current.source === 'none' ? null : current.settings;
       return boundSettings;
     }
+    if (scopeKey === null) return readAccountSettingsSafely(params.getAccountSettings) ?? boundSettings;
     return readAccountSettingsSafely(params.getAccountSettings)
       ?? (current && current.source !== 'none' ? current.settings : null)
       ?? params.accountSettings
@@ -163,6 +167,7 @@ export function createActionSettingsProvider(params: Readonly<{
       }
       return followedRows;
     }
+    if (scopeKey === null) return undefined;
     const current = getActiveAccountSettingsSnapshot();
     if (catalogLifetimeToken === undefined && current?.scopeKey === scopeKey) catalogLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
     return current?.source !== 'none' && (!scopeKey || current?.scopeKey === scopeKey
@@ -175,7 +180,7 @@ export function createActionSettingsProvider(params: Readonly<{
     areAccountSettingsUnread: () => {
       if (getAccountSettings() !== null) return false;
       const current = getActiveAccountSettingsSnapshot();
-      return current?.source === 'none' && (!scopeKey || current.scopeKey === scopeKey);
+      return scopeKey !== null && current?.source === 'none' && (!scopeKey || current.scopeKey === scopeKey);
     },
     getApprovalProfiles,
     ...(admittedApprovalProfiles ? {
@@ -202,7 +207,7 @@ export function createActionSettingsProvider(params: Readonly<{
     } : {}),
     getAccountRoleOverrides: () => {
       const current = getActiveAccountSettingsSnapshot();
-      const roleScope = scopeKey ?? current?.scopeKey;
+      const roleScope = scopeKey === undefined ? current?.scopeKey : scopeKey;
       if (!roleScope) return { status: 'unavailable', reason: 'source-unavailable' };
       return readActiveAccountRoleOverrides({ scopeKey: roleScope,
         lifetimeToken: scopeKey ? lifetimeToken : getActiveAccountSettingsSnapshotLifetimeToken() });

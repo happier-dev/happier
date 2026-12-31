@@ -7,7 +7,7 @@ import { isPromptExternalLinkForMachine } from '@happier-dev/protocol/prompts/li
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
-import { resolveAccountSettingsScopeKey, resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { beginActivePromptLibraryCatalogRefresh, commitActivePromptLibraryCatalog, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken, readActiveAccountRoleOverrides, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -282,10 +282,10 @@ export type MachineSkillInstallCatalogDemand = Readonly<{
 
 /** The existing typed receipt reader supplies both Artifact invalidation and catalog demand. */
 export function readActiveMachineSkillInstallArtifactIds(input: Readonly<{
-  token: string; machineInstallDemand: MachineSkillInstallCatalogDemand;
+  scopeKey: string | null; machineInstallDemand: MachineSkillInstallCatalogDemand;
 }>): readonly string[] {
   const active = getActiveAccountSettingsSnapshot();
-  if (!active?.scopeKey || active.scopeKey !== resolveAccountSettingsScopeKeyForToken(input.token)) return [];
+  if (!active?.scopeKey || active.scopeKey !== input.scopeKey) return [];
   const read = active.promptLibraryCatalog
     ? readPromptLibraryCatalogRecordV1({ catalog: active.promptLibraryCatalog, key: 'external-links',
       rawSettings: active.source === 'none' ? undefined : active.rawSettings })
@@ -297,11 +297,11 @@ export function readActiveMachineSkillInstallArtifactIds(input: Readonly<{
 }
 
 export async function refreshDemandedActivePromptLibraryCatalog(input: Readonly<{
-  token: string; signal?: AbortSignal; machineInstallDemand?: MachineSkillInstallCatalogDemand;
+  token: string; scopeKey: string | null; signal?: AbortSignal; machineInstallDemand?: MachineSkillInstallCatalogDemand;
 }>): Promise<PromptLibraryCatalogSnapshotV1 | null> {
   const active = getActiveAccountSettingsSnapshot();
-  if (!active?.scopeKey || (active.promptLibraryCatalog === undefined && (!input.machineInstallDemand
-    || readActiveMachineSkillInstallArtifactIds({ token: input.token, machineInstallDemand: input.machineInstallDemand }).length === 0))) return null;
+  if (!active?.scopeKey || active.scopeKey !== input.scopeKey || (active.promptLibraryCatalog === undefined && (!input.machineInstallDemand
+    || readActiveMachineSkillInstallArtifactIds({ scopeKey: input.scopeKey, machineInstallDemand: input.machineInstallDemand }).length === 0))) return null;
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const credentials = await readStoredCredentials();
   if (!credentials || !sameAccountSignIn(credentials.token, input.token)) return null;

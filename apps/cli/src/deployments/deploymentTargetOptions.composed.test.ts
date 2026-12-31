@@ -28,7 +28,7 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -237,7 +237,7 @@ it.each([false, true])('resolves the captured partial draft through Account plac
     // External admission retains this private requester holder. Subsequent
     // calls must not borrow the receiving daemon's incumbent snapshot.
     const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), settingsVersion: 1,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) };
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
         serverHttpBaseUrl: origin, isCurrent: async () => true });
     const account = { service: { pluginId: accountManifest.id, localId: 'vercel-account' }, accountId: 'e200efeb-bcd4-417b-bad1-9c600b4fb89f' };
@@ -382,7 +382,7 @@ it.each(['own', 'plain', 'e2ee'] as const)('resolves signed Railway Team options
         settingsVersion: 1,
         loadedAtMs: 1,
         settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+        scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     };
     setActiveAccountSettingsSnapshot(snapshot);
     const qualifiedFeatures = FeaturesResponseSchema.parse({

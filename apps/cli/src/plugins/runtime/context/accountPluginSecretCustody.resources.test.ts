@@ -29,7 +29,7 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountSettingsSecretReadCustody, readAccountSettingsSecretValue } from '@/settings/secrets/settingsSecretsKey';
 import { readCurrentAccountSettingsContentFingerprint } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
@@ -83,7 +83,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
         const retainedSecret = rotated && material ? resealAccountSettingsSecretsForWrite({
             _isSecretValue: true as const, value: 'retained-current-value',
         }, undefined, { material, writePolicy: settingsWritePolicy, randomBytes })! : null;
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+        const scopeKey = resolveAccountSettingsScopeKey({ token: token });
         let raw: Record<string, unknown> = { preferredLanguage: 'fr' };
         let version = 4;
         const resources = new Map<string, SavedSecretResourceMaterialV1>();

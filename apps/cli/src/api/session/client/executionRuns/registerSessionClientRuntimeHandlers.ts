@@ -28,11 +28,11 @@ import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createEx
 import type { StoredCredentials } from '@/persistence';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import {
-    createActionSettingsProvider,
+    createSnapshotActionSettingsProvider,
     type RuntimeActionSettingsProvider,
 } from '@/settings/actionsSettingsProvider';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, readAccountRoleOverridesFromSnapshot,
     type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
@@ -269,20 +269,9 @@ export function registerSessionClientRuntimeHandlers(
         registerSessionMessageReplyObservation({ rpcHandlerManager: params.rpcHandlerManager, session: params.session });
     }
     const readOwnerAccountCredentials = params.readOwnerAccountCredentials;
-    const roleAccountScopeKey = runWithServerHttpBaseUrl(params.serverUrl,
-        () => resolveAccountSettingsScopeKeyForToken(params.token));
     const roleAccountLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-    const actionsSettingsProvider: RuntimeActionSettingsProvider = params.actionsSettingsProvider ?? {
-        ...createActionSettingsProvider({
-        scopeKey: roleAccountScopeKey,
-        getAccountSettings: () => ownerAccountSettingsForRuntime,
-        }),
-        getAccountRoleOverrides: () => {
-            const snapshot = ownerAccountSettingsForRuntime ? ownerAccountOperationContext?.readSnapshot() : null;
-            return snapshot ? readAccountRoleOverridesFromSnapshot(snapshot)
-                : { status: 'unavailable', reason: 'source-unavailable' };
-        },
-    };
+    const actionsSettingsProvider = params.actionsSettingsProvider
+        ?? createSnapshotActionSettingsProvider(() => ownerAccountOperationContext?.readSnapshot() ?? null);
     const approvalServerId = params.serverId;
     const approvalServerApiUrl = params.serverUrl;
     const tokenAccountId = readAccountIdFromToken(params.token);
@@ -384,7 +373,6 @@ export function registerSessionClientRuntimeHandlers(
             },
         })
         : null;
-    let ownerAccountSettingsForRuntime: AccountSettings | null = null;
     let ownerAccountOperationContext: SavedSecretOperationContextV1 | undefined;
     let disposed = false;
     const runtimeControlsLifetime = new AbortController();
@@ -397,7 +385,7 @@ export function registerSessionClientRuntimeHandlers(
     };
     const ownerAccountSnapshots = createExecutionRunAccountSettingsSnapshotResolver({ machineId: sessionMachineId, serverHttpBaseUrl: params.serverUrl,
         readCredentials: async () => await ownerAccountIsCurrent() ? await readOwnerAccountCredentials() : null,
-        isOwnerCurrent: () => !disposed, onSettings: settings => { ownerAccountSettingsForRuntime = settings; } });
+        isOwnerCurrent: () => !disposed });
     const resolveOwnerAccountSettingsSnapshot = Object.assign(async (input?: Parameters<AccountSettingsSnapshotResolver>[0]) => {
         const snapshot = await ownerAccountSnapshots(input).catch((error: unknown) => {
             // The reader refuses because this Session is ending, not because its Account changed.
@@ -1159,7 +1147,7 @@ export function registerSessionClientRuntimeHandlers(
         const [{ createInvocationSavedSecretOperationContextV1 }, { createWithheldRequesterAccountSettings }] = await Promise.all([
             import('@/settings/secrets/savedSecretOperationContext'), import('@/settings/accountSettings/withheldRequesterAccountSettings')]);
         return createInvocationSavedSecretOperationContextV1({ credentials, settingsWithheld: true, serverHttpBaseUrl: approvalServerApiUrl,
-            snapshot: { ...createWithheldRequesterAccountSettings(credentials, 0), scopeKey: roleAccountScopeKey }, isCurrent: async () => {
+            snapshot: createWithheldRequesterAccountSettings(credentials, 0), isCurrent: async () => {
                 // The daemon renews this sign-in while the Session runs, so the person counts here, not the token.
                 const current = await readOwnerAccountCredentials();
                 return !disposed && current !== null && readAccountIdFromToken(current.token) === runtimeAccountId;
@@ -1171,6 +1159,7 @@ export function registerSessionClientRuntimeHandlers(
             await ownerAccountOperationContext?.isCurrent();
             return roleOverridesUnavailable(credentials ? 'account-mismatch' : 'credentials-unavailable');
         }
+        const roleAccountScopeKey = resolveAccountSettingsScopeKey(credentials);
         const sessionRoles = parentSessionForTools?.getSessionRoleContext?.();
         // The Session's prepared Account holder is authoritative once installed.
         // Finite/standalone receivers retain their existing credentialed holder.
@@ -1231,10 +1220,8 @@ export function registerSessionClientRuntimeHandlers(
             serverId: approvalServerId, serverHttpBaseUrl: approvalServerApiUrl, readRoleSources,
             // A live runner already prepared this Account through its Role holder;
             // do not read the registrar's unused, independent settings holder.
-            actionsSettingsProvider: params.actionsSettingsProvider ?? createActionSettingsProvider({
-                scopeKey: roleAccountScopeKey,
-                getAccountSettings: () => operationContext.readSnapshot()?.settings ?? null,
-            }),
+            actionsSettingsProvider: params.actionsSettingsProvider
+                ?? createSnapshotActionSettingsProvider(() => operationContext.readSnapshot()),
             ...(sessionRoles ? { getSessionRoleContext: () => sessionRoles, getCurrentWorkspaceWrites: sessionRoles.readWorkspaceWrites } : {}),
             readReadyAccountRoleOverrides,
             ...(operationContext.settingsWithheld ? { readAgentStartPolicy: async (readSignal?: AbortSignal) =>

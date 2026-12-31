@@ -6,7 +6,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
 import * as klipy from '../../../../../../../packages/plugins/klipy/src/manifest';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { bindHomeMedia } from './homeMedia';
@@ -25,7 +25,7 @@ async function setup(askBeforeLoadingExternalGifs: boolean, surface: NonUiSurfac
     const snapshot: ActiveAccountSettingsSnapshot = {
         source: 'network', settings: AccountSettingsSchema.parse({ askBeforeLoadingExternalGifs }),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+        scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     };
     // Plain Account paths hold no client E2EE material.
     const credentials: StoredCredentials = { token, encryption: null };

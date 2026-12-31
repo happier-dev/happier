@@ -19,7 +19,7 @@ import { qualifySessionTeamCredentialProviderModels } from '@/providers/broker/s
 import { PROVIDER_REASONING_EFFORT_LEVELS_V1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 
@@ -282,7 +282,7 @@ describe('Session Team runtime catalog', () => {
       modelId: 'model-a', signal: new AbortController().signal,
       providerSettingsOperationContext: createInvocationSavedSecretOperationContextV1({
         credentials: credentialsFor(accountId), serverHttpBaseUrl: 'https://home.test',
-        snapshot: { ...worker.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(credentialsFor(accountId).token) },
+        snapshot: { ...worker.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: credentialsFor(accountId).token }) },
         isCurrent: async () => true,
       }),
     }, {

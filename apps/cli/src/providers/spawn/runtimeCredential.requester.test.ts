@@ -6,7 +6,7 @@ import { sealEncryptedDataKeyEnvelopeV1, AccountSettingsSchema, DEFAULT_PROVIDER
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { resolveAdmittedProviderConnectionSourceSnapshot } from '../broker/providerConnectionSource';
@@ -41,9 +41,9 @@ function gatewayAdmission({ custody, slotId, companion, signal, encryption = nul
       ...(companion !== 'none' ? { unusedKey: 'happier:shared-secret:v1:revoked-unused' } : {}) }, byMachineId: {} } } };
   const settings = AccountSettingsSchema.parse({});
   const snapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1,
-    settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('bob-token'),
+    settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'bob-token' }),
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(providerSettings).catalog } };
-  setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('alice-token') });
+  setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'alice-token' }) });
   const alice = getActiveAccountSettingsSnapshot();
   const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: { token: 'bob-token', encryption },
     snapshot, serverHttpBaseUrl: 'https://bob-home.test', isCurrent: async () => true });

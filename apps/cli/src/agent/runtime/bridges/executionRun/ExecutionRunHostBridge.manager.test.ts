@@ -99,7 +99,6 @@ import { bindRequesterReviewRunPorts, createReviewRunCommentService } from '@/ag
 import { rebindRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
@@ -2149,7 +2148,7 @@ describe('ExecutionRunManager (review intent)', () => {
       }
       return { status: 200, data: path.endsWith('/prepare') ? prepare(body, opts?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]) : commit(body) };
     });
-    const snapshot = { ...getActiveAccountSettingsSnapshot()!, scopeKey: resolveAccountSettingsScopeKeyForToken(token) };
+    const snapshot = { ...getActiveAccountSettingsSnapshot()!, scopeKey: resolveAccountSettingsScopeKey({ token: token }) };
     const role = resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } })!;
     const isCurrent = async () => true;
     const serverIdentityId = 'srv_manager_fixture';

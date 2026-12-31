@@ -46,7 +46,7 @@ import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/req
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
 import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
@@ -261,7 +261,7 @@ it.each(scenarios)(
       const guestOperation = createInvocationSavedSecretOperationContextV1({
         credentials: guestLogin, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
         snapshot: { settings: guestSettings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-          scopeKey: resolveAccountSettingsScopeKeyForToken(bobToken) },
+          scopeKey: resolveAccountSettingsScopeKey({ token: bobToken }) },
       });
       const guestPresetId = 'bob-review-preset';
       const guestPresetRevision = 7;

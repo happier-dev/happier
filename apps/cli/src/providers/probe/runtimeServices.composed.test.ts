@@ -27,7 +27,7 @@ import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { refreshActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
@@ -206,7 +206,7 @@ function providerSnapshot(providerSettings: ProviderSettingsV1): ActiveAccountSe
     settingsVersion: 1,
     loadedAtMs: 1,
     settingsSecretsReadKeys: [],
-    scopeKey: resolveAccountSettingsScopeKeyForToken('provider-probe-snapshot-account'),
+    scopeKey: resolveAccountSettingsScopeKey({ token: 'provider-probe-snapshot-account' }),
   };
 }
 
@@ -245,7 +245,7 @@ describe('runtime provider services', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-catalog-account-'));
     temporaryPaths.push(happyHomeDir);
     const snapshot = providerSnapshot(grantedSettings());
-    const otherSnapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('other-provider-account') };
+    const otherSnapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'other-provider-account' }) };
     const originalScope = { getAccountSettingsSnapshot: () => snapshot, isAccountCurrent: () => true };
     const otherScope = { getAccountSettingsSnapshot: () => otherSnapshot, isAccountCurrent: () => true };
     const identity = { connectionId, machineId: 'machine-a' };
@@ -785,7 +785,7 @@ describe('runtime provider services', () => {
     const credentials = { token: 'provider-catalog-transient', encryption: null };
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     setActiveAccountSettingsSnapshot({ ...providerSnapshot(grantedSettings()),
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), providerConnectionsCatalog: undefined });
+      scopeKey: resolveAccountSettingsScopeKey(credentials), providerConnectionsCatalog: undefined });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
@@ -804,7 +804,7 @@ describe('runtime provider services', () => {
     const credentials = { token: 'provider-models-cold-connection', encryption: null };
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     setActiveAccountSettingsSnapshot({ ...providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1), source: 'network', rawSettings: {},
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) });
     const probeDefinition = ProviderContributionV1Schema.parse({ ...definition, catalog: {
       source: 'probe', manualModelPolicy: 'allowed', probes: [{ endpointTemplateId: 'chat', path: '/models', parser: 'openai-models' }],
     } });
@@ -854,7 +854,7 @@ describe('runtime provider services', () => {
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const settings = grantedSettings();
     const initial = { ...providerSnapshot(settings), source: 'network' as const, rawSettings: {},
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) };
+      scopeKey: resolveAccountSettingsScopeKey(credentials) };
     setActiveAccountSettingsSnapshot(initial);
     let catalog = splitProviderSettingsV1(settings).catalog;
     let revision = 1;
@@ -973,7 +973,7 @@ describe('runtime provider services', () => {
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
       settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), providerConnectionsCatalog: { status: 'loading' } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials), providerConnectionsCatalog: { status: 'loading' } });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
@@ -1001,7 +1001,7 @@ describe('runtime provider services', () => {
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
       settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), providerConnectionsCatalog: { status: 'loading' } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials), providerConnectionsCatalog: { status: 'loading' } });
     const rowEntered = createDeferred<void>();
     const releaseRow = createDeferred<void>();
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -1060,7 +1060,7 @@ describe('runtime provider services', () => {
           byMachineId: { 'machine-a': { apiKey: ref } },
         } },
       })), source: 'network',
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} });
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
@@ -1344,7 +1344,7 @@ describe('runtime provider services', () => {
     const identity = { connectionId, machineId: 'machine-a' };
     const credentials = { token: 'disabled-ambient-provider', encryption: null };
     setActiveAccountSettingsSnapshot({ ...providerSnapshot(grantedSettings()),
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) });
     const storedCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const homeHttp = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Disabled Providers cannot read Home catalogs'));
 
@@ -1449,7 +1449,7 @@ describe('runtime provider services', () => {
     const firstController = new AbortController();
     const first = services.probeDraft(request, { signal: firstController.signal });
     await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
-    if (switchAccount) snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('other-provider-account') };
+    if (switchAccount) snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'other-provider-account' }) };
     const second = services.probeDraft(request);
     firstController.abort();
     releaseTransport();
@@ -1783,7 +1783,7 @@ describe('runtime provider services', () => {
       providerActivationOccurrenceIdsByPluginId: new Map([['acme.static', 'sibling-read']]) };
     setActiveAccountSettingsSnapshot({ ...providerSnapshot(ProviderSettingsV1Schema.parse({ ...grantedSettings(credentialRegistry),
       secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: ref } } } })), source: 'network',
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
     const get = vi.spyOn(axios, 'get').mockResolvedValue(material);
     const dialing = createDeferred<void>();
     const dial = createDeferred<void>();
@@ -1977,7 +1977,7 @@ describe('runtime provider services', () => {
       if (publishedSettings === settings) return;
       settingsVersion += 1;
       setActiveAccountSettingsSnapshot({ ...providerSnapshot(settings), source: 'network', settingsVersion,
-        scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+        scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
       publishedSettings = settings;
     };
     const readIdentity = async (): Promise<string> => {
@@ -2077,7 +2077,7 @@ describe('runtime provider services', () => {
       ...requestIdentity,
       resolution: initialResolution,
       accountSettings: initialAccountSettings,
-      accountSettingsScopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      accountSettingsScopeKey: resolveAccountSettingsScopeKey({ token: token }),
       providerSettings: initialProviderSettings,
       savedSecretResources: initialSavedSecretResources,
       registry: initialRegistry,

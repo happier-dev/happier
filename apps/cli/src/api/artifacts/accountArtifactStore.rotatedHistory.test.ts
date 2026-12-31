@@ -289,11 +289,11 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       const { hydrateSavedSecretCatalog } = await import('@/settings/secrets/savedSecretCatalogRead');
       const { createSavedSecretMaterializerFromSnapshotV1 } = await import('@/settings/secrets/savedSecretCatalog');
       const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
-      const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+      const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
       const context = createInvocationSavedSecretOperationContextV1({
         credentials, serverHttpBaseUrl: origin, isCurrent: async () => true,
         snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
-          loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) },
+          loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
       });
       const current = deriveSavedSecretOwnerKeyV1(fixture.account.contentRoot);
       const original = deriveSavedSecretOwnerKeyV1(deriveAccountContentRootV2(fixture.account.original));

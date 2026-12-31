@@ -19,7 +19,7 @@ import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -141,7 +141,7 @@ async function startedRunFixture(started: 'by this Account' | 'replaced by Home'
   };
   type Guest = Readonly<{ channels: readonly unknown[]; settingsWithheld?: true; released?: true }>;
   const createContext = async (guest?: Guest) => {
-      const snapshot = guest ? createNotificationAccountSnapshotFixture({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), channels: guest.channels })
+      const snapshot = guest ? createNotificationAccountSnapshotFixture({ scopeKey: resolveAccountSettingsScopeKey(credentials), channels: guest.channels })
         : await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
       return createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: home,
         ...(guest?.released ? { loadSettingsSnapshot: async () => snapshot } : {}),

@@ -40,7 +40,7 @@ import type { VerifyExternalActionExecutionAuthorization } from '@/daemon/extern
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createClientActionReverseDispatcher } from '../clientActionReverseDispatch';
@@ -337,7 +337,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
       const currentnessChannel = await createRequesterCurrentnessSocketHarness();
       onTestFinished(() => currentnessChannel.close());
       const settings = AccountSettingsSchema.parse({});
-      setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token)!,
+      setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: token })!,
         loadedAtMs: 1, settingsVersion: 1, settingsSecretsReadKeys: [], settings });
       const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } });
       const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });

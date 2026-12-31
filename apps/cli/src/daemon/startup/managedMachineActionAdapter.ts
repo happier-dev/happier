@@ -8,7 +8,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveSessionSpawnIsolation } from '@/session/creation/resolveSessionSpawnManagedDefaults';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { isSessionPresetMadeByHomeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -950,7 +950,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                         const actionsSettings = await runWithServerHttpBaseUrl(params.serverBaseUrl, async () => {
                             await ensureCliActionPolicySettings(boundCredentials, params.serverBaseUrl);
                             return createActionSettingsProvider({
-                                scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+                                scopeKey: resolveAccountSettingsScopeKey(boundCredentials),
                             }).getActionsSettings();
                         });
                         const context: ActionExecutorContext = { ...operation, signal: lifetime, surface: 'cli',

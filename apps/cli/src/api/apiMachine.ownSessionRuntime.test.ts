@@ -47,7 +47,7 @@ import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { AccountSettingsSchema, FeaturesResponseSchema, WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readMachineSetupAcceptedAppRuns, prepareMachineSetupAcceptedAppRuns, projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -555,7 +555,7 @@ describe('ApiMachine own Session Account read custody', () => {
           if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
           throw new Error(`Unexpected requester HTTP read: ${path}`);
         });
-        setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token)!,
+        setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: token })!,
           loadedAtMs: 1, settingsVersion: 1, settingsSecretsReadKeys: [], settings });
         onTestFinished(() => { vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
         const requesterExecutor = createCliActionExecutorFromCredentials({ credentials: osStore.credentials!,

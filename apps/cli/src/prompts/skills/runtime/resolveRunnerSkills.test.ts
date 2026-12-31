@@ -26,7 +26,7 @@ import { join } from 'node:path';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createSkillStore } from '../store/skillStore';
@@ -132,7 +132,7 @@ describe('runner skill resolution', () => {
       const credentials = { token, encryption: null };
       const operationContext = runWithServerHttpBaseUrl(url, () => createInvocationSavedSecretOperationContextV1({
         credentials, serverHttpBaseUrl: url,
-        snapshot: { ...accountSnapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+        snapshot: { ...accountSnapshot, scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
         isCurrent: async () => isCurrent,
       }));
       const result = await resolveRunnerSkills({
@@ -496,7 +496,7 @@ describe('runner skill resolution', () => {
         const prepare = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => {
           const operationContext = createInvocationSavedSecretOperationContextV1({
             credentials, serverHttpBaseUrl,
-            snapshot: { ...f.input.accountSnapshot!, scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+            snapshot: { ...f.input.accountSnapshot!, scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
             isCurrent: async () => true,
           });
           return resolveRunnerSkills({ ...f.input, credentials, operationContext, agentId: 'claude', contributes }, {
@@ -632,7 +632,7 @@ describe('runner skill resolution', () => {
     });
     const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
       credentials, serverHttpBaseUrl,
-      snapshot: { ...accountSnapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+      snapshot: { ...accountSnapshot, scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
       isCurrent: async () => true,
     }));
     const sessionMetadata = {
@@ -659,7 +659,7 @@ describe('runner skill resolution', () => {
     const original = f.input.accountSnapshot!;
     const catalog = original.promptLibraryCatalog!;
     if (catalog.status !== 'ready') throw new Error('Expected ready skill rules');
-    const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(credentials.token));
+    const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials));
     const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
       credentials, serverHttpBaseUrl, snapshot: { ...original, scopeKey, promptLibraryCatalog: { ...catalog,
         rows: [{ revision: 2, record: { key: 'skill-rules', value: { v: 1, rules: [...builtInsOff] } } }] } },

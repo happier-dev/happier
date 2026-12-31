@@ -11,7 +11,7 @@ import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/
 import { createDaemonSessionTeamCredentialNativeOpen } from './sessionTeamCredentialProviderBindingComposition';
 import { materializeSessionTeamCredentialNativeBinding } from '@/providers/broker/sessionTeamCredentialNativeBinding';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -57,7 +57,7 @@ it.each([false, true])('borrows an exact confirmed native binding once through g
     const memberToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.fixture`;
     const requester = createInvocationSavedSecretOperationContextV1({
       credentials: { token: memberToken, encryption: null }, serverHttpBaseUrl: 'https://home.example',
-      snapshot: { ...source.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(memberToken) },
+      snapshot: { ...source.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: memberToken }) },
       isCurrent: async () => !retiredLocally,
     });
     const open = createDaemonSessionTeamCredentialNativeOpen({ machineId: 'guest', accountId: 'member',

@@ -1,6 +1,6 @@
 import { accountSettingsParse } from '@happier-dev/protocol';
 
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 /**
@@ -13,6 +13,6 @@ export function publishAccountActionSettings(
   settingsVersion = 1,
 ): void {
   const rawSettings = { actionsSettingsV1: actionsSettings };
-  setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(token), source: 'network',
+  setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey({ token: token }), source: 'network',
     settingsVersion, settings: accountSettingsParse(rawSettings), rawSettings, settingsSecretsReadKeys: [], loadedAtMs: 1 });
 }

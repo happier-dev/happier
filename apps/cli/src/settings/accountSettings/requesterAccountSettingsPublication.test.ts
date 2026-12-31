@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveAccountSettingsScopeKeyForToken } from './accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from './accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -32,7 +32,7 @@ it('publishes no refresh, quota or authorization wakes for unrelated writes and 
     const context = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
       credentials: { token, encryption: null }, serverHttpBaseUrl,
       snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
       isCurrent: async () => observation.isCurrent(currentness),
     }));
     publication = createRequesterAccountSettingsPublication({ observation, currentness, operationContext: context });
@@ -119,7 +119,7 @@ it('shares a failed reconnect refresh with both Settings readers, then recovers 
     const context = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
       credentials: { token, encryption: null }, serverHttpBaseUrl,
       snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
       isCurrent: async () => observation.isCurrent(currentness),
     }));
     publication = createRequesterAccountSettingsPublication({ observation, currentness, operationContext: context });

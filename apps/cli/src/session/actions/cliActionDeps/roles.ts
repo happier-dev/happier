@@ -26,7 +26,7 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readPreparedAccountRoleOverrides } from '@/session/roles/sessionRoleContext';
 import type { readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { hasReceivedWorkflowSessionRoleAuthority } from '../sessionRoleRpcOrigin';
 export function createCliRolesActionDeps(
@@ -49,7 +49,7 @@ export function createCliRolesActionDeps(
     candidates?: string[];
   }>>;
     roleAccountLifetimeToken: ReturnType<typeof getActiveAccountSettingsSnapshotLifetimeToken> | undefined;
-    roleAccountScopeKey: ReturnType<typeof resolveAccountSettingsScopeKeyForToken>;
+    roleAccountScopeKey: ReturnType<typeof resolveAccountSettingsScopeKey> | null;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     sessionList: ActionExecutorDeps['sessionList'];
     sessionRead?: ActionExecutorDeps['sessionRead'];
@@ -144,7 +144,7 @@ export function createCliRolesActionDeps(
         const result = await execute(request);
         if (params.credentials && (request.actionId === 'roles.list' || request.actionId === 'roles.get')
           && !(params.savedSecretOperationContext ? await params.savedSecretOperationContext.isCurrent()
-            : roleAccountLifetimeToken !== undefined
+            : roleAccountScopeKey !== null && roleAccountLifetimeToken !== undefined
               && isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken }))) {
           throw Object.assign(new Error('account_role_overrides_unavailable'), {
             code: 'account_role_overrides_unavailable', reason: 'scope-retired',
