@@ -101,7 +101,7 @@ function scanJsToolReferences(source: string): { text: string; codeOnly: string 
 
 const SEGMENT_RE = /(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$-]*)|(?:\?\.\s*)?\[\s*(['"])([^'"]+)\2\s*\])/y;
 
-function readPropertyChain(source: string, startIndex: number): readonly string[] {
+function readPropertyChain(source: string, startIndex: number) {
   const segments: string[] = [];
   let cursor = startIndex;
   while (cursor < source.length) {
@@ -113,7 +113,7 @@ function readPropertyChain(source: string, startIndex: number): readonly string[
     if (segment) segments.push(segment);
     cursor = SEGMENT_RE.lastIndex;
   }
-  return segments;
+  return { segments, end: cursor };
 }
 
 function readCallSelectors(text: string, codeOnly: string, start: number) {
@@ -176,7 +176,7 @@ export function extractCodeModeToolReferences(code: string): CodeModeToolReferen
 
   const happierRootRe = /\bhappier(?=\s*(?:\?\.|\.|\[))/g;
   for (const match of codeOnly.matchAll(happierRootRe)) {
-    const chain = readPropertyChain(text, match.index! + match[0].length);
+    const { segments: chain } = readPropertyChain(text, match.index! + match[0].length);
     if (chain.length > 0) {
       addHappier(chain.join('.'));
     }
@@ -184,15 +184,24 @@ export function extractCodeModeToolReferences(code: string): CodeModeToolReferen
 
   const mcpRootRe = /\bmcp(?=\s*(?:\?\.|\.|\[))/g;
   for (const match of codeOnly.matchAll(mcpRootRe)) {
-    const chain = readPropertyChain(text, match.index! + match[0].length);
+    const { segments: chain } = readPropertyChain(text, match.index! + match[0].length);
     if (chain.length >= 2) {
       addMcp(chain[0]!, chain[1]!);
     }
   }
 
-  const toolsCallStart = /\btools\s*\.\s*call\s*\(\s*\{/g;
-  for (const match of codeOnly.matchAll(toolsCallStart)) {
-    const { source, tool } = readCallSelectors(text, codeOnly, match.index! + match[0].length);
+  const toolsRootRe = /(?<![\w$])tools(?=\s*(?:\?\.|\.|\[))/g;
+  const callObjectStart = /\(\s*\{/y;
+  for (const match of codeOnly.matchAll(toolsRootRe)) {
+    let previous = match.index! - 1;
+    while (previous >= 0 && /\s/.test(codeOnly[previous]!)) previous -= 1;
+    if (codeOnly[previous] === '.' && codeOnly.slice(previous - 2, previous + 1) !== '...') continue;
+
+    const { segments, end } = readPropertyChain(text, match.index! + match[0].length);
+    if (segments.length !== 1 || segments[0] !== 'call') continue;
+    callObjectStart.lastIndex = end;
+    if (!callObjectStart.test(text)) continue;
+    const { source, tool } = readCallSelectors(text, codeOnly, callObjectStart.lastIndex);
     if (!source || !tool) continue;
     if (source === 'happier') {
       addHappier(tool);
