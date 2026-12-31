@@ -132,7 +132,8 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
     pluginId: event.eventRef.pluginId, payload: event.payload, sourceInstanceId,
   });
   const watched = trigger?.kind === 'available' && isWorkflowJsonObject(trigger.definition) ? trigger.definition.sourceConfig : undefined;
-  const watchedAs = isWorkflowJsonObject(watched) ? QualifiedConnectedAccountRefSchema.safeParse(watched.credentialRef).data : undefined;
+  const watchedAccount = isWorkflowJsonObject(watched) ? QualifiedConnectedAccountRefSchema.safeParse(watched.credentialRef) : null;
+  const watchedAs = watchedAccount?.success ? watchedAccount.data : undefined;
   // Contributed Actions launch their own Sessions and have no native Workflow role binding.
   const targetKey = assignment
     ? params.roleOverrides?.find(role => role.roleId === ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1)?.engine?.agentTargetKey
