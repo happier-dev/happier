@@ -90,6 +90,33 @@ function getPermissionModeDescriptionForAgentType(agentType: AgentType, mode: Pe
     return getSharedPermissionModeDescription(mode);
 }
 
+export type AssignmentStartDecisionFact = Readonly<{
+    agentId?: string;
+    mode?: string;
+    outgoingAllowed?: boolean;
+}>;
+
+export type AssignmentStartOutgoing = Readonly<{
+    kind: 'never' | 'sometimes' | 'ownDefault' | 'asks' | 'named';
+    mode: PermissionIntent;
+}>;
+
+/** Maps plain Machine facts to the wording contract used by the assignment window. */
+export function resolveAssignmentStartOutgoing(fact: AssignmentStartDecisionFact): AssignmentStartOutgoing | undefined {
+    if (fact.mode === undefined || fact.outgoingAllowed === undefined) return undefined;
+    const mode = parsePermissionIntentAlias(fact.mode);
+    if (mode === null) return undefined;
+    if (mode === 'default') {
+        const core = fact.agentId === undefined ? null : getAgentCore(fact.agentId);
+        if (!core) return undefined;
+        if (core.ownDefaultMayBeAuto === true) return { kind: 'ownDefault', mode };
+        return fact.outgoingAllowed ? { kind: 'sometimes', mode } : { kind: 'asks', mode };
+    }
+    if (mode === 'yolo') return { kind: 'never', mode };
+    if (mode === 'safe-yolo') return { kind: 'sometimes', mode };
+    return { kind: 'named', mode };
+}
+
 export type PermissionChoiceDescription = Readonly<{ label: string; note?: string }>;
 
 /**

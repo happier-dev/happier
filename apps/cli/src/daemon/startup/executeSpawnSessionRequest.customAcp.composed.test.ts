@@ -1,3 +1,6 @@
+import { GITHUB_COMMENT_CREATE_ACTION_REF_V1 } from '@happier-dev/plugins-scm-github/connected-account-service';
+import { readSpawnStartDecision } from '@/api/machine/rpcHandlers.mcpServers';
+import { createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { takeSessionLaunchSecretValues } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
@@ -4391,6 +4394,21 @@ describe('Custom ACP fresh daemon launch composition', () => {
           ? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }
           : { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId });
         spawnInput.options.agentTarget = admittedTarget;
+        const previewed = ordinaryPlacement === 'unassociated' ? await readSpawnStartDecision({
+          request: { machineId: 'df38-machine', agentId: 'customAcp', startAgentTarget: admittedTarget,
+            outgoingAction: GITHUB_COMMENT_CREATE_ACTION_REF_V1 },
+          directory: spawnInput.options.directory, registry: runtime.registry, serverId: 'df38-home',
+          account: { ...snapshot, source: 'network', whenRefreshed: null, settings: accountSettingsParse({
+            ...rawSettings, sessionDefaultPermissionModeByTargetKey: {
+              [buildBackendTargetKeyV2(admittedTarget)]: 'read-only',
+            },
+          }) },
+          defaults: createCliManagedSessionDefaultsContextLoader({
+            credentials: storage.credentials, serverId: 'df38-home', serverHttpBaseUrl: configuration.serverUrl,
+          }),
+          readPreset: async () => { throw new Error('This start did not select a Preset'); },
+        }) : undefined;
+        if (ordinaryPlacement === 'unassociated') expect(previewed?.mode).toBe('read-only');
         if (builtInClaude) spawnInput.options.environmentVariables = {
           PATH: `${storage.home}${delimiter}${process.env.PATH ?? ''}`, ANTHROPIC_API_KEY: 'fixture-native-launch-only',
         };
@@ -4567,6 +4585,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
             .recipe.requestedPermissionMode).toBe('yolo');
         } else expect(readPermissionModeIntentFromMetadata(producedMetadata), 'Session startup must preserve the admitted permission intent')
           .toMatchObject({ permissionMode: definitionId === 'alpha' ? 'read-only' : 'yolo' });
+        if (ordinaryPlacement === 'unassociated') expect(readPermissionModeIntentFromMetadata(producedMetadata)?.permissionMode)
+          .toBe(previewed?.mode);
         expect(Number.isSafeInteger(firstModel.pid) && firstModel.pid > 0).toBe(true);
         expect(await readProcessIdentityByPid(firstModel.pid), 'The real owned ACP vendor process must be retired').toBeNull();
         expect(storage.runnerExited, 'The owned in-process runner must be retired').toBe(true);

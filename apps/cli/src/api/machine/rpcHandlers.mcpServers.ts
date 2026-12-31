@@ -2,6 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { isHomeDirPath, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { resolveAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { pluginActionConfirmationDependsOnInput, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
+import { projectPluginActionReadOnlySideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { prepareSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import { loadManagedSessionDefaultsContextV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonMcpServersDetectRequestSchema, DaemonMcpServersTestRequestSchema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import { DaemonMcpServersPreviewRequestSchema } from '@happier-dev/protocol/mcp/servers/previewV1';
@@ -10,7 +21,7 @@ import { estimateTokensV1 } from '@happier-dev/protocol/capabilities/estimateTok
 import { resolveSessionPluginProjectAdmissionV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { canWatchMcpServerEventsOnMachineV1, isMcpPluginItemIdV1, type McpPluginItemV1, type McpServerToolsSnapshotV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
-import type { DaemonMcpServersPreviewResponse, DaemonMcpServersTestErrorCode, DaemonMcpServersDetectResponse, DaemonMcpServersDetectWarningV1, DaemonMcpServersTestRequest, DaemonMcpServersTestResponse, McpServersSettingsV1, McpServerMaterializationV1 } from '@happier-dev/protocol';
+import type { DaemonMcpServersPreviewRequest, DaemonMcpServersPreviewResponse, DaemonMcpServersTestErrorCode, DaemonMcpServersDetectResponse, DaemonMcpServersDetectWarningV1, DaemonMcpServersTestRequest, DaemonMcpServersTestResponse, AccountSettings, McpServersSettingsV1, McpServerMaterializationV1 } from '@happier-dev/protocol';
 
 import type { McpServerConfig } from '@/agent';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -44,12 +55,21 @@ import { readAvailablePluginSkillItemsV1 } from '@happier-dev/protocol/prompts/l
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
+import { checkContributedActionSettingsAvailability } from '@/plugins/runtime/invocation/actions/executeContributedAction';
+import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
+import { readSessionSpawnMemberDefaults } from '@/session/creation/readSessionSpawnMemberDefaults';
+import { createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
+import { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView, readSessionOwnerLocality } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { resolveSessionCapabilityPreviewAgentId } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
+import { configuration } from '@/configuration';
+import { resolvePermissionModeSeedForAgentStart } from '@/settings/permissions/permissionModeSeed';
+import { admitOrganizationPolicyLaunch } from '@/daemon/spawn/admitOrganizationPolicyLaunch';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { RpcHandler, RpcHandlerContext } from '../rpc/types';
 import type { IssueMcpTestRequestAuth, McpTestRequestAuthAttachment } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
@@ -67,6 +87,95 @@ import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentL
 
 function redactErrorText(raw: unknown): string {
   return redactMcpServerProbeError(raw);
+}
+
+export function readSpawnOutgoingAllowed(
+  contribution: NonNullable<ReturnType<typeof readResolvedActionContribution>>,
+  settings: AccountSettings['actionsSettingsV1'],
+): boolean | undefined {
+  const { identity, definition } = contribution;
+  const surface = 'agent';
+  const authority = 'account_automation';
+  const sideEffect = projectPluginActionReadOnlySideEffectClass(definition.readOnly);
+  if (!identity || definition.surfaces[surface] !== true || definition.personOnly
+    || pluginActionConfirmationDependsOnInput(definition, surface, authority)
+    || checkContributedActionSettingsAvailability({ action: contribution, surface, actionsSettings: settings })) return undefined;
+
+  const manifestDefault = pluginActionRequiresPresentUserIntent(definition, surface, undefined, authority);
+  // There is no Session ID before birth. The approval policy uses its caller kind
+  // for this Action. No Session-specific consent or person confirmation exists.
+  const sessionId = 'assignment-start-preview';
+  const routing = resolveActionApprovalRouting({
+    actionId: ACTION_INVOKE_ACTION_ID_V1,
+    profileActionId: formatQualifiedPluginActionId(identity),
+    contributedActionWrites: sideEffect !== 'read',
+    spec: getActionSpec(ACTION_INVOKE_ACTION_ID_V1),
+    settings, input: undefined, defaultSafety: definition.safety,
+    defaultUiConfirmation: manifestDefault,
+    defaultConfirmation: manifestDefault,
+    context: { surface, authority, defaultSessionId: sessionId,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } },
+  });
+  return !(routing.required || routing.deciderRequirement !== undefined || routing.uiConfirmationRequired === true);
+}
+
+export async function readSpawnStartDecision(input: Readonly<{
+  request: DaemonMcpServersPreviewRequest;
+  directory: string;
+  registry: PluginRuntimeRegistryLease['registry'];
+  account: AccountSettingsContext;
+  readPreset: (id: string) => Promise<Awaited<ReturnType<typeof readAccountLaunchProfiles>>['visibleProfiles'][number] | undefined>;
+  defaults: Parameters<typeof loadManagedSessionDefaultsContextV1>[1];
+  serverId: string;
+  signal?: AbortSignal;
+}>) {
+  const { startAgentTarget: target, outgoingAction, machineId, profileId } = input.request;
+  if (!target || !outgoingAction || input.account.source !== 'network') return undefined;
+  const agent = resolveSessionCreationAgentTarget(target, input.registry.contributes);
+  if (!agent) return undefined;
+
+  const { settings, rawSettings, connectedPurposeCatalog } = input.account;
+  const policy = configuration.organizationPolicy;
+  const [preset, loaded] = await Promise.all([
+    profileId === undefined ? undefined : input.readPreset(profileId),
+    // Fix sends its Project checkout directory as placement. The handoff does
+    // not send a Project defaults selection or a Team/roster start.
+    loadManagedSessionDefaultsContextV1({
+      policyDefaults: getOrganizationPolicySessionDefaults(policy),
+      creationMachineApprovalProfileId: settings.actionsSettingsV1.machineApprovalProfiles?.[machineId],
+      memberDefaults: readSessionSpawnMemberDefaults(target, {
+        agentId: agent.agentId, sessionSource: 'local', accountSettings: settings,
+        rawAccountSettings: rawSettings, purposeCatalog: connectedPurposeCatalog,
+      }),
+    }, input.defaults),
+  ]);
+  input.signal?.throwIfAborted();
+  if (profileId !== undefined && !preset || loaded.unavailableDefaults?.length || loaded.repairRequired) return undefined;
+  const prepared = prepareSessionSpawnStartV1({
+    agentTarget: target, executionTarget: { serverId: input.serverId, machineId },
+    directory: { kind: 'path', path: input.directory }, ...(profileId === undefined ? {} : { profileId }),
+  }, {
+    managed: loaded.context, documents: preset ? { preset } : undefined,
+    routingFor: () => undefined, deferredRouting: true,
+  });
+  if (!prepared.ok) return undefined;
+  const decision = prepared.complete({
+    member: { memberDefaults: loaded.context.memberDefaults, memberApprovalProfileSource: loaded.context.memberApprovalProfileSource },
+    selectedTarget: { target, key: buildBackendTargetKeyV2(target), routingId: agent.agentId },
+  });
+  if (!decision.ok) return undefined;
+  const { agentId, backendTarget, sessionModeDescriptor } = agent;
+  const seed = resolvePermissionModeSeedForAgentStart({
+    agentId, backendTarget, sessionModeDescriptor, explicitPermissionMode: decision.fields.permissionMode, accountSettings: settings,
+  });
+  const admission = admitOrganizationPolicyLaunch({
+    policy, agentId, backendTarget, sessionModeDescriptor, permissionMode: seed.mode, accountSettings: settings,
+  });
+  if (!admission.ok) return undefined;
+  const contribution = readResolvedActionContribution(input.registry.contributes, outgoingAction);
+  const outgoingAllowed = contribution && !decision.fields.approvalProfileId
+    ? readSpawnOutgoingAllowed(contribution, settings.actionsSettingsV1) : undefined;
+  return { agentId, mode: admission.permissionMode ?? seed.mode, ...(outgoingAllowed === undefined ? {} : { outgoingAllowed }) };
 }
 
 async function probeMcpRemoteServerTools(params: Readonly<{
@@ -797,7 +906,27 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
               });
               if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
               await assertCurrent();
-              return preview;
+              if (preview.ok !== true) return preview;
+              if (!directory || !parsed.data.startAgentTarget || parsed.data.sessionId) return preview;
+              const serverId = configuration.activeServerId;
+              const startDecision = await readSpawnStartDecision({
+                request: parsed.data, directory, registry: lease.registry, account: accountSettingsContext,
+                defaults: createCliManagedSessionDefaultsContextLoader({ credentials, serverId,
+                  serverHttpBaseUrl: operationContext.serverHttpBaseUrl, signal: context?.signal }),
+                readPreset: async profileId => {
+                  const profiles = await readAccountLaunchProfiles(accountSettingsContext.settings, credentials,
+                    context?.signal, undefined, operationContext);
+                  return profiles.visibleProfiles.find(profile => profile.id === profileId
+                    && readAiLaunchProfileEnabledV1(profile, profiles.enabledByProfileId));
+                },
+                serverId, signal: context?.signal,
+              }).catch(error => {
+                if (context?.signal?.aborted) throw error;
+                return undefined;
+              });
+              if (!await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
+              await assertCurrent();
+              return startDecision === undefined ? preview : { ...preview, startDecision };
             } finally {
               await lease.release();
             }

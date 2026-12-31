@@ -38,6 +38,8 @@ import { readTriageActionProfileV1, resolveTriageActionPlacementFromRegistryV1 }
 import { createTriageActionCheckoutReadsV1, readTriageActionExecutionPlacementV1, readTriageActionLaunchDirectoryV1, resolveTriageActionCheckoutV1 } from '../sessions/actionLaunch.js';
 import { readTriageInvestigationAgentV1 } from '../sessions/agentTarget.js';
 import { readTriageProjectRegistryV1 } from '../sessions/projectCandidates.js';
+import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
+import { SpawnCapabilitiesPreviewSuccessV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 
 /**
  * The two portable Account Actions for the mounted editor's
@@ -248,6 +250,40 @@ async function readAssignmentFixChoices(
     return { placements, responders, ...(selected.success ? { defaultResponderId: selected.data } : {}) };
 }
 
+async function readAssignmentStartDecision(
+    actions: readonly TriageActionV1[],
+    input: NonNullable<Extract<TriageReadActionsActionInputV1, { projection: 'sessionHandoff' }>['assignmentStart']>,
+    context: TriageDataActionContext,
+) {
+    const fix = planTriageOfferedActionsV1(actions, 'issue').find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1);
+    const start = fix && applyTriageActionLaunchModeV1(fix, 'start');
+    if (!start) return undefined;
+    const host = { executeAction: createTriageConfiguredActionExecutor(context) };
+    const options = { signal: context.signal };
+    const profile = start.profileId === null ? null : await readTriageActionProfileV1(host, start.profileId, options);
+    const requestedTargetKey = input.agentChoice.kind === 'target' ? input.agentChoice.targetKey : undefined;
+    const inventory = await readTriageInvestigationAgentV1(host,
+        requestedTargetKey ?? (profile?.status === 'read' ? profile.preferredAgentTargetKey : undefined), options);
+    context.signal.throwIfAborted();
+    if (inventory.selection.status !== 'resolved') return undefined;
+    const selectedAgentId = inventory.candidates.find(candidate => candidate.targetKey === inventory.selected?.targetKey)?.agentId;
+    if (!selectedAgentId) return undefined;
+    try {
+        const preview = await host.executeAction(SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1, {
+            machineId: input.machineId, directory: input.directory, agentId: selectedAgentId,
+            startAgentTarget: inventory.selection.agentTarget,
+            ...(start.profileId === null ? {} : { profileId: start.profileId }),
+            outgoingAction: input.outgoingAction,
+        }, { machineId: input.machineId, signal: context.signal });
+        context.signal.throwIfAborted();
+        const parsedPreview = SpawnCapabilitiesPreviewSuccessV1Schema.safeParse(preview);
+        return parsedPreview.success ? parsedPreview.data.startDecision : undefined;
+    } catch (failure) {
+        if (context.signal.aborted) throw failure;
+        return undefined;
+    }
+}
+
 export function createTriageReadActionsActionHandler(): TriageDataActionHandler<
     TriageReadActionsActionInputV1,
     TriageReadActionsActionResultV1
@@ -264,6 +300,11 @@ export function createTriageReadActionsActionHandler(): TriageDataActionHandler<
         if (!('projection' in input)) return await readTriageActionsForSurface(input, deps);
         const read = await readTriageActions(deps);
         if (read.kind === 'unreadable') return { v: 1, kind: 'unavailable', reason: 'catalogUnavailable' };
+        if (input.assignmentStart !== undefined) {
+            const startDecision = await readAssignmentStartDecision(read.value.actions, input.assignmentStart, context);
+            return { v: 1, kind: 'choices', actions: [], defaultActionId: null,
+                assignment: { placements: [], responders: [], ...(startDecision ? { startDecision } : {}) } };
+        }
         const source = input.source === undefined ? null
             : await resolveTriageCallerSources(context, { signal: context.signal }, input.source);
         if (source?.kind === 'invalidCaller') return { v: 1, kind: 'unavailable', reason: 'sourceUnavailable' };

@@ -92,6 +92,11 @@ export const TriageReadSessionHandoffChoicesInputV1Schema = defineProtocolObject
         sourceId: TriageSourceInstanceIdV1Schema,
         repository: ScmHostingRepositoryIdentityV1ProtocolSchema,
     }, closed)).optional(),
+    /** A start-only read. It never rereads source entries or placements. */
+    assignmentStart: defineProtocolObject({
+        machineId: text, directory: text, agentChoice: selectionMembers.agentChoice,
+        outgoingAction: PluginContributionIdentityV1Schema,
+    }, closed).optional(),
 }, closed);
 export type TriageReadSessionHandoffChoicesInputV1 = ReturnType<typeof TriageReadSessionHandoffChoicesInputV1Schema.parse>;
 
@@ -118,6 +123,7 @@ export const TriageSessionHandoffChoicesV1Schema = defineProtocolUnion([
             }, closed)),
             responders: defineProtocolArray(defineProtocolObject({ id: AgentTargetKeyV2Schema, name: text, agentId: text.optional() }, closed)),
             defaultResponderId: AgentTargetKeyV2Schema.optional(),
+            startDecision: defineProtocolObject({ agentId: text, mode: text, outgoingAllowed: bool.optional() }, closed).optional(),
         }, closed).optional(),
     }, closed),
     defineProtocolObject({ v: defineProtocolLiteral(1), kind: defineProtocolLiteral('unavailable'),

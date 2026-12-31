@@ -1,4 +1,4 @@
-import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
+import { GITHUB_COMMENT_CREATE_ACTION_REF_V1, GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -116,4 +116,24 @@ export async function readAssignmentWindowSources(accountLifetime: ServerAccount
             v: 1, projection: 'sessionHandoff', task: 'fix', button: true, assignmentRepositories,
         })).then(value => TriageSessionHandoffChoicesV1Schema.safeParse(value).data, () => undefined);
     return { sources, rows: list.rows, choices: choices?.kind === 'choices' ? choices.assignment : undefined };
+}
+
+export async function readAssignmentStartDecision(
+    accountLifetime: ServerAccountScopeLifetime,
+    signal: AbortSignal,
+    machineId: string,
+    directory: string,
+    agentTargetKey: string,
+) {
+    const execute = scopedHomeActionExecutor(accountLifetime.scope);
+    const response = await execute(ACTION_INVOKE_ACTION_ID_V1, {
+        action: TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1,
+        input: TriageReadSessionHandoffChoicesInputV1Schema.parse({
+            v: 1, projection: 'sessionHandoff', task: 'fix', button: true,
+            assignmentStart: { machineId, directory, outgoingAction: GITHUB_COMMENT_CREATE_ACTION_REF_V1, agentChoice: { kind: 'target', targetKey: agentTargetKey } },
+        }),
+    }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal });
+    if (!response.ok) throw response;
+    const value = TriageSessionHandoffChoicesV1Schema.safeParse(response.result).data;
+    return value?.kind === 'choices' ? value.assignment?.startDecision : undefined;
 }

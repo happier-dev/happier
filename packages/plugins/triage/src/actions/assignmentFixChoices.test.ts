@@ -1,5 +1,6 @@
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SETTINGS_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/protocol';
+import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
 import { buildAgentTargetKeyV2, type AgentExecutionTargetV1 } from '@happier-dev/plugin-sdk/agents';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import {
@@ -49,7 +50,9 @@ it.each([
         projectKey: { id }, project: { serverId: 'home', projectKey: id }, serverId: 'home', machineId: 'computer', rootPath: `/repos/${id}`, label: id, forge,
         reachable: true, worktrees: [],
     });
+    const calls: unknown[] = [];
     const execute = async (action: unknown, input: unknown) => {
+        calls.push(action);
         if (action === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) {
             return readTestCheckoutDefaults(input, saved, { serverId: 'home', projectKey: 'unique' });
         }
@@ -61,7 +64,10 @@ it.each([
             return { items: [project('unique', unique), project('a', ambiguous), project('b', ambiguous)], truncated: false };
         }
         if (action === TRIAGE_AGENTS_BACKENDS_LIST_ACTION_ID_V1) {
-            return { items: [preferred, accountDefault], defaultTargetKey: accountDefault.targetKey };
+            return { items: [{ ...preferred, agentId: 'claude' }, { ...accountDefault, agentId: 'codex' }], defaultTargetKey: accountDefault.targetKey };
+        }
+        if (action === SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1) {
+            return { ok: true, machinePlatform: 'posix', mcp: { strictMode: false, items: [], detected: [] }, skills: { items: [], plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] } }, applyTiming: { mcp: { t: 'session_not_running' }, skills: { t: 'session_not_running' } }, startDecision: { agentId: (input as { agentId?: string }).agentId ?? 'claude', mode: 'default', outgoingAllowed: false } };
         }
         throw new Error('Unexpected host Action: ' + String(action));
     };
@@ -106,6 +112,21 @@ it.each([
                 placements: [{ sourceId: uniqueId, serverId: 'home', machineId: 'computer', directory: '/repos/unique', ...expected }],
                 defaultResponderId: preferred.targetKey,
             },
+        });
+        calls.length = 0;
+        const selectedResult = await plugin.invokeAction(TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1.localId, {
+            v: 1, projection: 'sessionHandoff', task: 'fix', button: true,
+            assignmentStart: { machineId: 'computer', directory: '/repos/unique',
+                outgoingAction: { pluginId: 'acme.forge', localId: 'comment/create' },
+                agentChoice: { kind: 'target', targetKey: accountDefault.targetKey } },
+        }, { surface: 'plugin', accountScope: { serverId: 'home', accountId: 'person' } });
+        expect(calls).toEqual([
+            TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1,
+            TRIAGE_AGENTS_BACKENDS_LIST_ACTION_ID_V1,
+            SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1,
+        ]);
+        expect(TriageSessionHandoffChoicesV1Schema.parse(selectedResult)).toMatchObject({
+            assignment: { startDecision: { agentId: 'codex' } },
         });
     } finally {
         await plugin.dispose();

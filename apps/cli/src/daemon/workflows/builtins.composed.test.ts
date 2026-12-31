@@ -1,3 +1,13 @@
+import { GITHUB_COMMENT_CREATE_ACTION_REF_V1 } from '@happier-dev/plugins-scm-github/connected-account-service';
+import { readSpawnOutgoingAllowed } from '@/api/machine/rpcHandlers.mcpServers';
+import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
+import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
+import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
+import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { WORKFLOW_CONTINUATION_REVISION_RESULT_V1, WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { projectWorkflowGoalCriterionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
@@ -1873,6 +1883,92 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         configuration: expect.objectContaining({ mode: configuration.mode, options: configuration.options }),
       }));
   });
+  it.each([false, true])('previews the real Agent comment approval route with saved Allow = %s', async savedAllow => {
+    const ref = GITHUB_COMMENT_CREATE_ACTION_REF_V1;
+    const actionId = formatQualifiedPluginActionId(ref);
+    const serverId = 'home';
+    const accountId = 'comment-owner';
+    const defaultSettings = normalizeActionsSettingsV1(undefined);
+    const settings = savedAllow
+        ? setActionApprovalOverride({ settings: defaultSettings, actionId, surface: 'agent', approvalRequired: false })
+        : defaultSettings;
+    const declaration = PluginManifestV2Schema.parse(GITHUB_MANIFEST).contributes.actions.find(action => action.id === ref.localId);
+    if (!declaration) throw new Error('The bundled GitHub comment Action is missing');
+
+    let sent = 0;
+    let asked = 0;
+    const runtime = createExternalActionRuntime('global', ref.pluginId, undefined, undefined, undefined, undefined,
+        undefined, 'writesRemote', undefined, { executionTarget: 'account', localId: ref.localId, surfaces: ['agent'],
+            confirmationWhen: declaration.confirmationWhen, confirmation: declaration.confirmation, inputSchema: declaration.inputSchema,
+            readAccountScope: async () => ({ serverId, accountId }),
+            // Substitute only the remote write side of the Account Action.
+            runAccount: async () => { sent++; return { sent: true }; } });
+    onTestFinished(() => runtime.dispose());
+    const contribution = readResolvedActionContribution(runtime.contributes, ref);
+    if (!contribution) throw new Error('Expected the projected GitHub comment contribution');
+    const outgoingAllowed = readSpawnOutgoingAllowed(contribution, settings);
+    expect(outgoingAllowed).toBe(savedAllow);
+
+    const source = { pluginId: ref.pluginId, localId: 'github-forge' };
+    const instance = {
+      v: 1, instance: { source, sourceInstanceId: '00000000-0000-4000-8000-000000000033' },
+      localInstanceKey: 'octo/repo', configuration: { v: 1, token: 'repo-42' },
+      binding: { purpose: 'github-source', source: 'native', service: { pluginId: ref.pluginId, localId: 'github' } },
+    };
+    const postComment = vi.fn(async (sessionId: string) => {
+      const bridge = createActionToolExecutorBridge({
+          surface: 'agent', prepareContributedToolInputAtExecution: true, getActionsSettings: () => settings,
+          executor: { execute: async (_id, input, context) => {
+              const approvalContext: ActionExecutorContext = {
+                  ...context, runtimeAccountId: accountId, serverId, serverIdentityId: serverId,
+                  defaultSessionId: sessionId,
+                  actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+              };
+              const attempt = await executeContributedAction({
+                  runtimeRegistry: runtime, actionId: buildQualifiedPluginContributionKey(ref), input, actionsSettings: settings, approvalContext,
+                  context: { surface: 'agent', invocationSurface: 'agent', defaultSessionId: sessionId, approvalInputCustody: 'live_only' },
+                  requestCurrentIntent: async () => { asked++; return { status: 'unavailable', code: 'fixture_no_yes' }; },
+              });
+              if (!attempt.matched) throw new Error('Expected the Session to reach the comment Action');
+              return attempt.result;
+          } },
+      });
+      return await dispatchBuiltInHappierTool({
+          toolName: 'action_execute', sessionId, surface: 'agent', pluginToolCatalog: [], getActionsSettings: () => settings,
+          args: { actionId, input: { v: 1, instance, localRef: { kindId: 'issue', collisionScope: 'github:42', entryId: '42' },
+              routingToken: 'octo/repo', body: 'Review complete.' } },
+          deps: { changeTitle: async () => { throw new Error('Unexpected Session title change'); },
+              executeActionByToolName: bridge.executeActionByToolName },
+      });
+    });
+    const onFreshSessionStart = vi.fn();
+    const h = harness({
+      accountId, serverId, freshSessionId: 'workflow-started-session', onFreshSessionStart,
+      sessionInputResult: async sessionId => {
+        await postComment(sessionId);
+        return { kind: 'final_text', text: 'Finished reviewing the issue' };
+      },
+    });
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: {}, inputs: [{ name: 'responder', valueType: 'json', inputType: { hostType: 'agentParticipant' }, required: true }],
+      blocks: [{ kind: 'step', id: 'review', result: { kind: 'text' },
+        document: { text: 'Review the issue and post your comment', references: [], attachments: [] },
+        execution: { participant: { kind: 'input', name: 'responder' } } }],
+    });
+    const snapshot = await accepted(definition, { responder: { kind: 'model', launch: {
+      executionTarget: { serverId, machineId: workspace.machineId },
+      directory: { kind: 'path', path: workspace.directory },
+      agentTarget, permissionMode: 'default',
+    } } }, false);
+    const outcome = await h.runAccepted(snapshot, false);
+    expect(onFreshSessionStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentTarget, permissionMode: 'default' }));
+    expect(postComment, JSON.stringify({ outcome, invocations: h.store.list() })).toHaveBeenCalledExactlyOnceWith('workflow-started-session');
+    const result = await postComment.mock.results[0]!.value;
+    expect(result.ok, JSON.stringify(result)).toBe(outgoingAllowed);
+    expect(asked, JSON.stringify(result)).toBe(savedAllow ? 0 : 1);
+    expect(sent).toBe(savedAllow ? 1 : 0);
+  });
+
   it('runs Fresh opinions independently and skips synthesis when every participant passes', async () => {
     const h = harness({ reply: () => ({ kind: 'pass' }) });
     expect(await h.run(builtin('fresh-opinions'), { question: 'Compare', participants, synthesis: true })).toMatchObject({ state: 'succeeded' });

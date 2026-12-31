@@ -12,6 +12,7 @@ import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/Disclosure
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import type { AssignmentOutgoingLine } from './assignmentOutgoingLine';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { joinList } from '@/utils/text/joinList';
 
@@ -70,6 +71,8 @@ export function AssignmentStartForm(props: Readonly<{
     /** It is on: only the picture, and what keeps it from working. */
     on?: boolean;
     problem?: AssignmentStartProblem | null;
+    /** What the start asks before it sends anything; left out where that isn't known. */
+    outgoing?: AssignmentOutgoingLine;
     disabled?: boolean;
     initialOptionsOpen?: boolean;
     onChange: (change: Partial<AssignmentStartValue>) => void;
@@ -149,6 +152,13 @@ export function AssignmentStartForm(props: Readonly<{
                             {t(props.checkout === 'folder' ? 'assignmentStart.projectFolder' : 'assignmentStart.ownWorktree')}
                         </Text> : null}
                         {props.staysOn ? <Text testID="assignment-start.stays-on" variant="meta" style={styles.quiet}>{t('assignmentStart.staysOn')}</Text> : null}
+                    </View>
+                </View> : null}
+                {props.outgoing ? <View testID="assignment-start.outgoing" style={[styles.source, styles.fact]}>
+                    <View style={styles.mark}><Icon name={props.outgoing.icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} /></View>
+                    <View style={styles.grow}>
+                        <Text variant="reading">{props.outgoing.title}</Text>
+                        {props.outgoing.note ? <Text variant="meta" style={styles.quiet}>{props.outgoing.note}</Text> : null}
                     </View>
                 </View> : null}
                 {sources.map(source => <View key={source.id} testID={`assignment-start.source.${source.id}`} style={styles.source}>

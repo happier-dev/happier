@@ -6,7 +6,7 @@ type Copy = Readonly<{
     together: (params: { amount: number; names: string }) => string;
     atOnce: string; atOnceInAll: string; atOnceTogether: (params: { names: string }) => string; with: string; noLimit: string;
     worksOnIt: string; waits: (params: { issue: string }) => string; chooseSource: string; noSource: string;
-    options: string; worksOn: (params: { computer: string }) => string; issuesIn: (params: { place: string }) => string; ownWorktree: string; projectFolder: string; staysOn: string; you: (params: { source: string; name: string }) => string; youAndComputer: (params: { source: string; name: string }) => string;
+    options: string; worksOn: (params: { computer: string }) => string; issuesIn: (params: { place: string }) => string; ownWorktree: string; projectFolder: string; staysOn: string; asksFirst: string; asksFirstNote: string; neverAsks: string; neverAsksNote: string; sometimesAsks: string; you: (params: { source: string; name: string }) => string; youAndComputer: (params: { source: string; name: string }) => string;
     onlyYours: string; turnOn: string; turnOff: string; good: string;
     placeUnclear: string; openProjects: string; loadFailed: string;
 }>;
@@ -20,6 +20,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: 'Works on it', waits: ({ issue }) => `${issue} waits for a place`, chooseSource: 'Choose where the issues come from.', noSource: 'Add GitHub under Manage sources first.',
         options: 'Options', worksOn: ({ computer }) => `Works on ${computer}`, issuesIn: ({ place }) => `Issues in ${place}, given to you`,
         ownWorktree: 'Each issue in its own worktree', projectFolder: 'In the Project’s own folder', staysOn: 'It stays on at night',
+        asksFirst: 'Asks before anything goes out', asksFirstNote: 'The same as when you press Fix', neverAsks: 'Doesn’t ask before anything goes out', neverAsksNote: 'Full access, as you chose', sometimesAsks: 'It asks only in some cases',
         you: ({ source, name }) => `${source}, ${name}’s sign-in`,
         youAndComputer: ({ source, name }) => `Watched with ${name}’s sign-in, worked on with the computer’s ${source} login`,
         onlyYours: 'Only issues given to you', turnOn: 'Turn it on', turnOff: 'Turn off', good: 'Good',
@@ -33,6 +34,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: 'Arbeitet daran', waits: ({ issue }) => `${issue} wartet auf einen Platz`, chooseSource: 'Wähle, woher die Issues kommen.', noSource: 'Füge zuerst GitHub unter „Quellen verwalten“ hinzu.',
         options: 'Optionen', worksOn: ({ computer }) => `Arbeitet auf ${computer}`, issuesIn: ({ place }) => `Issues in ${place}, die du bekommst`,
         ownWorktree: 'Jedes Issue in einem eigenen Worktree', projectFolder: 'Im Ordner des Projekts', staysOn: 'Bleibt nachts an',
+        asksFirst: 'Fragt, bevor etwas nach außen geht', asksFirstNote: 'Genau wie wenn du auf Beheben drückst', neverAsks: 'Fragt nicht, bevor etwas nach außen geht', neverAsksNote: 'Voller Zugriff, wie von dir gewählt', sometimesAsks: 'Es wird nur in manchen Fällen gefragt',
         you: ({ source, name }) => `${source}, Anmeldung von ${name}`,
         youAndComputer: ({ source, name }) => `Beobachtet mit der Anmeldung von ${name}, bearbeitet mit der ${source}-Anmeldung des Computers`,
         onlyYours: 'Nur Issues, die du bekommst', turnOn: 'Einschalten', turnOff: 'Ausschalten', good: 'Gut',
@@ -46,6 +48,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: 'Y travaille', waits: ({ issue }) => `${issue} attend une place`, chooseSource: 'Choisis d’où viennent les tickets.', noSource: 'Ajoute d’abord GitHub dans « Gérer les sources ».',
         options: 'Options', worksOn: ({ computer }) => `Travaille sur ${computer}`, issuesIn: ({ place }) => `Tickets de ${place} qu’on te confie`,
         ownWorktree: 'Chaque ticket dans son propre worktree', projectFolder: 'Dans le dossier du projet', staysOn: 'Il reste allumé la nuit',
+        asksFirst: 'Demande avant d’envoyer quoi que ce soit', asksFirstNote: 'Comme quand vous lancez la correction vous-même', neverAsks: 'Ne demande pas avant d’envoyer', neverAsksNote: 'Accès complet, comme vous l’avez choisi', sometimesAsks: 'La question n’est posée que dans certains cas',
         you: ({ source, name }) => `${source}, connexion de ${name}`,
         youAndComputer: ({ source, name }) => `Suivi avec la connexion de ${name}, traité avec la connexion ${source} de l’ordinateur`,
         onlyYours: 'Seulement les tickets qu’on te confie', turnOn: 'Activer', turnOff: 'Désactiver', good: 'Parfait',
@@ -59,6 +62,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: 'Trabaja en ello', waits: ({ issue }) => `${issue} espera su turno`, chooseSource: 'Elige de dónde vienen las incidencias.', noSource: 'Añade primero GitHub en «Gestionar fuentes».',
         options: 'Opciones', worksOn: ({ computer }) => `Trabaja en ${computer}`, issuesIn: ({ place }) => `Incidencias de ${place} que te asignan`,
         ownWorktree: 'Cada incidencia en su propio worktree', projectFolder: 'En la carpeta del proyecto', staysOn: 'Sigue encendido por la noche',
+        asksFirst: 'Pregunta antes de enviar nada', asksFirstNote: 'Igual que cuando inicias tú la corrección', neverAsks: 'No pregunta antes de enviar', neverAsksNote: 'Acceso completo, como elegiste', sometimesAsks: 'Solo pregunta en algunos casos',
         you: ({ source, name }) => `${source}, sesión de ${name}`,
         youAndComputer: ({ source, name }) => `Seguimiento con la sesión de ${name}, trabajo con la sesión de ${source} del ordenador`,
         onlyYours: 'Solo las incidencias que te asignan', turnOn: 'Activar', turnOff: 'Desactivar', good: 'Bien',
@@ -72,6 +76,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: 'Ci lavora', waits: ({ issue }) => `${issue} aspetta un posto`, chooseSource: 'Scegli da dove arrivano le issue.', noSource: 'Aggiungi prima GitHub in «Gestisci origini».',
         options: 'Opzioni', worksOn: ({ computer }) => `Lavora su ${computer}`, issuesIn: ({ place }) => `Issue in ${place} assegnate a te`,
         ownWorktree: 'Ogni issue nel proprio worktree', projectFolder: 'Nella cartella del progetto', staysOn: 'Resta acceso di notte',
+        asksFirst: 'Chiede prima di inviare qualcosa', asksFirstNote: 'Come quando avvii tu la correzione', neverAsks: 'Non chiede prima di inviare', neverAsksNote: 'Accesso completo, come hai scelto', sometimesAsks: 'Chiede solo in alcuni casi',
         you: ({ source, name }) => `${source}, accesso di ${name}`,
         youAndComputer: ({ source, name }) => `Seguite con l’accesso di ${name}, svolte con l’accesso ${source} del computer`,
         onlyYours: 'Solo le issue assegnate a te', turnOn: 'Attiva', turnOff: 'Disattiva', good: 'Bene',
@@ -85,6 +90,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: 'Trabalha nisso', waits: ({ issue }) => `${issue} espera por um lugar`, chooseSource: 'Escolhe de onde vêm as issues.', noSource: 'Adiciona primeiro o GitHub em «Gerir origens».',
         options: 'Opções', worksOn: ({ computer }) => `Trabalha em ${computer}`, issuesIn: ({ place }) => `Issues em ${place} atribuídos a ti`,
         ownWorktree: 'Cada issue na sua própria worktree', projectFolder: 'Na pasta do projeto', staysOn: 'Fica ligado durante a noite',
+        asksFirst: 'Pergunta antes de enviar qualquer coisa', asksFirstNote: 'Tal como quando inicias tu a correção', neverAsks: 'Não pergunta antes de enviar', neverAsksNote: 'Acesso total, como escolheste', sometimesAsks: 'Só pergunta em alguns casos',
         you: ({ source, name }) => `${source}, sessão de ${name}`,
         youAndComputer: ({ source, name }) => `Seguidas com a sessão de ${name}, tratadas com a sessão ${source} do computador`,
         onlyYours: 'Só as issues que te atribuem', turnOn: 'Ativar', turnOff: 'Desativar', good: 'Boa',
@@ -98,6 +104,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: 'Hi treballa', waits: ({ issue }) => `${issue} espera un lloc`, chooseSource: 'Tria d’on venen les incidències.', noSource: 'Afegeix primer GitHub a «Gestiona les fonts».',
         options: 'Opcions', worksOn: ({ computer }) => `Treballa a ${computer}`, issuesIn: ({ place }) => `Incidències de ${place} que t’assignen`,
         ownWorktree: 'Cada incidència al seu propi worktree', projectFolder: 'A la carpeta del projecte', staysOn: 'Es queda encès a la nit',
+        asksFirst: 'Pregunta abans d’enviar res', asksFirstNote: 'Igual que quan inicies tu la correcció', neverAsks: 'No pregunta abans d’enviar', neverAsksNote: 'Accés complet, com has triat', sometimesAsks: 'Només pregunta en alguns casos',
         you: ({ source, name }) => `${source}, sessió de ${name}`,
         youAndComputer: ({ source, name }) => `Seguiment amb la sessió de ${name}, feina amb la sessió de ${source} de l’ordinador`,
         onlyYours: 'Només les incidències que t’assignen', turnOn: 'Activa', turnOff: 'Desactiva', good: 'Bé',
@@ -111,6 +118,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: 'Pracuje nad tym', waits: ({ issue }) => `${issue} czeka na miejsce`, chooseSource: 'Wybierz, skąd pochodzą zgłoszenia.', noSource: 'Najpierw dodaj GitHub w „Zarządzaj źródłami”.',
         options: 'Opcje', worksOn: ({ computer }) => `Pracuje na: ${computer}`, issuesIn: ({ place }) => `Zgłoszenia w ${place} przypisane do ciebie`,
         ownWorktree: 'Każde zgłoszenie we własnym worktree', projectFolder: 'W folderze projektu', staysOn: 'Zostaje włączony na noc',
+        asksFirst: 'Pyta, zanim cokolwiek wyśle', asksFirstNote: 'Tak samo jak wtedy, gdy sam uruchamiasz naprawę', neverAsks: 'Nie pyta przed wysłaniem', neverAsksNote: 'Pełny dostęp, zgodnie z twoim wyborem', sometimesAsks: 'Pyta tylko w niektórych przypadkach',
         you: ({ source, name }) => `${source}, logowanie: ${name}`,
         youAndComputer: ({ source, name }) => `Obserwowane z logowaniem ${name}, realizowane z logowaniem ${source} na komputerze`,
         onlyYours: 'Tylko zgłoszenia przypisane tobie', turnOn: 'Włącz', turnOff: 'Wyłącz', good: 'Dobrze',
@@ -124,6 +132,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: 'Работает над этим', waits: ({ issue }) => `${issue} ждёт очереди`, chooseSource: 'Выберите, откуда берутся задачи.', noSource: 'Сначала добавьте GitHub в разделе «Управление источниками».',
         options: 'Параметры', worksOn: ({ computer }) => `Работает на ${computer}`, issuesIn: ({ place }) => `Задачи в ${place}, назначенные вам`,
         ownWorktree: 'Каждая задача в отдельном worktree', projectFolder: 'В папке проекта', staysOn: 'Не выключается ночью',
+        asksFirst: 'Спрашивает, прежде чем что-либо отправить', asksFirstNote: 'Так же, как при запуске исправления вручную', neverAsks: 'Не спрашивает перед отправкой', neverAsksNote: 'Полный доступ, как вы выбрали', sometimesAsks: 'Спрашивает только в некоторых случаях',
         you: ({ source, name }) => `${source}, вход: ${name}`,
         youAndComputer: ({ source, name }) => `Отслеживается со входом ${name}, выполняется со входом ${source} на компьютере`,
         onlyYours: 'Только назначенные вам задачи', turnOn: 'Включить', turnOff: 'Выключить', good: 'Хорошо',
@@ -137,6 +146,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: '作業します', waits: ({ issue }) => `${issue} は空きを待っています`, chooseSource: 'Issue の取得元を選んでください。', noSource: '先に「取得元を管理」で GitHub を追加してください。',
         options: 'オプション', worksOn: ({ computer }) => `${computer} で作業します`, issuesIn: ({ place }) => `${place} で自分に割り当てられた Issue`,
         ownWorktree: 'Issue ごとに専用の worktree', projectFolder: 'プロジェクトのフォルダーで', staysOn: '夜もオンのまま',
+        asksFirst: '外部に送信する前に確認します', asksFirstNote: '自分で修正を開始するときと同じです', neverAsks: '外部への送信前に確認しません', neverAsksNote: '選択したとおりフルアクセスです', sometimesAsks: '確認するのは一部の場合だけです',
         you: ({ source, name }) => `${source}、${name} のサインイン`,
         youAndComputer: ({ source, name }) => `${name} のサインインで見守り、作業はコンピューターの ${source} ログインで行います`,
         onlyYours: '自分に割り当てられた Issue のみ', turnOn: 'オンにする', turnOff: 'オフにする', good: 'OK',
@@ -150,6 +160,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: '负责处理', waits: ({ issue }) => `${issue} 正在等待空位`, chooseSource: '选择议题的来源。', noSource: '请先在“管理来源”中添加 GitHub。',
         options: '选项', worksOn: ({ computer }) => `在 ${computer} 上运行`, issuesIn: ({ place }) => `${place} 中分配给你的议题`,
         ownWorktree: '每个 issue 使用各自的 worktree', projectFolder: '在项目文件夹中', staysOn: '夜间保持开机',
+        asksFirst: '对外发送前会先询问', asksFirstNote: '与你自己启动修复时相同', neverAsks: '对外发送前不会询问', neverAsksNote: '完全访问权限，由你选择', sometimesAsks: '仅在部分情况下询问',
         you: ({ source, name }) => `${source}，${name} 的登录`,
         youAndComputer: ({ source, name }) => `用 ${name} 的登录关注，用电脑上的 ${source} 登录处理`,
         onlyYours: '仅限分配给你的议题', turnOn: '开启', turnOff: '关闭', good: '好',
@@ -163,6 +174,7 @@ export const assignmentStartTranslations: Readonly<Record<SupportedLanguage, Cop
         worksOnIt: '負責處理', waits: ({ issue }) => `${issue} 正在等待空位`, chooseSource: '選擇議題的來源。', noSource: '請先在「管理來源」中新增 GitHub。',
         options: '選項', worksOn: ({ computer }) => `在 ${computer} 上執行`, issuesIn: ({ place }) => `${place} 中指派給你的議題`,
         ownWorktree: '每個 issue 使用各自的 worktree', projectFolder: '在專案資料夾中', staysOn: '夜間保持開機',
+        asksFirst: '對外傳送前會先詢問', asksFirstNote: '與你自行啟動修復時相同', neverAsks: '對外傳送前不會詢問', neverAsksNote: '完整存取權，由你選擇', sometimesAsks: '僅在部分情況下詢問',
         you: ({ source, name }) => `${source}，${name} 的登入`,
         youAndComputer: ({ source, name }) => `用 ${name} 的登入關注，用電腦上的 ${source} 登入處理`,
         onlyYours: '僅限指派給你的議題', turnOn: '開啟', turnOff: '關閉', good: '好',

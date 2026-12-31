@@ -13,6 +13,9 @@ import { SessionDirectoryPathIntentV1Schema } from '../../sessions/creation/sess
 import { SessionInPlaceWorkspaceSelectionV1Schema } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from '../sessionCapabilitiesActionIdsV1.js';
 import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '../../ephemeralRunner/runnerMcpMaterial.js';
+import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
+import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
+import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 
 const identity = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 export const CapabilityItemStateV1Schema = lazyZodSchema(() => z.strictObject({
@@ -39,8 +42,15 @@ export const SpawnCapabilitiesPreviewInputV1Schema = lazyZodSchema(() => z.stric
   machineId: identity, directory: z.optional(SessionDirectoryPathIntentV1Schema), agentId: identity, projectKey: z.optional(identity), profileId: z.optional(identity),
   sessionPlacement: z.optional(SessionInPlaceWorkspaceSelectionV1Schema),
   capabilitySelection: z.optional(SessionCapabilitySelectionAuthoringV1Schema),
+  outgoingAction: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+  startAgentTarget: z.optional(AgentExecutionTargetV1Schema),
 }));
 export type SpawnCapabilitiesPreviewInputV1 = z.infer<typeof SpawnCapabilitiesPreviewInputV1Schema>;
+
+export const SpawnStartDecisionV1Schema = lazyZodSchema(() => z.strictObject({
+  agentId: identity, mode: identity, outgoingAllowed: z.optional(z.boolean()),
+}));
+export type SpawnStartDecisionV1 = z.infer<typeof SpawnStartDecisionV1Schema>;
 
 export function resolveSpawnCapabilitiesPreviewPlacementV1(input: Pick<SpawnCapabilitiesPreviewInputV1, 'machineId'>): 'account' | 'machine' {
   return input.machineId === EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 ? 'account' : 'machine';
@@ -49,6 +59,7 @@ export const SpawnCapabilitiesPreviewSuccessV1Schema = lazyZodSchema(() => z.str
   ok: z.literal(true), machinePlatform: z.nullable(z.enum(['win32', 'posix'])),
   mcp: z.strictObject({ strictMode: z.boolean(), items: z.array(CapabilityMcpPreviewItemV1Schema), detected: z.array(DetectedMcpPreviewEntryV1Schema) }),
   skills: skillsOutput, applyTiming: CapabilityApplyTimingPairV1Schema,
+  startDecision: z.optional(SpawnStartDecisionV1Schema),
 }));
 export const SpawnCapabilitiesPreviewOutputV1Schema = lazyZodSchema(() => z.union([
   SpawnCapabilitiesPreviewSuccessV1Schema,

@@ -19,6 +19,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinList } from '@/utils/text/joinList';
 
 import { AssignmentStartForm, OnlyYours, type AssignmentStartSource, type AssignmentStartValue } from './AssignmentStartForm';
+import { presentAssignmentOutgoing } from './assignmentOutgoingLine';
 import { isGithubAssignmentSource } from './assignmentWindowSources';
 import { useAssignmentStartWindow } from './useAssignmentStartWindow';
 
@@ -48,8 +49,9 @@ const FIRST_AT_ONCE = 2;
 
 /** Lab story 10: one switch. Off it offers how many, with whom and from where; on it is the picture alone, and the way out. */
 function AssignmentStartWindow(props: WindowProps) {
-    const data = useAssignmentStartWindow(props.accountLifetime);
-    return data.status === 'ready' ? <AssignmentStartReady {...props} data={data} />
+    const [agentTargetKey, setAgentTargetKey] = React.useState<string>();
+    const data = useAssignmentStartWindow(props.accountLifetime, agentTargetKey);
+    return data.status === 'ready' ? <AssignmentStartReady {...props} data={data} onAgentTargetKeyChange={setAgentTargetKey} />
         : <AssignmentStartWaiting {...props} retry={data.status === 'failed' ? data.retry : null} />;
 }
 
@@ -68,7 +70,7 @@ function AssignmentStartWaiting({ retry, setChrome, onClose }: WindowProps & Rea
 }
 
 /** The settled window, drawn from what the Account has saved. */
-export function AssignmentStartReady({ data, setChrome, onClose }: Omit<WindowProps, 'accountLifetime'> & Readonly<{ data: Ready }>) {
+export function AssignmentStartReady({ data, setChrome, onClose, onAgentTargetKeyChange }: Omit<WindowProps, 'accountLifetime'> & Readonly<{ data: Ready; onAgentTargetKeyChange?: (targetKey: string) => void }>) {
     const router = useRouter();
     const gutter = useFlowSheetGutterPx();
     const [choices, setChoices] = React.useState<Partial<AssignmentStartValue>>({});
@@ -82,6 +84,10 @@ export function AssignmentStartReady({ data, setChrome, onClose }: Omit<WindowPr
     const first = !data.sources.some(source => source.on);
     const atOnce = choices.atOnce !== undefined ? choices.atOnce : first && data.atOnce === null ? FIRST_AT_ONCE : data.atOnce;
     const responderId = choices.responderId ?? data.responderId;
+    const onChange = (change: Partial<typeof choices>) => {
+        if (typeof change.responderId === 'string') onAgentTargetKeyChange?.(change.responderId);
+        setChoices(value => ({ ...value, ...change }));
+    };
     const isOn = (source: Ready['sources'][number]) => chosenSources[source.id] ?? (first ? source.unavailable === null : source.on);
     const goTo = (href: Parameters<typeof router.push>[0]) => { onClose(); router.push(href); };
     const repairOf = (unavailable: Unavailable) => {
@@ -147,7 +153,8 @@ export function AssignmentStartReady({ data, setChrome, onClose }: Omit<WindowPr
             value={{ atOnce, responderId: responderId ?? data.defaultResponderId }} computer={data.computer?.name ?? null}
             checkout={place === 'ask' ? undefined : place} staysOn={data.computerStaysAwake}
             responders={data.responders.map(({ id, name, mark }) => ({ id, name, mark: mark ? <AgentIcon agentId={mark} size={ICON_SIZE.sm} /> : null }))}
-            onChange={change => setChoices(current => ({ ...current, ...change }))}
+            {...(data.outgoing ? { outgoing: presentAssignmentOutgoing(data.outgoing) } : {})}
+            onChange={onChange}
             onSource={(id, on) => {
                 setChosenSources(current => ({ ...current, [id]: on }));
                 setFailures(({ [id]: _settled, ...rest }) => rest);

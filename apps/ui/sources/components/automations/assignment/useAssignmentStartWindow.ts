@@ -9,6 +9,7 @@ import { BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION } from '@/agents/registry/gener
 import { readCurrentAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
 import { resolveFreshPluginMachineExecutionOrigin } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
+import { resolveAssignmentStartOutgoing } from '@/sync/domains/permissions/permissionModeOptions';
 import { useMachineStaysAwake } from '@/sync/domains/machines/guard/useMachineGuardView';
 import { useActivePluginAccountAvailabilityReleaseClassifier, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { PLUGIN_EVENT_AUTOMATION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
@@ -21,6 +22,7 @@ import { supportsPluginEventAutomationObservationTransport } from '../editor/plu
 import type { AssignmentStartSource } from './assignmentStartActions';
 import { buildAssignmentStartSource, resolveAssignmentSourceAccount } from './assignmentStartSource';
 import { collectAssignmentExamples, isGithubAssignmentSource, readAssignmentWindowSources } from './assignmentWindowSources';
+import { useAssignmentStartDecision } from './useAssignmentStartDecision';
 import { useAssignmentStart } from './useAssignmentStart';
 
 type Snapshot = Awaited<ReturnType<typeof readAssignmentWindowSources>>;
@@ -55,7 +57,7 @@ function useAssignmentWindowRead(accountLifetime: ServerAccountScopeLifetime) {
 }
 
 /** Mount only in the open window. Apply uses the ordinary Automation editor owners. */
-export function useAssignmentStartWindow(accountLifetime: ServerAccountScopeLifetime) {
+export function useAssignmentStartWindow(accountLifetime: ServerAccountScopeLifetime, agentTargetKey?: string) {
     const { outcome, retry } = useAssignmentWindowRead(accountLifetime);
     const snapshot = outcome?.kind === 'ready' ? outcome.snapshot : undefined;
     const { serverId } = accountLifetime.scope;
@@ -152,6 +154,10 @@ export function useAssignmentStartWindow(accountLifetime: ServerAccountScopeLife
         accountLifetime, workflowTitle: tLoose(starter?.titleKey ?? 'workflows.examples.fixAssignedIssue.title'),
         sources: sourceRows, computer: null, project, responders, defaultAtOnce: null,
     });
+    const selectedTargetKey = agentTargetKey ?? value.responderId ?? snapshot?.choices?.defaultResponderId;
+    const selectedResponder = snapshot?.choices?.responders.find(responder => responder.id === selectedTargetKey);
+    const startDecision = useAssignmentStartDecision(accountLifetime, snapshot, project, selectedTargetKey, selectedResponder?.agentId);
+    const outgoing = startDecision && resolveAssignmentStartOutgoing(startDecision);
     const machineId = value.project && 'machineId' in value.project ? value.project.machineId : null;
     const name = useServerScopedMachineLabel(serverId, machineId);
     const computerStaysAwake = useMachineStaysAwake({
@@ -163,6 +169,7 @@ export function useAssignmentStartWindow(accountLifetime: ServerAccountScopeLife
     return {
         status: 'ready' as const, ...value, computer: machineId && name ? { machineId, name } : null, computerStaysAwake,
         defaultResponderId: snapshot?.choices?.defaultResponderId ?? null,
+        ...(outgoing === undefined || !selectedResponder?.agentId ? {} : { outgoing: { ...outgoing, agentId: selectedResponder.agentId } }),
         examples: collectAssignmentExamples(snapshot?.rows ?? [], new Set(value.sources.map(row => row.id))),
     };
 }
