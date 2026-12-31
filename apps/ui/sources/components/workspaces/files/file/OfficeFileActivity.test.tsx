@@ -221,6 +221,37 @@ it('says at the file why the change she approved was not made, until she puts it
     try { expect(later.findByTestId('office-file-refused')).toBeNull(); } finally { await later.unmount(); }
 });
 
+it('says that she is waited for when the question is about another file, and leads to it', async () => {
+    const ask = async (asked: string, version: number) => {
+        const request = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 5, updatedAtMs: 5,
+            createdBy: { surface: 'session_agent', sessionId: fixture.session.id }, requestedSurface: 'agent',
+            qualifiedActionId: formatQualifiedPluginActionId(OFFICE_ACTION_REFS.edit), summary: 'Change the file',
+            input: { address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'clay', machineId: fixture.scope.machineId, path: asked },
+                sha256: 'c'.repeat(64), label: 'The place', place: { format: 'docx', paragraph: 1, text: 'Words' } }, operations: [] },
+            sourceCustody: { kind: 'development', registeredRootId: 'office' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+        });
+        await act(async () => {
+            fixture.storage.getState().applyArtifacts([{ id: 'change-file', title: 'Change the file', draft: false,
+                header: buildTargetActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request), sessions: [fixture.session.id],
+                sourceServerId: fixture.scope.serverId, headerVersion: version, bodyVersion: version, seq: version, createdAt: 5, updatedAt: 5 + version,
+                isDecrypted: true } as DecryptedArtifact]);
+        });
+    };
+    const screen = await fixture.render(phone(path));
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).not.toBeNull());
+        await ask('decks/six.pptx', 1);
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-waiting')).not.toBeNull());
+        await screen.pressByTestIdAsync('office-file-waiting-open');
+        expect(String(vi.mocked(useRouter().push).mock.lastCall?.[0])).toContain(`/session/${fixture.session.id}`);
+        // A question about this file has its card in the composer under it.
+        await ask(path, 2);
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-waiting')).toBeNull());
+    } finally { await screen.unmount(); }
+});
+
 it('leaves the place to the change itself, also after she undid it', async () => {
     const screen = await fixture.render(phone(path));
     try {

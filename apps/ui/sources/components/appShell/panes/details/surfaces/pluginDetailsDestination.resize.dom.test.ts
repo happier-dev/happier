@@ -1,4 +1,9 @@
 // @vitest-environment jsdom
+import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/action-ids';
+import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import * as React from 'react';
 import { act } from 'react';
@@ -433,6 +438,29 @@ describe('Session plugin File responsive presentation', () => {
                         expect(inSight(field), 'the field once the place is out').toBe(false);
                         await ask({});
                         await vi.waitFor(() => expect(inSight(), 'the question answered').toBe(false));
+                        // A change of an Office file is asked at that file only.
+                        const askAbout = async (asked: string | null, version: number) => {
+                            const request = TargetActionApprovalRequestV1Schema.parse({
+                                v: 1, kind: 'plugin_target_action', status: asked ? 'open' : 'canceled', createdAtMs: 5, updatedAtMs: 5,
+                                createdBy: { surface: 'session_agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+                                qualifiedActionId: formatQualifiedPluginActionId(OFFICE_ACTION_REFS.edit), summary: 'Change the file',
+                                input: { address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'workspace-1', machineId: 'machine-1', path: asked ?? path },
+                                    sha256: 'c'.repeat(64), label: 'The place', place: { format: 'docx', paragraph: 1, text: 'Words' } }, operations: [] },
+                                sourceCustody: { kind: 'development', registeredRootId: 'office' },
+                                policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+                            });
+                            await act(async () => {
+                                storage.getState().applyArtifacts([{ id: 'change-file', title: 'Change the file', draft: false,
+                                    header: buildTargetActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request), sessions: ['session-1'],
+                                    sourceServerId: runtime.serverId, headerVersion: version, bodyVersion: version, seq: version, createdAt: 5, updatedAt: 5 + version,
+                                    isDecrypted: true } as DecryptedArtifact]);
+                            });
+                        };
+                        await askAbout(path, 1);
+                        await vi.waitFor(() => expect(inSight(question()), 'a question about this file').toBe(true));
+                        await askAbout(`other${extension}`, 2);
+                        await vi.waitFor(() => expect(inSight(), 'a question about another file').toBe(false));
+                        await askAbout(null, 3);
                         expect(dock!.querySelector('[data-testid="agent-input-attachment-drop-target"]')).toBe(field);
                         expect(container.querySelector('[data-testid="session-cockpit-scene:chat"]')).toBe(chatScene);
                         expect(read()).toMatchObject({ status: 'ready', snapshot: { text, attachments: [{ key: 'elsewhere' }, { key: 'whole-file' }] } });

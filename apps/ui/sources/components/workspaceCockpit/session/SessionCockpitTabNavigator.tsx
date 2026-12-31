@@ -261,12 +261,13 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
             && resolveFileViewerKind({ path: resource.path }).labelKey === 'files.kind.office' ? resource.path : null;
     });
     const officePlaceInMessage = useFilePlaceInMessage({ sessionId: props.sessionId, serverId: sessionServerId, path: officeFilePath });
-    const asksPerson = useSessionAsksPerson(props.sessionId, sessionServerId);
-    const officeDock: PhoneComposerDock = officePlaceInMessage ? 'composer' : asksPerson ? 'question' : 'hidden';
+    const asksPerson = useSessionAsksPerson(props.sessionId, sessionServerId, officeFilePath);
+    const officeDock: PhoneComposerDock = officePlaceInMessage ? 'composer' : asksPerson === 'here' ? 'question' : 'hidden';
     const raisedChatScene = React.useMemo(() => ({
         routeName: 'chat',
         raised: phoneAsk?.phase === 'open',
-        // Mounted under the file from the start, so a place can go into its message; shown once one is there or the Session asks.
+        // Mounted under the file from the start, so a place can go into its message; shown once one is there or the Session asks,
+        // but not for a question about another file.
         ...(officeFilePath === null ? {} : { dockedUnder: 'tabs', dock: officeDock }),
         Frame: PhoneAskSheetFrame,
     }), [officeDock, officeFilePath, phoneAsk?.phase]);

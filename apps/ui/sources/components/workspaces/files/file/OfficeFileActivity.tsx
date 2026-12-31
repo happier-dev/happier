@@ -61,7 +61,7 @@ export function OfficeFileActivity({ scope, sessionId, path, active, edition, ch
             message, turnId: session.latestTurnId ?? null, agent: readSessionAgentLabel(session), canStop: hasSessionAgentInputAccess(session),
         };
     }), { sessions: [sessionId], sessionMessages: [sessionId] });
-    const asks = useSessionAsksPerson(sessionId, scope.serverId);
+    const asks = useSessionAsksPerson(sessionId, scope.serverId, path);
     const message = activity?.message ?? null;
     const place = React.useMemo(() => resolveActiveOfficeSelectionFile(message, file), [file, message]);
     const stop = async () => {
@@ -80,7 +80,7 @@ export function OfficeFileActivity({ scope, sessionId, path, active, edition, ch
     }) : null;
     const docked = usePhoneComposerDock();
     const answer = useOfficeFileAnswer({ sessionId, serverId: scope.serverId, accountServerId: binding?.scope.serverId, path,
-        activeTurnId: place ? activity?.turnId ?? null : null, docked, enabled: phone, edition });
+        activeTurnId: place ? activity?.turnId ?? null : null, asks, docked, enabled: phone, edition });
     // The question stands in the composer docked under the file, or the file's own line says that it waits; else the capsule has to.
     useReportPageTellsTurn(active && phone && (answer.waiting || (place !== null && (status !== null || docked))));
     // The line at the foot stands on the tab bar; the page above it then has nothing left to clear.

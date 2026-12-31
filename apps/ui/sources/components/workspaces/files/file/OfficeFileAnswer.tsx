@@ -22,6 +22,7 @@ import { Text } from '@/components/ui/text/Text';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { derivePendingRequestFlagsFromSession, listPendingRequestListsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import type { useSessionAsksPerson } from '@/sync/domains/session/pending/useSessionAsksPerson';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
@@ -56,16 +57,19 @@ type AnswerFacts = Readonly<{
  * What the Agent said when its turn about the open file ended without changing the file (lab 16, "if macros"):
  * one plain line at the file, so a phone reader needn't look for the reason in the chat. It is kept with the
  * page, never stored: the next turn, a changed file or the person puts it away, and a file opened later starts without it.
- * While the Agent waits for her, the same line says that instead, unless the composer under the file holds the question.
+ * While the Agent waits for her, the same line says that instead, unless the composer under the file holds the question;
+ * a question about another file stands there and not here.
  * When what she approved here could not be done, the line says why; the chat keeps its own card.
  */
-export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path, activeTurnId, docked, enabled, edition }: Readonly<{
+export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path, activeTurnId, asks, docked, enabled, edition }: Readonly<{
     sessionId: string;
     serverId: string;
     accountServerId?: string;
     path: string;
     /** The running turn, when it is about this file. */
     activeTurnId: string | null;
+    /** How the Session waits for her: `elsewhere` when each question is about another file. */
+    asks: ReturnType<typeof useSessionAsksPerson>;
     /** The Session's composer stands under the file. */
     docked: boolean;
     enabled: boolean;
@@ -119,22 +123,27 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
     const composerApprovals = useComposerApprovalArtifactsForSession(enabled ? address : null, COMPOSER_SETTLED_APPROVAL_PRESENTATIONS);
     const openRequestId = composerApprovals.find(({ approval }) => approval.status === 'open')?.artifact.id ?? null;
     const [asked, followRequest] = React.useState<Readonly<{ id: string; path: string }> | null>(null);
-    React.useEffect(() => { if (openRequestId) followRequest({ id: openRequestId, path }); }, [openRequestId, path]);
+    React.useEffect(() => { if (openRequestId && asks === 'here') followRequest({ id: openRequestId, path }); }, [asks, openRequestId, path]);
+    const canAnswer = useStorage(state => {
+        const session = enabled && asks === 'elsewhere' ? selectHomeQualifiedSession(state, sessionId, serverId, accountServerId) : null;
+        return session !== null && session !== undefined && hasSessionAgentInputAccess(session);
+    }, { sessions: [sessionId] });
     const failed = !openRequestId && asked?.path === path ? composerApprovals.find(({ artifact, approval }) =>
         artifact.id === asked.id && (approval.status === 'failed' || approval.status === 'outcome_unknown'))?.approval : undefined;
 
+    const waits = (question: string | null) => ({ waiting: true, line: <OfficeFileLine testID="office-file-waiting" mark={<PendingPromptDot />} waiting
+        words={t('session.transcriptNavigation.waitingForYou')} onOpen={() => {
+            const transcript = question ? storage.getState().sessionMessages[sessionId] : undefined;
+            const location = question && transcript ? resolvePermissionToolCallLocations({
+                permissionIds: [question], messageIdsOldestFirst: transcript.messageIdsOldestFirst, messagesById: transcript.messagesById,
+            }).get(question) ?? null : null;
+            router.pushRetainingCurrent(buildPermissionToolCallRoute({ sessionId, serverId, location }) as Href);
+        }} /> });
+    if (canAnswer) return waits(null);
     if (facts && (facts.asks || openApproval)) {
         const shownBelow = docked && facts.composerShowsAsk && (!openApproval || openRequestId !== null);
         if (shownBelow || !facts.canAnswer) return NOTHING;
-        const question = facts.question;
-        return { waiting: true, line: <OfficeFileLine testID="office-file-waiting" mark={<PendingPromptDot />} waiting
-            words={t('session.transcriptNavigation.waitingForYou')} onOpen={() => {
-                const transcript = question ? storage.getState().sessionMessages[sessionId] : undefined;
-                const location = question && transcript ? resolvePermissionToolCallLocations({
-                    permissionIds: [question], messageIdsOldestFirst: transcript.messageIdsOldestFirst, messagesById: transcript.messagesById,
-                }).get(question) ?? null : null;
-                router.pushRetainingCurrent(buildPermissionToolCallRoute({ sessionId, serverId, location }) as Href);
-            }} /> };
+        return waits(facts.question);
     }
     if (failed) {
         const reason = readFailedApprovalReason('kind' in failed ? { family: 'target_action', request: failed } : { family: 'built_in', request: failed });
