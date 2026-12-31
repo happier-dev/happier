@@ -90,6 +90,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "artifact.public_link.revoke",
   "artifact.public_link.update",
   "artifact.publish_from_file",
+  "artifact.revisions.accept",
   "artifact.revisions.restore",
   "artifact.revisions.trim",
   "artifact.update",
@@ -1541,6 +1542,7 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly publishFromFile: (input: PublicActionInputById["artifact.publish_from_file"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.publish_from_file">>;
     readonly revisions: Readonly<{
+      readonly accept: (input: PublicActionInputById["artifact.revisions.accept"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.revisions.accept">>;
       readonly list: (input: PublicActionInputById["artifact.revisions.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.revisions.list">>;
       readonly restore: (input: PublicActionInputById["artifact.revisions.restore"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.revisions.restore">>;
       readonly trim: (input: PublicActionInputById["artifact.revisions.trim"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"artifact.revisions.trim">>;
@@ -5257,6 +5259,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         publishFromFile: (input: PublicActionInputById["artifact.publish_from_file"], options?: ActionExecutionOptions) => execute("artifact.publish_from_file", input, options),
         revisions: {
+          accept: (input: PublicActionInputById["artifact.revisions.accept"], options?: ActionExecutionOptions) => execute("artifact.revisions.accept", input, options),
           list: (input: PublicActionInputById["artifact.revisions.list"], options?: ActionExecutionOptions) => execute("artifact.revisions.list", input, options),
           restore: (input: PublicActionInputById["artifact.revisions.restore"], options?: ActionExecutionOptions) => execute("artifact.revisions.restore", input, options),
           trim: (input: PublicActionInputById["artifact.revisions.trim"], options?: ActionExecutionOptions) => execute("artifact.revisions.trim", input, options),

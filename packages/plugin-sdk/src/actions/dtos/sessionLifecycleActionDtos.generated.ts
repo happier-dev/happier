@@ -118,13 +118,13 @@ export type SessionLifecycleActionInputById = {
         sessionId?: SessionTargetV1<true> | undefined;
         targetPath?: string | undefined;
         targetMachineId?: string | undefined;
-        stateTransfer?: 'existing' | 'transfer' | undefined;
-        targetSessionStorageMode?: 'direct' | 'persisted' | undefined;
         workspaceAction?: undefined | ActionDtoShape_b2a4f4152723f9c0 | ActionDtoShape_3eec608d806f747f | {
             kind: 'linked_workspace';
         } | {
             kind: 'none';
         } | ActionDtoShape_b96a0cec64717ce5;
+        stateTransfer?: 'existing' | 'transfer' | undefined;
+        targetSessionStorageMode?: 'direct' | 'persisted' | undefined;
     };
     readonly "session.handoff.prepare_target.resume": {
         handoffId: string;
