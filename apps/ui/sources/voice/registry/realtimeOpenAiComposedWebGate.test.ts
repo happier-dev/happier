@@ -8368,4 +8368,175 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+
+  it.each(['preparing', 'written', 'accepted'] as const)('answers a shared Browser question after a line cut during picture delivery: %s', async stage => {
+    const { settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
+    const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
+    const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
+    const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+    const { registerBrowserContextAnnotationAdapter } = await import('@/sync/domains/browser/context/runtimeAnnotationRegistry');
+    const { createBrowserContextAnnotationAdapter } = await import('@/sync/domains/browser/context/annotationAdapter');
+    const { startBrowserAnnotationDraft } = await import('@/sync/domains/browser/context/annotationDraft');
+    const { createBrowserContextState } = await import('@/sync/domains/browser/context/state');
+    const { installImageAnnotationCanvasBoundary } = await import('@/dev/testkit/mocks/imageAnnotationCanvas');
+    installImageAnnotationCanvasBoundary();
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    const pictureWrites: Array<{ socket: XaiVoiceWebSocket; event: Record<string, any> }> = [];
+    let rejectResponse = false;
+    class ControlledHostedVoiceSocket extends XaiVoiceWebSocket {
+      private announcedSession = false;
+
+      override emit(type: string, event?: unknown): void {
+        if (type === 'message' && this.readyState === XaiVoiceWebSocket.CLOSED) {
+          for (const listener of this.listeners.get(type) ?? []) listener(event);
+          return;
+        }
+        super.emit(type, event);
+      }
+
+      override send(frame: string) {
+        const event = JSON.parse(frame) as Record<string, any>;
+        if (rejectResponse && event.type === 'response.create') {
+          rejectResponse = false;
+          this.emit('close', { code: 1006, reason: '' });
+          return;
+        }
+        super.send(frame);
+        if (event.item?.role === 'user' && event.item.content?.some((part: { type: string }) => part.type === 'input_image')) {
+          pictureWrites.push({ socket: this, event });
+        }
+        if (this.announcedSession || event.type !== 'session.update') return;
+        this.announcedSession = true;
+        this.emit('message', { data: JSON.stringify({
+          type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted', happier_image_tool_results: true },
+        }) });
+      }
+    }
+    serveHostedVoiceCalls();
+    vi.stubGlobal('WebSocket', ControlledHostedVoiceSocket);
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+      visual: { ...voice.visual, observationMode: 'live_watch' } });
+    const surface = new AbortController();
+    const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
+    let stopControl: (() => void) | undefined;
+    let stopAnnotation: (() => void) | undefined;
+    try {
+      const lifecycle = getVoiceSessionLifecycleController();
+      if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
+      await act(async () => { await lifecycle.toggle(null); });
+      const feature = await getRegisteredVoiceVisualFeature(getVoiceSessionAttemptId());
+      const accountLifetime = captureActiveServerAccountScopeLifetime();
+      if (!feature?.available || !accountLifetime) throw new Error('Expected the mounted visual attempt');
+      const row = { key: 'tab', browserSessionId: 'browser', viewId: 'tab', navigationGeneration: 3,
+        url: 'https://form.example.test/', title: 'Form', platform: 'web' as const };
+      const opened = applyBrowserControlEvent(createBrowserControlState(), {
+        kind: 'sessionCreated', eventId: 'created', browserSessionId: row.browserSessionId, profileId: 'profile', occurredAt: 1,
+      });
+      const state = applyBrowserControlEvent(opened, {
+        kind: 'viewOpened', eventId: 'opened', browserSessionId: row.browserSessionId, viewId: row.viewId,
+        navigationGeneration: row.navigationGeneration, occurredAt: 2,
+        target: { kind: 'externalUrl', targetId: 'form', url: row.url }, platform: row.platform,
+        adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
+          adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+        }),
+      });
+      stopControl = registerBrowserRuntimeControlAdapter({ browserSessionId: row.browserSessionId, managedAutomationMachineId: 'machine',
+        control: { readState: () => state, applyDispatchResult: () => {}, accountLifetime } });
+      let context = startBrowserAnnotationDraft(createBrowserContextState(), { browserSessionId: row.browserSessionId, viewId: row.viewId,
+        navigationGeneration: row.navigationGeneration, source: { width: 120, height: 80, scale: 1, uri: 'data:image/png;base64,AQID' }, nowMs: 3,
+        capture: { mediaId: 'picture', mediaKind: 'image', width: 120, height: 80, sizeBytes: 1 },
+      });
+      const annotation = createBrowserContextAnnotationAdapter({
+        resolveBinding: () => ({ state: context, view: state.viewsById[row.viewId], browserContextEnabled: true,
+          contextCapabilities: { enabled: true, available: true, supportedContextKinds: ['browserAnnotation'],
+            supportedAdapterKinds: ['chromiumSidecar'], screenshot: { supported: true, requiresAttachmentUploads: true },
+            text: { maxSelectionChars: 20, maxSummaryChars: 20 }, disabledReasons: [], policyDeniedReasons: [] } }),
+        onStateChange: next => { context = next; },
+      });
+      stopAnnotation = registerBrowserContextAnnotationAdapter({ browserSessionId: row.browserSessionId, viewId: row.viewId,
+        scope: accountLifetime.scope, adapter: annotation });
+      expect(feature.mountVoiceBrowserPicker({ machineId: 'machine', accountLifetime, processingDestination: 'Happier Voice',
+        listViews: () => [row], readView: () => row,
+      }, surface.signal)?.disclose({ key: row.key, access: 'see' })?.share()).toBe(true);
+      expect(await annotation.applyOperations?.({ operations: [{ kind: 'mark.add', mark: {
+        id: 'mark', kind: 'rectangle', rect: { x: 10, y: 13, width: 24, height: 20 }, color: 'red', size: 's',
+      } }] })).toBe(true);
+
+      let preparing = stage === 'preparing';
+      const preparation = createDeferred<void>();
+      const started = createDeferred<void>();
+      const originalPrepare = feature.prepareSharedSpokenTurn.bind(feature);
+      const prepare = vi.spyOn(feature, 'prepareSharedSpokenTurn').mockImplementation(async (...args) => {
+        started.resolve();
+        if (preparing) await preparation.promise;
+        return originalPrepare(...args);
+      });
+      const first = XaiVoiceWebSocket.instances.at(-1)!;
+      const emit = (socket: XaiVoiceWebSocket, event: Readonly<Record<string, unknown>>) => socket.emit('message', {
+        data: JSON.stringify(event),
+      });
+      const speak = (socket: XaiVoiceWebSocket) => {
+        emit(socket, { type: 'input_audio_buffer.speech_started', item_id: 'question', event_id: 'question-start' });
+        emit(socket, { type: 'input_audio_buffer.speech_stopped', item_id: 'question', event_id: 'question-stop' });
+        emit(socket, { type: 'input_audio_buffer.committed', item_id: 'question', event_id: 'question-commit' });
+        emit(socket, { type: 'conversation.item.input_audio_transcription.completed', item_id: 'question',
+          event_id: 'question-words', transcript: 'What do you see on the page?' });
+      };
+      speak(first);
+      await settleHostedVoiceEvents();
+      if (stage === 'preparing') await started.promise;
+      else await vi.waitFor(() => expect(pictureWrites).toHaveLength(1));
+      if (stage === 'accepted') {
+        rejectResponse = true;
+        const write = pictureWrites[0]!;
+        emit(write.socket, { type: 'conversation.item.created', client_event_id: write.event.event_id });
+      }
+      first.emit('close', { code: 1006, reason: '' });
+      await settleHostedVoiceEvents();
+      if (stage === 'written') {
+        const write = pictureWrites[0]!;
+        emit(write.socket, { type: 'conversation.item.created', client_event_id: write.event.event_id });
+      }
+      preparing = false;
+      preparation.resolve();
+      await settleHostedVoiceEvents();
+      await vi.waitFor(() => expect(XaiVoiceWebSocket.instances.length).toBeGreaterThan(1));
+      const replacement = XaiVoiceWebSocket.instances.at(-1)!;
+      await vi.waitFor(() => expect(pictureWrites.some(write => write.socket === replacement)).toBe(true));
+      const replacementWrite = pictureWrites.find(write => write.socket === replacement);
+      expect(replacementWrite).toBeDefined();
+      emit(replacement, {
+        type: 'conversation.item.created', client_event_id: replacementWrite!.event.event_id,
+      });
+      await vi.waitFor(() => expect(XaiVoiceWebSocket.instances.flatMap(socket => socket.sent.map(frame => JSON.parse(frame)))
+        .filter(event => event.type === 'response.create')).toHaveLength(1));
+      const events = replacement.sent.map(frame => JSON.parse(frame));
+      const pictures = events.filter(event => event.item?.content?.some((part: { type: string }) => part.type === 'input_image'));
+      expect(pictures).toHaveLength(1);
+      expect(events.findIndex(event => event.item?.content?.some((part: { type: string }) => part.type === 'input_image')))
+        .toBeLessThan(events.findIndex(event => event.type === 'response.create'));
+      emit(replacement, { type: 'response.created', event_id: 'answer-created', response: { id: 'answer', status: 'in_progress' } });
+      emit(replacement, { type: 'response.done', event_id: 'answer-done', response: { id: 'answer', status: 'completed', output: [] } });
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('listening'));
+      prepare.mockRestore();
+    } finally {
+      stopAnnotation?.();
+      stopControl?.();
+      surface.abort();
+      const lifecycle = getVoiceSessionLifecycleController();
+      await screen.unmount();
+      await lifecycle?.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
 });

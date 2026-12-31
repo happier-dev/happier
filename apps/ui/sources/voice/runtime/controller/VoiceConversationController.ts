@@ -224,6 +224,8 @@ export type VoiceConversationController = Readonly<{
   >;
   /** The App asked the provider to answer the person's committed speech. */
   noteResponseRequested(): void;
+  /** The person's words are owed an answer that is still being made ready to ask for. */
+  noteResponseAwaited(): void;
   /** Gives up the reply being made for words the person has since added to. True when the provider still has one to cancel. */
   takeBackOpenReply(): boolean;
   noteSyntheticResponseRequested(attemptId: number): void;
@@ -1669,6 +1671,12 @@ export function createVoiceConversationController(
     deps.onTurnActivity?.();
   };
 
+  const noteResponseAwaited = (): void => {
+    if (!current || !owns(current)) return;
+    current.replyAwaited = true;
+    deps.onTurnActivity?.();
+  };
+
   const captureFollowUp = (responseId: string, personTurnSeq?: number): VoiceToolFollowUp => {
     const attempt = current;
     const besideAnother = [...attempt?.responseInputs.keys() ?? []].some(id => id !== responseId);
@@ -1926,6 +1934,7 @@ export function createVoiceConversationController(
     sendClientControl,
     noteSyntheticResponseRequested,
     noteResponseRequested,
+    noteResponseAwaited,
     takeBackOpenReply,
     getActiveControlSessionId,
     isTurnQuiet,

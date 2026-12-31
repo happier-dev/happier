@@ -1905,6 +1905,8 @@ export function createBundledRealtimeProviderRuntime(
     const turn = new AbortController();
     spokenObservation?.abort();
     spokenObservation = turn;
+    // A line that drops while the picture is on its way still owes the person this answer.
+    runtime!.noteResponseAwaited();
     const abort = () => turn.abort();
     signal.addEventListener('abort', abort, { once: true });
     try {
