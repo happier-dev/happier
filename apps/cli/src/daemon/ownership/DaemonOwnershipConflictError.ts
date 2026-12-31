@@ -14,6 +14,7 @@ export class DaemonOwnershipConflictError extends Error {
     public constructor(params: Readonly<{
         intent: DaemonOwnershipConflictIntent;
         owner: CurrentDaemonOwner;
+        reason?: 'protected-release-owner';
     }>) {
         const message = renderDaemonOwnerConflict(params);
         super([message.title, ...message.lines].join(' '));

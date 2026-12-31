@@ -34,8 +34,15 @@ function buildOwnerDetails(owner: CurrentDaemonOwner): string[] {
 export function renderDaemonOwnerConflict(params: Readonly<{
   intent: DaemonOwnerConflictIntent;
   owner: CurrentDaemonOwner;
+  reason?: 'protected-release-owner';
 }>): Readonly<{ title: string; lines: readonly string[] }> {
   const owner = params.owner;
+  if (params.reason === 'protected-release-owner') {
+    return {
+      title: `Happier ${owner.state.startedWithCliVersion} is running here and stays as it is. To use this version beside it, open a normal terminal, or choose another folder with HAPPIER_HOME_DIR.`,
+      lines: [],
+    };
+  }
   const details = buildOwnerDetails(owner);
 
   if (params.intent === 'session-autostart') {

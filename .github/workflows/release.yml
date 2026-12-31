@@ -1205,6 +1205,11 @@ jobs:
             HAPPIER_CLIPROXYAPI_WRAPPER_BUILD_VERSION="$RELEASE_VERSION" \
             go test ./conformance -run '^TestPackagedWrapper$' -count=1 -v
 
+      - name: Check that alpha leaves the 0.2 Session daemon running
+        if: matrix.platform_key == 'linux-x64'
+        shell: bash
+        run: pnpm --filter @happier-dev/cli exec vitest run src/cli/alphaSessionDaemon.composed.test.ts
+
       - name: Exercise packaged workspace confinement through the CLI owner
         if: matrix.platform_os == 'macos' || matrix.platform_os == 'windows'
         shell: bash

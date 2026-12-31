@@ -44,11 +44,13 @@ export async function ensureDaemonStartupOwnership(
     const error = new DaemonOwnershipConflictError({
       intent: 'daemon-start',
       owner: takeoverDecision.owner,
+      reason: takeoverDecision.reason,
     });
     logger.warn('[DAEMON RUN] Relay ownership conflict prevented daemon startup', {
       title: error.title,
       lines: error.lines,
     });
+    if (takeoverDecision.reason) process.stderr.write(`${error.message}\n`);
     return exitAfterFlushingOwnershipDiagnostic(resolveDaemonOwnershipConflictExitCode(startupSource), exitProcess);
   }
 

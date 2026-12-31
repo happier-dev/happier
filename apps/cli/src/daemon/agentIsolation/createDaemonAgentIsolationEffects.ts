@@ -1,8 +1,9 @@
 import { join } from 'node:path';
-import { getFirstPartyComponentCatalogEntry, resolveFirstPartyInstallLayout, resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
+import { getFirstPartyComponentCatalogEntry, resolveFirstPartyInstallLayout } from '@happier-dev/cli-common/firstPartyRuntime';
 import { getMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { MachineAgentIsolationStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { readCliProcessReleaseRing } from '@/cli/runtime/publicReleaseChannel';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { DaemonMachineAdminAccessRoutes } from '@/rpc/handlers/daemonMachineAdminAccess';
 import { logger } from '@/ui/logger';
@@ -31,8 +32,7 @@ export function createDaemonAgentIsolationEffects(input: Readonly<{
   prepareSyncEngine?(): Promise<unknown>;
   readMemberBindingScope?: AgentIsolationEffectDependencies['readMemberBindingScope'];
 }>): AgentIsolationEffectDependencies {
-  const channel = input.releaseChannel
-    ?? resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv }).ringId;
+  const channel = input.releaseChannel ?? readCliProcessReleaseRing();
   const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', channel });
   const installedCli = join(layout.currentPath, getFirstPartyComponentCatalogEntry('happier-cli').binaryRelativePath);
   const mutagenLayout = resolveFirstPartyInstallLayout({ componentId: 'mutagen-engine', channel });

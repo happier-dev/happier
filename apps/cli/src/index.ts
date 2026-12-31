@@ -14,11 +14,14 @@ const isCliDistIntegrityProbe = process.env.HAPPIER_CLI_DIST_INTEGRITY_PROBE ===
 
 async function initializeCliHomeReleaseRing(): Promise<boolean> {
   try {
-    const [{ setHappyHomeReleaseRing }, { readCliProcessReleaseRing }] = await Promise.all([
+    const [{ setHappyHomeReleaseRing }, { readCliProcessReleaseRing }, { discardForeignAlphaRuntimeContext }] = await Promise.all([
       import('@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel'),
       import('./cli/runtime/publicReleaseChannel'),
+      import('./configuration/resolveCliHappyHomeDir'),
     ]);
-    setHappyHomeReleaseRing(readCliProcessReleaseRing());
+    const ring = readCliProcessReleaseRing();
+    discardForeignAlphaRuntimeContext(process.env, ring);
+    setHappyHomeReleaseRing(ring);
     return true;
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

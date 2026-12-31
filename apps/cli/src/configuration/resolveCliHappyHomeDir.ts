@@ -5,6 +5,34 @@ import { isAbsolute, join, resolve as resolvePath } from 'node:path';
 import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { readCliProcessReleaseRing } from '../cli/runtime/publicReleaseChannel';
 import { expandHomeDirPath, readHappierHomeDirOverride } from '@happier-dev/cli-common/path/homeDirPath';
+import { HAPPIER_RUNTIME_CONTEXT_ENV_KEYS } from '../utils/env/resolveHappierRuntimeContextEnv';
+
+const SESSION_CONTEXT_ENV_KEYS = [
+  'HAPPIER_SESSION_ID',
+  'HAPPIER_SESSION_ATTACH_METADATA_IDENTITY_POLICY',
+  'HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON',
+  'HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_V1_JSON',
+  'HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON',
+  'HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT',
+  'HAPPIER_SESSION_MACHINE_WORKSPACE_PATH',
+  'HAPPIER_SESSION_PROFILE_ID',
+  'HAPPIER_SESSION_REQUESTED_DIRECTORY',
+  'HAPPIER_SESSION_ATTACH_FILE',
+  'HAPPIER_SESSION_CREDENTIAL_FILE',
+  'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE',
+  'HAPPIER_SESSION_REQUESTER_SESSION_ID',
+  'HAPPIER_SESSION_MCP_CONTEXT_FILE',
+  'HAPPIER_SESSION_MCP_BEARER',
+  'HAPPIER_SESSION_MCP_REGISTRATION_ID',
+  'HAPPIER_SESSION_STARTUP_SPAWN_NONCE',
+] as const;
+
+/** A foreign Home and its ambient server and Session references form one context. */
+export function discardForeignAlphaRuntimeContext(env: NodeJS.ProcessEnv, ring: PublicReleaseRingId): void {
+  if (ring !== 'alpha' || !env.HAPPIER_HOME_DIR?.trim() || readHappierHomeDirOverride(env, ring)) return;
+  for (const key of HAPPIER_RUNTIME_CONTEXT_ENV_KEYS) delete env[key];
+  for (const key of SESSION_CONTEXT_ENV_KEYS) delete env[key];
+}
 
 function isWindowsShapedAbsolutePath(pathLike: string): boolean {
   const value = String(pathLike ?? '').trim();

@@ -185,6 +185,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       const message = renderDaemonOwnerConflict({
         intent: 'daemon-start',
         owner: takeoverDecision.owner,
+        reason: takeoverDecision.reason,
       });
       if (jsonRequested) {
         await printDaemonJson({
@@ -459,6 +460,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       const message = renderDaemonOwnerConflict({
         intent: 'daemon-start-sync',
         owner: takeoverDecision.owner,
+        reason: takeoverDecision.reason,
       });
       console.error(errorFrame(message.title, [...message.lines]));
       process.exit(1);
@@ -712,6 +714,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       const message = renderDaemonOwnerConflict({
         intent: 'daemon-restart',
         owner: takeoverDecision.owner,
+        reason: takeoverDecision.reason,
       });
       if (jsonRequested) {
         await printDaemonJson({

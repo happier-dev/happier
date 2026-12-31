@@ -8,6 +8,7 @@ import {
   readDaemonPluginChangeStatus,
   requestDaemonPluginChange,
 } from '@/daemon/controlClient';
+import { DaemonOwnershipConflictError } from '@/daemon/ownership/DaemonOwnershipConflictError';
 import { ensureDaemonRunningForSessionCommand } from '@/daemon/ensureDaemon';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { resolveLocalPathPluginSource } from '@/plugins/discovery/sources/localPath';
@@ -698,7 +699,10 @@ export async function requestUserPluginChange(
       input.signal,
     );
     if (startup === 'aborted' || input.signal?.aborted) return { kind: 'cancelled' };
-  } catch {
+  } catch (error) {
+    if (error instanceof DaemonOwnershipConflictError) {
+      return { kind: 'failed', code: 'owner_conflict', message: error.message };
+    }
     return { kind: 'unavailable', code: 'daemon_unavailable' };
   }
   const requestChange = dependencies.requestChange ?? requestDaemonPluginChange;

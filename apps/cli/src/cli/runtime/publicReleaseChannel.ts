@@ -16,6 +16,7 @@ export function readCliProcessReleaseRing(env = process.env, argv: readonly stri
     processEnv: env,
     argv: argv.slice(0, 2),
     packageVersion: packageJson.version,
+    purpose: 'process',
   }).ringId;
 }
 

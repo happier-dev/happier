@@ -8629,6 +8629,12 @@ enabled-state reversal receipt.
 
 ### One default channel per Happier home
 
+An alpha CLI keeps its release identity when launched from a stable Session.
+If its inherited `HAPPIER_HOME_DIR` belongs to another installation, alpha uses
+its own Home and drops the server and Session environment associated with the
+rejected folder. An explicit Home that belongs to alpha or is unused retains its
+server context.
+
 In current 0.3 development, an explicit `HAPPIER_FIRST_PARTY_INSTALL_HOME` moves
 this installation state together: payloads, shims, default-channel selection and
 activation locks share that home. Private credentials and daemon state remain

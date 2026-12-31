@@ -48,6 +48,17 @@ describe('renderDaemonOwnerConflict', () => {
         }
     });
 
+    it('explains how to run beside a protected release daemon', () => {
+        const rendered = renderDaemonOwnerConflict({
+            intent: 'daemon-start',
+            reason: 'protected-release-owner',
+            owner: { ...legacyOwner, state: { ...legacyOwner.state, startedWithCliVersion: '0.2.29' } },
+        });
+        expect([rendered.title, ...rendered.lines]).toContain(
+            'Happier 0.2.29 is running here and stays as it is. To use this version beside it, open a normal terminal, or choose another folder with HAPPIER_HOME_DIR.',
+        );
+    });
+
     it('keeps daemon stop guidance neutral when the current owner source is unknown', () => {
         const rendered = renderDaemonOwnerConflict({
             intent: 'daemon-stop',

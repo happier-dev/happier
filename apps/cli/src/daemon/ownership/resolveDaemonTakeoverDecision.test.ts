@@ -213,3 +213,50 @@ describe('resolveDaemonTakeoverDecision', () => {
         });
     });
 });
+
+function manualOwner(currentPublicReleaseChannel: CurrentDaemonOwner['currentPublicReleaseChannel'],
+    version: string, channel: CurrentDaemonOwner['state']['startedWithPublicReleaseChannel']): CurrentDaemonOwner {
+    return buildOwner({
+        state: { ...buildOwner().state, startedWithCliVersion: version,
+            startedWithPublicReleaseChannel: channel, startupSource: 'manual', serviceLabel: undefined },
+        currentCliVersion: '0.3.0',
+        currentPublicReleaseChannel,
+        serviceManaged: false,
+        startupSource: 'manual',
+        versionMatches: false,
+        releaseChannelMatches: channel === currentPublicReleaseChannel,
+    });
+}
+
+it('reserves implicit replacement of released 0.2 for stable at every entry point', () => {
+    for (const intent of [undefined, 'session-autostart', 'daemon-restart'] as const) {
+        for (const ring of ['alpha', 'dev', 'preview', 'stable'] as const) {
+            const owner = manualOwner(ring, '0.2.29', 'stable');
+            const args = { ownership: buildEvaluation('conflict', owner), startupSource: 'manual', intent } as const;
+            expect.soft(resolveDaemonTakeoverDecision({ ...args, takeoverRequested: false }).kind)
+                .toBe(ring === 'stable' ? 'manual-owner-replace' : 'conflict');
+            expect(resolveDaemonTakeoverDecision({ ...args, takeoverRequested: true }).kind).toBe('manual-owner-takeover');
+        }
+    }
+});
+
+it('lets alpha replace its older alpha daemon on restart and self update', () => {
+    const ownership = buildEvaluation('conflict', manualOwner('alpha', '0.3.0-alpha.1', 'alpha'));
+    for (const startupSource of ['manual', 'self-restart'] as const) {
+        expect.soft(resolveDaemonTakeoverDecision({
+            ownership, startupSource, takeoverRequested: false, intent: 'daemon-restart',
+        }).kind).toBe('manual-owner-replace');
+    }
+});
+
+it('lets a source stack restart its own service while leaving released stable services alone', () => {
+    const args = { startupSource: 'self-restart', takeoverRequested: false, intent: 'daemon-restart' } as const;
+    expect.soft(resolveDaemonTakeoverDecision({
+        ...args, ownership: buildEvaluation('conflict', manualOwner('dev', '0.3.0-dev.1', 'dev')),
+    }).kind).toBe('manual-owner-replace');
+    for (const version of ['0.2.29', '0.3.0'] as const) {
+        expect.soft(resolveDaemonTakeoverDecision({
+            ...args, ownership: buildEvaluation('conflict', manualOwner('dev', version, 'stable')),
+        }).kind).toBe('conflict');
+    }
+});

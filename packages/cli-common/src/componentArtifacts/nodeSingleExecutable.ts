@@ -56,7 +56,7 @@ if (process.env.HAPPIER_CLI_DIST_INTEGRITY_PROBE !== '1' && !isTopLevelVersion) 
     resolveDefaultDirectory: () => {
       // Outside a managed bin folder, the program's own release decides, as it does for the CLI itself.
       const ring = resolveManagedCliShimInstall(process.execPath, process.env)?.channel
-        ?? resolveManagedCliReleaseChannelSync({ argv: argv.slice(0, 2), packageVersion: readPackageVersion() }).ringId;
+        ?? resolveManagedCliReleaseChannelSync({ argv: argv.slice(0, 2), packageVersion: readPackageVersion(), purpose: 'process' }).ringId;
       return resolveHappyHomeCompileCacheDir(resolveHappyHomeDirFromEnvironment(process.env, ring));
     },
     quiet: true,

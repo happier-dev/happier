@@ -10,6 +10,7 @@ export {
 
 import { inspectDaemonRunningStateAndCleanupStaleState } from '@/daemon/controlClient';
 import { formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome } from '@/daemon/homeRouteStatus';
+import { DaemonOwnershipConflictError } from '@/daemon/ownership/DaemonOwnershipConflictError';
 import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
 import { resolveDaemonTakeoverDecision } from '@/daemon/ownership/resolveDaemonTakeoverDecision';
 import { renderDaemonOwnerConflict } from '@/daemon/ownership/renderDaemonOwnerConflict';
@@ -50,6 +51,9 @@ async function startDaemonForSessionCommand(): Promise<void> {
     intent: 'session-autostart',
   });
   if (takeoverDecision.kind === 'conflict') {
+    if (takeoverDecision.reason) {
+      throw new DaemonOwnershipConflictError({ intent: 'session-autostart', ...takeoverDecision });
+    }
     const message = renderDaemonOwnerConflict({
       intent: 'session-autostart',
       owner: takeoverDecision.owner,

@@ -18,7 +18,7 @@ import { isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from './serve
 import packageJson from '../package.json' with { type: 'json' }
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings'
 import { resolveIntEnvWithBounds } from './configuration/resolveIntEnvWithBounds'
-import { resolveCliHappyHomeDir } from './configuration/resolveCliHappyHomeDir'
+import { discardForeignAlphaRuntimeContext, resolveCliHappyHomeDir } from './configuration/resolveCliHappyHomeDir'
 import { ensurePrivateDirectoryPreservingTraversalSync } from './utils/fs/protectedLocalState'
 import {
   readActiveServerFromSettingsFile,
@@ -122,9 +122,11 @@ class Configuration extends SessionRuntimeConfiguration {
   // Daemon-local memory embedding requests; transcript window policy is Session-scoped.
   public readonly memoryEmbeddingsRemoteRequestTimeoutMs: number
 
-  constructor(organizationPolicy: OrganizationPolicyLoadResult = loadCliOrganizationPolicy()) {
+  constructor(organizationPolicy?: OrganizationPolicyLoadResult) {
+    const ring = readCliProcessReleaseRing();
+    discardForeignAlphaRuntimeContext(process.env, ring);
     super(process.env);
-    this.organizationPolicy = organizationPolicy;
+    this.organizationPolicy = organizationPolicy ?? loadCliOrganizationPolicy();
     // Check if we're running as daemon based on process args
     const { args } = parseRuntimeContextPrefixArgs(readCliProcessArgs())
     this.isDaemonProcess = isDaemonProcessArgv(args)
@@ -132,7 +134,7 @@ class Configuration extends SessionRuntimeConfiguration {
       env: process.env,
       isDaemonProcess: this.isDaemonProcess,
     })
-    this.publicReleaseRing = readCliProcessReleaseRing()
+    this.publicReleaseRing = ring
     this.buildDefaultProfile = resolveBuildDefaultProfile(undefined, this.publicReleaseRing)
 
     // Directory configuration - Priority: HAPPIER_HOME_DIR env > default home dir
@@ -186,7 +188,7 @@ class Configuration extends SessionRuntimeConfiguration {
     this.activeHomeIsSaved = !!persisted && Object.hasOwn(persisted.servers, this.activeServerId);
     this.readHomeClientCertificateForUrl = createServerSelectionCertificateReader(
       persisted, this.activeServerId, this.apiServerUrl,
-      { unboundHomeAddress: this.unboundHomeAddress, organizationPolicy },
+      { unboundHomeAddress: this.unboundHomeAddress, organizationPolicy: this.organizationPolicy },
     );
 
     this.activeServerDir = join(this.serversDir, this.activeServerId)

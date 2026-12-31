@@ -156,13 +156,13 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
         });
     });
 
-    it('waits for the replacement when a 0.2.29 manual daemon still answers control probes', async () => {
+    it('waits for the stable replacement when a 0.2.29 manual daemon still answers control probes', async () => {
         await withTempDir('happier-ensure-daemon-older-manual-', async (homeDir) => {
             envScope.patch({
                 HAPPIER_HOME_DIR: homeDir,
                 HAPPIER_ACTIVE_SERVER_ID: 'cloud',
                 HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: '',
-                HAPPIER_PUBLIC_RELEASE_CHANNEL: 'dev',
+                HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
                 HAPPIER_DAEMON_STARTUP_SOURCE: undefined,
                 HAPPIER_DAEMON_START_WAIT_POLL_MS: '5',
             });
@@ -187,7 +187,7 @@ describe('ensureDaemonRunningForSessionCommand conflict handling', () => {
                         pid: child.pid!,
                         controlToken: 'replacement-token',
                         startedWithCliVersion: configuration.currentCliVersion,
-                        startedWithPublicReleaseChannel: 'dev',
+                        startedWithPublicReleaseChannel: 'stable',
                     });
                 };
                 return Object.assign(child, { detachedDaemonPid: child.pid });
