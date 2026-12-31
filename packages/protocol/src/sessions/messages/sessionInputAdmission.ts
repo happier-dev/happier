@@ -405,6 +405,8 @@ export const SessionInputReturnedAnswerV1Schema = lazyZodSchema(() => z.strictOb
   meantFor: z.optional<z.ZodMiniType<StartedByV1>>(StartedByV1Schema),
   outcome: z.enum(['answer', 'pass', 'failed', 'cancelled', 'terminal_no_result']),
   delivery: z.enum(['wake', 'next_turn']),
+  /** Terminal time at the returned work's source. */
+  finishedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Actual return publisher, supplied by the question/input owner even after its turn ends. */
   senderSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   answeredBy: z.optional(SessionMessageProvenanceSchema),

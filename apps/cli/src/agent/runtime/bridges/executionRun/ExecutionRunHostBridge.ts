@@ -90,7 +90,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executionRunPermissionIntentV1, executionRunPermissionModeFromSessionModeV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { isVerifiedRunPersonInput } from '@/session/services/transcript/typedSender';
+import { isVerifiedRunPersonInput, resolveWorkerReportHold } from '@/session/services/transcript/typedSender';
 import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1, renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -269,6 +269,7 @@ import { logger } from '@/ui/logger';
 import { redactTranscriptSecrets, registerSessionTranscriptSecret, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle, resolveExecutionRunReturnAction } from './resolveExecutionRunLifecycle';
+import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import { resolveWorkerReturnRecipient, type StartedByV1 } from '@happier-dev/protocol/sessions/relations/startedByV1';
 import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, readExecutionRunUsageLimitWait, type ExecutionRunPublicStateUpdateOptions } from './publicState';
@@ -719,6 +720,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly workerUpdates = new Map<string, RetainedExecutionRunWorkerUpdate>();
   /** Taking consumes this process's wake offer. The report stays retained until acceptance. */
   private readonly takenWorkerUpdateWakes = new Set<string>();
+  private readonly activeRunWaits = new Map<string, Set<Readonly<{ starter: StartedByV1 | undefined }>>>();
   private readonly workerUpdateWaiters = new Set<(sessionId: string) => void>();
   private workerUpdatePublisher: Readonly<{
     sessionId: string;
@@ -3670,6 +3672,53 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return this.runs.get(runId)?.latestToolResult ?? null;
   }
 
+  observeRunWait(runId: string, starter: StartedByV1 | undefined): () => void {
+    const wait = { starter };
+    const active = this.activeRunWaits.get(runId) ?? new Set<typeof wait>();
+    active.add(wait);
+    this.activeRunWaits.set(runId, active);
+    return () => {
+      active.delete(wait);
+      if (active.size === 0 && this.activeRunWaits.get(runId) === active) this.activeRunWaits.delete(runId);
+    };
+  }
+
+  captureExclusivelyWaitedRuns(stopped: StartedByV1): () => void {
+    const { requestLocalId } = stopped;
+    if (requestLocalId === undefined) return () => {};
+    const matchesTurn = (starter: StartedByV1 | undefined) => {
+      if (!starter || starter.requestLocalId !== requestLocalId) return false;
+      if (stopped.kind === 'execution_run') return starter.kind === 'execution_run' && starter.runId === stopped.runId;
+      return starter.kind === 'session' && starter.sessionId === stopped.sessionId;
+    };
+    const stoodDown: ExecutionRunState[] = [];
+    for (const [runId, waits] of this.activeRunWaits) {
+      const run = this.runs.get(runId);
+      if (run?.status === 'running' && matchesTurn(readRetainedExecutionRunStarter(run))
+        && [...waits].every(wait => matchesTurn(wait.starter))) stoodDown.push(run);
+    }
+    return () => {
+      for (const run of stoodDown) {
+        const waits = this.activeRunWaits.get(run.runId);
+        if (this.runs.get(run.runId) !== run || run.status !== 'running'
+          || (waits && [...waits].some(wait => !matchesTurn(wait.starter)))) continue;
+        void this.stopWithIntent(run.runId, 'explicit_stop', run).then(result => {
+          if (!result.ok) logger.warn('[EXECUTION RUN] Could not stop the waited-for Run', { runId: run.runId });
+        }).catch(() => logger.warn('[EXECUTION RUN] Could not stop the waited-for Run', { runId: run.runId }));
+      }
+    };
+  }
+
+  private captureCurrentRunWaits(runId: string, turnId?: string): (() => void) | undefined {
+    const controller = this.controllers.get(runId);
+    const witness = controller?.kind === 'backend' ? controller.backend.readActiveTurnAdmissionWitness?.() : null;
+    if (!witness || (turnId !== undefined && witness.turnId !== turnId)) return undefined;
+    const source = readTurnSourceInput(witness);
+    const requestLocalId = source.requestLocalId ?? source.sourceInputId;
+    if (requestLocalId === undefined) return undefined;
+    return this.captureExclusivelyWaitedRuns({ kind: 'execution_run', runId, requestLocalId });
+  }
+
   async waitForTerminal(
     runId: string,
     options?: Readonly<{ signal?: AbortSignal }>,
@@ -4401,12 +4450,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return controller?.kind === 'backend' && controller.personStopTurnId !== undefined
         ? controller.personStopTurnId !== null : undefined;
     };
-    const currentHold = readCurrentHold();
-    if (currentHold !== undefined || !run.terminalOccurrenceId) return currentHold ?? false;
-    const restored = await this.sessionInteractionHost?.session.readWhetherPersonStoppedSinceInput?.(
-      this.reportPublicationShutdown.signal, { sidechainId: run.sidechainId, acceptingLocalId },
-    ).catch(() => undefined);
-    return readCurrentHold() ?? restored ?? false;
+    return resolveWorkerReportHold(readCurrentHold, () => run.terminalOccurrenceId
+      ? this.sessionInteractionHost?.session.readWhetherPersonStoppedSinceInput?.(
+        this.reportPublicationShutdown.signal, { sidechainId: run.sidechainId, acceptingLocalId },
+      ) : undefined);
   }
 
   private sameWorkerReturnRequester(run: ExecutionRunState, source: ExecutionRunState | undefined, input: RetainedExecutionRunWorkerUpdate): boolean {
@@ -6473,14 +6520,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       row.deliveryStatus.status === 'queued' && row.personMessageAt !== undefined).length;
     const controller = this.controllers.get(runId);
     const inputStore = controller?.kind === 'backend' ? controller.currentInputPermissionRequestStore?.store : undefined;
+    let stopWaitedRuns: (() => void) | undefined;
     const result = await cancelCurrentExecutionRunTurn({
+      onPersonStopRequested: () => { stopWaitedRuns = this.captureCurrentRunWaits(runId, params.turnId); },
       runId,
       ...params,
       runs: this.runs,
       controllers: this.controllers,
       occurrenceReader: this.runOccurrenceWitnesses.reader,
     });
-    if (result.ok && run && run.sessionId !== null) await this.settleRunRequests(run, inputStore, result);
+    if (result.ok) {
+      stopWaitedRuns?.();
+      if (run && run.sessionId !== null) await this.settleRunRequests(run, inputStore, result);
+    }
     return { result, queuedPersonMessageCount };
   }
 
@@ -6501,7 +6553,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
       if (stopped.errorCode !== 'execution_run_cancel_unsupported') return stopped;
     }
-    return await this.stopWithIntent(runId, 'explicit_stop', admittedRun);
+    const stopWaitedRuns = options?.stoppedByPerson ? this.captureCurrentRunWaits(runId) : undefined;
+    const result = await this.stopWithIntent(runId, 'explicit_stop', admittedRun);
+    if (result.ok) stopWaitedRuns?.();
+    return result;
   }
 
   private async stopWithIntent(

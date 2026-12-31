@@ -206,6 +206,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   planNeedsReadOnlyTurn?: () => boolean;
   inFlightSteer?: InFlightSteerController | null;
   turnRequester?: Pick<TurnRequester, 'observe'>;
+  holdReturnedAnswer?: () => boolean;
+  holdFollowDelivery?: (delivery: NonNullable<PermissionModeQueuedPrompt['followDeliveries']>[number], signal: AbortSignal) => boolean;
   manualCompaction?: ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   /** Session-scoped hold for an accepted seed whose metadata retirement has not succeeded. */
   replaySeedRetirement?: UnsettledReplaySeedRetirement;
@@ -320,7 +322,22 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     const inputProvenance = readSessionMessageProvenance(message.meta, 'stored') ?? undefined;
     const reviewInput = readSessionReviewInput(message.meta);
     const authority = readSessionInputAuthority(message.meta, 'stored');
-    const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
+    const requestedAction = (() => {
+      if (message.pendingRequestedAction == null) return null;
+      try {
+        return normalizePendingRequestedActionV1(
+          message.pendingRequestedAction,
+        );
+      } catch {
+        return null;
+      }
+    })();
+    const admittedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
+    const returnedAnswer = admittedAnswer?.delivery === 'wake' && requestedAction?.kind === 'enqueue'
+      && receipt.success && receipt.data.issuer === 'authenticatedMachine'
+      && authority?.producer === 'sessionAction' && authority.caller?.kind === 'host' && opts.holdReturnedAnswer?.()
+      ? { ...admittedAnswer, delivery: 'next_turn' as const }
+      : admittedAnswer;
     const followsSessionPolicy = message[nativePendingVerifiedPresentWriter] === 'owner'
       && receipt.success && authority?.v === 1 && isTypedByPerson(authority, receipt.data)
       && !nobodyTyped && !authority.sourceSession && !authority.followDeliveryV1 && !authority.returnedAnswer
@@ -450,16 +467,6 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ? message.pendingProviderAction
       : null;
     const isExactClaimedSteer = pendingProviderAction === 'steer';
-    const requestedAction = (() => {
-      if (message.pendingRequestedAction == null) return null;
-      try {
-        return normalizePendingRequestedActionV1(
-          message.pendingRequestedAction,
-        );
-      } catch {
-        return null;
-      }
-    })();
     const automaticSteer = isExactClaimedSteer && requestedAction?.kind === 'enqueue';
     const exactSteerRejectionReason = isConditionalPendingSteerClaim({
       requestedAction,
@@ -484,6 +491,15 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     const attachments = readSessionAttachmentDescriptorsV1(message.meta);
     const forgeEvidence = readSessionInputForgeEvidenceV1(message.meta);
     const claimedOriginal = message[claimedPendingInputOriginal];
+    const queuedFollow = followDelivery && admittedFollow && localId
+      ? { delivery: followDelivery, localInputId: localId, userMessageSeq,
+        ...((admittedFollow.followRelations?.length || admittedFollow.followSources?.length) ? { followMatches: [
+          ...(admittedFollow.followRelations ?? []).map(({ relation }) => ({ kind: 'relation' as const, relation })),
+          ...(admittedFollow.followSources?.length ? [{ kind: 'rule' as const }] : []),
+        ] } : {}),
+      } : undefined;
+    const quietFollowReport = queuedFollow && (message[quietClaimedFollowReport]
+      || opts.holdFollowDelivery?.(queuedFollow, messageBindingAbortSignal));
     const queuedPrompt: PermissionModeQueuedPrompt = {
       ...(claimedOriginal?.localId === localId ? { [claimedPendingInputOriginal]: [claimedOriginal] } : {}),
       ...(discussionAddressing ? { discussionAddressing } : {}),
@@ -509,13 +525,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(inputProvenance ? { inputProvenance } : {}),
       ...(reviewInput ? { reviewInput } : {}),
       ...(returnedAnswer ? { returnedAnswer } : {}),
-      ...(followDelivery && admittedFollow && localId ? { followDeliveries: [{ delivery: followDelivery, localInputId: localId, userMessageSeq,
-        ...(message[quietClaimedFollowReport] ? { quietFollowReport: true } : {}),
-        ...((admittedFollow.followRelations?.length || admittedFollow.followSources?.length) ? { followMatches: [
-          ...(admittedFollow.followRelations ?? []).map(({ relation }) => ({ kind: 'relation' as const, relation })),
-          ...(admittedFollow.followSources?.length ? [{ kind: 'rule' as const }] : []),
-        ] } : {}),
-      }] } : {}),
+      ...(queuedFollow ? { followDeliveries: [{ ...queuedFollow, ...(quietFollowReport ? { quietFollowReport: true } : {}) }] } : {}),
     };
 
     if (discussionAddressing && !returnedAnswer || wake) {

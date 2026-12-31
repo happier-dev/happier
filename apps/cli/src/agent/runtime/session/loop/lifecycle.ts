@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import { createHelperQuietDeadline, DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS, formatHelperQuietForLead, projectHelperQuietFacts } from '../activity/helperQuietDeadline';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
@@ -1742,9 +1743,18 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       };
     },
   });
+  const captureWaitedRunsForStop = (turnId: string | null | undefined) => {
+    if (turnId == null) return undefined;
+    const witness = hookRuntimeForCallbacks.readActiveTurnAdmissionWitness?.();
+    if (!witness || witness.turnId !== turnId) return undefined;
+    const source = readTurnSourceInput(witness);
+    const requestLocalId = source.requestLocalId ?? source.sourceInputId;
+    return requestLocalId ? params.session.captureExclusivelyWaitedRuns?.(requestLocalId) : undefined;
+  };
   const handleAbort = async (replacementInputIds?: readonly string[], stoppedByPerson = replacementInputIds === undefined) => {
     const stoppedTurnId = activeRuntimeTranscriptTurnId;
     const stoppedAt = Date.now();
+    const stopWaitedRuns = stoppedByPerson ? captureWaitedRunsForStop(stoppedTurnId) : undefined;
     if (stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: stoppedByPerson };
     params.permissionModeState.messageQueue.discardMatching((prompt, mode) =>
       mode.providerPromptAlreadyResolved === true && prompt.localId?.startsWith(planContinuationInputIdPrefix) === true);
@@ -1772,6 +1782,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       stopNote,
     ]);
     if (cancellation.status === 'rejected') throw cancellation.reason;
+    stopWaitedRuns?.();
   };
   const settleExplicitlyStoppedTurn = async (
     runtimeReleased: boolean,
@@ -2007,6 +2018,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         runtimeDisposeReason = stoppedByPerson ? 'session_closed' : resolveRunnerRuntimeDisposalReason(event);
         const stoppedTurnId = activeRuntimeTranscriptTurnId;
         const stoppedAt = Date.now();
+        const stopWaitedRuns = stoppedByPerson ? captureWaitedRunsForStop(stoppedTurnId) : undefined;
         if (stoppedByPerson && stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: true };
         shouldExit = true;
         const stopIntent = stoppedByPerson || event.kind === 'killSession'
@@ -2041,6 +2053,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
                 : cancelCurrentTurn(stoppedByPerson ? 'foreground' : 'session', 'hostShutdown', undefined, stopIntent);
               permissionRetirement = cancellation.permissions;
               await cancellation.completed;
+              stopWaitedRuns?.();
             },
             disposeRuntime: reason => {
               runtimeRelease = disposeRuntimeOnce(reason, endOpenRuns);

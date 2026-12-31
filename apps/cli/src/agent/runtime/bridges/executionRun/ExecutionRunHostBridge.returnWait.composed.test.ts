@@ -5,6 +5,7 @@ import { readAgentRoutingIdForContributionIdentity, indexAgentRoutingIdsByContri
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { readPendingExecutionRunWorkerUpdates } from '@/daemon/executionRunRegistry';
+import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 
@@ -14,7 +15,8 @@ vi.mock('node:fs', async (importOriginal) => {
   return createBundledPluginPublicationFsFixture(actual);
 });
 
-it.each(['answer', 'deadline'] as const)('settles the worker report after a wait ends with %s', async mode => {
+it.each(['answer', 'deadline', 'person-stop', 'shared-wait'] as const)('settles the worker report after a wait ends with %s', async mode => {
+  using waits = vi.spyOn(ExecutionRunHostBridge.prototype, 'observeRunWait');
   const helper = createNativeSessionBoundary();
   await withAdmittedSessionRun({ parentRuntime: true, nativeParentTurn: true, resume: true,
     run: async fixture => {
@@ -37,6 +39,27 @@ it.each(['answer', 'deadline'] as const)('settles the worker report after a wait
         vi.waitFor(() => expect(helper.inputs).toHaveLength(1), { timeout: 15_000 }),
         result.then(value => { expect(value, JSON.stringify(value)).toMatchObject({ ok: true }); return helper.waitForInputs(1); }),
       ]);
+      if (mode === 'person-stop' || mode === 'shared-wait') {
+        await vi.waitFor(() => expect(waits).toHaveBeenCalledTimes(1));
+        const [runId] = waits.mock.calls[0]!;
+        const otherWait = mode === 'shared-wait' ? fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, {
+          runId, timeoutSeconds: 30,
+        }, { verifiedPeerAuthority: 'present_user' }) : undefined;
+        if (otherWait) await vi.waitFor(() => expect(waits).toHaveBeenCalledTimes(2));
+        const [localId] = fixture.readLeadInputs()[0]?.inputIds ?? [];
+        expect(localId).toBeDefined();
+        await expect(fixture.rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_INPUT_CANCEL_EXACT_TURN_V1,
+          { sessionId, localId }, { verifiedPeerAuthority: 'present_user' })).resolves.toMatchObject({ ok: true });
+        if (otherWait) {
+          expect(helper.isDisposed()).toBe(false);
+          helper.complete(JSON.stringify({ summary: 'The other waiter gets this answer', deliverables: [] }));
+          await expect(otherWait).resolves.toMatchObject({ ok: true, status: 'succeeded' });
+        } else {
+          await vi.waitFor(() => expect(helper.isDisposed()).toBe(true), { timeout: 10_000 });
+        }
+        await result;
+        return;
+      }
       if (mode === 'deadline') {
         await expect(result).resolves.toMatchObject({ ok: true, result: { wait: { ok: false } } });
       }

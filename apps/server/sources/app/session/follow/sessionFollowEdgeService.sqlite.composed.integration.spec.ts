@@ -396,6 +396,7 @@ describe('SessionFollowEdge service', () => {
         }));
         expect(await projectOriginal(localInputId)).toMatchObject({
             source: { id: sourceSessionId }, guestSourceKey: { installationId: publicRecipient.installationId },
+            terminalTurnFinishedAt: 2,
         });
         expect(await projectOriginal('unknown-input')).toBeNull();
 

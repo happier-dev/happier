@@ -1990,6 +1990,7 @@ export async function runPermissionModePromptLoop(opts: {
         const dispatchPrompt = preparedDispatch.renderPrompt({
           ...(preparedHostContext && !providerNativeCommand
             ? { sessionFollowUpdates: preparedHostContext.updates, workerUpdates: preparedHostContext.workerUpdates,
+              ...(preparedHostContext.orderHeldReportsByFinish ? { orderHeldReportsByFinish: preparedHostContext.orderHeldReportsByFinish } : {}),
               ...(preparedHostContext.userTextPlacement ? { userTextPlacement: preparedHostContext.userTextPlacement } : {}) }
             : {}),
           ...(contextOnlyWorkerUpdate && !providerNativeCommand ? { workerUpdates: [contextOnlyWorkerUpdate, ...(preparedHostContext?.workerUpdates ?? [])] } : {}),

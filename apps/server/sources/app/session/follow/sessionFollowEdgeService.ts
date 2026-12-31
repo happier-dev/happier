@@ -362,7 +362,7 @@ export async function projectSessionFollowSourceForRunnerInTx(
     const sourceTurn = custody && 'sourceTurn' in custody.delivery.original ? custody.delivery.original.sourceTurn : null;
     const turn = sourceTurn ? await tx.sessionTurn.findUnique({ where: { sessionId_turnId: {
         sessionId: source.id, turnId: sourceTurn.id,
-    } }, select: { turnId: true, status: true, startedAt: true, updatedAt: true,
+    } }, select: { turnId: true, status: true, startedAt: true, updatedAt: true, terminalAt: true,
         transcriptAnchorsJson: true, lastRuntimeIssueJson: true } }) : null;
     if (sourceTurn && (!turn || turn.status !== sourceTurn.status || !isExternalShareableSessionTurnVisible({ row: turn, publication: source }))) return null;
     const finalAssistantMessageSeq = turn ? parseStoredSessionTurnTranscriptAnchors(turn.transcriptAnchorsJson)?.finalAssistantMessageSeq : null;
@@ -434,6 +434,7 @@ export async function projectSessionFollowSourceForRunnerInTx(
             accountActor: accountActors[index] ?? null,
         })),
         hasMore,
+        ...(turn?.terminalAt == null ? {} : { terminalTurnFinishedAt: Number(turn.terminalAt) }),
         ...(admission.guestSourceKey ? { guestSourceKey: admission.guestSourceKey } : {}),
     });
 }

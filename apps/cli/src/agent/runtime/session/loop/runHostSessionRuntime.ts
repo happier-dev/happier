@@ -16,6 +16,7 @@ import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credent
 import { resolveSessionMcpNativeLaunchMaterial } from '@/mcp/runtime/sessionMcpNativeLaunchMaterial';
 import { resolveAgentLaunchNativeHomeDirectory } from '@/daemon/agentIsolation/agentLaunchNativeHome';
 import { randomUUID } from 'node:crypto';
+import { resolveWorkerReportHold } from '@/session/services/transcript/typedSender';
 import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process/runnerAgentSessionBootstrap';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
@@ -1402,10 +1403,17 @@ async function runHostedSessionRuntime(
     stopSessionId = session.sessionId;
     holdHelperResults = held;
   };
-  const allowWorkerWake = (update: WorkerUpdateV1) => {
-    if (stopSessionId !== session.sessionId || !holdHelperResults) return true;
-    const event = classifyWorkerUpdateEventV1(update);
-    return event !== 'finished' && event !== 'failed_or_stopped';
+  const allowWorkerEventWake = (event: ReturnType<typeof classifyWorkerUpdateEventV1>) =>
+    stopSessionId !== session.sessionId || !holdHelperResults || (event !== 'finished' && event !== 'failed_or_stopped');
+  const allowWorkerWake = (update: WorkerUpdateV1) => allowWorkerEventWake(classifyWorkerUpdateEventV1(update));
+  const restoreHelperReportHold = async (target: ApiSessionClient, signal: AbortSignal) => {
+    const held = await resolveWorkerReportHold(
+      () => stopSessionId === target.sessionId ? holdHelperResults : undefined,
+      () => target.readWhetherPersonStoppedSinceInput?.(signal),
+    );
+    if (!signal.aborted && target === session && (stopSessionId !== target.sessionId || holdHelperResults === undefined)) {
+      setHoldHelperResults(held);
+    }
   };
   let currentControlRpcRegistrar: ReturnType<typeof createSwapAwareRpcHandlerRegistrar> | null = null;
   let rebindPermissionModeQueueSession: ((session: ApiSessionClient) => void) | null = null;
@@ -1619,6 +1627,8 @@ async function runHostedSessionRuntime(
     bindSessionClientObservers?.(newSession);
     permissionHandler?.updateSession(newSession);
     if (rebindPermissionModeQueueSession) {
+      await restoreHelperReportHold(newSession, startupRegistrationLifetime.signal);
+      if (newSession !== session || startupRegistrationLifetime.signal.aborted) return;
       rebindPermissionModeQueueSession(newSession);
     } else {
       pendingPermissionModeQueueSessionSwap = newSession;
@@ -2508,7 +2518,7 @@ async function runHostedSessionRuntime(
       return [{ ...candidate, update }];
     });
     const preparedExecutionRunReports = followDeliveries?.length && workerItems.length
-      ? new Map(workerItems.flatMap(({ localId, update }) => update.workerKind === 'execution_run' ? [[localId, update] as const] : []))
+      ? new Map(workerItems.flatMap(item => item.update.workerKind === 'execution_run' ? [[item.localId, item] as const] : []))
       : undefined;
     const follow = await defaultSessionFollowContextReconciler({
       signal,
@@ -2531,13 +2541,16 @@ async function runHostedSessionRuntime(
         && followReportIds.has(localId) && !preparedExecutionRunReports?.has(localId))]
       : workerItems;
     const workerUpdateEvents = [...independentWorkerItems.map(({ localId, update }) => ({ localId, update })), ...followEvents];
+    const workerUpdates = [
+      ...independentWorkerItems.map(({ update, finishedAtMs }) => finishedAtMs === undefined ? update : { ...update, finishedAtMs }),
+      ...(follow?.workerUpdates ?? []),
+    ];
     return {
       updates: follow?.updates ?? [],
       ...(follow?.representedFollowLocalInputIds ? { representedFollowLocalInputIds: follow.representedFollowLocalInputIds } : {}),
       ...(follow?.withdrawnFollowLocalInputIds ? { withdrawnFollowLocalInputIds: follow.withdrawnFollowLocalInputIds } : {}),
-      workerUpdates: [...independentWorkerItems.map((item) => item.update), ...(follow?.workerUpdates ?? [])],
-      ...(resumingReports && (independentWorkerItems.length || follow?.workerUpdates?.length)
-        ? { userTextPlacement: 'beforeContext' as const } : {}),
+      workerUpdates,
+      ...(resumingReports ? { orderHeldReportsByFinish: true as const, userTextPlacement: 'beforeContext' as const } : {}),
       workerUpdateEvents,
       commitWorkerUpdateEvents: () => commitWorkerUpdateEvents(workerUpdateEvents),
       ...(follow?.wakeEventLocalId ? { wakeEventLocalId: follow.wakeEventLocalId } : {}),
@@ -2958,9 +2971,30 @@ async function runHostedSessionRuntime(
     },
   };
 
+  await restoreHelperReportHold(session, startupRegistrationLifetime.signal);
+  workerUpdatePublication = createHostWorkerUpdatePublication({ getSession: () => session, agentId: config.agentMessageType });
+  workerUpdatePublication.bind(session);
+  const { commitHostEvent: commitContextOnlyHostEvent, commitContextOnlyWorkerEvents, commitWorkerUpdateEvents } = workerUpdatePublication;
   const permissionModeState = createPermissionModeQueueStateFn({
     session,
     onPersonInput: observePersonInput,
+    holdReturnedAnswer: () => !allowWorkerEventWake('finished'),
+    holdFollowDelivery: (queued, signal) => {
+      const delivery = queued.delivery;
+      if (!('sourceTurn' in delivery.original) || !('event' in delivery)
+        || !queued.followMatches?.some(match => match.kind === 'relation' && match.relation === 'manager')
+        || allowWorkerEventWake(delivery.event.kind)) return false;
+      const target = session;
+      void defaultSessionFollowContextReconciler({
+        signal, followDeliveries: [queued], maxFollowContextUtf8Bytes: Number.POSITIVE_INFINITY,
+      }).then(async prepared => {
+        if (!prepared || target !== session || signal.aborted || !await prepared.recheckAdmission(signal)) return;
+        if (target !== session || signal.aborted) return;
+        await commitWorkerUpdateEvents((prepared.workerUpdateEvents ?? [])
+          .filter(event => event.followInputLocalId === queued.localInputId), { awaitDelivery: false });
+      }).catch(() => logger.debug('[Session Follow] Held worker update publication deferred'));
+      return true;
+    },
     readManualCompactionAvailable: () => typeof runtimeForInFlightSteer?.compactContext === 'function',
     agentTargetKey: modelTargetKey,
     agentId: config.agentMessageType,
@@ -3026,9 +3060,6 @@ async function runHostedSessionRuntime(
   const workflowStepWithdrawal = createWorkflowStepWithdrawal({
     reportWithdrawn: async (input) => { await readWorkflowInputPort()?.reportWorkflowStepWithdrawn(input); },
   });
-  workerUpdatePublication = createHostWorkerUpdatePublication({ getSession: () => session, agentId: config.agentMessageType });
-  workerUpdatePublication.bind(session);
-  const { commitHostEvent: commitContextOnlyHostEvent, commitContextOnlyWorkerEvents, commitWorkerUpdateEvents } = workerUpdatePublication;
   inputConsumer = createSessionProviderInputConsumer({
     messageQueue,
     appliesToProviderInput: (scope) => {
@@ -3076,11 +3107,8 @@ async function runHostedSessionRuntime(
           requestedAction: { v: 1, kind: 'enqueue' },
         });
       }, signal);
-      if (stopSessionId !== target.sessionId || holdHelperResults === undefined) {
-        const held = await target.readWhetherPersonStoppedSinceInput?.(signal).catch(() => undefined) ?? false;
-        if (signal.aborted || target !== session) return null;
-        if (stopSessionId !== target.sessionId || holdHelperResults === undefined) setHoldHelperResults(held);
-      }
+      await restoreHelperReportHold(target, signal);
+      if (signal.aborted || target !== session) return null;
       let source = await readWorkflowInputPort()?.take(signal, {
         allowWake: allowWorkerWake,
         publishHeld: items => commitWorkerUpdateEvents(items, { awaitDelivery: false }),

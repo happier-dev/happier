@@ -75,6 +75,8 @@ export const SessionFollowSourceProjectionResponseV1Schema = lazyZodSchema(() =>
   source: SessionFollowSourceProjectionV1Schema,
   messages: z.array(SessionFollowSourceProjectionMessageV1Schema).check(z.maxLength(SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1)),
   hasMore: z.boolean(),
+  /** Server-recorded end of the exact admitted source Turn, when available. */
+  terminalTurnFinishedAt: z.optional(z.number().check(z.int(), z.minimum(0))),
   guestSourceKey: z.optional(MachineSessionFollowSourceGrantV1Schema),
 }));
 

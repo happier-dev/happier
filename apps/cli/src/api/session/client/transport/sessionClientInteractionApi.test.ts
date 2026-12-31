@@ -1780,6 +1780,90 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(deliver.mock.calls[0]?.[0][quietClaimedFollowReport]).toBe(effectiveDelivery === 'next_turn' ? true : undefined);
   });
 
+  it('keeps a claimed host return quiet across reopen and yields to the next person input', async () => {
+    const localId = 'returned-child-answer';
+    const childAnswer = 'The reconstructed child finished its comparison.';
+    const host = buildTrustedHostSessionInputAdmissionV1(null);
+    const request = { ...host.request, returnedAnswer: {
+      requestSessionId: 'c' + 'a'.repeat(24), requestLocalId: 'original-child-input',
+      outcome: 'answer' as const, delivery: 'wake' as const,
+    } };
+    const hostReceipt = { v: 1 as const, issuer: 'authenticatedMachine' as const };
+    const authority = settleSessionInputRequestV1({ request, inputAdmissionReceipt: hostReceipt, currentSessionPermissionCeiling: 'default' });
+    const row = (id: string, text: string, meta: unknown, inputAdmissionReceipt: unknown) => ({
+      id: null, seq: null, localId: id, messageRole: 'user',
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta } },
+      inputAdmissionReceipt, createdAt: 1_000, updatedAt: 1_000, providerAction: 'send',
+      requestedAction: { v: 1, kind: 'enqueue' }, deliveryState: { mode: 'provider', unresolved: true },
+    });
+    function open() {
+      const socket = createSocketStub();
+      const contract = { mode: 'session_sync_v2_pending_input_v1' as const, runtimeActivity: 'v2' as const,
+        pendingInput: 'v1' as const, publisherAuthority: 'v1' as const, sessionConnectionEpoch: 1, socket };
+      let receive: ((message: UserMessage) => boolean | void) | undefined;
+      const session = createMutableApiSessionClientFixture({ sessionId: 's1', overrides: {
+        onUserMessage: handler => { receive = handler; },
+      } });
+      // The reopened Session supplies the same restored Stop decision.
+      const stopPolicy = { holdReturnedAnswer: () => true };
+      const { messageQueue } = createPermissionModeQueueState({
+        session, agentTargetKey: 'test.agent', initialPermissionMode: 'default', ...stopPolicy,
+      });
+      const api = createApi({ getSocket: () => socket as never,
+        getSessionSyncPendingInputServerContractResult: () => contract,
+        getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+        getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+        getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+        deliverMaterializedUserMessageToAgentQueue: (message, pendingProviderAction, pendingRequestedAction) =>
+          receive?.({ ...message, pendingProviderAction, pendingRequestedAction }) === true,
+      });
+      async function claim(message: ReturnType<typeof row>) {
+        socketAckMock.mockResolvedValueOnce({ ok: true, didMaterialize: true, localId: message.localId,
+          didWrite: false, pendingCount: 1, pendingVersion: 2, message,
+        }).mockResolvedValueOnce({ v: 1, result: { status: 'alreadyAccepted', localId: message.localId } });
+        await expect(api.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+          .resolves.toMatchObject({ type: 'materialized', localId: message.localId });
+      }
+      return { messageQueue, claim };
+    }
+    const before = open();
+    await before.claim(row(localId, childAnswer, withSessionInputRequestV1({}, request), hostReceipt));
+    expect(before.messageQueue.size()).toBe(0);
+    before.messageQueue.close();
+
+    const reopened = open();
+    await reopened.claim(row(localId, childAnswer, withSessionInputAuthority({}, authority), hostReceipt));
+    expect(reopened.messageQueue.size()).toBe(0);
+    await reopened.claim(row('person-continues', 'Use the comparison.', {}, {
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner', verifiedPresentUser: true,
+    }));
+    const batch = await reopened.messageQueue.waitForMessagesAndGetAsString();
+    expect(batch?.message).toMatchObject({ text: 'Use the comparison.', localId: 'person-continues',
+      returnedAnswerContext: [{ localId, text: childAnswer }] });
+    if (!batch?.message?.returnedAnswerContext) throw new Error('Expected the return in the reopened provider input');
+    const { renderSessionInputContextPromptV1 } = await import('@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1');
+    const personSentAtMs = 1_000;
+    const personText = batch.message.text;
+    const workerId = 'c' + 'b'.repeat(24);
+    const worker = { v: 1, workerKind: 'session', workerId, wake: 'finished', ownerState: 'settled', canInspect: true } as const;
+    const early = { ...worker, headline: 'BEFORE_SEND', finishedAtMs: personSentAtMs - 10 };
+    const late = { ...worker, headline: 'AFTER_SEND', finishedAtMs: personSentAtMs + 10 };
+    const returnedAnswers = batch.message.returnedAnswerContext.map(({ reply, text }) => ({
+      text, reply: { ...reply, finishedAtMs: personSentAtMs },
+    }));
+    const render = (sessionTitle?: string) => renderSessionInputContextPromptV1({
+      transformedUserText: personText, userTextPlacement: 'beforeContext', orderHeldReportsByFinish: true,
+      workerUpdates: sessionTitle ? [{ ...late, sessionTitle }, { ...early, sessionTitle }] : [late, early],
+      returnedAnswers,
+    });
+    const readOrder = (text: string) => text.match(/Use the comparison\.|BEFORE_SEND|The reconstructed child finished its comparison\.|AFTER_SEND/g);
+    const untitledOrder = readOrder(render());
+    expect(untitledOrder).toEqual([personText, 'BEFORE_SEND', childAnswer, 'AFTER_SEND']);
+    expect(readOrder(render('Worker planning'))).toEqual(untitledOrder);
+    expect(reopened.messageQueue.size()).toBe(0);
+    reopened.messageQueue.close();
+  });
+
   it.each(['known', 'additive', 'restricted'] as const)('reads a protected encrypted row during final readmission with a %s receipt', async receiptKind => {
     const socket = createSocketStub();
     const localId = 'owned-action-input';

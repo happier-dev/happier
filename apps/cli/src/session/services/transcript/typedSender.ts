@@ -166,6 +166,17 @@ export async function readWhetherPersonStoppedSinceInput(
   return false;
 }
 
+/** A new local Stop or person input takes precedence over an in-flight transcript read. */
+export async function resolveWorkerReportHold(
+  readCurrentHold: () => boolean | undefined,
+  readStoredHold: () => Promise<boolean> | undefined,
+): Promise<boolean> {
+  const current = readCurrentHold();
+  if (current !== undefined) return current;
+  const stored = await readStoredHold()?.catch(() => undefined);
+  return readCurrentHold() ?? stored ?? false;
+}
+
 /** The last person who typed, from the Session's stored messages. Null when nobody typed yet and no other person's Agent sent anything. */
 export async function readLastStoredTypedSender(params: StoredMessagesParams): Promise<StoredSender | null> {
   let relayed: ActionRequestAttributionV1 | undefined;

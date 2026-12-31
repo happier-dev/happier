@@ -776,8 +776,15 @@ function createHappierMcpToolRuntime(
         await executionRuns.send({ ...request, sessionId }, readRunTurnContext(options))),
       executionRunStreamStart: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
         await executionRuns.streamStart(request, readRunTurnContext(options))),
-      executionRunWait: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
-        await executionRuns.wait(request, readBoundRunOptions(options))),
+      executionRunWait: async (sessionId, request, options) => await runForBoundSession(sessionId, async () => {
+        const bound = readBoundRunOptions(options);
+        const context = options?.runtimeAccountContext;
+        if (toolSurface !== 'agent' || !context?.sessionInputSource) return await executionRuns.wait(request, bound);
+        return await executionRuns.wait(request, { ...bound, localActionContext: {
+          ...bound?.localActionContext, surface: 'agent', actionCaller: context.actionCaller,
+          sessionInputSource: context.sessionInputSource, runtimeRunId: context.runtimeRunId,
+        } });
+      }),
 
       ...(sessionList ? { sessionList } : {}),
       ...(opts?.sessionRead ? { sessionRead: opts.sessionRead } : {}),

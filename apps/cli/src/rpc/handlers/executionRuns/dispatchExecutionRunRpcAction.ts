@@ -23,6 +23,7 @@ import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews
 import { isSealedLimitedTokenReviewIdV1, type ReviewEngineReviewerSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { readAdmittedAgentStarterV1 } from '@happier-dev/protocol/actions';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { readRetainedCrewRunSetupV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
@@ -1888,28 +1889,36 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       // Start-and-wait has already admitted exactly one run. Reuse the shared
       // observer with this daemon's fixed scope; it only reads that run and
       // never retries, stops, or retargets it when observation is interrupted.
-      return await waitForExecutionRunTerminal({
-        runId,
-        timeoutMs: normalizeExecutionRunWaitTimeoutMs(request.timeoutSeconds),
-        ...(request.condition ? { condition: request.condition } : {}),
-        ...(request.after ? { after: request.after } : {}),
-        ...(opts?.signal ? { signal: opts.signal } : {}),
-        waitForTerminal: async (observedRunId, signal) => {
-          await params.manager.waitForTerminal(observedRunId, { signal });
-        },
-        waitForChange: (observedRunId, signal) => params.manager.waitForRunStateChange(observedRunId, signal),
-        readRun: async ({ runId: observedRunId }, signal) => {
-          const run = await readObservedRun(observedRunId, sessionId, opts);
-          signal.throwIfAborted();
-          if (!run) {
-            return { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
-          }
-          const result = await projectExecutionRunGetResponse(run, { includeStructured: true }, params.manager);
-          return result
-            ? { ok: true, data: result } as const
-            : { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
-        },
-      });
+      const starter = opts?.runtimeAccountContext ? readAdmittedAgentStarterV1(opts.runtimeAccountContext) : undefined;
+      let releaseWait: (() => void) | undefined;
+      try {
+        return await waitForExecutionRunTerminal({
+          runId,
+          timeoutMs: normalizeExecutionRunWaitTimeoutMs(request.timeoutSeconds),
+          ...(request.condition ? { condition: request.condition } : {}),
+          ...(request.after ? { after: request.after } : {}),
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+          waitForTerminal: async (observedRunId, signal) => {
+            await params.manager.waitForTerminal(observedRunId, { signal });
+          },
+          waitForChange: (observedRunId, signal) => params.manager.waitForRunStateChange(observedRunId, signal),
+          readRun: async ({ runId: observedRunId }, signal) => {
+            const run = await readObservedRun(observedRunId, sessionId, opts);
+            signal.throwIfAborted();
+            if (!run) {
+              return { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
+            }
+            const result = await projectExecutionRunGetResponse(run, { includeStructured: true }, params.manager);
+            signal.throwIfAborted();
+            if (result && !releaseWait) releaseWait = params.manager.observeRunWait?.(observedRunId, starter);
+            return result
+              ? { ok: true, data: result } as const
+              : { ok: false, code: 'execution_run_not_found', message: 'Not found' } as const;
+          },
+        });
+      } finally {
+        releaseWait?.();
+      }
     },
     runtimeActionExecute,
 

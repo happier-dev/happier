@@ -21,6 +21,7 @@ export async function cancelCurrentExecutionRunTurn(params: Readonly<{
   occurrenceId: string;
   turnId: string;
   stoppedByPerson?: boolean;
+  onPersonStopRequested?: () => void;
   runs: ReadonlyMap<string, ExecutionRunState>;
   controllers: ReadonlyMap<string, ExecutionRunController>;
   occurrenceReader: ExecutionRunOccurrenceWitnessReaderV1;
@@ -59,7 +60,10 @@ export async function cancelCurrentExecutionRunTurn(params: Readonly<{
     if (alreadyRequested) return false;
     previous = { turnCancelReason: controller.turnCancelReason, turnCancelEpoch: controller.turnCancelEpoch,
       personStopTurnId: controller.personStopTurnId };
-    if (params.stoppedByPerson) controller.personStopTurnId = params.turnId;
+    if (params.stoppedByPerson) {
+      controller.personStopTurnId = params.turnId;
+      params.onPersonStopRequested?.();
+    }
     controller.turnCancelReason = 'cancel';
     controller.turnCancelEpoch = turnEpoch;
     return true;

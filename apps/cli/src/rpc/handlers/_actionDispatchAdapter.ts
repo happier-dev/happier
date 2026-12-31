@@ -237,6 +237,7 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.authenticatedLocalRootCustody
             ? { authenticatedLocalRootCustody: localActionContext.authenticatedLocalRootCustody } : {}),
         ...(localActionContext?.agentStartContext ? { agentStartContext: localActionContext.agentStartContext } : {}),
+        ...(localActionContext?.sessionInputSource !== undefined ? { sessionInputSource: localActionContext.sessionInputSource } : {}),
         ...(localActionContext?.runtimeRunId ? { runtimeRunId: localActionContext.runtimeRunId } : {}),
         ...(localActionContext?.executionRunLaunchOrigin ? { executionRunLaunchOrigin: localActionContext.executionRunLaunchOrigin } : {}),
         ...(localActionContext?.actionAutomationPort ? { actionAutomationPort: localActionContext.actionAutomationPort } : {}),

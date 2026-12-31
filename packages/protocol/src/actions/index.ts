@@ -488,6 +488,7 @@ export {
   type ApprovalQueueListResultV1,
   type ApprovalQueueQueryPlanV1,
 } from './actionExecutor.js';
+export { readAdmittedAgentStarterV1 } from './executor/admittedAgentStarter.js';
 export {
   resolveActionBackendTargetSelection,
   type ActionBackendTargetSelection,

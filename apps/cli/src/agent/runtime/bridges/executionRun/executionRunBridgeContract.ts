@@ -106,6 +106,7 @@ export interface ExecutionRunHostBridgeContract {
   projectReviewFindings(run: ExecutionRunState): Promise<import('@happier-dev/protocol/messages/structured/reviewFindingsV2').ReviewFindingsV2 | null>;
   getLatestToolResult(runId: string): unknown | null;
   waitForTerminal(runId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
+  observeRunWait?(runId: string, waiter: import('@happier-dev/protocol/sessions/relations/startedByV1').StartedByV1 | undefined): () => void;
   waitForRunStateChange(runId: string, signal?: AbortSignal): Promise<void>;
   waitForInputTurn(
     runId: string,

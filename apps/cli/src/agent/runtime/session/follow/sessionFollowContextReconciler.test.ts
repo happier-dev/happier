@@ -501,6 +501,87 @@ describe('Session Follow context reconciler', () => {
     } finally { material.dispose(); }
   });
 
+  it('keeps a managed Session result for the next input when the host holds it', async () => {
+    const turn = { id: 'worker-turn', status: 'completed' as const };
+    const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+      original: { sourceSessionId: 'source', sourceTurn: turn }, event: { kind: 'finished' } });
+    const observation = { kind: 'admitted_input' as const, localInputId: 'result-input', effectiveDelivery: delivery.delivery,
+      sourceSessionId: 'source', destinationSessionId: 'destination', relation: 'manager' as const,
+      attachedAt: 1, delivered: zeroFrontier, observed: { ...zeroFrontier, turn }, delivery };
+    const session = createMutableApiSessionClientFixture({ sessionId: 'destination', overrides: {
+      runSessionFollowSourceRequest: ({ request }) => request(),
+      observePendingSessionFollow: async () => ({ ok: true, v: 1, sessionId: 'destination',
+        publisherGeneration: '1', currentSourceSessionIds: ['source'], observations: [observation] }),
+    } });
+    const report = { v: 1 as const, workerKind: 'session' as const, workerId: 'source', ownerState: 'settled' as const,
+      wake: 'finished' as const, headline: 'Done', result: 'The result', canInspect: true };
+    const reconcile = createSessionFollowContextReconciler({ session, maxFollowContextUtf8Bytes: 8192,
+      hydrateObservation: async () => ({ ...envelopeFor(observation), workerUpdate: report, sourceRecencyMs: 2, finishedAtMs: 10 }),
+    });
+    const signal = new AbortController().signal;
+    const followDeliveries = [{ delivery, localInputId: observation.localInputId, userMessageSeq: 17, quietFollowReport: true }];
+    expect(await reconcile({ signal, followDeliveries, deliveryIntent: 'wake' })).toBeNull();
+    const prepared = await reconcile({ signal, followDeliveries });
+    expect(prepared?.workerUpdates).toEqual([{ ...report, finishedAtMs: 10 }]);
+  });
+
+  it('keeps titled reports in finish order beside a person input, including after reopening', async () => {
+    const personSentAtMs = 20;
+    const reports = [
+      { id: 'later-source', text: 'REPORT_AFTER_SEND', finishedAtMs: personSentAtMs + 1 },
+      { id: 'earlier-source', text: 'REPORT_BEFORE_SEND', finishedAtMs: personSentAtMs - 1 },
+    ];
+    const observations = reports.map(({ id }) => {
+      const turn = { id: `turn-${id}`, status: 'completed' as const };
+      const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+        original: { sourceSessionId: id, sourceTurn: turn }, event: { kind: 'finished' } });
+      return { kind: 'admitted_input' as const, localInputId: `input-${id}`, effectiveDelivery: delivery.delivery,
+        sourceSessionId: id, destinationSessionId: 'destination', relation: 'manager' as const,
+        attachedAt: 1, delivered: zeroFrontier, observed: { ...zeroFrontier, turn }, delivery };
+    });
+    let publisherGeneration = '1';
+    const session = createMutableApiSessionClientFixture({ sessionId: 'destination', overrides: {
+      runSessionFollowSourceRequest: ({ request }) => request(),
+      observePendingSessionFollow: async () => ({ ok: true, v: 1, sessionId: 'destination',
+        publisherGeneration, currentSourceSessionIds: reports.map(report => report.id), observations }),
+    } });
+    const reopen = (titled: boolean) => createSessionFollowContextReconciler({ session, maxFollowContextUtf8Bytes: 8192,
+      hydrateObservation: async ({ observation }) => {
+        const report = reports.find(candidate => candidate.id === observation.sourceSessionId);
+        const source = observations.find(candidate => candidate.sourceSessionId === observation.sourceSessionId);
+        if (!report || !source) return null;
+        const envelope = envelopeFor(source);
+        return { ...envelope,
+          awareness: titled ? { ...envelope.awareness, title: `Planning ${report.id}` } : envelope.awareness,
+          workerUpdate: { v: 1, workerKind: 'session', workerId: report.id, ownerState: 'settled', wake: 'finished',
+            headline: report.text, canInspect: true },
+          sourceRecencyMs: report.finishedAtMs, finishedAtMs: report.finishedAtMs,
+        };
+      },
+    });
+    const followDeliveries = observations.map(({ localInputId, delivery }, index) => ({
+      localInputId, delivery, userMessageSeq: 17 + index, quietFollowReport: true,
+    }));
+    const personText = 'PERSON_MESSAGE';
+    const render = async (reconcile: ReturnType<typeof reopen>) => {
+      const prepared = await reconcile({ signal: new AbortController().signal, followDeliveries });
+      return renderSessionInputContextPromptV1({ transformedUserText: personText, workerUpdates: prepared?.workerUpdates,
+        userTextPlacement: 'beforeContext', orderHeldReportsByFinish: true });
+    };
+    const readOrder = (prompt: string) => prompt.match(/PERSON_MESSAGE|REPORT_BEFORE_SEND|REPORT_AFTER_SEND/g);
+    const untitled = await render(reopen(false));
+    const titled = await render(reopen(true));
+    publisherGeneration = '2';
+    const reopened = await render(reopen(true));
+
+    expect(readOrder(untitled)).toEqual([personText, 'REPORT_BEFORE_SEND', 'REPORT_AFTER_SEND']);
+    for (const prompt of [titled, reopened]) {
+      expect(readOrder(prompt)).toEqual(readOrder(untitled));
+      expect(prompt).toContain('worker_name="Planning earlier-source"');
+      expect(prompt).toContain('worker_name="Planning later-source"');
+    }
+  });
+
   it('selects wake from the stored event policy, including quiet managers and protected human ingress', () => {
     const observation = { sourceSessionId: 'source', destinationSessionId: 'destination', relation: 'manager' as const,
       attachedAt: 123, delivered: zeroFrontier, observed: frontier, policy: { preset: 'important' as const } };

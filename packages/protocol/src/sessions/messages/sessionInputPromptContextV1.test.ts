@@ -515,6 +515,24 @@ describe('session input prompt context V1', () => {
     }
   });
 
+  it('gives the returning person the held reports in finish order across report types', () => {
+    const sessionId = SessionIdSchema.parse('worker-session');
+    const followedReport = { v: 1, workerKind: 'session', workerId: sessionId, wake: 'finished',
+      ownerState: 'settled', headline: 'SECOND_REPORT', canInspect: true } as const;
+    const returnedReply = { requestSessionId: sessionId, requestLocalId: PendingLocalIdSchema.parse('worker-input'),
+      outcome: 'answer', delivery: 'next_turn' } as const;
+    const context = {
+      transformedUserText: 'PERSON_CONTINUES', userTextPlacement: 'beforeContext' as const,
+      workerUpdates: [{ ...followedReport, finishedAtMs: 20 }], orderHeldReportsByFinish: true as const,
+      returnedAnswers: [
+        { reply: { ...returnedReply, finishedAtMs: 30 }, text: 'THIRD_REPORT' },
+        { reply: { ...returnedReply, finishedAtMs: 10 }, text: 'FIRST_REPORT' },
+      ],
+    };
+    expect(renderSessionInputContextPromptV1(context).match(/PERSON_CONTINUES|FIRST_REPORT|SECOND_REPORT|THIRD_REPORT/g))
+      .toEqual(['PERSON_CONTINUES', 'FIRST_REPORT', 'SECOND_REPORT', 'THIRD_REPORT']);
+  });
+
   it('passes every block Happier adds through the inert-text transform, but never the user\'s own text', () => {
     const inert = (text: string) => text.replaceAll('/goal', '/\u2060goal');
     const relayed = renderSessionInputContextPromptV1({

@@ -49,6 +49,7 @@ export type HostContextOnlyInputPort = Readonly<{
 }>;
 
 export type HostPreparedContext = SessionFollowPreparedContext & Readonly<{
+  orderHeldReportsByFinish?: true;
   userTextPlacement?: 'beforeContext';
   prepareLiveWorkPrompt?: (readUsedOptionalUtf8Bytes: () => number) => string | undefined;
   /** Admit each represented worker card to durable transcript custody before provider effect. */

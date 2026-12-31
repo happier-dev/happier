@@ -33,7 +33,7 @@ export type SessionFollowQueuedDelivery = Readonly<{
 
 import { applySessionFollowContextBudgetV1 } from './sessionFollowContextBudget';
 import { measureSessionFollowUtf8Bytes } from './sessionFollowContextBudget';
-import { fitWorkerUpdateWithinHostContextAllowance } from '../contextOnly/hostContextOnlyInput';
+import { fitWorkerUpdateWithinHostContextAllowance, type PreparedWorkerContextItem } from '../contextOnly/hostContextOnlyInput';
 import type {
   SessionFollowHydratedUpdate,
   SessionFollowHydrationReadModeV1,
@@ -50,12 +50,21 @@ export type SessionFollowHydrateObservation = (input: Readonly<{
   selectionChannel?: 'voice';
 }>) => Promise<(SessionFollowUpdateEnvelopeV1 & Partial<Pick<
   SessionFollowHydratedUpdate,
-  'sourceRecencyMs' | 'transcriptConsumedThroughByRenderedMessageCount' | 'pendingHumanIngress' | 'workerUpdate' | 'recheckWorkerUpdateAdmission' | 'isOriginalRequestWithdrawn' | 'isOwnSource' | 'terminalAnswerMessageId'
+  'sourceRecencyMs' | 'transcriptConsumedThroughByRenderedMessageCount' | 'pendingHumanIngress' | 'workerUpdate' | 'recheckWorkerUpdateAdmission' | 'isOriginalRequestWithdrawn' | 'isOwnSource' | 'terminalAnswerMessageId' | 'finishedAtMs'
 >>) | null>;
 
-function withWorkerPromptTitle(worker: WorkerUpdateV1, update: SessionFollowUpdateEnvelopeV1): WorkerUpdatePromptInputV1 {
+function withWorkerPromptMetadata(
+  worker: WorkerUpdateV1,
+  update: SessionFollowUpdateEnvelopeV1,
+  finishedAtMs?: number,
+): WorkerUpdatePromptInputV1 {
   const sessionTitle = update.awareness.title;
-  return sessionTitle ? { ...worker, sessionTitle } : worker;
+  if (!sessionTitle && finishedAtMs === undefined) return worker;
+  return {
+    ...worker,
+    ...(sessionTitle ? { sessionTitle } : {}),
+    ...(finishedAtMs === undefined ? {} : { finishedAtMs }),
+  };
 }
 
 /** One hydrated-source decision shared by active and absent-host Follow admission. */
@@ -142,7 +151,7 @@ type SessionFollowReconcileOptions = Readonly<{
   executionRunId?: string;
   followDeliveries?: readonly SessionFollowQueuedDelivery[];
   /** Parent reports already fitted to this turn, keyed by their completion identity. */
-  preparedExecutionRunReports?: ReadonlyMap<string, WorkerUpdateV1>;
+  preparedExecutionRunReports?: ReadonlyMap<string, Pick<PreparedWorkerContextItem, 'update' | 'finishedAtMs'>>;
 }>;
 
 type SessionFollowAdmissionObservationEntry = SessionFollowPendingObservationV1 & Readonly<{
@@ -503,6 +512,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
         // A wake needs protected human ingress somewhere in the pending range, not
         // necessarily in the one page delivered now (09D §6.2/§6.3): delivery stays
         // the oldest contiguous prefix and only that prefix is acknowledged.
+        if (deliveryIntent === 'wake' && queuedOriginal?.quietFollowReport) return null;
         if (
           deliveryIntent === 'wake'
           && !acceptedOriginalRejoin
@@ -519,6 +529,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
           isOriginalRequestWithdrawn,
           isOwnSource,
           terminalAnswerMessageId: _terminalAnswerMessageId,
+          finishedAtMs,
           ...rawPromptUpdate
         } = update;
         if (transcriptConsumedThroughByRenderedMessageCount !== undefined) {
@@ -540,7 +551,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
           ? { ...rawPromptUpdate, reason: 'human_changed_source' as const, deliveryIntent: 'wake' as const }
           : rawPromptUpdate;
         if (observer.kind === 'destination_session' && observation.relation === 'manager' && !workerUpdate) return null;
-        return { update: promptUpdate, sourceRecencyMs, transcriptConsumedThroughByRenderedMessageCount, readMode, workerUpdate, recheckWorkerUpdateAdmission,
+        return { update: promptUpdate, sourceRecencyMs, finishedAtMs, transcriptConsumedThroughByRenderedMessageCount, readMode, workerUpdate, recheckWorkerUpdateAdmission,
           acceptedOriginalRejoin, isOriginalRequestWithdrawn, isOwnSource,
           mayWake: shouldWakeForSessionFollowObservation(observation, update) };
       } catch (error) {
@@ -620,7 +631,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
     const wakingWorkerSources = new Set(stillAdmitted.filter(entry => entry.mayWake).map(entry => entry.observation.sourceSessionId));
     const fittedWorkers = new Map<string, WorkerUpdateV1>();
     const workerPrepared = stillAdmitted.flatMap((entry) => {
-      const { observation, update, workerUpdate, recheckWorkerUpdateAdmission, isOwnSource } = entry;
+      const { observation, update, workerUpdate, finishedAtMs, recheckWorkerUpdateAdmission, isOwnSource } = entry;
       if ('kind' in observation) return [];
       // Required transcript originals keep their existing Pending order. A
       // later optional manager outcome cannot spend or ACK past their prefix.
@@ -640,10 +651,10 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       if (!shared) {
         fittedWorkers.set(observation.sourceSessionId, fitted);
         remainingBytes -= measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(
-          withWorkerPromptTitle(fitted, update),
+          withWorkerPromptMetadata(fitted, update),
         )) + 2;
       }
-      return [{ observation, update, workerUpdate: fitted, recheckWorkerUpdateAdmission, isOwnSource, ackable: update.reason !== 'source_unavailable' }];
+      return [{ observation, update, workerUpdate: fitted, finishedAtMs, recheckWorkerUpdateAdmission, isOwnSource, ackable: update.reason !== 'source_unavailable' }];
     });
     const workerGroups = new Map<string, typeof workerPrepared>();
     for (const entry of workerPrepared) {
@@ -701,7 +712,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
             }
             return `${renderSessionInputContextPromptV1({
               sessionFollowUpdates: projection.renderFollow ? [projection.update] : [],
-              ...(projection.workerUpdate ? { workerUpdates: [withWorkerPromptTitle(projection.workerUpdate, projection.update)] } : {}),
+              ...(projection.workerUpdate ? { workerUpdates: [withWorkerPromptMetadata(projection.workerUpdate, projection.update)] } : {}),
               transformedUserText: '',
             })}\n\n`;
           },
@@ -729,7 +740,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
           (observer.kind === 'account_voice' && observation.voiceExpected === null)
           || compareSessionFollowFrontierProgressV1(observation.delivered, filtered.observed) === 'ahead'
         );
-      const primary = { observation, update: filtered,
+      const primary = { observation, update: filtered, finishedAtMs: entry.finishedAtMs,
         workerUpdate: 'kind' in observation ? projection.workerUpdate : undefined,
         recheckWorkerUpdateAdmission: 'kind' in observation ? entry.recheckWorkerUpdateAdmission : undefined,
         isOriginalRequestWithdrawn: entry.isOriginalRequestWithdrawn, isOwnSource: entry.isOwnSource,
@@ -816,8 +827,9 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       updates: prefixPrepared.filter(entry => entry.renderFollow).map(({ update }) => update),
       ...(prepared.some(entry => entry.workerUpdate) ? {
         workerUpdates: [
-          ...renderedWorkers.map(({ workerUpdate, update }) => withWorkerPromptTitle(workerUpdate, update)),
-          ...prefixPrepared.flatMap(({ workerUpdate, update }) => workerUpdate ? [withWorkerPromptTitle(workerUpdate, update)] : []),
+          ...renderedWorkers.map(({ workerUpdate, update, finishedAtMs }) => withWorkerPromptMetadata(workerUpdate, update, finishedAtMs)),
+          ...prefixPrepared.flatMap(({ workerUpdate, update, finishedAtMs }) => workerUpdate
+            ? [withWorkerPromptMetadata(workerUpdate, update, finishedAtMs)] : []),
         ],
       } : {}),
       ...((deliveryIntent === 'wake' && workerPrepared.length) || prefixPrepared.some(entry => entry.workerUpdate && 'kind' in entry.observation) ? {
@@ -1000,7 +1012,10 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       'kind' in observation && observation.kind === 'admitted_run_input'
         && observation.destinationSessionId === input.session.sessionId ? [[observation.localInputId, observation] as const] : []));
     const observedRuns = indexRuns(observed.observations);
-    const runWorkerEvents: NonNullable<SessionFollowPreparedContext['workerUpdateEvents']>[number][] = [];
+    const runWorkerReports: Readonly<{
+      event: NonNullable<SessionFollowPreparedContext['workerUpdateEvents']>[number];
+      finishedAtMs: number | undefined;
+    }>[] = [];
     const observedOutcomesByInput = new Map<string, WorkerUpdateV1>();
     let remainingBytes = Math.max(0, (options.maxFollowContextUtf8Bytes ?? input.maxFollowContextUtf8Bytes ?? 0)
       - measureSessionFollowUtf8Bytes(renderSessionInputContextPromptV1({ sessionFollowUpdates: sessions?.updates,
@@ -1046,18 +1061,22 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       if (!chargeFollowContext(preparedReport ? `${notice}\n`
         : `${renderWorkerUpdatePromptBlockV1(update)}\n\n${notice}\n`)) return false;
       observedOutcomesByInput.set(entry.localInputId, update);
-      runWorkerEvents.push({ localId, update: preparedReport ?? update, followInputLocalId: entry.localInputId,
-        ...(entry.followMatches ? { followMatches: entry.followMatches } : {}) });
+      runWorkerReports.push({
+        event: { localId, update: preparedReport?.update ?? update, followInputLocalId: entry.localInputId,
+          ...(entry.followMatches ? { followMatches: entry.followMatches } : {}) },
+        finishedAtMs: preparedReport?.finishedAtMs,
+      });
       return true;
     });
     if (!admitted.length && !withdrawnFollowLocalInputIds.length) return sessions;
     return {
       updates: sessions?.updates ?? [],
-      ...(sessions?.workerUpdates || runWorkerEvents.length ? {
-        workerUpdates: [...sessions?.workerUpdates ?? [], ...runWorkerEvents.map(event => event.update)],
+      ...(sessions?.workerUpdates || runWorkerReports.length ? {
+        workerUpdates: [...sessions?.workerUpdates ?? [], ...runWorkerReports.map(({ event, finishedAtMs }) =>
+          finishedAtMs === undefined ? event.update : { ...event.update, finishedAtMs })],
       } : {}),
-      ...(sessions?.workerUpdateEvents || runWorkerEvents.length ? {
-        workerUpdateEvents: [...sessions?.workerUpdateEvents ?? [], ...runWorkerEvents],
+      ...(sessions?.workerUpdateEvents || runWorkerReports.length ? {
+        workerUpdateEvents: [...sessions?.workerUpdateEvents ?? [], ...runWorkerReports.map(({ event }) => event)],
       } : {}),
       ...(sessions?.wakeEventLocalId ? { wakeEventLocalId: sessions.wakeEventLocalId } : {}),
       representedFollowLocalInputIds: [...(sessions?.representedFollowLocalInputIds ?? []), ...admitted.map(entry => entry.localInputId)],

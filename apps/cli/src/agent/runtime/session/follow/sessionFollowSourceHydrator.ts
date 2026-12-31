@@ -111,6 +111,7 @@ export type SessionFollowHydratedUpdate = SessionFollowUpdateEnvelopeV1 & Readon
   sourceRecencyMs: number;
   /** Committed message identity of the admitted completed Turn's answer. */
   terminalAnswerMessageId?: string;
+  finishedAtMs?: number;
   /**
    * Exact contiguous transcript frontier represented after keeping the first
    * N rendered summaries. Index 0 covers valid non-renderable rows before the
@@ -700,6 +701,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         }, reason: 'source_changed', deliveryIntent: 'context_only', observed: observation.observed,
           awareness: projectDisclosedAwareness(awareness), recentMessages: [], truncated: false, sourceRecencyMs,
           transcriptConsumedThroughByRenderedMessageCount: [observation.observed.transcriptSeq],
+          ...(projection.terminalTurnFinishedAt === undefined ? {} : { finishedAtMs: projection.terminalTurnFinishedAt }),
           ...(turn.status === 'completed' && final?.id ? { terminalAnswerMessageId: final.id } : {}),
           workerUpdate: WorkerUpdateV1Schema.parse({ v: 1, workerKind: 'session', workerId: observation.sourceSessionId,
             ownerState, wake, headline: composeSessionWorkerUpdateHeadlineV1({ ownerState, wake }),

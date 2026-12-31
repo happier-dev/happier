@@ -13,11 +13,13 @@ import { runPermissionModePromptLoop } from './runPermissionModePromptLoop';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createPermissionModeQueueState } from './createPermissionModeQueueState';
+import type { SessionFollowQueuedDelivery } from './session/follow/sessionFollowContextReconciler';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createSessionProviderInputOutcomeBinding, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { composeExecutionRunWorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
-function createFollowHarness(overrides?: Omit<Partial<ApiSessionClient>, 'updateMetadata'>) {
+function createFollowHarness(overrides?: Omit<Partial<ApiSessionClient>, 'updateMetadata'>,
+  holdFollowDelivery?: (delivery: SessionFollowQueuedDelivery) => boolean) {
   let emit: ((message: UserMessage) => boolean | void) | undefined;
   const steerText = vi.fn(async () => undefined);
   const queuedDuringTurn = vi.fn();
@@ -32,6 +34,7 @@ function createFollowHarness(overrides?: Omit<Partial<ApiSessionClient>, 'update
   let busy = false;
   const state = createPermissionModeQueueState({
     session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default',
+    holdFollowDelivery,
     inFlightSteer: { isTurnInFlight: () => busy, supportsInFlightSteer: () => true,
       steerText, registerProviderAcceptedEffect: () => undefined, onPromptQueuedDuringTurn: queuedDuringTurn },
   });
@@ -39,8 +42,9 @@ function createFollowHarness(overrides?: Omit<Partial<ApiSessionClient>, 'update
     v: 1, delivery: preset === 'important' ? 'next_turn' : 'wake',
     original: { sourceSessionId: 'source', sourceMessage: { localId: `source-occurrence-${seq}`, seq } }, event: { kind: 'update_posted' },
   });
-  const emitDelivery = (followDeliveryV1: ReturnType<typeof delivery>, includeReceipt = true, localId = 'follow-input', accountReceipt = false) => {
+  const emitDelivery = (followDeliveryV1: ReturnType<typeof delivery>, includeReceipt = true, localId = 'follow-input', accountReceipt = false, managed = false) => {
     const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, followDeliveryV1,
+      ...(managed ? { followRelations: [{ relation: 'manager', attachedAt: 1 }] } : {}),
       ...(accountReceipt ? { issuer: 'authenticatedAccount', actorAccountId: 'account', sessionRelationship: 'owner' }
         : { issuer: 'authenticatedMachine' }),
       admittedTarget: { homeId: 'home', accountId: 'account', sessionId: 'destination',
@@ -100,6 +104,27 @@ describe('protected Follow queue intake', () => {
     expect(batch?.message).toMatchObject({ text: 'continue work', localId: 'human-input', localIds: ['human-input'],
       followDeliveries: [{ delivery: follow, localInputId: 'follow-input', userMessageSeq: 17 }] });
     expect(harness.steerText).not.toHaveBeenCalled();
+  });
+
+  it('keeps an admitted managed result for the next person input when the host holds it', async () => {
+    const held: string[] = [];
+    const harness = createFollowHarness(undefined, delivery => {
+      if (!delivery.followMatches?.some(match => match.kind === 'relation' && match.relation === 'manager')
+        || !('sourceTurn' in delivery.delivery.original)) return false;
+      held.push(delivery.localInputId);
+      return true;
+    });
+    const report = harness.emitDelivery(SessionFollowInputV1Schema.parse({
+      v: 1, delivery: 'wake', original: { sourceSessionId: 'source', sourceTurn: { id: 'worker-turn', status: 'completed' } },
+      event: { kind: 'finished' },
+    }), true, 'managed-result', false, true);
+    expect(harness.messageQueue.size()).toBe(0);
+    expect(held).toEqual(['managed-result']);
+    harness.emit({ role: 'user', content: { type: 'text', text: 'continue' }, localId: 'person-input', meta: {} });
+    const batch = await harness.messageQueue.waitForMessagesAndGetAsString();
+    expect(batch?.message).toMatchObject({ text: 'continue', followDeliveries: [{
+      localInputId: 'managed-result', delivery: report, quietFollowReport: true,
+    }] });
   });
 
   it('queues a wake behind a busy turn without steering or executing Follow text as a command', async () => {
