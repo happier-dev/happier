@@ -1093,7 +1093,9 @@ export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelo
         const cause = reason.failureCause;
         return cause?.phase === WORKFLOW_CODE_TIMEOUT_PHASE_V1 && 'nativeErrorReason' in cause
             && cause.nativeErrorReason === WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1
-            ? t('workflows.recovery.codeTimedOutBeforeAnswer') : t('workflows.recovery.stepTimedOut');
+            ? t('workflows.recovery.codeTimedOutBeforeAnswer')
+            : cause?.phase === WORKFLOW_CODE_TIMEOUT_PHASE_V1 ? t('workflows.invocationState.outcome_uncertain')
+                : t('workflows.recovery.stepTimedOut');
     }
     const pageNotOpened = describeWorkflowPageNotOpened(reason?.failureCause, execution);
     if (pageNotOpened !== null) return pageNotOpened;

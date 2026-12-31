@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
@@ -282,6 +284,32 @@ describe('runWorkflowCodeStep', () => {
     });
   });
 
+  it('does not claim a timeout preceded a reply when the recipient already received it', async () => {
+    const received = vi.fn();
+    const server = createServer((request, response) => {
+      received(request.method);
+      response.end();
+    });
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+      const result = await runWorkflowCodeStep({
+        code: `await fetch('http://127.0.0.1:${address.port}/reply', { method: 'POST' }); while (true) {}`,
+        placement: 'machine',
+        connection: noToolsConnection,
+        timeoutMs: 2_000,
+      });
+      expect(received).toHaveBeenCalledWith('POST');
+      expect(result).toMatchObject({ ok: false, errorCode: 'code_step_timeout', calls: [] });
+      if (result.ok) throw new Error('Expected the Code worker to time out');
+      expect(result.failureCause).not.toHaveProperty('nativeErrorReason', 'before_possible_reply');
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it('kills an infinite loop cleanly on timeout without wedging the parent process', async () => {
     const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
     const startedAt = Date.now();
@@ -300,17 +328,16 @@ describe('runWorkflowCodeStep', () => {
         phase: 'workflow.code.timeout',
         errorClass: 'Error',
         errorCode: 'code_step_timeout',
-        nativeErrorReason: 'before_possible_reply',
       },
     });
     expect(elapsedMs).toBeLessThan(5_000);
   });
 
   it.each([
-    { tool: 'session.status.get', call: 'happier.session.status.get({})', beforePossibleReply: true },
+    { tool: 'session.status.get', call: 'happier.session.status.get({})', beforePossibleReply: false },
     { tool: 'session.user_action.answer', call: 'happier.session.user_action.answer({})', beforePossibleReply: false },
     { tool: 'reply', call: 'mcp.external.reply({})', beforePossibleReply: false },
-  ])('reports whether the timeout preceded a possible reply after $call', async ({ tool, call, beforePossibleReply }) => {
+  ])('leaves the reply outcome uncertain after timing out with $call', async ({ tool, call, beforePossibleReply }) => {
     const result = await runWorkflowCodeStep({
       code: `await ${call}; while (true) {}`,
       placement: 'machine',

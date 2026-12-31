@@ -175,7 +175,7 @@ describe('managed workflow Run presentation', () => {
 
     it.each([
         { answered: false, headline: 'workflows.recovery.codeTimedOutBeforeAnswer' },
-        { answered: true, headline: 'workflows.recovery.stepTimedOut' },
+        { answered: true, headline: 'workflows.invocationState.outcome_uncertain' },
     ] as const)('says whether a Code step ran out of time before it could answer anything (may have answered: $answered)', ({ answered, headline }) => {
         const code = 'code_step_timeout';
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
