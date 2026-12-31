@@ -65,6 +65,7 @@ import { createEncryptedWorkflowRunKeyCensusFixture, createWorkflowRunStorageTes
 import { createWorkflowActionContextResolver } from '@/daemon/workflows/workflowActionContext';
 import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import * as deploymentActionDeps from '@/deployments/createDaemonDeploymentActionDeps';
 import * as runtimeLease from '@/plugins/runtime/reload/runtimeLease';
 import { createCommittedContributedActionInvoker, createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
@@ -154,6 +155,18 @@ const custodyCases = [
   { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'action.invoke' },
   { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'action.invoke', appSignIn: 'encrypted Account' },
   { custody: 'this Run', signedStart: true, normalizedAsk: 'different', approvedAction: 'action.invoke', appSignIn: 'encrypted Account' },
+  // A deploy step signs its own request. The yes releases it, whoever started the Run, and only for that Run's own person.
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'deployments.deploy', startedBy: 'person' },
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'deployments.deploy', startedBy: 'agent' },
+  { custody: 'another person', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'deployments.deploy', startedBy: 'agent' },
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'deployments.deploy', appSignIn: 'encrypted Account' },
+  // This computer's own Account never stores another Account's Ask, so no yes to it can be replayed here.
+  { custody: 'a Run owned by another Account', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'deployments.deploy' },
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'deployments.bindings.set' },
+  { custody: 'another person', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'deployments.bindings.set' },
+  // Neither a stopping daemon nor an unreachable Home uses up the person's yes.
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'deployments.deploy', interrupted: 'daemon stops' },
+  { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'deployments.deploy', interrupted: 'Home is away' },
   // The step holds other input and no receipt, so nobody is admitted for this Ask.
   { custody: 'this Run', signedStart: true, normalizedAsk: 'missing', approvedAction: 'action.invoke', appSignIn: 'encrypted Account' },
   { custody: 'another person', signedStart: true, normalizedAsk: 'recorded', approvedAction: 'action.invoke', appSignIn: 'encrypted Account' },
@@ -200,7 +213,7 @@ const custodyCases = [
 ] as const;
 
 it.each(custodyCases)(
-  'replays approved native Workflow Run work with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, frozen Role: $frozenRole, Run ends: $runEnds, profile from: $profileFrom, Ask: $ask, verifies: $verifies, native input: $nativeInput, API key: $apiKey, App sign-in: $appSignIn)',
+  'replays approved native Workflow Run work with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, started by: $startedBy, frozen Role: $frozenRole, Run ends: $runEnds, profile from: $profileFrom, Ask: $ask, verifies: $verifies, native input: $nativeInput, API key: $apiKey, App sign-in: $appSignIn, interrupted: $interrupted)',
   async (scenario) => {
     const { custody, signedStart } = scenario;
     const normalizedAsk = 'normalizedAsk' in scenario ? scenario.normalizedAsk : undefined;
@@ -211,6 +224,10 @@ it.each(custodyCases)(
     const nestedReview = approvedActionId === REVIEW_START_ACTION_ID_V1;
     const homeAction = approvedActionId === 'session.unarchive';
     const pluginAction = approvedActionId === 'action.invoke';
+    const deployAction = approvedActionId === 'deployments.deploy' || approvedActionId === 'deployments.bindings.set';
+    const interrupted = 'interrupted' in scenario ? scenario.interrupted : undefined;
+    const otherAccountStep = deployAction && custody === 'a Run owned by another Account';
+    const startedByAgent = 'startedBy' in scenario && scenario.startedBy === 'agent';
     const apiKey = 'apiKey' in scenario ? scenario.apiKey : undefined;
     const apiKeyId = '11111111-1111-4111-8111-111111111111';
     const appSignIn = 'appSignIn' in scenario ? scenario.appSignIn : undefined;
@@ -272,6 +289,27 @@ it.each(custodyCases)(
           && request.headers[EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1] === runId
           ? { success: true, archivedAt: null } : reply.code(403).send({ error: 'forbidden' });
       });
+      const environmentReads: unknown[] = [];
+      // What the deployment owner is opened with, seen at the real owner.
+      const deploymentHosts: Array<Readonly<{ token: string; savedSecrets?: string }>> = [];
+      let homeAway = false;
+      app.addHook('onRequest', async (_request, reply) => { if (homeAway) return reply.code(503).send({ error: 'unavailable' }); });
+      if (deployAction) {
+        const openDeployments = deploymentActionDeps.createDaemonDeploymentActionDeps;
+        vi.spyOn(deploymentActionDeps, 'createDaemonDeploymentActionDeps').mockImplementation(host => {
+          deploymentHosts.push({ token: host.credentials.token, savedSecrets: host.savedSecretOperationContext?.readSnapshot()?.scopeKey });
+          return openDeployments(host);
+        });
+        app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(approvedActionId), async (request, reply) =>
+          request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'signed-deploy-root'
+            ? ExternalActionExecutionAuthorizationVerifyResponseV1Schema.parse({ ok: true }) : reply.code(403).send({ error: 'forbidden' }));
+        app.all('/v1/deployments/environments/staging/deployments', async () => ({ ok: true, items: [], nextCursor: null }));
+        // The Environment is the first thing an admitted deploy reads. Nothing after it belongs to this test.
+        app.all('/v1/deployments/environments/staging', async (request, reply) => {
+          environmentReads.push(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]);
+          return reply.code(404).send({ ok: false, error: 'not_found' });
+        });
+      }
       const asked: string[] = [];
       app.addHook('onResponse', async (request, reply) => {
         if (request.method === 'POST' && request.url === '/v1/artifacts' && reply.statusCode === 200) asked.push(request.url);
@@ -309,7 +347,7 @@ it.each(custodyCases)(
       const workflowSessionInput = { purpose: 'invocation' as const, runId, invocationRecordId: 'review' };
       const localInputId = deriveWorkflowSessionInputLocalIdV2(workflowSessionInput);
       const requestId = sessionInput ? deriveWorkflowSessionInputAskRequestIdV1(workflowSessionInput) : nativeInput ? `${localInputId}:execution-run-send` : `${runId}/review/0`;
-      const starter = { requestRef: 'workflow-invocation', requester: { serverId: homeId, accountId: 'owner' } };
+      const starter = { requestRef: 'workflow-invocation', requester: { serverId: homeId, accountId: otherAccountStep ? 'mallory' : 'owner' } };
       const cwd = realMachine ? join(homeDir, 'reviewed-repository') : '/repo';
       if (realMachine) {
         mkdirSync(cwd);
@@ -337,7 +375,11 @@ it.each(custodyCases)(
         writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'fixture',
           controlToken: 'fixture-control-token' });
       }
-      const authoredInput = pluginAction ? { action: { pluginId: 'acme.external', localId: 'inspect' }, input: {} } : homeAction ? { sessionId: 'existing-session' } : sessionInput ? { sessionId: 'existing-session', message: 'Send the approved message' } : nativeInput ? { runId: 'retained-conversation', runtimeSelection: {} }
+      const authoredInput = approvedActionId === 'deployments.bindings.set' ? { serverId: homeId, environmentId: 'staging', expectedRevision: 1, set: [],
+        remove: [{ purpose: 'dataRole', role: 'write', targetLinkId: 'data' }] }
+        : deployAction ? { serverId: homeId, environmentId: 'staging', targetLinkId: 'runtime', expectedRevision: 1,
+        expectedTargetLinkRevision: 1, requestKey: requestId, contentArtifactId: 'prepared-candidate', contentHeaderVersion: 1, contentBodyVersion: 1 }
+        : pluginAction ? { action: { pluginId: 'acme.external', localId: 'inspect' }, input: {} } : homeAction ? { sessionId: 'existing-session' } : sessionInput ? { sessionId: 'existing-session', message: 'Send the approved message' } : nativeInput ? { runId: 'retained-conversation', runtimeSelection: {} }
         : nestedReview ? { target: { kind: 'detached' }, cwd, scope: 'repository',
         reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
           ...(frozenRole ? { roleId: frozenRole.roleId } : runEnds === 'refused' ? { roleId: 'never-accepted' } : {}) }],
@@ -348,11 +390,11 @@ it.each(custodyCases)(
         instructions: normalizedAsk ? 'Presented to the Workflow' : 'Review the pinned change', permissionMode: normalizedAsk ? 'read-only' : 'read_only', retentionPolicy: 'ask' in scenario ? 'ephemeral' : 'resumable',
         runClass: 'bounded', ioMode: 'request_response' };
       const spec = await loadActionSpecAsync(approvedActionId);
-      const input = pluginAction || homeAction || sessionInput ? authoredInput : nativeInput ? spec.inputSchema?.parse({ runId: 'retained-conversation', sessionId: null,
+      const input = deployAction || pluginAction || homeAction || sessionInput ? authoredInput : nativeInput ? spec.inputSchema?.parse({ runId: 'retained-conversation', sessionId: null,
         message: 'Send the approved message', delivery: 'prompt', resume: true, localInputId })
         : normalizedAsk ? spec.inputSchema?.parse({ ...authoredInput, instructions: 'Review the pinned change' }) : authoredInput;
       if (nestedReview) expect(input).not.toEqual({ ...authoredInput, instructions: 'Review the pinned change' });
-      else if (normalizedAsk && !nativeInput && !homeAction && !pluginAction) {
+      else if (normalizedAsk && !nativeInput && !homeAction && !pluginAction && !deployAction) {
         expect('permissionMode' in authoredInput && authoredInput.permissionMode).toBe('read-only');
         expect(input).toMatchObject({ permissionMode: 'read_only' });
       }
@@ -372,7 +414,8 @@ it.each(custodyCases)(
           ...(profileFrom ? { actionPolicy: { authority: 'account_automation', approvalProfileId: profileFrom === 'deleted' ? approvalProfileId : 'team-profile',
             approvalProfileTeamOrGroupDerived: true } } : {}) },
         authorization: { admittedPermissionCeiling: 'read-only',
-          principal: apiKey ? { kind: 'api', accountId: 'owner', principalId: 'owner', credentialId: apiKeyId } : { kind: 'host' },
+          principal: apiKey ? { kind: 'api', accountId: 'owner', principalId: 'owner', credentialId: apiKeyId }
+            : startedByAgent ? { kind: 'session', sessionId: 'asking-session' } : { kind: 'host' },
           ...(startRoot ? { externalActionExecutionAuthorization: startRoot } : {}) } };
       expect(WorkflowAcceptedSnapshotV1Schema.safeParse(acceptedInput)).toMatchObject({ success: true });
       const accepted = WorkflowAcceptedSnapshotV1Schema.parse(acceptedInput);
@@ -435,11 +478,15 @@ it.each(custodyCases)(
           authenticatedStarterV1: starter };
         // An ordinary Ask outside a Workflow carries the root of its own Action.
         const askRoot = startRoot && appSignIn === 'encrypted Account, no Workflow' ? ExternalActionExecutionAuthorizationV1Schema.parse({
-          ...startRoot, binding: { ...startRoot.binding, actionId: approvedActionId, requestId } }) : startRoot;
+          ...startRoot, binding: { ...startRoot.binding, actionId: approvedActionId, requestId } })
+          // Home signs a deploy step for itself, with the role it admitted on this computer.
+          : startRoot && deployAction ? ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-deploy-root',
+            binding: { ...startRoot.binding, ...(otherAccountStep ? { accountId: 'mallory' } : {}), actionId: approvedActionId, requestId, admittedMachineRole: 'manage',
+              workflowActionOrigin: { runId, requestId } } }) : startRoot;
         const askContext: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
             ...(appSignIn === 'encrypted Account, no Workflow' ? { actionCaller: { kind: 'host' as const } }
               : { actionCaller: caller, executionRunWorkflowRunId: runId, agentStartWorkDepth: 1, callerPermissionMode: 'read-only' as const }),
-            serverId, serverIdentityId: homeId, runtimeAccountId: 'owner', actionRequestId: requestId,
+            serverId, serverIdentityId: homeId, runtimeAccountId: otherAccountStep ? 'mallory' : 'owner', actionRequestId: requestId,
             ...(nativeInput ? { workflowSessionInput } : {}),
             executionRunTargetMachineId: machineId, ...(approvalProfileId ? { approvalProfileId } : {}),
             ...(realMachine ? { externalActionTarget: { ...machineTarget, project: { machineId, directory: cwd } } } : {}),
@@ -485,10 +532,17 @@ it.each(custodyCases)(
           if (!pluginAskId) throw new Error(`The plugin's Action was not asked: ${JSON.stringify(asking)}`);
           expect(pluginCalls).toEqual([]);
         }
-        const created = pluginAskId ? { artifactId: pluginAskId } : await runWithServerHttpBaseUrl(endpoint, () => store.approvalsCreate({ request: ApprovalRequestV2Schema.parse({
+        const createAsk = () => runWithServerHttpBaseUrl(endpoint, () => store.approvalsCreate({ request: ApprovalRequestV2Schema.parse({
           v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent' },
           actionId: approvedActionId, actionArgs: input, summary: 'Start the Workflow review Run',
+          ...(approvedActionId === 'deployments.bindings.set' ? { environmentApprovalScope: { kind: 'environment', environmentId: 'staging' } } : {}),
           executionOriginV1: origin, decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } }) }));
+        if (otherAccountStep) {
+          await expect(createAsk()).rejects.toMatchObject({ code: 'credential_scope_denied' });
+          expect(asked).toEqual([]);
+          return;
+        }
+        const created = pluginAskId ? { artifactId: pluginAskId } : await createAsk();
         const artifactId = created && typeof created === 'object' && 'artifactId' in created ? String(created.artifactId) : '';
         if (!artifactId) throw new Error(`Approval was not created: ${JSON.stringify(created)}`);
         // The Workflow records its approval receipt alongside presentation input, which can
@@ -568,13 +622,17 @@ it.each(custodyCases)(
         const isCallerCurrent = async () => true;
         // The daemon's installed ingress owner prepares a signed root's requester exactly as
         // startDaemonSessionControlRuntime wires prepareInstalledRequesterAccountActionContext.
+        const shutdown = createDaemonShutdownCancellationDomains();
         const ingressOwner: ExternalActionIngressOwner = {
           // The daemon holds its own Account's keys, so a request nobody was admitted for must prove the Account.
           receivingCustody: { kind: 'account', readInstalledAccountKeys: async () => installed, admitPlainOwnAccount: async () => {} },
           currentServerId: serverId, currentServerHttpBaseUrl: endpoint,
           resolveTarget: unmounted('ingressResolveTarget'), executor: unmounted('ingressExecutor'),
-          prepareRequesterAccountContext: async ({ authorization, purpose, signal }) => await prepareInstalledRequesterAccountActionContext({
-            authorization, purpose: purpose ?? { kind: 'external_action' }, isRetainedCustodyCurrent: async () => true,
+          prepareRequesterAccountContext: async ({ authorization, purpose, signal }) => {
+            if (interrupted === 'daemon stops') shutdown.beginShutdown();
+            if (interrupted === 'Home is away') homeAway = true;
+            try { return await prepareInstalledRequesterAccountActionContext({
+            authorization, purpose: purpose ?? { kind: 'external_action' }, isRetainedCustodyCurrent: async () => !shutdown.daemonWorkSignal.aborted,
             machineId, serverId, serverHttpBaseUrl: endpoint, ownCredentials: installed,
             resolveAuthenticatedOwnAccountId: async () => 'owner',
             resolveWorkflowRunRequesterCustody: async (scopeId, attribution) => {
@@ -584,9 +642,11 @@ it.each(custodyCases)(
                 serverHttpBaseUrl: endpoint, ...(signal ? { signal } : {}) });
               return retained ? { credentials: retained.credentials, release: retained.release, isCurrent: async () => !signal?.aborted } : null;
             },
-            resolveCurrentMachineExecutionOriginContext,
+            // The daemon knows its Home from its own bound record, also while that Home is away.
+            resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
+              serverUrl: endpoint, resolveCurrentMachineId: () => machineId, resolveCurrentServerIdentityId: () => homeId }),
             createExecutor: admitted => createExternal(admitted.credentials, undefined, undefined, undefined, undefined, undefined, admitted),
-            ...(signal ? { signal } : {}) }),
+            ...(signal ? { signal } : {}) }); } finally { homeAway = false; } },
         };
         const createExternal = createDaemonExternalActionExecution({
           params: { machineId, serverId, serverBaseUrl: endpoint, credentials: installed,
@@ -597,7 +657,7 @@ it.each(custodyCases)(
             machineId, custodianAccountId: 'owner', installationIdentity: installation,
           }),
           acquireDaemonPluginRuntimeRegistryLease: unmounted('pluginRegistry'),
-          shutdownCancellationDomains: createDaemonShutdownCancellationDomains(),
+          shutdownCancellationDomains: shutdown,
           isSessionCallerCurrent: isCallerCurrent,
           externalActionApprovalExecutionOriginCurrentness: currentness,
           externalActionIngressOwner: signedStart ? ingressOwner : undefined,
@@ -716,6 +776,24 @@ it.each(custodyCases)(
           runStorage: runStorage.operations(), relayed,
           machineCalls: machineCalls.map(call => ({ method: call.method, rpcContextKeys: Object.keys(call.rpcContext ?? {}),
             ...(call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START ? { answer: call.answer } : {}) })) });
+        if (deployAction) {
+          if (interrupted) {
+            expect(environmentReads, evidence).toEqual([]);
+            expect(replayed, evidence).toMatchObject({ ok: false,
+              ...(interrupted === 'Home is away' ? { errorCode: 'project_requester_home_unavailable' } : {}) });
+            expect(settled, evidence).toMatchObject({ status: 'approved', decision: { kind: 'approve' } });
+          } else if (custody === 'this Run') {
+            expect(JSON.stringify(replayed), evidence).not.toContain('action_forbidden');
+            expect(environmentReads, evidence).toContain('signed-deploy-root');
+            // The step holds what its first pass held: the person's sign-in and their saved Secrets.
+            expect(deploymentHosts.at(-1), evidence).toEqual({ token: installed.token, savedSecrets: expect.any(String) });
+          } else {
+            expect(JSON.stringify(replayed), evidence).toContain('project_requester_credentials_unavailable');
+            expect(environmentReads, evidence).toEqual([]);
+            expect(deploymentHosts, evidence).toEqual([]);
+          }
+          return;
+        }
         if (runEnded) {
           expect(stepRequests, evidence).toEqual([]);
           expect(replayed, evidence).toMatchObject({ ok: false, errorCode: 'approval_stale' });

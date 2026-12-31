@@ -241,7 +241,16 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
   };
   return async request => {
     const workflowRequester = input.prepareWorkflowRequester?.(request);
-    const requesterContext: Awaited<ReturnType<typeof prepareRequesterContext>> = workflowRequester ?? await prepareRequesterContext(request);
+    // A step that signed its own request was admitted at the ingress. Its replay takes the same access from there,
+    // once the Run's own requester is proven; every other step keeps the Run's custody.
+    const requesterContext: Awaited<ReturnType<typeof prepareRequesterContext>> =
+      workflowRequester && !request.authorization.binding.workflowActionOrigin ? workflowRequester : await prepareRequesterContext(request);
+    const stopped = [request.signal, input.daemonWorkSignal].find(signal => signal?.aborted);
+    if (stopped) {
+      // Stopping is no refusal: the saved consent stays for the next replay.
+      await requesterContext?.dispose?.();
+      throw stopped.reason;
+    }
     if (!requesterContext) return null;
     const { openedTokenInput, accountKeyProofChecked, openedCodec, ...prepared } = requesterContext;
     try {
