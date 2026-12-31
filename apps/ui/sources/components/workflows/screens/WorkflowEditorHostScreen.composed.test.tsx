@@ -11007,6 +11007,27 @@ describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
 });
 
 
+it('uses one Side Chat record projection for the current Workflow', async () => {
+    const boundary = await serveMountedDraftActionHome();
+    const presentation = createSideChatPresentation(boundary.scope.serverId, true);
+    const record = { kind: 'workflow' as const, id: SAVED_TRIGGER_WORKFLOW_ID };
+    const subscribe = presentation.subscribeRecords ?? presentation.subscribe;
+    let activeReaders = 0;
+    const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />, {
+        presentation: { ...presentation, subscribeRecords(listener) {
+            activeReaders += 1;
+            const release = subscribe(listener);
+            return () => { activeReaders -= 1; release(); };
+        } },
+    });
+    try {
+        expect(activeReaders).toBe(1);
+        await act(async () => { presentation.open({ serverId: boundary.scope.serverId, sessionId: 'workflow-side-chat' }, record); });
+        expect(activeReaders).toBe(1);
+    } finally { await screen.unmount(); }
+    expect(activeReaders).toBe(0);
+});
+
 it.each([true, false])('admits pinned Workflow Edit with agent through Side Chat Action policy (enabled=%s)', async enabled => {
     const { SIDE_CHAT_ACTION_IDS } = await import('@happier-dev/protocol/actions/sideChatActionIds');
     const { registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');

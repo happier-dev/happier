@@ -187,7 +187,7 @@ import { useWorkflowAgentAuthoring, workflowSideChatRecord } from '../authoring/
 import { SIDE_CHAT_RECORD_MISMATCH } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { openSideChatFromUi, presentSideChatOpenResult } from '@/components/sessions/sideChat/openSideChatFromUi';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { useSideChat, useSideChatOpenForRecord, useSideChatRecordSession } from '@/components/sessions/sideChat/SideChatProvider';
+import { useSideChat, useSideChatForRecord } from '@/components/sessions/sideChat/SideChatProvider';
 import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
@@ -719,8 +719,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const sideChatRecord = editableDefinitionId !== null && activeAccountScope && focusedAccountScope
         && areServerAccountScopesEqual(activeAccountScope, focusedAccountScope)
         ? workflowSideChatRecord(editableDefinitionId) : null;
-    const selectedRecordSession = useSideChatRecordSession(sideChat, sideChatRecord);
-    const agentChatOpen = useSideChatOpenForRecord(sideChat, sideChatRecord);
+    const { session: selectedRecordSession, open: agentChatOpen } = useSideChatForRecord(sideChat, sideChatRecord);
     const [agentSession, setAgentSession] = React.useState<Readonly<{ sessionId: string; serverId: string; scopeKey: string | null; definitionId: string; sourceKey: string }> | null>(null);
     const locallyCreatedSession = agentSession?.scopeKey === accountScopeKey && agentSession.sourceKey === authoringSourceKey
         && agentSession.definitionId === editableDefinitionId ? agentSession : null;

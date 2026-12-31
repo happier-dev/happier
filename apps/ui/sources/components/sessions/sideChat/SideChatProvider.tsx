@@ -54,9 +54,10 @@ export function useSideChatRecordSession(sideChat: SideChatControls | null, reco
     );
 }
 
-/** Whether this record has a chat open, sent or not. */
-export function useSideChatOpenForRecord(sideChat: SideChatControls | null, record: CurrentUiContextRecordRef | null): boolean {
+/** The selected Session and whether this record has a sent or unsent chat open. */
+export function useSideChatForRecord(sideChat: SideChatControls | null, record: CurrentUiContextRecordRef | null) {
     const session = useSideChatRecordSession(sideChat, record);
     const draft = sideChat?.draftRecordRef;
-    return session !== null || Boolean(record && draft && draft.kind === record.kind && draft.id === record.id);
+    const open = session !== null || Boolean(record && draft && draft.kind === record.kind && draft.id === record.id);
+    return { session, open };
 }

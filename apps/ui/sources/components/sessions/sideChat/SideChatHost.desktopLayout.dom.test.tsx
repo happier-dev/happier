@@ -74,7 +74,7 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
 }));
 
 import { SideChatHost } from './SideChatHost';
-import { SideChatContext, useSideChatOpenForRecord, useSideChatRecordSession } from './SideChatProvider';
+import { SideChatContext, useSideChatForRecord, useSideChatRecordSession } from './SideChatProvider';
 import { SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
 import { serverAccountScopedStorageKey } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
@@ -182,8 +182,8 @@ describe('SideChatHost on a desktop window', () => {
     const open: Record<string, boolean> = {};
     function CaptureContext() {
       context = React.useContext(SideChatContext);
-      open.notes = useSideChatOpenForRecord(context, { kind: 'artifact', id: 'release-notes' });
-      open.other = useSideChatOpenForRecord(context, { kind: 'artifact', id: 'other' });
+      open.notes = useSideChatForRecord(context, { kind: 'artifact', id: 'release-notes' }).open;
+      open.other = useSideChatForRecord(context, { kind: 'artifact', id: 'other' }).open;
       return null;
     }
     getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'floating' }));
