@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
-import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -16,10 +15,10 @@ import { FieldCardRowsContext, ListPresentationProvider } from '@/components/ui/
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { describeAccountWorkflowLibraryRecord } from '@/components/workflows/library/workflowLibraryCollection';
+import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { ScheduledQueryEstimateRows } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
-import { buildTriggerDefinition } from '@/components/workflows/triggers/sessionTriggerForm';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
@@ -34,8 +33,6 @@ import { usePrivateBrokerAvailable } from '@/sync/domains/plans/accountPlanResou
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAutomation } from '@/sync/domains/state/storage';
 import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
-import { deleteWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
-import { addWorkflowTrigger, removeWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { t } from '@/text';
@@ -49,12 +46,12 @@ import { checkSentenceText, CheckSentence } from './CheckSentence';
 import { CheckSendTo } from './CheckSendTo';
 import { CheckSettings, checkLooksText } from './CheckSettings';
 import { formatCheckDays, formatCheckNumber, formatCheckPeriod } from './checkFormat';
-import type { MetricCheckIdentity } from './monitoringMetricChecks';
+import { stopMonitoringMetricCheck, type MetricCheckIdentity } from './monitoringMetricChecks';
 import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
 import { checkMessageWith, defaultCheckTexts, useCheckEdit, type WindowCheckRecord } from './useCheckEdit';
 import { useHomeCheckLook, type HomeCheckLook } from './homeCheckLook';
 import { useOpenedHomeCheck } from './useHomeCheck';
-import { buildHomeCheckWrite, isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckGranularity, readCheckUnit, readViewChecks, renderCheckMessage,
+import { isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckGranularity, readCheckUnit, readViewChecks, renderCheckMessage,
     suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type ViewCheckRecord } from './viewCheck';
 
 type ViewCheckSelection = Readonly<MetricCheckIdentity & { accountLifetime: ServerAccountScopeLifetime }>;
@@ -220,9 +217,9 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const periods = read.kind === 'ready' ? read.preview.series.periods : null;
     const accountLifetime = props.existing?.accountLifetime;
     const { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled, value, byComputer, built,
-        asks, locked, status, pending, act, save, addHome, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove });
+        asks, locked, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove });
     const machineName = useServerScopedMachineLabel(lifetime?.scope.serverId, machineId) ?? t('viewChecks.thisComputer');
-    const [stopped, setStopped] = React.useState(false);
+    const [undoStop, setUndoStop] = React.useState<(() => Promise<void>) | null>(null);
     const channels = useNotifyMeChannelOptions(true, accountLifetime);
     const channelOptions = channels.result?.kind === 'ready' ? channels.result.options : [];
     // Every check tells the phone and the Inbox; the chosen places come on top.
@@ -243,34 +240,21 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const missing = read.kind === 'no_numbers' ? t('viewChecks.noNumbers') : edit.missing;
     const submit = React.useCallback(async () => { if (await save()) onClose(); }, [save, onClose]);
     const stop = React.useCallback(async () => {
-        if (!record) return;
+        if (!record || !lifetime) return;
         // One that has already looked keeps a history that a new one would not have, so it asks first.
         if (confirmStop && !await Modal.confirm(t('viewChecks.stopTitle'), t('viewChecks.stopBody'),
             { confirmText: t('viewChecks.stop'), destructive: true })) return;
-        const done = await act('stop', async () => {
-            await removeWorkflowTrigger({ automationId: record.set.automationId }, { confirmed: true, accountLifetime });
-            // The check is gone either way. A Workflow left behind starts on nothing and can be deleted in the library.
-            if (homeLook) await deleteWorkflowDefinition({ definitionId: homeLook.saved.definitionId, confirmed: true, accountLifetime: lifetime }).catch(() => undefined);
+        await act('stop', async () => {
+            const result = await stopMonitoringMetricCheck({ automationId: record.set.automationId, triggerId: record.triggerId }, lifetime);
+            if (result.receipt) publishWorkflowTriggerPostWriteFailure(result.receipt);
+            if (result.kind === 'removed') setUndoStop(() => result.undo);
+            else onClose();
         }, t('viewChecks.stopFailed'));
-        if (!done) return;
-        if (confirmStop) onClose(); else setStopped(true);
-    }, [record, homeLook, confirmStop, act, onClose, accountLifetime, lifetime]);
+    }, [record, confirmStop, act, onClose, lifetime]);
     const undo = React.useCallback(async () => {
-        // It comes back as it was stored, whatever has become of its numbers meanwhile.
-        if (!record) return;
-        if (record.looker === 'home') {
-            const back = buildHomeCheckWrite(record.value);
-            const source = homeLook?.saved.definition.homeViewCheck;
-            const look = homeLook && source ? { stored: null, step: homeLook.step, name, machineId: homeLook.machineId, source: { viewRef: source.viewRef, granularity: source.granularity } } : undefined;
-            if (back.ready && await act('undo', () => addHome(back, record.set.name ?? name, isCheckOn(record.set), look), t('viewChecks.saveFailed'))) onClose();
-            return;
-        }
-        const { target, project } = record.set;
-        const trigger = buildTriggerDefinition({ when: record.value.when, enabled: isCheckOn(record.set), sessionId: null });
-        if (!target || !project || !trigger) return;
-        if (await act('undo', () => addWorkflowTrigger({ target, project, trigger, executionTarget: { kind: 'session' }, inputs: {},
-            display: deriveAutomationDefinitionDisplayV1({ title: record.set.name ?? name }) }, { accountLifetime }), t('viewChecks.saveFailed'))) onClose();
-    }, [record, homeLook, name, addHome, act, onClose, accountLifetime]);
+        if (undoStop && await act('undo', undoStop, t('viewChecks.saveFailed'))) onClose();
+    }, [undoStop, act, onClose]);
+    const stopped = undoStop !== null;
 
     React.useEffect(() => {
         if (stopped) {

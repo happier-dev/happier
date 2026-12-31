@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { deriveWorkflowObservationTriggerIdentityV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { isWorkflowSeriesCondition, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -10,21 +11,28 @@ import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactT
 import { readStoredHostedViewTitle } from '@/components/workflows/library/workflowLibraryCollection';
 import type { TriggerSummarySource } from '@/components/workflows/triggers/formatTriggerSummary';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
+import { readSavedTriggerDefinition } from '@/components/workflows/triggers/workflowTriggerDraft';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { listWorkflowTriggerSets, updateWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
+import {
+    addWorkflowTrigger, listWorkflowTriggerSets, removeWorkflowTrigger, updateWorkflowTrigger, writeAccountTriggerEnabled,
+    type WorkflowTriggerWriteResult,
+} from '@/sync/domains/workflows/workflowTriggerActions';
 import { t } from '@/text';
 
 import { lookAtMonitoringMetricNow, readHostedCheckNowSigner, type HostedCheckNowSigner } from './monitoringCheckNow';
-import { findHomeCheckLookSet } from './homeCheckLook';
+import { findHomeCheckLookSet, prepareHomeCheckLookRemoval } from './homeCheckLook';
 import { buildNumberCheckHref } from './numberCheckRoute';
 import { CHECK_LOOK_STEP_ID } from './viewCheck';
 
 export type MetricCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
+export type MetricCheckStopResult =
+    | Readonly<{ kind: 'removed'; undo: () => Promise<void>; receipt?: WorkflowTriggerWriteResult }>
+    | Readonly<{ kind: 'stopped'; receipt?: WorkflowTriggerWriteResult }>;
 export type MetricCheckValue<T> = Readonly<{ kind: 'available'; value: T }> | Readonly<{ kind: 'unavailable' }>;
 export type MetricCheckReadingState = 'fine' | 'crossed' | 'crossed_second_limit' | 'not_enough_data' | 'source_not_reachable';
 export type MetricCheckState = Readonly<{ kind: MetricCheckReadingState | 'stopped' | 'not_looked_yet' | 'unavailable' }>
@@ -245,7 +253,7 @@ function projectCheckReading(reading: WorkflowCheckReadingV1 & Readonly<{ runId:
 /** Reads one retained page for the selected check. Readings are ordered oldest first within the page. */
 export async function readMonitoringMetricCheckPage(
     row: MetricCheckIdentity, lifetime: ServerAccountScopeLifetime, cursor?: string, signal?: AbortSignal,
-): Promise<Readonly<{ readings: readonly MetricCheckReading[]; nextCursor?: string }>> {
+): Promise<Readonly<{ readings: readonly MetricCheckReading[]; nextCursor?: string; hasUnreadableReadings?: true }>> {
     const retired = new AbortController();
     const retirement = lifetime.onRetire(() => retired.abort());
     const request = mergeAbortSignals([retired.signal, signal]);
@@ -256,9 +264,9 @@ export async function readMonitoringMetricCheckPage(
         request.signal.throwIfAborted();
         const account = await captureLazyActionAccountContext(lifetime.scope.serverId, request.signal, undefined, lifetime.scope);
         try {
-            const { readings, nextCursor } = await createUiWorkflowAction({ account }).readCheckHistoryPage(row.triggerId, cursor, request.signal);
+            const { readings, ...page } = await createUiWorkflowAction({ account }).readCheckHistoryPage(row.triggerId, cursor, request.signal);
             request.signal.throwIfAborted();
-            return { readings: [...readings].reverse().map(projectCheckReading), nextCursor };
+            return { ...page, readings: [...readings].reverse().map(projectCheckReading) };
         } finally { account.dispose(); }
     } finally {
         request.dispose();
@@ -357,7 +365,7 @@ export function useMonitoringMetricCheckHistory(
         ? snapshot.history : EMPTY_HISTORY;
 }
 
-async function readMonitoringTrigger(row: MetricCheckRow, lifetime: ServerAccountScopeLifetime) {
+async function readMonitoringTrigger(row: MetricCheckIdentity, lifetime: ServerAccountScopeLifetime) {
     const [set] = await listWorkflowTriggerSets({ automationId: row.automationId }, { accountLifetime: lifetime });
     const trigger = set?.triggers.find(candidate => candidate.id === row.triggerId);
     if (!set || !trigger) {
@@ -423,13 +431,75 @@ async function reenableMonitoringTrigger(
     } finally { retirement.dispose(); }
 }
 
-export async function stopMonitoringMetricCheck(row: MetricCheckRow, lifetime: ServerAccountScopeLifetime): Promise<Readonly<{
-    undo: () => Promise<void>;
-}>> {
-    const { set, trigger } = await readMonitoringTrigger(row, lifetime);
-    if (!set.enabled || !trigger.enabled) return { undo: async () => {} };
-    const written = await writeAccountTriggerEnabled(set, trigger.id, false, lifetime);
-    return { undo: () => reenableMonitoringTrigger(written.set, trigger.id, lifetime) };
+async function prepareMetricCheckRemoval(
+    set: WorkflowTriggerSetV1, trigger: WorkflowTriggerSetV1['triggers'][number], lifetime: ServerAccountScopeLifetime,
+): Promise<Readonly<{ undo: () => Promise<void>; removeLook?: () => Promise<void> }>> {
+    const artifactId = set.hostedDataViewArtifactId;
+    if (artifactId) {
+        const { newHostedDataViewAutomationDraft, readHostedDataViewScheduleEdit, saveHostedDataViewAutomation } =
+            await import('@/sync/domains/workflows/hostedDataViewAutomation');
+        const retired = new AbortController();
+        const retirement = lifetime.onRetire(() => retired.abort());
+        try {
+            const saved = await readHostedDataViewScheduleEdit({ automationId: set.automationId, triggerId: trigger.id, artifactId },
+                { accountLifetime: lifetime, signal: retired.signal });
+            if (saved.kind !== 'ready') throw new WorkflowActionError({ rawCode: 'data_view_rearm_required', message: 'data_view_rearm_required' });
+            if (saved.revision !== set.revision) throw new WorkflowActionError({ rawCode: 'currentness_conflict', message: 'currentness_conflict' });
+            const look = await prepareHomeCheckLookRemoval({ automationId: set.automationId, triggerId: trigger.id }, lifetime);
+            const draft = newHostedDataViewAutomationDraft(artifactId, saved.delivery);
+            const { schedule, overlapPolicy } = saved.trigger;
+            return {
+                ...(look ? { removeLook: look.remove } : {}),
+                undo: async () => {
+                    if (!await saveHostedDataViewAutomation(draft, { kind: 'schedule', enabled: true, schedule,
+                        ...(overlapPolicy === undefined ? {} : { overlapPolicy }) }, lifetime, set.name)) {
+                        throw new WorkflowActionError({ rawCode: 'approval_canceled', message: 'approval_canceled' });
+                    }
+                    const restored = deriveWorkflowObservationTriggerIdentityV1(lifetime.scope.accountId, draft.actionRequestId);
+                    // Home validates that the source is enabled when the companion is armed.
+                    await look?.restore(restored);
+                    if (!saved.enabled) {
+                        await updateWorkflowTrigger({ automationId: restored.automationId, triggerId: restored.triggerId,
+                            patch: { enabled: false } }, { accountLifetime: lifetime, confirmed: true });
+                    }
+                },
+            };
+        } finally { retirement.dispose(); }
+    }
+
+    const definition = readSavedTriggerDefinition(trigger);
+    const { context, project, target } = set;
+    if (!definition || !context || !project || !target) {
+        throw new WorkflowActionError({ rawCode: 'source_unavailable', message: 'source_unavailable' });
+    }
+    const { approvalProfileId, display, executionTarget, inputs, roleOverrides, settings, visibleTeamId } = context;
+    return { undo: async () => {
+        await addWorkflowTrigger({
+            target, project, trigger: { ...definition, enabled: set.enabled && trigger.enabled },
+            approvalProfileId, display, executionTarget, inputs, roleOverrides, settings, visibleTeamId,
+            deploymentEnvironment: set.deploymentEnvironment, priority: set.priority, maxActiveRuns: set.maxActiveRuns,
+        }, { accountLifetime: lifetime, confirmed: true });
+    } };
+}
+
+/** Stop the selected trigger. Only an empty retained history permits removal and Undo. */
+export async function stopMonitoringMetricCheck(identity: MetricCheckIdentity, lifetime: ServerAccountScopeLifetime): Promise<MetricCheckStopResult> {
+    const { set, trigger } = await readMonitoringTrigger(identity, lifetime);
+    let cursor: string | undefined;
+    do {
+        const page = await readMonitoringMetricCheckPage(identity, lifetime, cursor);
+        if (page.readings.length > 0 || page.hasUnreadableReadings) {
+            if (!set.enabled || !trigger.enabled) return { kind: 'stopped' };
+            const receipt = await writeAccountTriggerEnabled(set, trigger.id, false, lifetime);
+            return { kind: 'stopped', receipt };
+        }
+        cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    const { undo, removeLook } = await prepareMetricCheckRemoval(set, trigger, lifetime);
+    const receipt = await removeWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: trigger.revision },
+        { accountLifetime: lifetime, confirmed: true });
+    await removeLook?.();
+    return { kind: 'removed', undo, receipt };
 }
 
 /** What can be done with a check of a number of this Account, from Monitoring and from the notice it sent. */
@@ -451,7 +521,7 @@ export const monitoringMetricCheckActions = (lifetime: ServerAccountScopeLifetim
     stop: (row: MetricCheckRow) => stopMonitoringMetricCheck(row, lifetime),
 });
 
-export async function resumeMonitoringMetricCheck(row: MetricCheckRow, lifetime: ServerAccountScopeLifetime): Promise<void> {
+export async function resumeMonitoringMetricCheck(row: MetricCheckIdentity, lifetime: ServerAccountScopeLifetime): Promise<void> {
     const { set, trigger } = await readMonitoringTrigger(row, lifetime);
     if (set.enabled && trigger.enabled) {
         if (trigger.kind === 'schedule' && trigger.pausedUntil !== undefined) {

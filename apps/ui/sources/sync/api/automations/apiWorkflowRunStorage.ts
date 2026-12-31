@@ -107,12 +107,6 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
                     );
                     params.assertCurrent();
                     return result;
-                } catch (error) {
-                    if (operationName === 'readings' && error instanceof AutomationApiError
-                        && error.status === 400 && error.code === 'invalid-params') {
-                        return { readingsByTriggerId: {} };
-                    }
-                    throw error;
                 } finally { cancellation.dispose(); retirement?.dispose(); }
             }
             const mutation = !read && !UNSHARED_OBSERVATIONS.has(operationName);

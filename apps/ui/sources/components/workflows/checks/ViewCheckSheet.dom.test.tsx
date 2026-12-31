@@ -13,6 +13,8 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDatabaseStatementCheckSource } from '@happier-dev/plugins-database-workbench/statement-check';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -98,6 +100,10 @@ async function restoreOrders(values: readonly number[], counted?: number, featur
     rpc.intercept(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, () => ({ ok: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' } }));
     const availability = PluginAvailabilityActionHttpPathsV1;
     await account.restore({ accountId: 'orders-account', currentAccount: true, serverIdentityId: 'srv_orders', ...(features ? { features } : {}), httpAnswers: {
+        [`POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`]: { select: raw => {
+            WorkflowRunReadingsRequestV1Schema.parse(raw);
+            return { body: WorkflowRunReadingsResultV1Schema.parse({ readingsByTriggerId: {} }) };
+        } },
         [`POST ${availability['account.plugins.availability.materializations.read']}`]: { body: { availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] } },
         [`POST ${availability['account.plugins.availability.intents.list']}`]: { select: body => {
             const { pluginIds, knownPluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
@@ -150,7 +156,9 @@ it('sets a check from the numbers it shows, and opens that same check again', as
     // Its saved name stays as it is when the limit changes, so it holds no limit.
     expect(JSON.stringify(automations.creates[0])).toContain('"name":"Orders"');
 
-    orders.answerSet([...automations.rows.keys()][0]!);
+    const [saved] = automations.rows.values();
+    const [trigger] = saved!.triggers;
+    orders.answerSet(saved!.id);
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.stop'));
     expect((app.find('view-check.limit-field') as HTMLInputElement).value).toBe('50');
@@ -158,9 +166,9 @@ it('sets a check from the numbers it shows, and opens that same check again', as
     await app.until(() => app.find('view-check.would'));
     // It never looked, so stopping it is one press that can be taken back.
     await app.press('view-check.stop');
-    await app.until(() => automations.rows.size === 0);
+    await app.until(() => !automations.rows.get(saved!.id)?.triggers.some(item => item.id === trigger!.id));
     await app.press('view-check.undo');
-    await app.until(() => automations.rows.size === 1);
+    await app.until(() => [...automations.rows.values()].some(set => set.triggers.some(item => item.enabled)));
 });
 
 /** Saves a check and pauses it, both through the window: only its trigger is off then, not its set. */
@@ -185,15 +193,22 @@ async function pauseSavedCheck(orders: Awaited<ReturnType<typeof restoreOrders>>
 it('brings a stopped check back as it was, paused and without its numbers', async () => {
     const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
     const app = await openApp();
-    await pauseSavedCheck(orders, app);
+    const automationId = await pauseSavedCheck(orders, app);
+    const paused = automations.rows.get(automationId)!;
+    const [trigger] = paused.triggers;
+    if (trigger?.kind !== 'schedule') throw new Error('Expected the saved check schedule');
+
     orders.loseNumbers();
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.press('view-check.stop');
-    await app.until(() => automations.rows.size === 0);
+    await app.until(() => !automations.rows.get(automationId)?.triggers.some(item => item.id === trigger.id));
     await app.press('view-check.undo');
-    await app.until(() => automations.rows.size === 1);
-    const [first, second] = automations.creates;
-    expect(second).toMatchObject({ triggers: [{ trigger: { ...first!.triggers[0]!.trigger, enabled: false } }], assignments: first!.assignments });
+    const restored = () => [...automations.rows.values()].find(set => set.triggers.length > 0);
+    await app.until(restored);
+    expect(restored()).toMatchObject({
+        triggers: [{ kind: 'schedule', schedule: trigger.schedule, enabled: false }],
+        assignments: paused.assignments,
+    });
 });
 
 it('switches a paused check on again with Save', async () => {

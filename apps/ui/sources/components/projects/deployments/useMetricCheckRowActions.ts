@@ -4,6 +4,7 @@ import { isWorkflowCheckNowRefusalCodeV1, type WorkflowCheckNowRefusalCodeV1 } f
 
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { describeKnownWorkflowRunFailure, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { MonitoringLookFailed } from '@/components/workflows/checks/monitoringCheckNow';
 import type { MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
@@ -59,7 +60,7 @@ export function useMetricCheckNow(metric: MetricCheckRow | null) {
   };
 }
 
-/** The menu of a check of a number: look now, pause it until a day, let it go on, change it, or stop it, with Undo. Somebody else's has none. A page says itself why it could not look (`onLook`, null when it starts); a list tells it. */
+/** The menu of a check of a number: look now, pause it until a day, let it go on, change it, or stop it. A check removed before its first reading can be undone. Somebody else's has none. A page says itself why it could not look (`onLook`, null when it starts); a list tells it. */
 export function useMetricCheckRowActions(row: MetricCheckListRow | null, onLook?: (failed: string | null) => void): CollectionRowActions {
   const actions = React.useContext(MetricCheckActionsContext);
   const { looking, look } = useMetricCheckNow(row?.metric ?? null);
@@ -79,13 +80,16 @@ export function useMetricCheckRowActions(row: MetricCheckListRow | null, onLook?
     }
   };
   const stop = async () => {
-    const { undo } = await actions.stop(metric);
+    const result = await actions.stop(metric);
     const key = `metric-check-stopped:${metric.key}`;
-    publishPresentationNotice({ key, severity: 'info', message: t(`${n}.stoppedNotice`, { name }), emphasis: name, undo: {
-      label: t('common.undo'),
-      run: () => void undo().catch((error: unknown) => publishPresentationNotice({ key, severity: 'error',
-        message: [t(`${n}.undoFailed`), resolveWorkflowProblemPresentation(error).message].filter(Boolean).join('. ') })),
-    } });
+    publishPresentationNotice({ key, severity: 'info', message: t(`${n}.stoppedNotice`, { name }), emphasis: name,
+      ...(result.kind === 'removed' ? { undo: {
+        label: t('common.undo'),
+        run: () => void result.undo().catch((error: unknown) => publishPresentationNotice({ key, severity: 'error',
+          message: [t(`${n}.undoFailed`), resolveWorkflowProblemPresentation(error).message].filter(Boolean).join('. ') })),
+      } } : {}),
+    });
+    if (result.receipt) publishWorkflowTriggerPostWriteFailure(result.receipt);
   };
   const { kind } = metric.state;
   const { pause } = actions;

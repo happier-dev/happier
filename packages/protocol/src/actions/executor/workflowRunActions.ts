@@ -1362,7 +1362,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   cancelAutomaticCheck: ActionAutomationCancelV1;
   readCheckHistory: (triggerIds: string[], signal?: AbortSignal) => Promise<ReadonlyMap<string, readonly WorkflowCheckHistoryReading[]>>;
   readCheckHistoryPage: (triggerId: string, cursor?: string, signal?: AbortSignal) =>
-    Promise<{ readings: readonly WorkflowCheckHistoryReading[]; nextCursor?: string }>;
+    Promise<{ readings: readonly WorkflowCheckHistoryReading[]; nextCursor?: string; hasUnreadableReadings?: true }>;
   prepareStartApproval: (args: WorkflowActionExecuteArgs<'workflow.run.start'>, presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>,
     ingressContext?: WorkflowIngressContextV1) => Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure>;
   startCombined: (request: WorkflowCombinedRunStartV1, ingressContext?: WorkflowIngressContextV1) => ReturnType<WorkflowRunActionOwner['execute']>;
@@ -1596,6 +1596,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let skippedSummary: WorkflowRunSummaryV1['skippedSummary'];
     let failureCause: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'];
     let checkReading: WorkflowProgressEnvelopeV1['checkReading'];
+    let rootContentAvailable = false;
     if (parsed.success) {
       const index = parsed.data;
       if (index.runId === runId && index.parentRecordId === null && index.sequence === '0'
@@ -1614,6 +1615,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           resultProvenance = opened.content.resultProvenance;
           answerRecording = opened.content.answerRecording ?? null;
           outsideServiceOrigins = opened.content.outsideServiceOrigins ?? null;
+          rootContentAvailable = true;
           checkReading = opened.content.checkReading;
           observedAgentTurns = opened.content.observedAgentTurns;
           const reason = opened.content.reason;
@@ -1628,7 +1630,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       }
     }
-    return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, outsideServiceOrigins, startWaitReason, observedAgentTurns, skippedSummary, failureCause, checkReading };
+    return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, outsideServiceOrigins, startWaitReason, observedAgentTurns, skippedSummary, failureCause, checkReading, rootContentAvailable };
   };
 
   const assertWaitDoesNotOccupyTargetConversation = async (
@@ -6418,6 +6420,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       : undefined;
     let accountEncryption: Promise<Awaited<ReturnType<typeof readEncryption>> | undefined> | undefined;
     const history = new Map<string, readonly WorkflowCheckHistoryReading[]>();
+    let hasUnreadableReadings = false;
     for (const triggerId of triggerIds) {
       const entries = result.readingsByTriggerId[triggerId];
       if (!entries) continue;
@@ -6436,19 +6439,22 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           continue;
         }
         const { runId, keyCensus, rootProgress } = entry;
-        if (keyCensus.runId !== runId) continue;
-        const caller = await (accountEncryption ??= readEncryption(signal).catch(() => undefined));
-        if (!caller) continue;
-        const resolved = await resolveRunContentKey(keyCensus, caller, signal);
-        if (resolved.kind !== 'available') continue;
-        const { checkReading } = openRootProgress({ id: runId }, rootProgress, resolved.encryption, keyCensus.ownerAccountId);
+        const caller = keyCensus.runId === runId
+          ? await (accountEncryption ??= readEncryption(signal).catch(() => undefined)) : undefined;
+        const resolved = caller && await resolveRunContentKey(keyCensus, caller, signal);
+        if (resolved?.kind !== 'available') {
+          hasUnreadableReadings = true;
+          continue;
+        }
+        const { checkReading, rootContentAvailable } = openRootProgress({ id: runId }, rootProgress, resolved.encryption, keyCensus.ownerAccountId);
+        if (!rootContentAvailable) hasUnreadableReadings = true;
         if (checkReading) readings.push({ ...checkReading, runId });
       }
       if (readings.length) history.set(triggerId, readings);
     }
     signal?.throwIfAborted();
     deps.assertCurrent?.();
-    return { history, page: result.page };
+    return { history, page: result.page, hasUnreadableReadings };
   };
 
   const readCheckHistory = async (triggerIds: string[], signal?: AbortSignal) =>
@@ -6457,7 +6463,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   const readCheckHistoryPage = async (triggerId: string, cursor?: string, signal?: AbortSignal) => {
     const result = await fetchCheckHistory([triggerId], signal, cursor === undefined ? {} : { cursor });
     const nextCursor = result.page?.nextCursor;
-    return { readings: result.history.get(triggerId) ?? [], ...(nextCursor ? { nextCursor } : {}) };
+    return { readings: result.history.get(triggerId) ?? [],
+      ...(nextCursor ? { nextCursor } : {}),
+      ...(result.hasUnreadableReadings ? { hasUnreadableReadings: true as const } : {}) };
   };
 
   return { readCheckHistory, readCheckHistoryPage, waitAutomaticCheck: async ({ run, context }) => {

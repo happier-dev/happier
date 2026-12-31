@@ -181,7 +181,7 @@ export function useCheckEdit(props: Readonly<{
         return true;
     }, [home, byHome, byComputer, built, homeRecord, addHome, changeHome, look, act, record, name, enabled, accountLifetime, side, limit, when, care, notifyOnMissingUpdates, investigation]);
     return { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled,
-        value, byComputer, built, asks, locked, missing, changed, status, pending, act, save, addHome, onSideChange, onCareChange, onLimitChange, onSecondLimitChange,
+        value, byComputer, built, asks, locked, missing, changed, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange,
         notifyOnMissingUpdates, onNoNumberChange, canLookInto, onLooksIntoChange, onLookStepChange,
         // The Home keeps its clock times in UTC, but the person's own zone stays theirs.
         onWhenChange: (next: typeof when) => setWhen(home ? { ...next, timezone: ownWhen.timezone } : next) };

@@ -1158,6 +1158,67 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
+    it.each(['never looked', 'has a reading'] as const)('Monitoring Stop preserves the sibling when the selected check %s', async (history) => {
+        const h = await createHarness('plain', { identity: true });
+        const { readMonitoringMetricCheckPage, resumeMonitoringMetricCheck, stopMonitoringMetricCheck } =
+            await import('@/components/workflows/checks/monitoringMetricChecks');
+        const request = runtimeFetch.getMockImplementation()!;
+        const siblingId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+        const reading = { runId: 'earlier-look', reading: { at: 10, outcome: 'good', value: 7, limits: [9] } };
+        let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+        try {
+            const saved = await h.execute('workflow.trigger.add', {
+                target: { kind: 'inline', definition }, trigger: scheduleTrigger,
+                project: { machineId: 'machine-a', directory: '/repo' },
+            }, h.context);
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+            const automation = [...h.automationRows.values()][0]!;
+            const selected = automation.triggers[0]!;
+            const identity = { automationId: automation.id, triggerId: selected.id };
+            const sibling = storedTrigger(siblingId, { ...scheduleTrigger, schedule: { ...scheduleTrigger.schedule, everyMs: 120_000 } });
+            h.automationRows.set(automation.id, { ...automation, triggers: [selected, sibling] });
+
+            await loadSyncSingletonForTests();
+            connection = await h.restoreAccount(async (url, init) => {
+                if (new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage') {
+                    const query = JSON.parse(String(init?.body));
+                    if (query.operation === 'readings') {
+                        const published: Record<string, (typeof reading)[]> = {
+                            [sibling.id]: [reading], ...(history === 'has a reading' ? { [selected.id]: [reading] } : {}),
+                        };
+                        const found = query.triggerIds.filter((id: string) => id in published)
+                            .map((id: string) => [id, published[id]]);
+                        return json({ readingsByTriggerId: Object.fromEntries(found) });
+                    }
+                }
+                return request(url, init);
+            });
+            const { accountLifetime } = h.account;
+            const result = await stopMonitoringMetricCheck(identity, accountLifetime);
+            if (history === 'never looked') {
+                expect(h.automationRows.get(automation.id)?.triggers).toEqual([sibling]);
+                expect(result).toHaveProperty('kind', 'removed');
+                if (result.kind !== 'removed') throw new Error('Removed check needs Undo');
+                await result.undo();
+                const recreated = [...h.automationRows.values()].flatMap(row => row.triggers)
+                    .find(trigger => trigger.id !== sibling.id);
+                expect(recreated).toMatchObject(scheduleTrigger);
+            } else {
+                expect(result).toMatchObject({ kind: 'stopped' });
+                expect(h.automationRows.get(automation.id)?.triggers).toEqual([
+                    { ...selected, enabled: false, revision: selected.revision + 1 }, sibling,
+                ]);
+                await expect(readMonitoringMetricCheckPage(identity, accountLifetime)).resolves.toMatchObject({
+                    readings: [{ runId: reading.runId, value: { kind: 'available', value: 7 } }],
+                });
+                await resumeMonitoringMetricCheck(identity, accountLifetime);
+                expect(h.automationRows.get(automation.id)?.triggers).toEqual([
+                    { ...selected, enabled: true, revision: selected.revision + 2 }, sibling,
+                ]);
+            }
+        } finally { h.account.dispose(); await connection?.dispose(); }
+    });
+
     it('continues the same saved Workflow Run only after the person accepts the Home terms', async () => {
         const h = await createHarness();
         const { Modal } = await import('@/modal');
@@ -1261,7 +1322,18 @@ describe('UI Workflow Action front door', () => {
         let currentnessReads = 0;
         let listReads = 0;
         const observedRequest: typeof request = async (url, init) => {
-            const path = new URL(String(url)).pathname;
+            const { pathname: path, searchParams } = new URL(String(url));
+            if (path === '/v1/account/profile' && searchParams.get('includeRepairCandidates') === '1') {
+                // This Account has no shared items to repair during the Workflow projection reads.
+                return json({
+                    ...profileDefaults,
+                    id: h.context.runtimeAccountId,
+                    repairCandidates: {
+                        artifacts: false, tasks: false, savedSecrets: false, teamLabels: false,
+                        machinePresets: false, sessionMetadataUpgrades: false, collections: false,
+                    },
+                });
+            }
             if (path === '/v1/account/encryption/currentness') currentnessReads++;
             if (path === '/v3/automations/runs/workflow-storage' && JSON.parse(String(init?.body)).operation === 'list') {
                 listReads++;

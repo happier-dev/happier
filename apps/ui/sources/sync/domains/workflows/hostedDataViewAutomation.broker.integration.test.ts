@@ -49,9 +49,10 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { createWorkflowAutomationHttpBoundary, selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { answerSourceDeclaredAccountPluginForHome } from '@/dev/testkit/harness/portableAccountPlugin';
 import { installBundledPluginUiDeclarationsForTest } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -66,7 +67,11 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) => (await impo
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 
-it('retries the committed schedule and preserves report approvals through replacements', async () => {
+it.each([
+    { name: 'retries the committed schedule and preserves report approvals through replacements', companionCheck: null },
+    { name: 'Monitoring Stop removes the Home check and its armed companion Workflow', companionCheck: 'stop' },
+    { name: 'Monitoring Undo restores the companion Workflow for the restored Home check', companionCheck: 'undo' },
+] as const)('$name', async ({ companionCheck }) => {
     const accountId = 'installed-account';
     const homeId = `srv_${'d'.repeat(32)}`;
     const serverUrl = 'https://data-view-authoring.test';
@@ -101,21 +106,40 @@ it('retries the committed schedule and preserves report approvals through replac
     let startsAt = Date.now() - 86_400_000;
     let askedView: AutomationCloudDataViewTarget | undefined;
     const automations = createWorkflowAutomationHttpBoundary();
+    // Only the exact schedule review includes the Broker delivery review.
+    const listRows = () => [...automations.rows.values()].map(({ hostedDataViewDeliveryReview: _review, ...row }) => row);
     home.answer(serverId, 'POST /v3/automations/query', { select: async (raw, { url, init }) => {
         if (typeof raw === 'object' && raw !== null && 'proposedSchedule' in raw) {
             return { body: { status: 'ready', nextRunAt: startsAt } };
         }
-        const response = await automations.handle(new URL(url), init);
-        if (!response?.ok) throw new Error('Expected the Home to list schedules');
-        return { body: await response.json() };
+        if (typeof raw === 'object' && raw !== null && 'details' in raw && raw.details === true) {
+            return { body: selectWorkflowAutomationDetailsFixture(listRows(), raw) };
+        }
+        if (typeof raw === 'object' && raw !== null && 'triggerEventDeclarations' in raw) {
+            const response = await automations.handle(new URL(url), init);
+            if (!response?.ok) throw new Error('Expected the Home to answer event declarations');
+            return { body: await response.json() };
+        }
+        return { body: selectWorkflowAutomationListFixture(listRows(), raw) };
     } });
-    home.answer(serverId, 'GET /v3/automations', { select: async (_raw, { url, init }) => {
-        const response = await automations.handle(new URL(url), init);
-        if (!response?.ok) throw new Error('Expected the Home to list schedules');
-        return { body: await response.json() };
-    } });
+    home.answer(serverId, 'GET /v3/automations', { select: (_raw, { url }) => ({
+        body: selectWorkflowAutomationListFixture(listRows(), Object.fromEntries(new URL(url).searchParams)),
+    }) });
     home.answer(serverId, 'POST /v3/automations', { select: async (raw, request) => {
         const create = AutomationDefinitionCreateRequestSchema.parse(raw);
+        if (create.workflowDefinitionId) {
+            const response = await automations.handle(new URL(request.url), request.init);
+            if (!response?.ok) throw new Error('Expected the Home to create the companion trigger');
+            const path = `/v3/automations/${create.automationId}`;
+            for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) {
+                home.answer(serverId, `${method} ${path}`, { select: async (_input, detail) => {
+                    const reply = await automations.handle(new URL(detail.url), detail.init);
+                    if (!reply) throw new Error('Expected the companion trigger storage');
+                    return { status: reply.status, body: await reply.json() };
+                } });
+            }
+            return { body: await response.json() };
+        }
         askedView = create.cloudDataView;
         const reviewedStart = create.triggers[0]?.intervalStartsAt;
         expect(reviewedStart).toBe(startsAt);
@@ -901,6 +925,75 @@ it('retries the committed schedule and preserves report approvals through replac
                 expect(automations.rows.get(checkId)).toMatchObject({ name: 'Audience', enabled: true, assignments: [] });
                 answerCheck(checkId);
 
+                if (companionCheck) {
+                    const { findHomeCheckLookSet, saveHomeCheckLook } = await import('@/components/workflows/checks/homeCheckLook');
+                    const { stopMonitoringMetricCheck } = await import('@/components/workflows/checks/monitoringMetricChecks');
+                    const { createCheckLookStep } = await import('@/components/workflows/checks/useCheckEdit');
+                    const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+                    const { getWorkflowDefinition } = await import('./workflowDefinitionActions');
+                    await home.setActionPolicy(serverId, ['workflow.definition.create', 'workflow.definition.get', 'workflow.definition.delete'], 'ui', 'allowed');
+                    const record = await readSaved(checkId);
+                    const check = { automationId: checkId, triggerId: record.triggerId };
+                    const { source } = windowRead;
+                    const granularity = 'day';
+                    const machineId = 'analysis-computer';
+                    const machine = await answerExternalActionAccountForHome(home, serverId, { actionId: 'action.invoke', machineId, tokenEpoch: 0,
+                        execute: () => { throw new Error('Managing a companion must not start its Agent'); } });
+                    home.answer(serverId, 'GET /v1/machines', { body: [machine.projectMachineRow()] });
+                    const step = {
+                        ...createCheckLookStep('Audience', true),
+                        execution: { permissionMode: 'read-only', agentTarget: { kind: 'agent', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } },
+                        document: { text: 'Find the cause of the audience drop.', references: [], attachments: [] },
+                    } satisfies ReturnType<typeof createCheckLookStep>;
+                    await saveHomeCheckLook(check, { stored: null, step, name: 'Audience', machineId,
+                        source: { viewRef: source.viewRef, granularity } }, accountLifetime);
+                    const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime });
+                    const companion = findHomeCheckLookSet(await list(), check);
+                    if (companion?.target?.kind !== 'workflow') throw new Error('Expected the saved companion Workflow');
+                    expect(companion).toMatchObject({ enabled: true, triggers: [{ kind: 'pluginEvent', enabled: true }] });
+                    const saved = await getWorkflowDefinition({ definitionId: companion.target.ref, accountLifetime });
+                    expect(saved.definition).toMatchObject({ blocks: [{ document: step.document }] });
+
+                    home.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: raw => {
+                        expect(raw).toMatchObject({ operation: 'readings', triggerIds: [check.triggerId] });
+                        return { body: { readingsByTriggerId: { [check.triggerId]: [] } } };
+                    } });
+                    const stopped = await stopMonitoringMetricCheck(check, accountLifetime);
+                    if (stopped.kind !== 'removed') throw new Error('Expected Stop to remove the check without history');
+                    expect(automations.rows.get(checkId)?.triggers ?? []).toHaveLength(0);
+
+                    if (companionCheck === 'stop') {
+                        expect.soft(findHomeCheckLookSet(await list(), check), 'Stop must remove the companion trigger').toBeUndefined();
+                        expect(home.artifacts(serverId).read(saved.definitionId), 'Stop must remove the companion Workflow').toBeNull();
+                        return;
+                    }
+
+                    const remaining = [...automations.rows.keys()];
+                    const approvalWindow = await renderScreen(createElement(ModalProvider, null, null));
+                    try {
+                        const undone = stopped.undo();
+                        await approve(approvalWindow);
+                        await undone;
+                    } finally {
+                        await approvalWindow.unmount();
+                    }
+                    const restored = [...automations.rows.values()].find(item => !remaining.includes(item.id) && item.observationOnly);
+                    if (!restored) throw new Error('Expected Undo to restore the Home check');
+                    answerCheck(restored.id);
+                    const back = await readSaved(restored.id);
+                    expect(back.value).toEqual(record.value);
+                    const restoredCheck = { automationId: restored.id, triggerId: back.triggerId };
+                    const armed = findHomeCheckLookSet(await list(), restoredCheck);
+                    expect(armed, 'Undo must arm the companion for the restored Home check').toMatchObject({
+                        enabled: true, triggers: [{ enabled: true, homeViewCheck: { ...restoredCheck, viewId: artifactId, viewRevision: 1 } }],
+                    });
+                    if (armed?.target?.kind !== 'workflow') throw new Error('Expected a restored companion Workflow');
+                    const reopened = await getWorkflowDefinition({ definitionId: armed.target.ref, accountLifetime });
+                    expect(reopened.definition).toEqual({ ...saved.definition,
+                        homeViewCheck: { ...restoredCheck, viewRef: source.viewRef, granularity } });
+                    return;
+                }
+
                 const firstCheck = permissionOf(checkId);
                 const started = await readSaved(checkId);
                 await useWindow(started, async window => {
@@ -951,7 +1044,13 @@ it('retries the committed schedule and preserves report approvals through replac
                 expect(permissionOf(checkId)).toEqual(beforeMonitoringPause);
                 expect(await withdrawn(beforeMonitoringPause)).toBe(false);
 
-                await stopMonitoringMetricCheck(monitoringRow, accountLifetime);
+                home.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: raw => {
+                    expect(raw).toMatchObject({ operation: 'readings', triggerIds: [monitoringRow.triggerId] });
+                    return { body: { readingsByTriggerId: { [monitoringRow.triggerId]: [
+                        { runId: 'earlier-look', reading: { at: startsAt, outcome: 'good', value: 31, limits: [30] } },
+                    ] } } };
+                } });
+                await expect(stopMonitoringMetricCheck(monitoringRow, accountLifetime)).resolves.toMatchObject({ kind: 'stopped' });
                 expect(await withdrawn(beforeMonitoringPause)).toBe(true);
                 const approvalWindow = await renderScreen(createElement(ModalProvider, null, null));
                 try {
@@ -974,16 +1073,13 @@ it('retries the committed schedule and preserves report approvals through replac
                 const running = permissionOf(checkId);
                 await useWindow(await readSaved(checkId), async window => {
                     await window.pressByTestIdAsync('view-check.stop');
-                    await vi.waitFor(() => expect(window.findByTestId('view-check.undo'), window.getTextContent()).not.toBeNull());
-                    expect(automations.rows.has(checkId)).toBe(false);
-                    expect(await withdrawn(running)).toBe(true);
-                    await window.pressByTestIdAsync('view-check.undo');
-                    await approve(window);
                     await closed(window);
+                    expect(window.findByTestId('view-check.undo')).toBeNull();
                 });
-                const backId = newCheck(before);
-                answerCheck(backId);
-                expect((await readSaved(backId)).value).toEqual(limited.value);
+                expect(await withdrawn(running)).toBe(true);
+                const kept = await readSaved(checkId);
+                expect(kept.set.triggers).toMatchObject([{ id: monitoringRow.triggerId, enabled: false }]);
+                expect(kept.value).toEqual(limited.value);
                 startsAt = reportStart;
 
                 const saved = automations.rows.get(automationId)!;

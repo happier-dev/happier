@@ -93,7 +93,7 @@ export class WorkflowTriggerSnapshotRestoreError extends Error {
     }
 }
 
-function readSavedTriggerDefinition(saved: WorkflowTriggerSetV1['triggers'][number],
+export function readSavedTriggerDefinition(saved: WorkflowTriggerSetV1['triggers'][number],
     acknowledged?: WorkflowTriggerKnownDefinitions): AutomationTriggerDefinitionInput | null {
     switch (saved.kind) {
         case 'action': {

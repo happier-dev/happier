@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { MetricCheckLimit, MetricCheckReading, MetricCheckReadingState, MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
+import type { MetricCheckLimit, MetricCheckReading, MetricCheckReadingState, MetricCheckRow, MetricCheckStopResult } from '@/components/workflows/checks/monitoringMetricChecks';
 import { formatCheckNumber } from '@/components/workflows/checks/checkFormat';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
@@ -38,7 +38,7 @@ export type MetricCheckRowActions = Readonly<{
   /** Left out while a check can only be stopped: the menu then offers no pause. */
   pause?: (row: MetricCheckRow, until: number) => Promise<void>;
   resume: (row: MetricCheckRow) => Promise<void>;
-  stop: (row: MetricCheckRow) => Promise<Readonly<{ undo: () => Promise<void> }>>;
+  stop: (row: MetricCheckRow) => Promise<MetricCheckStopResult>;
   /** Looks once, between its own times. `look` ends when that look did, and throws why there was none. */
   checkNow?: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
