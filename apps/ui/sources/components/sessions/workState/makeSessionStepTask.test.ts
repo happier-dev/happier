@@ -212,7 +212,8 @@ it.each<Fault>(['none', 'refused-link', 'lost-link-reply', 'lost-create-reply'])
                         plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
                         contribution: { id: TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1}` },
                         surface: 'ui', accountScope: scope, invokedAtMs: 1, signal: new AbortController().signal,
-                        services: { actions, storage, targetedContributions } as TriageDataActionContext['services'],
+                        // The handler's service boundary: only the three services this Action uses are simulated.
+                        services: { actions, storage, targetedContributions } as unknown as TriageDataActionContext['services'],
                     });
                     return settlement;
                 },
