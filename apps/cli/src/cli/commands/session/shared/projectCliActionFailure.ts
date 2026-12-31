@@ -37,7 +37,7 @@ import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/p
 import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { describeTeamCredentialRefusal } from './teamCredentialRefusalText';
+import { describeDirectSharedSignInRefusal, describeTeamCredentialRefusal } from './teamCredentialRefusalText';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { formatHomeSignInAgain } from '@/auth/formatHomeSignInAgain';
 
@@ -111,6 +111,13 @@ export function resolveActionFailureMessage(
   details?: unknown,
   options?: CliActionFailurePresentationOptions,
 ): string | undefined {
+  const spawnDetail = isRecord(details) ? normalizeSpawnSessionErrorDetail(details.errorDetail) : undefined;
+  const launchCode = isRecord(details) && isRecord(details.launchError) ? details.launchError.code : undefined;
+  const sharedSignIn = describeDirectSharedSignInRefusal(launchCode)
+    ?? describeDirectSharedSignInRefusal(readSpawnSessionRefusalCode(spawnDetail))
+    ?? describeDirectSharedSignInRefusal(failureCause?.errorCode)
+    ?? describeDirectSharedSignInRefusal(errorCode);
+  if (sharedSignIn) return sharedSignIn;
   switch (readManagedWakeFailureCopyKind(failureCause)) {
     case 'startFailed':
       return managedWakeFailureEnglish.startFailed();
@@ -212,7 +219,7 @@ export function resolveActionFailureMessage(
     return details.recovery.instruction;
   }
   if (options?.actionId === SESSION_OPEN_ACTION_ID_V1 || options?.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    const detailCode = isRecord(details) ? readSpawnSessionRefusalCode(normalizeSpawnSessionErrorDetail(details.errorDetail)) : null;
+    const detailCode = readSpawnSessionRefusalCode(spawnDetail);
     const diagnostics = isRecord(details) && isRecord(details.failureCause) ? details.failureCause : null;
     if ([errorCode, failureCause?.errorCode, detailCode, diagnostics?.errorCode].includes('AGENT_RESUME_PROVIDER_STATE_MISSING')) {
       return 'The Agent could not reopen this conversation. Open this Session in the Happier app and choose Continue with history.';

@@ -1403,7 +1403,7 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             const directRefusal = bridge.getPublic(picked.runId)?.error;
             expect(directRefusal).toMatchObject({ code: refusal?.code, details: refusal?.details });
             expect(describeTeamCredentialRefusal(directRefusal?.code, directRefusal?.details))
-              .toBe('You no longer have access to this Team model. Choose another model.');
+              .toBe('You no longer have access to this shared model. Choose another model.');
             expect(homeReads).toContain('/v1/teams/credential-resources/entitled/list');
             expect(homeReads).not.toContain(groupPath);
           }

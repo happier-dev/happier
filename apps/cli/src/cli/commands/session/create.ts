@@ -1,3 +1,4 @@
+import { describeDirectSharedSignInRefusal } from './shared/teamCredentialRefusalText';
 import chalk from 'chalk';
 import { randomUUID } from 'node:crypto';
 import { resolveSessionSpawnCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -282,8 +283,10 @@ export async function cmdSessionCreate(
   if (created.type === 'error') {
     const { type: _type, code, retryable, ...cause } = created;
     const providerCode = 'providerError' in cause ? cause.providerError?.code : undefined;
-    const providerMessage = providerCode === 'provider_not_enabled_on_machine' || providerCode === 'provider_gateway_machine_offline'
-      ? resolveActionFailureMessage(undefined, undefined, code, cause) : undefined;
+    const launchError = 'launchError' in created ? created.launchError : undefined;
+    const providerMessage = describeDirectSharedSignInRefusal(launchError?.code)
+      ?? (providerCode === 'provider_not_enabled_on_machine' || providerCode === 'provider_gateway_machine_offline'
+        ? resolveActionFailureMessage(undefined, undefined, code, cause) : undefined);
     const error = { code, ...(retryable ? { retryable: true } : {}), ...cause,
       ...(providerMessage ? { message: providerMessage } : {}) };
     if (structuredCreationOutput) {
@@ -294,7 +297,6 @@ export async function cmdSessionCreate(
       });
       return;
     }
-    const launchError = 'launchError' in created ? created.launchError : undefined;
     const launchMessage = code === 'agent_signed_out'
       || launchError?.code === 'server_unreachable'
       || launchError?.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE

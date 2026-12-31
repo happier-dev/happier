@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { describeDirectSharedSignInRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isDeepStrictEqual } from 'node:util';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
@@ -513,6 +515,9 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
                         diagnostics: error.diagnostics,
                     }),
                 };
+            }
+            if (error instanceof PairingContentRelinkRequiredError) {
+                return { ok: false, result: projectSpawnValidationFailure(error.code, describeDirectSharedSignInRefusal(error.code)) };
             }
             const pluginFailure = isPluginError(error)
                 ? { code: error.code, message: sanitizeConnectedServiceDiagnosticString(error.message.trim()) }

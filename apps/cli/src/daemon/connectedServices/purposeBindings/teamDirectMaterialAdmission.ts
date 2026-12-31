@@ -6,6 +6,8 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { connectedAccountListedAccountOutOfScope as listedAccountOutOfScope } from '@happier-dev/cli-common/connectedAccounts';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1, DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { describeDirectSharedSignInRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { presentSessionTeamCredentialRefusalPreview } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
 import { TEAM_AUTHENTICATION_REQUIRED_MESSAGE, projectTeamDirectMaterialReconnectDenialV1, type TeamCredentialDirectMaterialOperationFailure, type TeamCredentialDirectMaterialUnavailableReason } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
@@ -17,13 +19,6 @@ export function teamDirectMaterialFailure(
   service: QualifiedConnectedAccountRef['service'],
 ): PluginError {
   switch (reason) {
-    case 'preparing':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_material_preparing',
-        message: 'Shared Connected Account access is still being prepared',
-        retryable: true,
-        remediation: { kind: 'retry' },
-      });
     case 'temporarily_unavailable':
       return new PluginError({
         code: 'plugin_connected_account_direct_material_temporarily_unavailable',
@@ -31,25 +26,23 @@ export function teamDirectMaterialFailure(
         retryable: true,
         remediation: { kind: 'retry' },
       });
+    case 'preparing':
     case 'source_changed':
+    case 'recipient_binding_changed': {
+      const code = DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1[reason];
       return new PluginError({
-        code: 'plugin_connected_account_direct_material_source_changed',
-        message: 'The shared Connected Account source changed and is being updated',
+        code,
+        message: describeDirectSharedSignInRefusal(code),
         retryable: true,
         remediation: { kind: 'retry' },
       });
-    case 'recipient_binding_changed':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_material_recipient_binding_changed',
-        message: 'This device needs current Account encryption material before using the shared Connected Account',
-        remediation: { kind: 'openSettings', path: '/settings/account/security' },
-      });
+    }
     case 'team_seat_required':
       return teamDirectMaterialOperationFailure({ error: reason });
     case 'access_removed':
       return new PluginError({
-        code: 'plugin_connected_account_direct_access_removed',
-        message: 'Access to the shared Connected Account was removed',
+        code: DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1,
+        message: describeDirectSharedSignInRefusal(DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1),
         remediation: { kind: 'selectAccount', service },
       });
     case 'disabled':

@@ -11120,7 +11120,7 @@ const enSession = {
       team_credential_model_selection_required: 'Choose a Team model before starting this session.',
       team_credential_binding_not_current: "The Team model connection on this machine was reset. Send your message again.",
       ACCOUNT_SETTINGS_SCOPE_CHANGED: "Your account settings changed while this session was starting. Start the session again.",
-      resource_corrupt: 'The selected Team credential needs repair. Ask its owner to repair it, then retry the session.',
+      resource_corrupt: 'The selected shared sign-in needs repair. Ask its owner to repair it, then retry the session.',
       policy_denied: 'Team policy does not permit this credential use. Review the Team policy before retrying the session.',
       connected_account_purpose_catalog_unavailable: "Default Connected Accounts are temporarily unavailable. Retry starting the session.",
       connected_services_default_settings_invalid: "Default Connected Account settings are invalid. Review Connected Accounts, then retry starting the session.",
@@ -11178,19 +11178,20 @@ const enSession = {
     teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
       `This Team allows only ${allowed} effort for this model, and this Agent can run ${runnable}.`,
     /** After Home accepted the start: the Session exists. A reason from teamCredentialBinding follows, or the second sentence. */
-    teamCredentialSessionCreated: "The session was created, but it couldn’t start with the shared Team credential.",
+    teamCredentialSessionCreated: "The session was created, but it couldn’t start with the shared sign-in.",
     teamCredentialTryAgain: "Try again in a moment, or start a new session with another credential.",
     teamCredentialBinding: {
-      invalid_input: "This session’s Team model choice couldn’t be read. Choose the Team model again.",
-      feature_disabled: "This Home doesn’t offer Team models. Choose another model.",
-      session_missing: "The session was removed before its Team model was set up. Start a new session.",
-      session_owner_mismatch: "This session belongs to another account, so its Team model can’t be set up from here. Start a new session.",
-      resource_missing: "This Team model is no longer shared. Choose another model.",
-      resource_changed: "The Team’s shared model was updated. Choose it again for a new session.",
-      access_removed: "You no longer have access to this Team model. Choose another model.",
-      disabled: "This Team model is turned off. Choose another model.",
-      source_owner_required: "Only the person who shared this Team model can use it here. Choose another model.",
-      source_replaced_or_missing: "This Team model’s connection was replaced or removed. Ask the person who shared it to set it up again.",
+      sharedSignInWaiting: "This shared sign-in is waiting for the computer of the person who shared it. Try again once that computer is online, or choose another account.",
+      invalid_input: "This session’s shared model choice couldn’t be read. Choose the shared model again.",
+      feature_disabled: "This Home doesn’t offer shared models. Choose another model.",
+      session_missing: "The session was removed before its shared model was set up. Start a new session.",
+      session_owner_mismatch: "This session belongs to another account, so its shared model can’t be set up from here. Start a new session.",
+      resource_missing: "This model is no longer shared. Choose another model.",
+      resource_changed: "This shared model was updated. Choose it again for a new session.",
+      access_removed: "You no longer have access to this shared model. Choose another model.",
+      disabled: "This shared model is turned off. Choose another model.",
+      source_owner_required: "Only the person who shared this model can use it here. Choose another model.",
+      source_replaced_or_missing: "This shared model’s connection was replaced or removed. Ask the person who shared it to set it up again.",
       runTeamContextRequired: "This model is shared for Team work only. Choose another model.",
       ownStartRequired: "Only a session you start yourself can use this key. Choose another account, or a key that Happier delivers itself.",
       runTeamVisibilityRequired: "This model requires work that its Team can see. Choose another model.",
@@ -11202,7 +11203,7 @@ const enSession = {
       presetSeatRequired: "This Team preset needs a Team seat. Ask a Team admin for one, or choose another preset.",
     } satisfies Record<Exclude<SessionTeamCredentialBindingRejectionV1, 'connected_service_credential_reconnect_required' | 'broker_unavailable' | 'resource_corrupt' | 'update_required' | 'model_not_allowed'>, string>
       // The Run wording of team_context_required / team_visibility_required (presentRunTeamCredentialRejection).
-      & Record<'ownStartRequired' | 'runTeamContextRequired' | 'runTeamVisibilityRequired' | 'presetSeatRequired', string>,
+      & Record<'ownStartRequired' | 'runTeamContextRequired' | 'runTeamVisibilityRequired' | 'sharedSignInWaiting' | 'presetSeatRequired', string>,
   },
   agentAuthRequired: {
     /** What failed, before the step that fixes it, on the transcript's failure line. */

@@ -430,14 +430,11 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const issue = message.pendingDeliveryRuntimeIssue;
     if (reason === 'team_access_removed' && (issue?.source === 'team_credential' || message.pendingDeliveryDisposition)) {
         const share = readUnsentDirectShareWithdrawalV1(issue);
-        const end = t('errors.sentenceEnd');
         return {
             labelKey: 'session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved',
             statusLabelKey: message.pendingDeliveryDisposition === 'rejected_before_effect'
                 ? 'session.askRecord.notSent' : 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
-            message: share === 'team' ? t('session.startFailure.teamCredentialBinding.access_removed')
-                : share === 'personal' ? `${t('session.accessWithdrawn')}${end} ${t('reviewWalkthrough.detail.chooseAnotherModel')}${end}`
-                    : t('session.accessWithdrawn'),
+            message: share ? t('session.startFailure.teamCredentialBinding.access_removed') : t('session.accessWithdrawn'),
             isUnknown: false,
         };
     }

@@ -16,7 +16,7 @@ import { SessionCreationCurrentnessFailureV1Schema, type SessionSpawnLaunchError
 import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
-import { presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentDirectSharedSignInStartupRefusal, presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { presentProjectCrewStartRefusal } from '@/components/projects/sessionDefaults/presentProjectCrewReference';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
@@ -200,7 +200,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
         if (cause.errorCode?.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)) {
             const reason = readTeamCredentialRefusalCodeV1(cause.errorCode);
             return [t('session.startFailure.teamCredentialSessionCreated'),
-                reason ? presentSessionTeamCredentialBindingRejection(reason) : t('session.startFailure.teamCredentialTryAgain')].join(' ');
+                reason ? presentSessionTeamCredentialBindingRejection(reason)
+                    : presentDirectSharedSignInStartupRefusal(cause.errorCode) ?? t('session.startFailure.teamCredentialTryAgain')].join(' ');
         }
     }
 
@@ -225,6 +226,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
             : t('session.startFailure.cause.teamCredential');
     }
 
+    const sharedSignIn = presentDirectSharedSignInActionRefusal(result.errorCode, result.failureCause);
+    if (sharedSignIn) return sharedSignIn;
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
     const message = presentSessionCreationRefusal(result.errorCode, result.failureCause) ?? t(key);
     return key === 'newSession.failedToStart'
@@ -357,6 +360,11 @@ function presentCancelledStart(code: string): string | null {
     return code === 'cancelled' || code === 'action_cancelled' ? t('inbox.actionOperations.status.cancelled') : null;
 }
 
+function presentDirectSharedSignInActionRefusal(code: string, cause?: ActionFailureCauseV1): string | null {
+    return presentDirectSharedSignInStartupRefusal(code)
+        ?? (cause && !('kind' in cause) ? presentDirectSharedSignInStartupRefusal(cause.errorCode) : null);
+}
+
 function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV1): string | null {
     const known = describeCrewRowStartRefusal(code) ?? presentCancelledStart(code);
     if (known) return known;
@@ -401,7 +409,8 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
 /** A refusal carried as a spawn error detail reads the same words as a refused Session start. */
 export function resolveSessionSpawnErrorDetailFailureMessage(detail: SpawnSessionErrorDetail | undefined): string | null {
     if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR) {
-        return teamCredentialReconnectPresentation(detail.teamCredential?.reasonCode)?.message ?? null;
+        return teamCredentialReconnectPresentation(detail.teamCredential?.reasonCode)?.message
+            ?? presentDirectSharedSignInStartupRefusal(detail.code);
     }
     if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR && detail.providerError.missingPresetSecret) {
         return presentMissingPresetSecret(detail.providerError.missingPresetSecret);
@@ -440,6 +449,8 @@ function resolveSessionSpawnNewResultFailureBody(
         formatSessionSpawnFailureCode(message, code, codePlacement);
     const teamReconnect = teamCredentialReconnectPresentation(launchError?.teamCredential?.reasonCode);
     if (launchError && teamReconnect) return withCode({ message: teamReconnect.message, code: launchError.code });
+    const sharedSignIn = presentDirectSharedSignInStartupRefusal(launchError?.code ?? failureCause?.code);
+    if (sharedSignIn) return sharedSignIn;
     const multiProviderPoolFailure = readSessionSpawnMultiProviderPoolFailure(result);
     if (multiProviderPoolFailure) {
         const key = multiProviderPoolFailure === 'multi_provider_pool_mapping_unavailable' ? 'multiProviderPools.missingMapping'
@@ -451,8 +462,12 @@ function resolveSessionSpawnNewResultFailureBody(
     if (result.type === 'error' && result.code === 'session_team_credential_binding_rejected') {
         return presentSessionTeamCredentialBindingRejection(result.reason);
     }
-    const refusal = result.type === 'error' ? presentSessionCreationRefusal(result.code, projectSessionSpawnNewRefusalFailureV1(result).failureCause) : null;
-    if (refusal) return refusal;
+    if (result.type === 'error') {
+        const { errorCode, failureCause: refusalCause } = projectSessionSpawnNewRefusalFailureV1(result);
+        const refusal = presentDirectSharedSignInActionRefusal(errorCode, refusalCause)
+            ?? presentSessionCreationRefusal(result.code, refusalCause);
+        if (refusal) return refusal;
+    }
     if (result.type === 'error' && (result.code === SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD
         || result.code === SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING)) {
         const path = result.launchError?.policyPath;
@@ -633,7 +648,8 @@ export function resolveSessionSpawnNewOperationFailureMessage(
     const failure = operation.error;
     if (!failure) return t('newSession.failedToStart');
     return resolveRequesterAccountMaterialCauseCopy(failure.errorCode, failure.failureCause)
-        ?? presentSessionCreationRefusal(failure.errorCode) ?? t('errors.errorWithCode', {
+        ?? presentDirectSharedSignInActionRefusal(failure.errorCode, failure.failureCause)
+        ?? presentSessionCreationRefusal(failure.errorCode, failure.failureCause) ?? t('errors.errorWithCode', {
         message: t('newSession.failedToStart'),
         code: sessionSpawnFailureDisplayCode(failure),
     });

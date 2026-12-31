@@ -2420,8 +2420,7 @@ describe('PendingMessagesTranscriptBlock', () => {
             pendingMessages={storage.getState().sessionPending.s1?.messages ?? []} discardedMessages={[]} />);
         expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:withdrawn')?.props.children).toBe(t('session.askRecord.notSent'));
         expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:withdrawn')?.props.children)
-            .toBe(share === 'team' ? t('session.startFailure.teamCredentialBinding.access_removed')
-                : `${t('session.accessWithdrawn')}${t('errors.sentenceEnd')} ${t('reviewWalkthrough.detail.chooseAnotherModel')}${t('errors.sentenceEnd')}`);
+            .toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
         expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'));
     });
 

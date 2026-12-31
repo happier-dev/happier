@@ -150,7 +150,10 @@ describe('TeamCredentialDirectMaterialClient', () => {
       status: 'ready' as const, recipientMode: 'e2ee' as const, stored,
       expected: { ...payload, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(payload.sourceMember) },
     };
-    vi.mocked(fetchTeamCredentialDirectMaterial).mockResolvedValueOnce(read).mockResolvedValueOnce(read);
+    vi.mocked(fetchTeamCredentialDirectMaterial)
+      .mockResolvedValueOnce(read)
+      .mockResolvedValueOnce(read)
+      .mockResolvedValueOnce({ status: 'unavailable', reason: 'recipient_binding_changed' });
     const recoveryLocator = new Uint8Array(32).fill(28);
     const rotatedOnly = createRequesterTeamCredentialDirectMaterialClient({
       credentials: { token: 'token', encryption: {
@@ -168,6 +171,7 @@ describe('TeamCredentialDirectMaterialClient', () => {
     });
     const input = { ...use, resourceId: payload.resourceId, teamId: payload.teamId };
     await expect(retainedClassical.open(input)).resolves.toEqual({ ok: true, payload });
+    await expect(rotatedOnly.open(input)).rejects.toMatchObject({ code: 're_link_required' });
     await expect(rotatedOnly.open(input)).resolves.toEqual({ ok: false, reason: 'recipient_binding_changed' });
   });
 

@@ -10,6 +10,7 @@ import { expect, it, onTestFinished } from 'vitest';
 
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { presentUiProviderSpawnFailure } from '@happier-tests/ui-provider-failure-presentation';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ConnectedServiceCredentialHealthV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -237,17 +238,18 @@ it.each([
   const modelSelection = { v: 2, updatedAt: Date.now(), ref: { source: 'native',
     agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: agent === 'claude' ? 'claude-sonnet-4-6' : 'gpt-5.4' } } as const;
   if (sharedResourceRevision === undefined) throw new Error('The discovered Direct share has no revision');
-  const start = async () => joinSessionStart(member, machine.target.serverId, await member.executeAsPerson('session.spawn_new', {
+  const connectedServices = { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: {
+    source: 'team_resource', resourceId, deliveryMode: 'direct', disclosedMember: ref,
+  } } } as const;
+  const start = async ({ selectModel = true } = {}) => joinSessionStart(member, machine.target.serverId, await member.executeAsPerson('session.spawn_new', {
     executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
-    agentTarget, modelSelection,
+    agentTarget, ...(selectModel ? { modelSelection } : {}),
     terminal: { mode: 'plain' }, ...(teamId ? { primaryTeamId: teamId } : {}),
     ...(agent === 'codex' ? { teamCredentialBindings: [{
       v: 1, slot: { kind: 'connected_service_purpose', purpose: { consumer: agentTarget.identity, purpose: 'primary' } },
       resourceId, teamId, expectedResourceRevision: sharedResourceRevision, deliveryMode: 'direct',
     }] } : {}),
-    connectedServices: { v: 2, bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: {
-      source: 'team_resource', resourceId, deliveryMode: 'direct', disclosedMember: ref,
-    } } },
+    connectedServices,
   }));
   const started = await start();
   if (!started.ok) throw new Error(`Session spawn refused: ${started.errorCode} ${started.error}`);
@@ -315,6 +317,20 @@ it.each([
       const changed = await openSelected();
       expect(changed.status, JSON.stringify(changed.data)).toBe(200);
       expect(changed.data).toMatchObject({ status: 'unavailable', reason: 'source_changed' });
+      const waiting = 'This shared sign-in is waiting for the computer of the person who shared it. Try again once that computer is online, or choose another account.';
+      const appStart = await start({ selectModel: false });
+      expect(appStart.ok).toBe(false);
+      if (appStart.ok) throw new Error('The App started a Session during Direct material preparation');
+      const appFailure = SessionSpawnNewActionResultV1Schema.parse(appStart.details);
+      if (appFailure.type !== 'error') throw new Error('The App did not receive a spawn refusal');
+      expect.soft(appFailure, JSON.stringify(appFailure)).toMatchObject({ launchError: { code: 'plugin_connected_account_direct_material_preparing' } });
+      expect.soft(presentUiProviderSpawnFailure(appFailure).message).toBe(waiting);
+
+      const cliStart = await home.createSessionFromArgv(machine, [
+        '--agent', agent, '--connected-services-json', JSON.stringify(connectedServices),
+      ], 'new-session-while-direct-source-changes');
+      expect.soft(cliStart).toMatchObject({ ok: false, error: { message: waiting } });
+
       const staleSend = await sendWithCli('Stopped Send while the source changes');
       expect.soft(staleSend.detail).toMatchObject({ kind: 'launch_error', code: 'plugin_connected_account_direct_material_source_changed' });
       expect.soft(staleSend.message).toEqual(expect.any(String));

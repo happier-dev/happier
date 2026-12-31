@@ -3,6 +3,7 @@ import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/pro
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
+import { DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1, isDirectSharedSignInWaitCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { MachineTargetNotCurrentReasonV1Schema } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
 import { readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -131,6 +132,16 @@ function isTeamCredentialRefusal(code: string): code is ProviderBrokerAdmissionF
     return ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(code).success;
 }
 
+/** The Home's Direct-share wait and this computer's own missing key have different remedies. */
+export function presentDirectSharedSignInStartupRefusal(code: unknown): string | null {
+    if (isDirectSharedSignInWaitCodeV1(code)) return t('session.startFailure.teamCredentialBinding.sharedSignInWaiting');
+    if (code === DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1) return presentSessionTeamCredentialBindingRejection('access_removed');
+    if (code === PAIRING_CONTENT_RELINK_REQUIRED) {
+        return t('settingsAccount.encryptionMachineKeyUnavailable', { name: t('machine.thisMachineInSentence') });
+    }
+    return null;
+}
+
 /** Manual startup repair shared by Run failures, Session creation, and Session wake/open. */
 export function presentSessionStartupFailureRecovery(codes: readonly unknown[]): Readonly<{
     cause: string;
@@ -179,9 +190,8 @@ function resolveSessionStartupFailureCause(
     if (requesterSignIn) return requesterSignIn;
     const unavailableConversation = typeof code === 'string' ? presentUnreachableConversation(code) : null;
     if (unavailableConversation) return unavailableConversation.message;
-    if (code === PAIRING_CONTENT_RELINK_REQUIRED) {
-        return t('settingsAccount.encryptionMachineKeyUnavailable', { name: t('machine.thisMachineInSentence') });
-    }
+    const sharedSignIn = presentDirectSharedSignInStartupRefusal(code);
+    if (sharedSignIn) return sharedSignIn;
     if (code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
         return `${t('machineDetailPage.recovery.enrollmentRequired')}. ${t('machineDetailPage.recovery.enrollmentOwner', { command: KEEP_ENCRYPTION_KEYS_COMMAND })}`;
     }

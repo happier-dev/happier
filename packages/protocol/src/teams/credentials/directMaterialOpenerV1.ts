@@ -1,3 +1,4 @@
+import { PairingContentRelinkRequiredError } from '../../crypto/pairingProvisioning.js';
 export { TEAM_AUTHENTICATION_REQUIRED_MESSAGE } from '../errors.js';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
@@ -107,7 +108,7 @@ export function createTeamCredentialDirectMaterialClient<TOptions extends object
       try {
         input.signal?.throwIfAborted();
         if (recipient.mode === 'e2ee_unavailable' || recipient.mode !== current.recipientMode) {
-          return { ok: false, reason: 'recipient_binding_changed' };
+          throw new PairingContentRelinkRequiredError();
         }
         payload = materializeTeamCredentialDirectMaterialV1({
           stored: current.stored,

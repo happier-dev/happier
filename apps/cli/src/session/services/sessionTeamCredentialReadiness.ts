@@ -12,6 +12,6 @@ export function projectTeamCredentialLaunchReadinessRefusal(
 ) {
   const code = readTeamCredentialLaunchReadinessRefusal(resource, deliveryMode);
   if (!code) return null;
-  const reason = resource.readiness.kind === 'broker_unavailable' ? resource.readiness.reason : undefined;
+  const reason = code === 'broker_unavailable' && resource.readiness.kind === 'broker_unavailable' ? resource.readiness.reason : undefined;
   return { code, ...(reason ? { failureCause: createTeamCredentialLaunchFailureCause(code, phase, reason) } : {}) };
 }
