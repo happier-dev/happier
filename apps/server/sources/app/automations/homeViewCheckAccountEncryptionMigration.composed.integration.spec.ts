@@ -245,10 +245,22 @@ it("switches Account encryption both ways while preserving the Home check link a
         await db.machine.update({ where: machineWhere, data: { active: true } });
         const saved = await db.automation.findUniqueOrThrow({ where: { id: checkId } });
         const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: checkTriggerId } });
+        // A reviewed save enrolls a fresh Broker permission after migration.
+        const reviewedPermission = { permissionId: randomUUID(), permissionDigest: encodeBase64(new Uint8Array(32).fill(18), "base64url") };
         await reconcileAutomationDefinition({ accountId, authentication, automationId: checkId, input: {
             expectedTemplateVersion: saved.templateVersion, name: "Home check", description: null, enabled: true,
             cloudDataView, assignments: [], removedTriggers: [],
-            observationOnly: { ...observationOnly, templateVersion: saved.templateVersion + 1 },
+            observationOnly: {
+                ...observationOnly,
+                templateVersion: saved.templateVersion + 1,
+                brokerDelivery: {
+                    ...brokerDelivery, permission: reviewedPermission, input: { sealedOperand: { keyId: "broker-key", ciphertext: "Yg" } },
+                },
+                brokerDeliveryReview: JSON.stringify({ t: "plain", v: {
+                    automationId: checkId, triggerId: checkTriggerId, artifactId: view.viewArtifactId, permission: reviewedPermission,
+                    readingGrants: {},
+                } }),
+            },
             triggers: [{ kind: "existing", triggerId: checkTriggerId, expectedRevision: trigger.revision,
                 enabled: true, trigger: { kind: "schedule", schedule, advanceRevision: true } }],
         } });
