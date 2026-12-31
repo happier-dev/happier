@@ -21,7 +21,13 @@ export type TaskDeletionCopy = Readonly<{
 }>;
 
 /** Turning one step of an agent's checklist into a saved Task, with Undo and Open beside `made`. */
-export type TaskFromStepCopy = Readonly<{ makeTask: string; made: string; failed: string }>;
+export type TaskFromStepCopy = Readonly<{
+    makeTask: string; made: string; failed: string;
+    /** The Task is saved, its link to the Session was refused or got no answer; `link` is the press that tries it again. */
+    notLinked: string; linkUnsure: string; link: string;
+    /** Nobody knows whether the Task was saved, or deleted by Undo. */
+    saveUnsure: string; undoUnsure: string;
+}>;
 
 export function createTaskDeletionTranslations(copy: TaskDeletionCopy, step: TaskFromStepCopy) {
     return { taskDeletion: copy, taskFromStep: step };

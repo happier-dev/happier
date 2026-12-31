@@ -812,6 +812,18 @@ describe('Internal Task Action revisions', () => {
     expect(fixture.rows).toEqual(committed);
   });
 
+  it('leaves create uncertain after a lost reply when its fresh row is absent', async () => {
+    const read = vi.fn<AccountJsonKvCollectionPort['read']>(async () => ({ value: null, version: -1 }));
+    const mutate = vi.fn<AccountJsonKvCollectionPort['mutate']>(async () => { throw new Error('Connection lost'); });
+    await expect(executeInternalTaskAction({
+      actionId: 'tasks.internal.create', input: { fields: { title: 'Unconfirmed' } },
+      scope: { serverId: 'home', accountId: 'account' }, requireCurrent() {}, createId: () => 'fresh',
+      port: { read, list: async () => [], mutate },
+    })).resolves.toEqual({ status: 'uncertain', reason: 'task_storage_unavailable' });
+    expect(read.mock.calls).toEqual([['todo.index'], ['todo.fresh']]);
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
   it('retains the committed label membership change across equivalent edits', async () => {
     let value: unknown = null;
     let version = -1;

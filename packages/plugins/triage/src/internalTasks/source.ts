@@ -1,4 +1,4 @@
-import { isPluginError, type PluginWorkItemV1 } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginWorkItemV1 } from '@happier-dev/plugin-sdk';
 import { isHostCancellation } from '../hostCancellation.js';
 import {
   hasCompleteTodoMembershipV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoOutsideTakeWorkBlockV1, readTodoReturnAcceptanceV1,
@@ -698,7 +698,10 @@ export async function linkInternalTaskSession(input: TriageSourceLinkSessionInpu
   const result = await context.services.actions.execute('tasks.internal.session.link', { taskId: input.localRef.entryId,
     ...(ownerAccountId === undefined ? {} : { ownerAccountId }),
     session: { sessionId: input.sessionId }, linked: input.linked }, { signal: context.signal });
-  return !isPluginActionApprovalRequestCreated(result) && (result.status === 'linked' || result.status === 'unlinked') ? { status: result.status } : { status: 'failed' };
+  if (isPluginActionApprovalRequestCreated(result)) return { status: 'failed' };
+  if (result.status === 'refused') throw new PluginError({ code: result.reason });
+  if (result.status === 'unknown') throw new PluginError({ code: result.reason, effectAttempted: true });
+  return result.status === 'unavailable' ? { status: 'failed' } : result;
 }
 
 export async function readInternalTaskSessionLinks(input: TriageSourceReadSessionLinksInputV1, context: TaskReadContext,

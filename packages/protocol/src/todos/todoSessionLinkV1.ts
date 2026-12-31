@@ -744,22 +744,25 @@ export function buildTodoSessionLinkKeyV1(session: ResolvedTodoSessionLinkInputV
 export async function applyTodoSessionLinkV1(input: ResolvedTodoSessionLinkInputV1, port: TodoSessionLinkJsonPortV1,
   options: Readonly<{ requireCurrent: () => void; title?: string; publish?: (todo: TodoItemV1, version: number) => void }>): Promise<void> {
   const check = options.requireCurrent;
+  const key = buildTodoSessionLinkKeyV1(input.session);
+  const linked = input.linked !== false;
+  const readLinkState = (row: Awaited<ReturnType<TodoSessionLinkJsonPortV1['read']>>) => {
+    if (row.value === null) throw new TodoSessionLinkErrorV1('task_deleted');
+    const todo = TodoItemV1StoredSchema.parse(row.value);
+    if (todo.id !== input.taskId) throw new TodoSessionLinkErrorV1('task_link_failed');
+    check();
+    const predecessor = todo.linkedSessions?.[input.session.sessionId];
+    const bareMatches = input.scope.serverId === input.session.serverId
+      && (input.ownerAccountId ?? input.scope.accountId) === input.session.accountId && predecessor && predecessor.session === undefined;
+    const qualifiedMatches = todo.linkedSessions?.[key]?.session !== undefined;
+    const matches = linked ? qualifiedMatches || bareMatches : !qualifiedMatches && !bareMatches;
+    return { todo, bareMatches, qualifiedMatches, matches };
+  };
   try {
     check(); let row = await port.read(); check();
-    const key = buildTodoSessionLinkKeyV1(input.session);
     while (true) {
-      if (row.value === null) throw new TodoSessionLinkErrorV1('task_deleted');
-      const todo = TodoItemV1StoredSchema.parse(row.value);
-      if (todo.id !== input.taskId) throw new TodoSessionLinkErrorV1('task_link_failed');
-      check();
-      const predecessor = todo.linkedSessions?.[input.session.sessionId];
-      const bareMatches = input.scope.serverId === input.session.serverId
-        && (input.ownerAccountId ?? input.scope.accountId) === input.session.accountId && predecessor && predecessor.session === undefined;
-      const qualifiedMatches = todo.linkedSessions?.[key]?.session !== undefined;
-      const linked = input.linked !== false;
-      if (linked ? (qualifiedMatches || bareMatches) : (!qualifiedMatches && !bareMatches)) {
-        options.publish?.(todo, row.version); return;
-      }
+      const { todo, bareMatches, qualifiedMatches, matches } = readLinkState(row);
+      if (matches) { options.publish?.(todo, row.version); return; }
       const linkedSessions = { ...todo.linkedSessions };
       const now = Date.now();
       if (linked) linkedSessions[key] = { title: options.title ?? todo.title, linkedAt: now, session: input.session };
@@ -768,7 +771,26 @@ export async function applyTodoSessionLinkV1(input: ResolvedTodoSessionLinkInput
         if (bareMatches) delete linkedSessions[input.session.sessionId];
       }
       const updated: TodoItemV1 = { ...todo, updatedAt: now, linkedSessions };
-      check(); const result = await port.compareAndSet(retainStoredFields(row.value, todo, updated), row.version); check();
+      const value = retainStoredFields(row.value, todo, updated);
+      check();
+      let result: Awaited<ReturnType<TodoSessionLinkJsonPortV1['compareAndSet']>>;
+      try {
+        result = await port.compareAndSet(value, row.version);
+      } catch (error) {
+        let confirmed;
+        try {
+          check();
+          const receipt = await port.read();
+          const state = readLinkState(receipt);
+          if (state.matches) confirmed = { todo: state.todo, version: receipt.version };
+        } catch {
+          throw error;
+        }
+        if (!confirmed) throw error;
+        options.publish?.(confirmed.todo, confirmed.version);
+        return;
+      }
+      check();
       if (result.success) { options.publish?.(updated, result.version); return; }
       row = result;
     }

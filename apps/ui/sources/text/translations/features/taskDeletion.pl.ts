@@ -20,4 +20,9 @@ export const taskDeletion = createTaskDeletionTranslations({
     makeTask: 'Zrób z tego zadanie',
     made: 'Z tego kroku powstało zadanie',
     failed: 'Nie udało się zrobić zadania z tego kroku. Nic nie zapisano.',
+    notLinked: 'Z tego kroku powstało zadanie, ale nie jest połączone z tą sesją.',
+    linkUnsure: 'Z tego kroku powstało zadanie. Może nie być połączone z tą sesją.',
+    link: 'Połącz',
+    saveUnsure: 'Zadanie mogło się nie zapisać. Zanim spróbujesz ponownie, zajrzyj do Zadań.',
+    undoUnsure: 'Zadanie może nadal istnieć. Zajrzyj do Zadań.',
 });

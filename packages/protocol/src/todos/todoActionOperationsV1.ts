@@ -975,7 +975,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     args.requireCurrent();
     const [row, indexRow] = await Promise.all([
       // A new identifier uses the same absent-row CAS as plan adoption.
-      // Create authority does not include reading an existing Task.
+      // Create only reads its own fresh row to confirm a write without a receipt.
       created ? Promise.resolve({ value: null, version: -1 }) : args.port.read(key),
       initialTake ? Promise.resolve(outsideIndex!) : created || transition ? args.port.read('todo.index') : Promise.resolve(null),
     ]);
@@ -1014,14 +1014,22 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       mutations.push({ key: 'todo.index', version: indexRow.version,
         value: retainStoredFields(indexRow.value, index, { undoneOrder, completedOrder }) });
     }
+    const readCommittedAfterWrite = async () => {
+      if (!created && !takeReplay) return null;
+      args.requireCurrent();
+      const committed = await args.port.read(key).catch(() => null);
+      args.requireCurrent();
+      if (!committed) return null;
+      if (!created) return replayFromRow(committed);
+      const saved = todoFromRow(committed);
+      return saved ? { status: 'applied' as const, scope: args.scope,
+        todo: projectOwned(saved, committed.version), ...claimOwnership(saved) } : null;
+    };
     args.requireCurrent();
     writing = true;
     const result = await args.port.mutate(mutations).catch(async (error: unknown) => {
-      if (takeReplay) {
-        args.requireCurrent();
-        const committed = await args.port.read(key).then(replayFromRow, () => null);
-        if (committed !== null) return committed;
-      }
+      const committed = await readCommittedAfterWrite();
+      if (committed !== null) return committed;
       throw error;
     });
     writing = false;
@@ -1035,7 +1043,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     }
     const written = result.results.find(row => row.key === key);
     if (!written || (indexRow !== null && !result.results.some(row => row.key === 'todo.index'))) {
-      const committed = takeReplay ? await args.port.read(key).then(replayFromRow, () => null) : null;
+      const committed = await readCommittedAfterWrite();
       return committed ?? { status: 'uncertain', reason: 'task_receipt_incomplete' };
     }
     return { status: 'applied', scope: args.scope, todo: projectOwned(todo, written.version),

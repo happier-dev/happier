@@ -91,10 +91,8 @@ export const TriageLinkEntryToSessionActionResultV1Schema = defineProtocolObject
 export type TriageLinkEntryToSessionActionResultV1 =
     ReturnType<typeof TriageLinkEntryToSessionActionResultV1Schema.parse>;
 
-/** The durable link write. One Action, one canonical writer beneath it. */
-export const TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 = 'sessions/link-entry-v1';
-
 export {
+    TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,
     TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1,
     TriageReadSourceSessionLinksInputV1Schema, TriageSourceSessionLinksLaneV1Schema,
     TriageReadSourceSessionLinksResultV1Schema, TriageReadSourceSessionLinksActionResultV1Schema,

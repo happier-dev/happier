@@ -20,4 +20,9 @@ export const taskDeletion = createTaskDeletionTranslations({
     makeTask: 'En faire une tâche',
     made: 'Cette étape est maintenant une tâche',
     failed: 'Impossible de faire une tâche de cette étape. Rien n’a été enregistré.',
+    notLinked: 'Cette étape est maintenant une tâche, mais elle n’est pas associée à cette session.',
+    linkUnsure: 'Cette étape est maintenant une tâche. Elle n’est peut-être pas associée à cette session.',
+    link: 'L’associer',
+    saveUnsure: 'La tâche n’a peut-être pas été enregistrée. Regardez dans Tâches avant de réessayer.',
+    undoUnsure: 'La tâche est peut-être encore là. Regardez dans Tâches.',
 });

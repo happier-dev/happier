@@ -20,4 +20,9 @@ export const taskDeletion = createTaskDeletionTranslations({
     makeTask: 'Transformar em tarefa',
     made: 'Este passo agora é uma tarefa',
     failed: 'Não foi possível transformar este passo em tarefa. Nada foi salvo.',
+    notLinked: 'Este passo agora é uma tarefa, mas ela não está vinculada a esta sessão.',
+    linkUnsure: 'Este passo agora é uma tarefa. Talvez ela não esteja vinculada a esta sessão.',
+    link: 'Vincular',
+    saveUnsure: 'Talvez a tarefa não tenha sido salva. Veja em Tarefas antes de tentar de novo.',
+    undoUnsure: 'Talvez a tarefa ainda exista. Veja em Tarefas.',
 });

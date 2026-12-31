@@ -248,6 +248,24 @@ describe('stored Todo session linking', () => {
     expect(published?.linkedSessions).toEqual({ [otherKey]: todo.linkedSessions[otherKey] });
   });
 
+  it('confirms an unlink after its committed write loses its reply', async () => {
+    const scope = { serverId: 'home', accountId: 'account' };
+    const session = { ...scope, sessionId: 'existing' };
+    let row: { value: unknown; version: number } = { value: predecessor, version: 1 };
+    let writes = 0;
+    let published: { todo: TodoItemV1; version: number } | undefined;
+    await applyTodoSessionLinkV1({ scope, taskId: 'task', session, linked: false }, {
+      read: async () => row,
+      compareAndSet: async (value, version) => {
+        writes += 1;
+        row = { value, version: version + 1 };
+        throw new Error('Connection lost after unlink');
+      },
+    }, { requireCurrent: () => {}, publish: (todo, version) => { published = { todo, version }; } });
+    expect(published).toMatchObject({ todo: { linkedSessions: {} }, version: 2 });
+    expect(writes).toBe(1);
+  });
+
   it('does not unlink a bare Session key from a different Account scope', async () => {
     let published: TodoItemV1 | undefined;
     await applyTodoSessionLinkV1({ scope: { serverId: 'home', accountId: 'account' }, taskId: 'task',
