@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View, type ViewStyle } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -88,13 +88,14 @@ export function ReviewWalkSendCard(props: Readonly<{
     return <ScrollView testID="review-one:last" style={styles.scroll} contentContainerStyle={narrow ? styles.sendNarrow : styles.send}>
         <View style={narrow ? null : styles.side}>
             <CardWords title={t('reviewOneByOne.sendTitle', { count: rows.length })} line={t('reviewOneByOne.oneMessage')} />
-            <View style={styles.fan}>{rows.slice(0, 3).map((row, index, fan) => <HappierPressable key={row.rowId} testID={`review-one:chosen:${row.rowId}`} accessibilityRole="button"
-                accessibilityLabel={row.finding.title} onPress={() => props.onOpen(row.rowId)} style={[styles.small, fan.length > 2 ? styles.smallOfThree : null, fan.length > 1 ? FAN[fan.length > 2 ? 3 : 2][index] : null]}>
+            <View style={styles.fan}>{rows.slice(0, 3).map((row, index, fan) => <View key={row.rowId}
+                style={[styles.small, fan.length > 2 ? styles.smallOfThree : null, fan.length > 1 ? FAN[fan.length > 2 ? 3 : 2][index] : null]}><HappierPressable testID={`review-one:chosen:${row.rowId}`} accessibilityRole="button"
+                accessibilityLabel={row.finding.title} onPress={() => props.onOpen(row.rowId)} style={styles.smallPress}>
                 <View style={styles.smallFace}>
                     {props.renderSmall(row.rowId)}
                     <View style={styles.smallTitle}><Text variant="body" emphasis="semiBold" numberOfLines={3}>{row.finding.title}</Text></View>
                 </View>
-            </HappierPressable>)}</View>
+            </HappierPressable></View>)}</View>
         </View>
         <View style={narrow ? styles.messageNarrow : styles.side}>
             <View style={styles.message}>
@@ -139,11 +140,11 @@ function fileAndLine({ finding }: ReviewWalkRow) {
 }
 
 /** Small cards lie a little askew, as if put down by hand. */
-const FAN = {
+const FAN: Readonly<Record<2 | 3, readonly ViewStyle[]>> = {
     2: [{ transform: [{ translateX: 3 }, { translateY: 3 }, { rotate: '-3deg' }] }, { transform: [{ translateX: -3 }, { rotate: '2.5deg' }] }],
     3: [{ transform: [{ translateX: 4 }, { translateY: 4 }, { rotate: '-3deg' }] }, { transform: [{ translateX: -3 }, { translateY: -3 }, { rotate: '1.5deg' }] },
         { transform: [{ translateX: -10 }, { translateY: 7 }, { rotate: '5deg' }] }],
-} as const;
+};
 
 const styles = StyleSheet.create((theme) => ({
     quiet: { color: theme.colors.text.secondary },
@@ -161,6 +162,7 @@ const styles = StyleSheet.create((theme) => ({
     remark: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingVertical: theme.space.s8 },
     fan: { flexDirection: 'row', justifyContent: 'center', alignItems: 'flex-start', marginTop: theme.space.s20, marginBottom: 18 },
     small: { width: '46%', maxWidth: 210, borderRadius: theme.borderRadius.lg, ...shadowLevelStyle(theme.colors.shadowLevels[3]) },
+    smallPress: { borderRadius: theme.borderRadius.lg },
     smallOfThree: { width: '34%' },
     smallFace: { borderRadius: theme.borderRadius.lg, overflow: 'hidden', borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill },
     smallTitle: { paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s8 },
