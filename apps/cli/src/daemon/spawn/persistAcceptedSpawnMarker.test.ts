@@ -19,7 +19,7 @@ describe('persistAcceptedSpawnMarker native runner witness', () => {
             const owner = { serverId: 'home', accountId: 'person', machineId: 'computer' };
             const happySessionId = 'kept-environment';
             const original = { A: '1' };
-            const launches = [
+            const launches: Record<string, string>[] = [
                 { PRESET: 'old', PROJECT: 'old-project', CODEX_HOME: 'old-setting', ACCOUNT_ROUTE: 'old-account' },
                 { PRESET: 'new', PROJECT: 'new-project', CODEX_HOME: 'new-setting', ACCOUNT_ROUTE: 'new-account' },
                 { PROJECT: 'next-project', CODEX_HOME: 'next-setting', ACCOUNT_ROUTE: 'next-account' },

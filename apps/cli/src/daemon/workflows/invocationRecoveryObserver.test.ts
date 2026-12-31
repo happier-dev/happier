@@ -40,7 +40,7 @@ import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createActionExecutor, materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ExecutionRunGetResponseSchema, type ExecutionRunWaitResult } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { createWorkflowCoordinator, workflowInvocationKey } from './coordinator';
+import { createWorkflowCoordinator, workflowInvocationKey, type WorkflowStepExecutor } from './coordinator';
 import { DurableWorkflowCoordinatorStore } from './production';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
@@ -1270,19 +1270,21 @@ describe('exact Workflow recovery observation', () => {
       onOriginInputOffered: async () => {},
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
     };
+    const materializeRequest = (text: string, originSessionId = sessionId): Parameters<WorkflowStepExecutor>[0] => ({
+      ...originRequest,
+      originSessionId,
+      input: { text, references: [], attachments: [], values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async () => { throw new Error('Materialization must not accept input'); },
+      workspace: { machineId, directory, checkoutRootPath: directory },
+    });
 
     // 1. Prepare -> materialize carries verified authorization: 1 session auth fetch, NOT 2.
     const prepared1 = await ownerA.prepare(originRequest);
     expect(prepared1.existing).toMatchObject({ sessionId, machineId, directory });
     expect(sessionReadsByToken).toEqual([accountACredentials.token]);
 
-    const materialized1 = await ownerA.materialize(prepared1, {
-      ...originRequest,
-      input: { text: 'Continue in origin', references: [], attachments: [], values: [] },
-      beforeInputAdmission: async () => {},
-      onInputAccepted: async () => { throw new Error('Materialization must not accept input'); },
-      workspace: { machineId, directory, checkoutRootPath: directory },
-    });
+    const materialized1 = await ownerA.materialize(prepared1, materializeRequest('Continue in origin'));
     expect(materialized1).toMatchObject({ sessionId, machineId, directory });
     expect(sessionReadsByToken).toEqual([accountACredentials.token]);
 
@@ -1296,24 +1298,14 @@ describe('exact Workflow recovery observation', () => {
       resolveProducerConversation: unused,
       resolveExistingSessionConversation: params => resolveWorkflowSessionConversation({ credentials: accountBCredentials, ...params }),
     });
-    await expect(ownerB.materialize(preparedForCrossAccount, {
-      ...originRequest,
-      input: { text: 'Cross-account attempt', references: [], attachments: [], values: [] },
-      beforeInputAdmission: async () => {},
-      onInputAccepted: async () => { throw new Error('Materialization must not accept input'); },
-      workspace: { machineId, directory, checkoutRootPath: directory },
-    })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
+    await expect(ownerB.materialize(preparedForCrossAccount, materializeRequest('Cross-account attempt')))
+      .rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
 
     // 3. Mismatched requested sessionId at materialize must NOT reuse carried authorization from a different session.
     const preparedForMismatch = await ownerA.prepare(originRequest);
-    await expect(ownerA.materialize(preparedForMismatch, {
-      ...originRequest,
-      originSessionId: 'c333333333333333333333333',
-      input: { text: 'Mismatched requested session', references: [], attachments: [], values: [] },
-      beforeInputAdmission: async () => {},
-      onInputAccepted: async () => { throw new Error('Materialization must not accept input'); },
-      workspace: { machineId, directory, checkoutRootPath: directory },
-    })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
+    await expect(ownerA.materialize(preparedForMismatch,
+      materializeRequest('Mismatched requested session', 'c333333333333333333333333')))
+      .rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
 
     // 4. Revocation at the next natural boundary (next step prepare) fails closed immediately.
     revoked = true;

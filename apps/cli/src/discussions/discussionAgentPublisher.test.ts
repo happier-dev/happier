@@ -5,7 +5,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerDiscussionAgentPublisher, readDiscussionAgentPublisherSourceSession, prepareApprovedDiscussionAgentPublication,
   DiscussionAgentPublisherRequestV1Schema as PrivatePublicationSchema } from './discussionAgentPublisher';
-import { DiscussionAgentPublisherRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionAgentPublisherRequestV1Schema, type DiscussionAgentPublisherPublicationInputV1 } from '@happier-dev/protocol/discussions/api';
 import { createWorkflowAccountRunActionOwner, materializeWorkflowAcceptedSnapshotV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
@@ -206,7 +206,7 @@ describe('trusted Discussion reply publisher', () => {
       getServerIdentityId: () => 'home',
       readOwnerAccountCredentials: async () => ({ token: 'token', encryption: null }),
       isApprovalExecutionOriginCurrent: async () => false,
-      session: { sessionId: 'receiver', postAgentDiscussionMessage: async request => {
+      session: { sessionId: 'receiver', postAgentDiscussionMessage: async (request: DiscussionAgentPublisherPublicationInputV1) => {
         posts.push(request);
         return { v: 1, ok: false, error: 'discussion_post_denied' };
       } },

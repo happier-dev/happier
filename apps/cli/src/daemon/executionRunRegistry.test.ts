@@ -576,7 +576,7 @@ describe('executionRunRegistry', () => {
     const { createDetachedExecutionRunTranscriptPublisher } = await import('@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher');
     const runId = 'detached-active-steps';
     const sidechainId = 'run-sidechain';
-    const inputTurns = { occurrenceId: 'occurrence-one', current: { turnId: 'turn-one', inputIds: ['input-one'], state: 'active' } } as const;
+    const inputTurns = { occurrenceId: 'occurrence-one', current: { turnId: 'turn-one', inputIds: ['input-one'], state: 'active' as const } };
     const guestAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-step-reader-admission', binding: {
       serverIdentityId: 'home', accountId: 'requester', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
       authentication: { kind: 'account', tokenEpoch: 0 }, machineId: 'machine', installationId: 'installation',

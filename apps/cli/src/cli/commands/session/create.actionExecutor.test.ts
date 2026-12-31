@@ -268,8 +268,8 @@ describe('happier session create (action executor)', () => {
     const localId = 'initial-input';
     const initialInput = { status: 'accepted', localId } as const;
     const firstReply = { kind: 'final_text', text: 'First line\nSecond line' } as const;
-    const boundary = await openSessionMcpBoundary(false, {
-      execute: async actionId => {
+    const actionExecutor: NonNullable<Parameters<typeof openSessionMcpBoundary>[1]> = {
+      execute: async (actionId, _input, _context) => {
         if (actionId === 'session.spawn_new') {
           const success = sessionSpawnSuccess(sessionId);
           return { ...success, result: { ...success.result, initialInput } };
@@ -279,7 +279,8 @@ describe('happier session create (action executor)', () => {
         }
         throw new Error(`Unexpected Action ${actionId}`);
       },
-    });
+    };
+    const boundary = await openSessionMcpBoundary(false, actionExecutor);
     const output = mode === 'json' ? captureConsoleJsonOutput() : captureStdout();
     try {
       await handleSessionCommand(['create', '--path', '/tmp', '--prompt', 'Hello', '--wait',

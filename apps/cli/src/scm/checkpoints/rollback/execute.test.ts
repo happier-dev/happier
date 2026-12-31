@@ -176,7 +176,9 @@ describe('executeCheckpointCodeRollback', () => {
             const scopeId = buildGitCheckpointRollbackScopeId({ repoRoot, sessionId: 'session-1' });
             const refs = buildRepositoryCheckpointRefs({ scopeId, turnId: 'turn-1' });
             if (!refs.turnStart || !refs.turnFinal) throw new Error('Missing turn checkpoint refs');
-            expect((await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnStart })).success).toBe(true);
+            const turnStartRef = refs.turnStart;
+            const turnFinalRef = refs.turnFinal;
+            expect((await captureGitRepositoryCheckpoint({ context, checkpointRef: turnStartRef })).success).toBe(true);
             const trackedPath = join(repoRoot, 'tracked.txt');
             const finalText = scenario === 'mixed edit' ? 'changed by turn\nalso changed locally\n' : 'changed by turn\n';
             writeFileSync(trackedPath, finalText, 'utf8');
@@ -186,14 +188,14 @@ describe('executeCheckpointCodeRollback', () => {
             } else if (skipped.includes('foreign.txt')) {
                 writeFileSync(join(repoRoot, 'foreign.txt'), 'new local work', 'utf8');
             }
-            expect((await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnFinal })).success).toBe(true);
+            expect((await captureGitRepositoryCheckpoint({ context, checkpointRef: turnFinalRef })).success).toBe(true);
             await retainRepositoryCheckpointTurnEvidence({ cwd: repoRoot, scopeId, turnChangeSet: {
                 sessionId: 'session-1', turnId: 'turn-1', seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 },
                 provider: 'claude', status: 'completed', derivedAt: 1,
                 files: [{ filePath: 'tracked.txt', changeKind: 'modified', source: 'provider_tool',
                     provider: 'claude', confidence: 'exact', oldText: 'base\n', newText: 'changed by turn\n' }],
                 repositoryCheckpoint: {
-                    version: 1, scopeId, startRef: refs.turnStart.ref, finalRef: refs.turnFinal.ref,
+                    version: 1, scopeId, startRef: turnStartRef.ref, finalRef: turnFinalRef.ref,
                     contentConfidence: 'exact', baseRefSource: 'turn_start',
                     attributionScope: 'no_happier_checkpoint_overlap_observed', receipts: [],
                 },
@@ -209,8 +211,8 @@ describe('executeCheckpointCodeRollback', () => {
                     cwd: repoRoot,
                     codeMode: 'code_only_with_stash',
                     backupMode: 'happier_checkpoint_and_git_stash',
-                    expectedStartRef: refs.turnStart.ref,
-                    expectedFinalRef: refs.turnFinal.ref,
+                    expectedStartRef: turnStartRef.ref,
+                    expectedFinalRef: turnFinalRef.ref,
                     codeOnlyTranscriptDivergenceConfirmed: true,
                 },
                 conversationRollbackSupported: true,
