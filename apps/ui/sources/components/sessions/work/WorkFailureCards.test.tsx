@@ -6,8 +6,11 @@ import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWork
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { NO_SESSION_AGENT_ACTIVITY_ATTENTION } from '@/sync/domains/session/agentActivity';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { sync } from '@/sync/sync';
+import '@/sync/syncEngine';
 import { t } from '@/text';
 
 import { SessionWorkBoard } from './SessionWorkBoard';
@@ -102,6 +105,34 @@ it('shows those that failed for one cause as one card, chooses them together and
     await screen.update(view(readWork('turn-3'), true));
     expect(text()).toContain(t('sessionWork.failedTogether.title', { count: 3 }));
     await screen.unmount();
+}, 180_000);
+
+it('goes on with failed ones that ended for being idle and that the App holds only by their list names', async () => {
+    const work = readWork('turn-1');
+    const whole = storage.getState().sessions;
+    storage.setState({ sessions: { lead: whole.lead! }, sessionListRowsByServerId: { home: Object.fromEntries(HELPERS.map(id =>
+        [id, { ...buildSessionListRenderableFromSession({ ...whole[id]!, active: false }), metadata: { path: '/work', host: 'runner', name: id } }])) } });
+    // The read that leaves for the Home.
+    let offline = 'delivery';
+    const read = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute').mockImplementation(async id => {
+        if (id === offline) throw new Error('connection lost');
+        storage.setState(state => ({ sessions: { ...state.sessions, [id]: { ...whole[id]!, active: false } } }));
+        return { kind: 'available' } as Awaited<ReturnType<typeof sync.ensureSessionVisibleForMessageRoute>>;
+    });
+    const screen = await renderScreen(<WorkStopsProvider sessionId="lead" binding={binding} rows={work.rows}>
+        <SessionWorkBoard projection={work.projection} layout="stacked" onOpenItem={vi.fn()} />
+    </WorkStopsProvider>);
+    const press = () => pressTestInstanceAsync(screen.findByTestId('session-work-failed-together-retry')!);
+    const asked = () => boundary.sent.mock.calls.map(([, input]) => input.sessionId);
+    try {
+        await press();
+        expect(asked()).toEqual(['cart']);
+        expect(screen.findByTestId('session-work-failed-together-note')).not.toBeNull();
+        offline = '';
+        await press();
+        expect(asked()).toEqual(['cart', 'delivery']);
+        await screen.unmount();
+    } finally { read.mockRestore(); }
 }, 180_000);
 
 it('chooses in the List with the check of a row, and opens with a press unless several are being chosen', async () => {

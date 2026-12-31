@@ -411,7 +411,7 @@ async function draftFor(screen: Awaited<ReturnType<typeof openWriter>>) {
     const { AgentInput } = await import('@/components/sessions/agentInput');
     const composer = () => screen.findByType<typeof AgentInput>(AgentInput).props;
     expect(screen.findByTestId('bulk-compose-bar')).not.toBeNull();
-    await act(async () => { composer().onChangeText('Please send your findings'); });
+    await act(async () => { composer().onChangeText?.('Please send your findings'); });
     await expect.poll(() => composer().isSendDisabled).toBe(false);
     return composer;
 }

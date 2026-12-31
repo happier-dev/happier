@@ -270,13 +270,20 @@ function readStoredStop(lead: SelectedWorkStopLead, item: WorkItem | undefined):
     };
 }
 
-/** A stopped helper the App holds only by its list name, which says neither who stopped it nor how it goes on. */
-function isStopUnread(lead: SelectedWorkStopLead, item: WorkItem | undefined): boolean {
-    if (item?.status.state !== 'stopped' || item.open.kind !== 'session' || !readWorkSession(lead, item)) return false;
+/** A helper the App holds only by its list name, which says neither who stopped it nor how it goes on. */
+function isHeldByListName(lead: SelectedWorkStopLead, item: WorkItem | undefined): boolean {
+    if (item?.open.kind !== 'session' || !readWorkSession(lead, item)) return false;
     const state = getStorage().getState();
     const input = readSessionRelationRecord(state.sessions, item.open.sessionId, lead.serverId, state.sessionListRowsByServerId);
     return input !== undefined && 'record' in input && !input.baseSession?.metadata;
 }
+
+function isStopUnread(lead: SelectedWorkStopLead, item: WorkItem | undefined): boolean {
+    return item?.status.state === 'stopped' && isHeldByListName(lead, item);
+}
+
+const readHelpers = (targets: readonly WorkGoOnTarget[]) => Promise.allSettled(targets.map(target =>
+    sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId: target.serverId, hydrateMessages: false })));
 
 function readStoppedHelper(record: WorkStopRecord, lead: SelectedWorkStopLead, item: WorkItem | undefined, resumeCapabilityOptions: ResumeCapabilityOptions | undefined) {
     const target = record.target;
@@ -297,11 +304,13 @@ function readFailedHelper(lead: SelectedWorkStopLead, item: WorkItem | undefined
     const current = readWorkSession(lead, item);
     if (!current) return null;
     const session = createSessionActionTarget({ session: current, serverId: lead.serverId, resumeCapabilityOptions });
-    // A failed turn leaves its agent running, where the message is enough.
-    if (!session.isOwnedByCurrentUser || session.isArchived || !(session.isActive || session.canResume)) return null;
+    // A failed turn leaves its agent running, where the message is enough. Once it ended for being idle, its list
+    // name doesn't say whether it can go on: the press reads that first.
+    const unread = !session.isActive && isHeldByListName(lead, item);
+    if (!session.isOwnedByCurrentUser || session.isArchived || !(session.isActive || session.canResume || unread)) return null;
     const { serverId, expectedAccountId } = lead;
     const target: WorkGoOnTarget = { key: item.key, kind: 'session', sessionId: item.open.sessionId, serverId, expectedAccountId };
-    return { target, session, turnId: current.latestTurnId ?? null };
+    return { target, session, unread, turnId: current.latestTurnId ?? null };
 }
 
 /** Asked and not answered yet; a Stop that waits for an approval stands in its row. */
@@ -588,8 +597,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         };
         if (toRead.length > 0) {
             settleReads(({ target }) => ({ target, status: 'pending' }));
-            await Promise.allSettled(toRead.map(({ target }) =>
-                sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId: target.serverId, hydrateMessages: false })));
+            await readHelpers(toRead.map(({ target }) => target));
             if (!binding.isCurrent()) return [];
             settleReads(({ key, item, target }) => {
                 if (!isStopUnread(lead, item)) return null;
@@ -647,7 +655,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         const outcomes = await Promise.all([...new Set(keys)].map(async key => {
             const failed = readFailedHelper(lead, currentRows.current.get(key), resumeFacts.get(key));
             if (!failed) return [];
-            const { target, session, turnId } = failed;
+            const { target, turnId } = failed;
             const previous = latestAttempts.current.get(key);
             const same = previous?.turnId === turnId ? previous : undefined;
             if (same?.outcome.status === 'pending' || same?.outcome.status === 'done') return [same.outcome];
@@ -659,6 +667,19 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
                 setAttempts(latestAttempts.current);
             };
             publish({ target, status: 'pending' });
+            let { session } = failed;
+            if (failed.unread) {
+                await readHelpers([target]);
+                if (!binding.isCurrent()) return [];
+                const item = currentRows.current.get(key);
+                const read = item && !isHeldByListName(lead, item) ? readWorkSessionActionTarget(lead, item) : null;
+                if (!read) {
+                    const outcome: WorkGoOnOutcome = { target, status: 'unconfirmed', code: 'session_unreadable' };
+                    publish(outcome);
+                    return [outcome];
+                }
+                session = read;
+            }
             const { outcome, closed } = await sendGoOn(target, session, { localId, message: t('stepIn.goOnMessage') });
             publish(outcome, closed ? randomUUID() : localId);
             if (outcome.status === 'done') wentOn.push(key);

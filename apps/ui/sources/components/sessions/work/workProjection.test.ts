@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { PluginAgentCapabilitiesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { SessionWorkflowRunHeadlineV1Schema, type SessionWorkflowRunHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, buildUsageLimitIssueFingerprint, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -15,6 +16,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock();
 });
 
+import { readAgentSessionStopScope } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readSessionWorkStalled, readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
@@ -230,13 +232,17 @@ describe('projectWork', () => {
         { agent: 'Grok', manifest: GROK_MANIFEST, helperEffect: 'ends', commandEffect: 'ends' },
         { agent: 'Kimi', manifest: KIMI_MANIFEST, helperEffect: 'ends', commandEffect: 'ends' },
     ] as const)('says what ending a $agent Session ends: its own helpers $helperEffect, commands $commandEffect', ({ manifest, helperEffect, commandEffect }) => {
-        const agent = manifest.contributes.agents[0]!;
+        const agent = manifest.contributes.agents![0]!;
+        const stopEffects = readAgentSessionStopScope({
+            agentId: agent.id, identity: { pluginId: manifest.id, localId: agent.id }, generation: 1,
+            capabilities: PluginAgentCapabilitiesV2Schema.parse(agent.capabilities),
+        });
         const lead = { sessionId: 'lead', serverId: 'home', expectedAccountId: 'writer' };
         const projection = projectWork(input({
             sessionId: lead.sessionId, serverId: lead.serverId, accountId: lead.expectedAccountId,
             reportSessions: [report({
                 sessionId: 'worker', managerSessionId: lead.sessionId, agentId: agent.id,
-                canStop: true, stopEffects: agent.capabilities.sessions.stopScope,
+                canStop: true, stopEffects,
             })],
         }));
         const item = projection.sessions[0]!;
