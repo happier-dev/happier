@@ -5,6 +5,7 @@ import { BrowserBridgeStatusResultV1Schema, type BrowserBridgeStatusResultV1 } f
 
 import { logger } from '@/ui/logger';
 import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
+import { createBrowserCdpScreencastProducer } from '../capture/cdpScreencast';
 import { createMockChrome } from './extension.testkit';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserDaemonControlRoutes } from '../control/routes';
@@ -90,6 +91,73 @@ describe('browser extension tab groups', () => {
   const close = { ...identity, kind: 'closeView' as const, commandId: 'close' };
   const reload = { ...identity, kind: 'reload' as const, commandId: 'reload' };
   const borrowed = (id: number) => ({ id, url: 'https://other.test/', title: 'Other', groupId: -1, windowId: 1 });
+
+  it.each(['before', 'after'] as const)('keeps the viewer when the main frame commits %s the debugger refusal', async order => {
+    const ext = await connectExtension();
+    const producer = createBrowserCdpScreencastProducer({ contextCapture: ext.adapter.contextCapture });
+    const restartEntered = Promise.withResolvers<void>();
+    const refusedRestart = Promise.withResolvers<Record<string, unknown>>();
+    const sendCommand = ext.mock.chrome.debugger.sendCommand;
+    const send = sendCommand.getMockImplementation()!;
+    const frames: string[] = [];
+    const errors: unknown[] = [];
+    const wireError = JSON.stringify({ code: -32000, message: 'Not attached to an active page' });
+    let starts = 0;
+    sendCommand.mockImplementation((target, method, params) => {
+      if (method === 'Page.startScreencast' && ++starts === 2) {
+        restartEntered.resolve();
+        return refusedRestart.promise;
+      }
+      return send(target, method, params);
+    });
+
+    try {
+      await expect(ext.routes.dispatchCommand(page('userBrowser'), ext.context)).resolves.toMatchObject({ status: 'dispatched' });
+      const [tab] = ext.mock.tabs.values();
+      const viewer = await producer.start({
+        view: identity, purpose: 'humanViewer',
+        onFrame: frame => frames.push(frame.dataBase64),
+        onError: error => errors.push(error),
+      });
+      expect(viewer).not.toBeNull();
+
+      const paint = (data: string) => ext.mock.emitDebuggerEvent(tab.id, 'Page.screencastFrame', { sessionId: 1, data });
+      const frame = { id: 'main-frame', loaderId: 'form-post', url: 'https://example.test/posted' };
+      const commit = async () => {
+        ext.mock.emitDebuggerEvent(tab.id, 'Page.frameNavigated', { frame });
+        await vi.waitFor(() => expect(ext.mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+          kind: 'cdp_event', method: 'Page.frameNavigated', params: { frame },
+        })));
+      };
+
+      paint('b2xk');
+      await vi.waitFor(() => expect(frames).toEqual(['b2xk']));
+      await ext.adapter.contextCapture.resolveViewportOwner!(identity)!.setViewport(
+        identity, { width: 800, height: 600, deviceScaleFactor: 1 },
+      );
+      await restartEntered.promise;
+
+      if (order === 'before') await commit();
+      refusedRestart.reject(new Error(wireError));
+      await vi.waitFor(() => expect(ext.mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+        kind: 'bridge_reply', ok: false, errorCode: 'bridge_command_failed', error: wireError,
+      })));
+      if (order === 'after') {
+        expect(starts).toBe(2);
+        await commit();
+      }
+
+      await vi.waitFor(() => expect(starts === 3 || errors.length > 0).toBe(true));
+      expect(errors).toEqual([]);
+      expect(starts).toBe(3);
+      paint('bmV3');
+      await vi.waitFor(() => expect(frames).toEqual(['b2xk', 'bmV3']));
+      await viewer?.stop();
+    } finally {
+      refusedRestart.resolve({});
+      try { await producer.dispose(); } finally { ext.dispose(); }
+    }
+  });
 
   it.each(['managed', 'userBrowser'] as const)('leaves one owner after overlapping %s-first opens', async firstEngine => {
     const ext = await connectExtension();

@@ -2,6 +2,7 @@ import { BROWSER_HOVERED_LINK_BINDING } from '@happier-dev/peer-mediation/browse
 import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 
+import { BrowserSidecarCdpInactivePageError } from '../sidecar/cdpTransport';
 import type { BrowserSidecarContextCaptureSurface, BrowserSidecarCdpPageHandle } from '../sidecar/controlAdapter';
 import type { SurfaceInputControl } from '../../surfaces/inputControl';
 import type { BrowserViewportOwner } from '../sidecar/viewport';
@@ -47,7 +48,7 @@ type Capture = {
     closed: boolean;
     unsubscribe: () => void;
     viewportOwner?: BrowserViewportOwner;
-    encoding: Encoding;
+    encoding: Encoding | null;
     updating: Promise<void>;
     motion: boolean;
     previousFrameAt: number | null;
@@ -105,15 +106,22 @@ export function createBrowserCdpScreencastProducer(input: Readonly<{
             if (capture.closed || !await capture.started) return;
             const next = encodingFor(capture, view);
             const previous = capture.encoding;
-            if (!refreshFrame && next.quality === previous.quality && next.maxWidth === previous.maxWidth && next.maxHeight === previous.maxHeight) return;
+            if (!refreshFrame && previous && next.quality === previous.quality
+                && next.maxWidth === previous.maxWidth && next.maxHeight === previous.maxHeight) return;
             const handle = capture.handle;
             try {
-                await dispatch({ ...handle, method: 'Page.stopScreencast' });
+                if (previous) await dispatch({ ...handle, method: 'Page.stopScreencast' });
                 if (capture.closed) return;
-                capture.encoding = next;
+                // A commit can arrive before Chromium replies to the restart.
+                capture.encoding = null;
                 capture.previousFrameAt = null;
                 await dispatch({ ...handle, method: 'Page.startScreencast', params: next });
+                capture.encoding = next;
             } catch (error) {
+                if (capture.encoding === null && error instanceof BrowserSidecarCdpInactivePageError
+                    && !needsNativeDetail(capture)) return;
+                // Preserve the existing failure path for recording and observation and for other CDP errors.
+                if (capture.encoding === null) capture.encoding = next;
                 reportCommandFailure(capture, view, handle, error);
             }
         });
@@ -244,6 +252,12 @@ export function createBrowserCdpScreencastProducer(input: Readonly<{
                         } catch { /* An invalid observation does not affect capture. */ }
                         return;
                     }
+                    if (notification.method === 'Page.frameNavigated' && created.encoding === null) {
+                        const frame = params?.frame;
+                        if (frame && typeof frame === 'object' && 'id' in frame && typeof frame.id === 'string'
+                            && !('parentId' in frame)) updateEncoding(created, consumer.view);
+                        return;
+                    }
                     if (notification.method !== 'Page.screencastFrame') return;
                     const sessionId = params?.sessionId;
                     if (typeof sessionId !== 'number' || !Number.isInteger(sessionId)) return;
@@ -273,11 +287,12 @@ export function createBrowserCdpScreencastProducer(input: Readonly<{
                     if (browserViewKey(view) === key) updateEncoding(created, view);
                 });
                 created.unsubscribe = () => { unsubscribeFrames(); unsubscribeViewport?.(); };
-                created.encoding = encodingFor(created, consumer.view);
+                const initialEncoding = encodingFor(created, consumer.view);
+                created.encoding = initialEncoding;
                 // Hidden pages otherwise stop painting. Rendering belongs to this shared
                 // capture lifetime, so a recording cannot turn it off beneath a live viewer.
                 created.started = dispatch({ ...handle, method: 'Emulation.setFocusEmulationEnabled', params: { enabled: true } })
-                    .then(() => dispatch({ ...handle, method: 'Page.startScreencast', params: created.encoding }))
+                    .then(() => dispatch({ ...handle, method: 'Page.startScreencast', params: initialEncoding }))
                     .then(() => true, async (error: unknown) => {
                         created.closed = true;
                         clearMotion(created);

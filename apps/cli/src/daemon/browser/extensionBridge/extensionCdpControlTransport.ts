@@ -5,7 +5,7 @@ import { BrowserBridgeTabGroupSummaryV1Schema, type BrowserBridgeTabGroupSummary
 
 import { logger } from '@/ui/logger';
 import { createPendingCdpRequests } from '../pendingCdpRequests';
-import { BrowserSidecarCdpTransportError } from '../sidecar/cdpTransport';
+import { BrowserSidecarCdpTransportError, readBrowserSidecarCdpInactivePageError } from '../sidecar/cdpTransport';
 import type {
   BrowserSidecarCdpCommandScope,
   BrowserSidecarCdpEventCapableTransport,
@@ -528,7 +528,15 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           typeof message.error === 'string' && message.error.length > 0
             ? message.error
             : 'Browser extension command failed.';
-        pending.reject(message.requestId, new ExtensionBridgeTransportError(code, msg));
+        let replyError: unknown;
+        if (message.errorCode === 'bridge_command_failed') {
+          try {
+            replyError = JSON.parse(msg);
+          } catch {
+            // The extension also sends plain text errors.
+          }
+        }
+        pending.reject(message.requestId, readBrowserSidecarCdpInactivePageError(replyError) ?? new ExtensionBridgeTransportError(code, msg));
       }
       return;
     }

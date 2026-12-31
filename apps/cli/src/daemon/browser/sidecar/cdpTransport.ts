@@ -46,6 +46,13 @@ export class BrowserSidecarCdpTransportError extends Error {
     }
 }
 
+/** A sanitized Chromium refusal that capture can recover from on document commit. */
+export class BrowserSidecarCdpInactivePageError extends BrowserSidecarCdpTransportError {
+    constructor() {
+        super('cdp_command_failed', 'Browser sidecar CDP command failed.');
+    }
+}
+
 class BrowserSidecarCdpRequestAbortedError extends DOMException {
     readonly dispatchStatus: 'not_dispatched' | 'unknown';
 
@@ -114,6 +121,13 @@ function recordValue(input: unknown): Record<string, unknown> | null {
     return input && typeof input === 'object' && !Array.isArray(input)
         ? input as Record<string, unknown>
         : null;
+}
+
+export function readBrowserSidecarCdpInactivePageError(replyError: unknown): BrowserSidecarCdpInactivePageError | undefined {
+    const error = recordValue(replyError);
+    if (error?.code === -32000 && error.message === 'Not attached to an active page') {
+        return new BrowserSidecarCdpInactivePageError();
+    }
 }
 
 export function readBrowserSidecarNavigationFailure(reply: Record<string, unknown> | null): BrowserNavigationFailureV1 | undefined {
@@ -212,7 +226,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
         }
 
         if (hasOwn(record, 'error')) {
-            pending.reject(record.id, privateError('cdp_command_failed'));
+            pending.reject(record.id, readBrowserSidecarCdpInactivePageError(record.error) ?? privateError('cdp_command_failed'));
             return;
         }
 
