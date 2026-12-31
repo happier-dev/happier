@@ -25001,6 +25001,7 @@ const ru: WorkflowBuiltinTranslations = {
             "review-composition": "Выполнить выбранные шаги проверки",
             "review-steps": "Проверить изменения",
             "review": "Проверить изменения",
+            "review-habit": "Проверить изменения",
         },
         'builtin:plan-with-a-panel': {
             planners: "Составить план с группой",

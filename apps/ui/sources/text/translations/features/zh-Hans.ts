@@ -24838,6 +24838,7 @@ const zhHans: WorkflowBuiltinTranslations = {
             "review-composition": "运行选定的审查步骤",
             "review-steps": "审查更改",
             "review": "审查更改",
+            "review-habit": "审查更改",
         },
         'builtin:plan-with-a-panel': {
             planners: "与小组一起规划",

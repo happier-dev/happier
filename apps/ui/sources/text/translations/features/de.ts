@@ -24470,6 +24470,7 @@ const de: WorkflowBuiltinTranslations = {
             "review-composition": "Die ausgewählten Prüfschritte ausführen",
             "review-steps": "Die Änderungen prüfen",
             "review": "Die Änderungen prüfen",
+            "review-habit": "Die Änderungen prüfen",
         },
         'builtin:plan-with-a-panel': {
             planners: "Mit einem Gremium planen",

@@ -28,6 +28,7 @@ describe('built-in Workflow catalog step names', () => {
             ['review-composition', 'Die ausgewählten Prüfschritte ausführen'],
             ['review-steps', 'Die Änderungen prüfen'],
             ['review', 'Die Änderungen prüfen'],
+            ['review-habit', 'Die Änderungen prüfen'],
         ]);
     });
 

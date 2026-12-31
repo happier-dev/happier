@@ -24898,6 +24898,7 @@ const ja: WorkflowBuiltinTranslations = {
             "review-composition": "選択したレビュー手順を実行する",
             "review-steps": "変更をレビューする",
             "review": "変更をレビューする",
+            "review-habit": "変更をレビューする",
         },
         'builtin:plan-with-a-panel': {
             planners: "パネルで計画を立てる",

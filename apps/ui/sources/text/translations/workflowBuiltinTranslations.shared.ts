@@ -101,6 +101,7 @@ export const en = {
             "review-composition": "Run the selected Review steps",
             "review-steps": "Review the changes",
             "review": "Review the changes",
+            "review-habit": "Review the changes",
         },
         'builtin:plan-with-a-panel': {
             planners: "Plan with a panel",

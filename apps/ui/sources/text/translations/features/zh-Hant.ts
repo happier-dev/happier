@@ -24859,6 +24859,7 @@ const zhHant: WorkflowBuiltinTranslations = {
             "review-composition": "執行選取的審查步驟",
             "review-steps": "審查變更",
             "review": "審查變更",
+            "review-habit": "審查變更",
         },
         'builtin:plan-with-a-panel': {
             planners: "和小組一起規劃",

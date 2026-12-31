@@ -24990,6 +24990,7 @@ const pl: WorkflowBuiltinTranslations = {
             "review-composition": "Wykonaj wybrane kroki przeglądu",
             "review-steps": "Sprawdź zmiany",
             "review": "Sprawdź zmiany",
+            "review-habit": "Sprawdź zmiany",
         },
         'builtin:plan-with-a-panel': {
             planners: "Zaplanuj z panelem",

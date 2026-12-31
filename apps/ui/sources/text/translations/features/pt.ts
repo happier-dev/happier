@@ -24947,6 +24947,7 @@ const pt: WorkflowBuiltinTranslations = {
             "review-composition": "Execute as etapas de revisão selecionadas",
             "review-steps": "Revise as alterações",
             "review": "Revise as alterações",
+            "review-habit": "Revise as alterações",
         },
         'builtin:plan-with-a-panel': {
             planners: "Planeje com um painel",
