@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
+import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
 import { bindHostedSessionId, readHostedSessionScope, runAddedHostedSession, saveHostedSessionForHandover, type HostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { handOverSessionHolderClients, pauseSessionHolderDelivery, SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
-import { withGeminiEngine, withGrokEngine, withKiloEngine, withQwenEngine } from './acp';
+import { withGeminiEngine, withGrokEngine, withKiloEngine, withQwenModeOptionEngine } from './acp';
 import { openSession } from './host';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
@@ -118,61 +119,88 @@ it('hands a working Agent to the next host: it stays, and everything it says is 
     }
   }), 120_000);
 
-it('keeps Qwen permission Plan out of the catalog when a live prompt is adopted', () =>
-  withQwenEngine(async engine => {
+it.each([
+  { reported: 'default', admitted: 'read-only', savedPermission: 'default', recorded: false, mode: 'default', requests: ['default'] },
+  { reported: 'default', admitted: 'read-only', savedPermission: 'yolo', recorded: false, mode: 'yolo', requests: ['yolo'] },
+  { reported: 'default', admitted: 'default', savedPermission: 'read-only', recorded: false, mode: 'plan', requests: ['plan'] },
+  { reported: 'plan', admitted: 'read-only', savedPermission: 'read-only', recorded: false, mode: 'plan', requests: ['plan'] },
+  { reported: 'default', admitted: 'read-only', savedPermission: 'yolo', recorded: true, mode: 'plan', requests: ['yolo', 'plan'] },
+] as const)('adopts Qwen reporting $reported with saved $savedPermission (recorded Plan: $recorded)', ({ reported, admitted, savedPermission, recorded, mode, requests }) =>
+  withQwenModeOptionEngine(async engine => {
     const { vendor } = engine;
     const environment = { ...readHostedSessionScope()!.environment };
-    const open = (env: typeof environment, metadata: Parameters<typeof openSession>[2]) =>
+    const open = (env: typeof environment, metadata: Parameters<typeof openSession>[2], permission: typeof savedPermission) =>
       runAddedHostedSession({ environment: env, workingDirectory: engine.cwd, end() {} }, () => {
         bindHostedSessionId('engine-session');
-        return openSession(engine, null, metadata, undefined, undefined, 'read-only');
+        return openSession(engine, null, metadata, undefined, undefined, permission);
       });
-    const created = await openSession(engine, 'Inspect without editing', undefined, undefined, undefined, 'read-only');
+    const created = await openSession(engine, 'Start the conversation');
     let first: Awaited<ReturnType<typeof open>> | undefined;
     let second: Awaited<ReturnType<typeof open>> | undefined;
     try {
-      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
       await vendor.finishTurn();
       expect(await created.outcome()).toMatchObject({ status: 'completed' });
-      await created.choosePermission('read-only');
-      const metadata = created.readMetadata()!;
-      expect(metadata.permissionMode).toBe('read-only');
       await created.dispose();
 
       reports.length = 0;
       const load = vendor.holdNextLoad();
-      const reopening = open(environment, metadata);
+      const reopening = open(environment, created.readMetadata()!, reported === 'plan' ? 'read-only' : 'default');
       void reopening.catch(() => undefined);
-      (await vi.waitFor(() => load)).finish('plan');
+      (await load).finish(reported);
       first = await reopening;
-      await first.send('Continue inspecting', 'read-only');
+      if (admitted === 'read-only') await first.choosePermission('read-only');
+      if (recorded) await first.chooseMode('plan');
+      await first.send('Continue the conversation', admitted);
       await vi.waitFor(() => {
-        expect(vendor.prompts[1]?.mode).toBe('plan');
+        expect(vendor.prompts[1]?.mode).toBe(admitted === 'read-only' ? 'plan' : 'default');
         expect(reports.at(-1)?.heldAgentsV1).toHaveLength(1);
       });
-      expect(first.readMetadata()?.permissionMode).toBe('read-only');
-      expect(first.readMetadata()?.sessionModeOverrideV1?.modeId ?? null).toBeNull();
+
       const held = reports.at(-1)!.heldAgentsV1[0]!;
       const { turnId } = (JSON.parse(first.shown()) as { action?: string; turnId?: string }[]).find(row => row.action === 'begin')!;
       await handOverSessionHolderClients();
+      const metadata = first.readMetadata()!;
+      const stored = applyPermissionModeIntentSessionMetadata(metadata, {
+        v: 1, permissionMode: savedPermission, updatedAt: Math.max(Date.now(), (metadata.permissionModeUpdatedAt ?? 0) + 1),
+      });
+      const beforeAdoption = vendor.modeRequests.length;
+      second = await open({ ...environment, [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify({ ...held, turnId }) }, stored, savedPermission);
 
-      second = await open({ ...environment, [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify({ ...held, turnId }) }, first.readMetadata()!);
+      expect(vendor.modeRequests.slice(beforeAdoption)).toEqual(requests);
+      expect(vendor.modeOptionSelections).toEqual([]);
+      expect(vendor.prompts).toHaveLength(2);
       await vendor.say('The adopted prompt continued.');
       await vendor.finishTurn();
       expect(await second.outcome()).toMatchObject({ status: 'completed' });
-      expect(vendor.prompts).toHaveLength(2);
-      expect(second.readMetadata()?.sessionModesV2?.availableModes).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'plan' })]));
-      expect(second.readMetadataWrites().flatMap(update =>
-        update?.sessionModesV2?.currentModeId === 'plan' || update?.sessionModeOverrideV1?.modeId === 'plan'
-          ? [{ currentMode: update.sessionModesV2?.currentModeId, observedMode: update.sessionModeOverrideV1?.modeId }]
-          : [],
-      )).toEqual([]);
+      const resumed = second;
+
+      await resumed.send('Edit after handover', savedPermission);
+      await vi.waitFor(() => expect(vendor.prompts[2]?.mode).toBe(mode));
+      const edit = () => vendor.askForFileEdit({ path: 'made.txt', oldText: 'draft', newText: 'revision' });
+      if (mode === 'plan') {
+        await expect(edit()).resolves.toBe('refused');
+        expect(resumed.openAsks).toBe(0);
+      } else if (mode === 'default') {
+        const answer = edit();
+        await expect(Promise.race([answer, vi.waitFor(() => expect(resumed.openAsks).toBe(1)).then(() => 'asked')]))
+          .resolves.toBe('asked');
+        await resumed.answer('approved');
+        await expect(answer).resolves.toBe('allowed');
+      }
+      await vendor.finishTurn();
+      expect(await resumed.outcome()).toMatchObject({ status: 'completed' });
+      expect(vendor.modeRequests.slice(beforeAdoption)).toEqual(requests);
+      expect(resumed.readMetadata()?.sessionModeOverrideV1?.modeId ?? null).toBe(recorded ? 'plan' : null);
+      if (!recorded) expect(resumed.readMetadataWrites().some(update =>
+        update?.sessionModesV2?.currentModeId === 'plan' || update?.sessionModeOverrideV1?.modeId === 'plan',
+      )).toBe(false);
     } finally {
       await second?.dispose();
       await first?.dispose();
       if (!first) await created.dispose();
     }
-  }, undefined, ['default', 'plan']), 120_000);
+  }, undefined, ['default', 'plan', 'yolo']), 120_000);
 
 it('settles an unanswered Grok plan review when its Session host is lost', () =>
   withGrokEngine(async engine => {

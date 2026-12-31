@@ -114,6 +114,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     vendor: {
       emitStdout(line: string): void;
       readRestoredPlanMode(): string | undefined;
+      modeRequests: readonly string[];
       modeOptionSelections: readonly string[];
       loseConversation(): void;
       exitProgram(): void;
@@ -129,6 +130,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
 ) =>
   withTempDir(`happier-engine-${agentId}-`, async cwd => {
     const prompts: VendorPrompt[] = [];
+    const modeRequests: string[] = [];
     const modeOptionSelections: string[] = [];
     const steers: string[] = [];
     const openMcpNames: string[][] = [];
@@ -400,6 +402,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             write(socket, { id, result: describe() });
           }
           else if (method === 'session/set_mode' && replayModes?.includes(params.modeId)) {
+            modeRequests.push(params.modeId);
             if (agentId === 'qwen' && mode !== 'plan' && params.modeId === 'plan') prePlanMode = mode;
             mode = params.modeId;
             write(socket, { id, result: {} });
@@ -616,7 +619,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         model: wire.recordedModelCatalog?.currentModelId ?? 'chosen-model', effort: wire.recordedModelCatalog ? null : 'low', effortOption, vendor: {
           emitStdout(line) { readLive().socket.write(line + '\n'); },
           exitProgram() { readLive().socket.end(); },
-          prompts, modeOptionSelections, steers, get stops() { return stops; }, get running() { return sockets.size; },
+          prompts, modeRequests, modeOptionSelections, steers, get stops() { return stops; }, get running() { return sockets.size; },
           captureAcpPrompt() {
             const { socket, sessionId, correlationId } = readLive();
             return {

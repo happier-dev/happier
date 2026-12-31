@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import { getAgentSessionModeDescriptor } from '@happier-dev/agents';
+import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
 import {
@@ -422,49 +423,62 @@ it.each([false, true])('opens in Read only while Qwen reports Plan (Plan on reco
     } finally { await session.dispose(); }
   }, undefined, ['default', 'plan']));
 
-it('clears the App hold with Build when Qwen retains an ambiguous native Plan on reopen', () =>
+it.each([
+  { permission: 'default', recorded: false, reported: 'plan', requests: ['default'] },
+  { permission: 'yolo', recorded: false, reported: 'plan', requests: ['yolo'] },
+  { permission: 'default', recorded: false, reported: 'default', requests: [] },
+  { permission: 'default', recorded: true, reported: 'plan', requests: ['plan'] },
+  { permission: 'yolo', recorded: true, reported: 'plan', requests: ['yolo', 'plan'] },
+  { permission: 'yolo', recorded: true, reported: 'default', requests: ['yolo', 'plan'] },
+] as const)('reopens Qwen reporting $reported with saved $permission (recorded Plan: $recorded)', ({ permission, recorded, reported, requests }) =>
   withQwenEngine(async engine => {
     const { vendor } = engine;
-    let session = await openSession(engine, 'First input');
+    const initial = await openSession(engine, 'Inspect without editing', undefined, undefined, undefined, 'read-only');
     try {
-      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('default'));
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      await vendor.finishTurn();
+      expect(await initial.outcome()).toMatchObject({ status: 'completed' });
+      if (recorded) await initial.chooseMode('plan');
+    } finally { await initial.dispose(); }
+
+    const closedMetadata = initial.readMetadata()!;
+    expect(closedMetadata.sessionModeOverrideV1?.modeId ?? null).toBe(recorded ? 'plan' : null);
+    const storedMetadata = applyPermissionModeIntentSessionMetadata(closedMetadata, {
+      v: 1, permissionMode: permission,
+      updatedAt: Math.max(Date.now(), (closedMetadata.permissionModeUpdatedAt ?? 0) + 1),
+    });
+    const beforeOpen = vendor.modeRequests.length;
+    const load = vendor.holdNextLoad();
+    const reopening = openSession(engine, 'Edit after reopening', storedMetadata, undefined, undefined, permission);
+    void reopening.catch(() => undefined);
+    (await load).finish(reported);
+    const session = await reopening;
+    const edit = () => vendor.askForFileEdit({ path: 'made.txt', oldText: 'draft', newText: 'revision' });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(vendor.modeRequests.slice(beforeOpen)).toEqual(requests);
+      expect(vendor.prompts[1]).toMatchObject({
+        resumed: vendor.prompts[0]!.conversation,
+        mode: recorded ? 'plan' : permission,
+      });
+      expect(session.readMetadata()?.sessionModeOverrideV1?.modeId ?? null).toBe(recorded ? 'plan' : null);
+      if (recorded || permission === 'default') await expectWorkspaceEdit(session, edit(), recorded ? 'refused' : 'asked');
       await vendor.finishTurn();
       expect(await session.outcome()).toMatchObject({ status: 'completed' });
 
-      await session.send('Inspect without editing', 'read-only');
-      await vi.waitFor(() => expect(vendor.prompts[1]?.mode).toBe('plan'));
-      await vendor.finishTurn();
-      expect(await session.outcome()).toMatchObject({ status: 'completed' });
-      expect(session.readMetadata()?.permissionMode ?? 'default').toBe('default');
-      expect(session.readMetadata()?.sessionModeOverrideV1?.modeId ?? null).toBeNull();
-
-      const original = session;
-      const load = vendor.holdNextLoad();
-      const reopening = original.reopen(null);
-      void reopening.catch(() => undefined);
-      (await vi.waitFor(() => load)).finish('plan');
-      session = await reopening;
-      await vi.waitFor(() => expect(session.readMetadata()?.sessionModesV2?.availableModes)
-        .toEqual(expect.arrayContaining([expect.objectContaining({ id: 'plan' })])));
-      expect(session.readMetadata()?.sessionModeOverrideV1?.modeId).toBe('plan');
-      await session.send('Continue in the reopened Session', 'default');
-      await vi.waitFor(() => expect(vendor.prompts[2]?.mode).toBe('plan'));
-      await expectWorkspaceEdit(session, vendor.askForFileEdit!({
-        path: 'made.txt', oldText: 'draft', newText: 'revision',
-      }), 'refused');
-      await vendor.finishTurn();
-      expect(await session.outcome()).toMatchObject({ status: 'completed' });
-
-      await session.chooseMode('default');
-      await session.send('Continue after choosing Build', 'default');
-      await vi.waitFor(() => expect(vendor.prompts[3]?.mode).toBe('plan'));
-      await expectWorkspaceEdit(session, vendor.askForFileEdit!({
-        path: 'made.txt', oldText: 'draft', newText: 'revision',
-      }), 'asked');
-      await vendor.finishTurn();
-      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      if (!recorded && permission === 'yolo') {
+        await session.choosePermission('default');
+        await session.send('Edit with Default rights', 'default');
+        await vi.waitFor(() => expect(vendor.prompts[2]?.mode).toBe('default'));
+        await expectWorkspaceEdit(session, edit(), 'asked');
+        await vendor.finishTurn();
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      }
+      if (!recorded) expect(session.readMetadataWrites().some(metadata =>
+        metadata?.sessionModeOverrideV1?.modeId === 'plan' || metadata?.sessionModesV2?.currentModeId === 'plan',
+      )).toBe(false);
     } finally { await session.dispose(); }
-  }, undefined, ['default', 'plan']));
+  }, undefined, ['default', 'plan', 'yolo']));
 
 it('holds a new Qwen Plan entry after the Agent is observed in Build', () =>
   withQwenEngine(async engine => {

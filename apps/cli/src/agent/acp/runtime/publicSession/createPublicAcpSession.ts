@@ -2897,7 +2897,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           }
         }
       }
-      if (!keepCurrentPlan) {
+      // A taken-over Agent reports the mode it opened with, which can be out of date.
+      if (!keepCurrentPlan || applyOptions?.initial) {
         // The Agent can report Plan before it acknowledges our request.
         if (fromPermission) permissionOnlyPlan = true;
         try {
@@ -2947,7 +2948,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           };
         }
         const leavesAgentMode = selection === undefined && previousAgentModeId !== null;
-        const nextMode = (selection === null || leavesAgentMode) && !applyOptions?.initial ? mappedMode ?? openedModeId : mappedMode;
+        // At an opening that is needed only where the Agent can still be in an earlier permission's Plan.
+        const restoresOpenedMode = !applyOptions?.initial
+          || (planModeEntry !== undefined && (permissionOnlyPlan || backend.hasAdoptedAgent()));
+        const nextMode = (selection === null || leavesAgentMode) && restoresOpenedMode ? mappedMode ?? openedModeId : mappedMode;
         if (typeof nextMode === 'string' && nextMode.trim().length > 0
           && !(defaultCandidates && nextMode === advertisedModes?.currentModeId)) {
           await applyMode(nextMode, nextMode === mappedMode && nextMode === modeDescriptor?.planModeId);
@@ -3967,11 +3971,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     // An exited Agent has no live controls to update before its held events drain.
     const openedModes = backend.getSessionModeState();
     openedModeId = openedModes?.currentModeId ?? null;
-    const openedPermission = initialConfiguration?.permissionIntent.value;
-    if (planModeEntry && openedModeId === planModeEntry.modeId && openedPermission && readAgentModeId(initialConfiguration) === null
-      && resolvePermissionMode(permissionMapping?.[openedPermission], openedModes) === openedModeId) {
+    if (planModeEntry && openedModeId === planModeEntry.modeId && readAgentModeId(initialConfiguration) === null) {
       // The native open response cannot distinguish an accepted permission mapping from a new workflow entry.
-      // A Plan that was never recorded counts as the permission. Writing stays refused until the person chooses another one.
+      // A Plan that was never recorded counts as a permission's, also when that permission has changed since.
       // Classify before the catalog opens, including when a held prompt already owns the native mode.
       permissionOnlyPlan = true;
       openedModeId = planModeEntry.restoreFallbackModeId;
