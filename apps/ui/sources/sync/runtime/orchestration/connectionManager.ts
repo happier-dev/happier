@@ -45,6 +45,7 @@ import {
     peekServerReachabilityState,
     recoverServerReachabilityCarrier,
     startServerReachabilitySupervisor,
+    deferServerReachabilityAfterFailedOpen,
     stopServerReachabilitySupervisor,
     subscribeServerReachabilityState,
     withdrawServerReachabilityTransport,
@@ -171,8 +172,6 @@ function recoverFailedApplyWhenHomeAnswers(
     admissionVerdict = readHomeAdmission(snapshot)?.verdict,
     carrierUnavailable = false,
 ): void {
-    // Scoped recovery doesn't invoke Retry. Retain the recursive guard for the legacy public observer.
-    if (!carrierUnavailable && activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot)) return;
     if (admissionVerdict && 'retryable' in admissionVerdict && !admissionVerdict.retryable) return;
     stopFailedApplyRecovery?.();
     stopFailedApplyRecovery = null;
@@ -204,6 +203,7 @@ function recoverFailedApplyWhenHomeAnswers(
     const probeToken = transportPublished ? token : null;
     const certificateEndpoint = getActiveServerCertificateEndpoint() ?? undefined;
     let subscribed = false;
+    let attempting = false;
     const stop = (): void => {
         if (stopFailedApplyRecovery === stop) stopFailedApplyRecovery = null;
         unsubscribe();
@@ -213,10 +213,17 @@ function recoverFailedApplyWhenHomeAnswers(
         });
     };
     const unsubscribe = subscribeServerReachabilityState(snapshot.serverUrl, (state) => {
-        if (!subscribed || !capturePublicationTargetForSnapshot(snapshot)) return;
+        if (!subscribed || attempting || !capturePublicationTargetForSnapshot(snapshot)) return;
         if (state.phase !== 'online') return;
-        stop();
-        fireAndForget(retryActiveServerConnection(), {
+        attempting = true;
+        // The network can drop again during this attempt. Opening the Home, or a person's Retry, ends this recovery.
+        fireAndForget(retryActiveHomeConnection(undefined, true).catch((error: unknown) => {
+            if (stopFailedApplyRecovery !== stop) throw error;
+            const verdict = readHomeAdmission(snapshot)?.verdict;
+            if (verdict && 'retryable' in verdict && !verdict.retryable) stop();
+            else deferServerReachabilityAfterFailedOpen(snapshot.serverUrl, probeToken, certificateEndpoint);
+            throw error;
+        }).finally(() => { attempting = false; }), {
             tag: 'connectionManager.failedApplyRecovery.retry',
         });
     }, probeToken, certificateEndpoint);
@@ -999,7 +1006,7 @@ export function retryActiveServerConnection(): Promise<void> {
 async function retryActiveHomeConnection(certificateChange?: Readonly<{
     endpoint: PreparedHomeCertificateEndpoint | null;
     httpsAddress?: string;
-}>): Promise<void> {
+}>, homeAnswered = false): Promise<void> {
     if (certificateChange && getActiveServerCertificateEndpoint() !== certificateChange.endpoint) return;
     if (activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot)) {
         // Asking again ends the read the earlier Retry still waits on; its attempt starts over.
@@ -1029,10 +1036,10 @@ async function retryActiveHomeConnection(certificateChange?: Readonly<{
             if (!capturePublicationTargetForSnapshot(snapshot)
                 || getActiveServerCertificateEndpoint() !== certificateChange.endpoint) return;
         } else {
-            stopFailedApplyRecovery?.();
+            if (!homeAnswered) stopFailedApplyRecovery?.();
             abortServerFetches('manual-retry', { readOnly: true });
             await refreshHeldDesktopHomeClientCertificate(getActiveServerCertificateEndpoint());
-            fireAndForget(invalidateAllServerReachabilitySupervisors(), {
+            if (!homeAnswered) fireAndForget(invalidateAllServerReachabilitySupervisors(), {
                 tag: 'connectionManager.retryActiveServerConnection.reachability',
             });
         }

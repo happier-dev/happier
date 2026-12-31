@@ -1051,6 +1051,15 @@ export function reportServerReachabilityProbeResult(
     entry.supervisor.reportProbeResult?.(probe, scope);
 }
 
+/** The Home answers its check but could not be opened: the supervisor's own pauses pace the next attempt. */
+export function deferServerReachabilityAfterFailedOpen(
+    serverUrl: string, token: string | null, certificateEndpoint?: PreparedHomeCertificateEndpoint,
+): void {
+    const entry = findEntryForRead(serverUrl, token, certificateEndpoint);
+    if (entry?.state.phase !== 'online') return;
+    entry.supervisor.reportProbeResult?.({ status: 'server_unreachable' }, entry.supervisor.captureProbeReportScope?.());
+}
+
 export function reportServerAuthFailed(
     serverUrl: string,
     statusCode: 401 | 403,
