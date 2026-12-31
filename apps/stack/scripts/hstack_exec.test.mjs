@@ -300,6 +300,11 @@ test('a place keeps the sources for its next run, and nothing that the last one 
   const copies = run('--target=w', '--', 'sh', '-c', 'pwd; echo changed >packages/a/src/index.js');
   assert.match(copies.stdout, /small-1\.own$|large-1\.own$/mu);
   assert.equal(readFileSync(join(left, 'packages/a/src/index.js'), 'utf8'), 'module.exports = "committed";\n');
+  // Its test files are the kept ones all the same, and writing into one doesn't reach another run.
+  const tests = run('--target=w', '--', 'sh', '-c', `pwd; stat -c %h probe.test.mjs; node -e 'require("fs").appendFileSync("probe.test.mjs", "changed")' 2>&1
+    echo own >new; mv new probe.test.mjs; cat probe.test.mjs`);
+  assert.match(tests.stdout, /\.own\n[2-9]\n[^]*EACCES[^]*\nown\n$/, tests.stderr);
+  assert.deepEqual(probe().texts, third.texts);
 });
 
 test('the bytes that arrive on a worker are those of the last edit', { skip }, t => {

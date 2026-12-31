@@ -139,9 +139,10 @@ discard() { find "$1" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null; rm 
 # that has the time of kept files. The rest goes, also what the run made. The list then lies in the folder for its end.
 # On 29 December 2026 looking at 82,000 files took about a second, and linking all of them anew 3 to 15.
 # What the installation made stays too while nobody wrote into it.
+test_files='\.(test|spec)\.[cm]?[jt]sx?$'
 tidy() { # folder list
   node -e '
-    const fs = require("fs"), [run, list] = process.argv.slice(1), text = fs.readFileSync(list, "utf8");
+    const fs = require("fs"), [run, list, tests] = process.argv.slice(1), text = fs.readFileSync(list, "utf8");
     const kept = process.env.HOME + "/.happier-stack/run/files/", folders = new Set();
     const now = new Map(text.split("\n").filter(Boolean).map(line => /^(\d+) (\w+) (.*)$/.exec(line)).map(([, mode, id, name]) => [name, [mode === "100755", id]]));
     const marks = run + "/.git/made", made = new Set(fs.existsSync(marks) ? fs.readFileSync(marks, "utf8").split("\n") : []), stay = [];
@@ -155,9 +156,9 @@ tidy() { # folder list
         const name = folder + one.name, path = run + "/" + name, is = now.get(name);
         if (one.isDirectory() && folders.has(name)) { look(name + "/"); continue; }
         if (one.isFile() && is) {
-          const [runs, id] = is, at = fs.lstatSync(path);
-          const same = fs.lstatSync(kept + id.slice(0, 2) + "/" + id + (runs ? ".run" : ""), { throwIfNoEntry: false });
-          if (same?.ino === at.ino && at.mtimeMs === 1e12 && (at.mode & 0o777) === (runs ? 0o755 : 0o644)) continue;
+          const [runs, id] = is, at = fs.lstatSync(path), test = !runs && new RegExp(tests).test(name);
+          const same = fs.lstatSync(kept + id.slice(0, 2) + "/" + id + (runs ? ".run" : test ? ".test" : ""), { throwIfNoEntry: false });
+          if (same?.ino === at.ino && at.mtimeMs === 1e12 && (at.mode & 0o777) === (runs ? 0o755 : test ? 0o444 : 0o644)) continue;
         } else if (one.isFile()) {
           const at = fs.lstatSync(path), line = at.size + " " + Math.floor(at.mtimeMs / 1000) + " " + name;
           if (made.has(line)) { stay.push(line); continue; }
@@ -165,7 +166,7 @@ tidy() { # folder list
         fs.rmSync(path, { recursive: true, force: true });
       }
     };
-    look(""); fs.mkdirSync(run + "/.git"); fs.writeFileSync(run + "/.git/kept", text); fs.writeFileSync(marks, stay.join("\n"));' "$@" 2>/dev/null
+    look(""); fs.mkdirSync(run + "/.git"); fs.writeFileSync(run + "/.git/kept", text); fs.writeFileSync(marks, stay.join("\n"));' "$@" "$test_files" 2>/dev/null
 }
 
 # Puts what the installation made beside the sources: as copies, because what is not a package may be written again. A place
@@ -348,14 +349,17 @@ writes_sources() { # command
 # Every file of every checkout is kept once on a worker, by the name of its content in Git. This puts those a run needs into
 # its folder and prints the names of the contents that are missing; with "take" it first adds those from its input. A test gets
 # links, and files it may write in place as copies. A link that was written to anyway changed the time of the kept file, which
-# is then not used again. Called again for the same run, it goes on with what is not in the folder yet.
+# is then not used again. No build writes test files, 0.65 of the 1.4 GB of handwritten sources: they are always links, and
+# read-only, so writing into one fails and replacing it works. Called again for the same run, it goes on with what is not in
+# the folder yet.
 kept_files() { # list run-folder copied-names [take]
   node -e '
-    const fs = require("fs"), { dirname } = require("path"), [list, run, copied, take] = process.argv.slice(1);
+    const fs = require("fs"), { dirname } = require("path"), [list, run, copied, take] = process.argv.slice(2), tests = new RegExp(process.argv[1]);
     const kept = process.env.HOME + "/.happier-stack/run/files/", time = 1e9, copy = new RegExp(copied, "i");
-    const files = fs.readFileSync(list, "utf8").split("\n").filter(Boolean).map(line => /^(\d+) (\w+) (.*)$/.exec(line).slice(1));
-    const place = (mode, id) => kept + id.slice(0, 2) + "/" + id + (mode === "120000" ? ".link" : mode === "100755" ? ".run" : "");
-    const mode = file => file === "100755" ? 0o755 : 0o644, folders = new Set();
+    const files = fs.readFileSync(list, "utf8").split("\n").filter(Boolean).map(line => /^(\d+) (\w+) (.*)$/.exec(line).slice(1))
+      .map(([kind, id, name]) => [kind === "100644" && tests.test(name) && !copy.test(name) ? "test" : kind, id, name]);
+    const place = (mode, id) => kept + id.slice(0, 2) + "/" + id + (mode === "120000" ? ".link" : mode === "100755" ? ".run" : mode === "test" ? ".test" : "");
+    const mode = file => file === "100755" ? 0o755 : file === "test" ? 0o444 : 0o644, folders = new Set();
     const put = async ([kind, id, name]) => {
       const from = place(kind, id), to = run + "/" + name, folder = dirname(to);
       if (!folders.has(folder)) { fs.mkdirSync(folder, { recursive: true }); folders.add(folder); }
@@ -417,7 +421,7 @@ kept_files() { # list run-folder copied-names [take]
       left = missing;
       if (take && left.length) throw new Error(left.length + " files did not arrive, " + left[0][2]);
       for (const id of new Set(left.map(([, id]) => id))) console.log(id);
-    })().catch(error => { console.error("[hstack-exec] " + error.message); process.exit(1); });' "$@"
+    })().catch(error => { console.error("[hstack-exec] " + error.message); process.exit(1); });' "$test_files" "$@"
 }
 
 # macOS has no flock command.
@@ -587,7 +591,7 @@ serve() { # checkout-id folder wait size places needs command...
   # A hard link takes no time and no disk, but a write into it reaches every run that shares the file. So only tests and type
   # checks, which don't write sources, get links; there too, what a build may write again in place is a real copy. Pictures,
   # archives and fonts are nobody's to edit: 0.4 of the 1.8 GB of sources.
-  copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$)'
+  copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$|.*'$test_files')'
   case " $*" in
     *test*|*typecheck*|*runTypeScriptCli*) writes_sources "$*" || copied='generated|(^|/)package\.json$' ;;
   esac
@@ -775,7 +779,7 @@ run_there() {
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -p needed_memory needed_disk; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p needed_memory needed_disk test_files; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
