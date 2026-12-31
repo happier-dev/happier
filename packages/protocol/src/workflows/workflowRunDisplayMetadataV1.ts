@@ -38,7 +38,8 @@ export function readWorkflowRunDisplayMetadataV1(context: Readonly<{
   };
 }>, readFallback?: () => Pick<WorkflowDefinitionV1, 'blocks'> | Readonly<{ displayTitle: string | null }>,
   options?: Readonly<{ fallback: false }>): WorkflowDefinitionMetadataV1 | null {
-  if (context.metadata) return context.metadata;
+  // A start from the catalog carries the starter's own title, which says nothing about this experiment.
+  if (context.metadata && context.source.kind !== 'catalog') return context.metadata;
   if (context.accepted?.authoredDefinition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) {
     const objective = context.accepted.inputs.objective;
     if (typeof objective === 'string') {
@@ -46,6 +47,7 @@ export function readWorkflowRunDisplayMetadataV1(context: Readonly<{
       if (title) return { title };
     }
   }
+  if (context.metadata) return context.metadata;
   if (options?.fallback === false) return null;
   const ref = context.source.kind === 'catalog' ? context.source.ref : null;
   if (ref !== null && Object.hasOwn(BUILTIN_WORKFLOW_TITLES_V1, ref)) {

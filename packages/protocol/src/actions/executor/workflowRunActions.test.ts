@@ -1627,6 +1627,7 @@ function storedRootInvocation(snapshot: ReturnType<typeof runSnapshot>, workspac
 describe('shared Account workflow run owner', () => {
   it.each([
     { kind: 'catalog', marked: true, objective: '  Reduce time to first paint  ', expected: 'Reduce time to first paint' },
+    { kind: 'catalog', marked: true, objective: 'Reduce time to first paint', title: 'Improve through Experiments', expected: 'Reduce time to first paint' },
     { kind: 'inline', marked: true, objective: 'Improve dashboard throughput', expected: 'Improve dashboard throughput' },
     { kind: 'inline', marked: true, objective: 'Improve dashboard throughput', title: 'The title I chose', expected: 'The title I chose' },
     { kind: 'inline', marked: true, objective: '   ', expected: 'work' },
