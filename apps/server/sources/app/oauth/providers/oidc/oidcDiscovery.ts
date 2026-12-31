@@ -105,7 +105,8 @@ function reclaimUnreachableDiscovery(instanceId: string, currentCredentialDigest
 }
 
 type OidcDiscoverySettings = Pick<OidcAuthProviderInstanceConfig,
-    'issuer' | 'clientId' | 'clientSecret' | 'clientAuthenticationMethod' | 'httpTimeoutSeconds'>;
+    'issuer' | 'clientId' | 'clientAuthenticationMethod' | 'httpTimeoutSeconds'> &
+    Partial<Pick<OidcAuthProviderInstanceConfig, 'clientSecret'>>;
 
 export async function discoverOidcConfigurationWithFetch(
     instance: OidcDiscoverySettings,
@@ -134,13 +135,28 @@ export async function discoverOidcConfigurationWithFetch(
         issuer,
         instance.clientId,
         instance.clientSecret,
-        instance.clientAuthenticationMethod === "client_secret_basic"
-            ? oidcClient.ClientSecretBasic(instance.clientSecret)
-            : oidcClient.ClientSecretPost(instance.clientSecret),
+        instance.clientSecret === undefined
+            ? undefined
+            : instance.clientAuthenticationMethod === "client_secret_basic"
+                ? oidcClient.ClientSecretBasic(instance.clientSecret)
+                : oidcClient.ClientSecretPost(instance.clientSecret),
         { timeout: instance.httpTimeoutSeconds, [oidcClient.customFetch]: fetch, execute },
     );
     assertDiscoveredOidcMetadata(configuration, instance.issuer, networkPolicy);
     return configuration;
+}
+
+/** Configuration validation reads public metadata even when the issuer credential is held by the Broker. */
+export async function validateBrokerOidcMetadata(
+    instance: Omit<OidcDiscoverySettings, "clientSecret">,
+    networkPolicy: OutboundIdentityNetworkPolicy,
+): Promise<void> {
+    const outbound = createOutboundIdentityFetch({ policy: networkPolicy });
+    try {
+        await discoverOidcConfigurationWithFetch(instance, outbound.fetch as oidcClient.CustomFetch, networkPolicy);
+    } finally {
+        await outbound.close();
+    }
 }
 
 export async function discoverOidcConfiguration(

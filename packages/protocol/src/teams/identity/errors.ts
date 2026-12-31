@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { BrokerOAuthStartErrorCodeV1Schema } from '../../broker/brokerOAuthV1.js';
 
 export const TeamIdentityErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'home_forbidden',
@@ -23,6 +24,7 @@ export const TeamIdentityErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'workos_organization_mismatch',
   'workos_organization_link_required',
   'workos_connection_mismatch',
+  ...BrokerOAuthStartErrorCodeV1Schema.options,
 ]));
 export type TeamIdentityErrorCodeV1 = z.infer<typeof TeamIdentityErrorCodeV1Schema>;
 
@@ -46,6 +48,9 @@ export function teamIdentityErrorHttpStatusV1(
     case 'identity_provider_unavailable':
     case 'oidc_discovery_failed':
     case 'team_authentication_unavailable':
+    case 'broker_not_configured':
+    case 'broker_operation_unavailable':
+    case 'broker_operation_outcome_uncertain':
       return 503;
     default:
       return 409;

@@ -5,6 +5,7 @@ import { OidcBrokerCredentialV1Schema } from './oidcBrokerCredentialV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { IdentityConnectionTestDiagnosticsV1Schema } from './testDiagnostics.js';
+import { BrokerOAuthStartErrorCodeV1Schema } from '../broker/brokerOAuthV1.js';
 
 const ProviderIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const NonEmptyStringSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
@@ -253,6 +254,7 @@ export const ManagedIdentityProviderErrorCodeV1Schema = lazyZodSchema(() => z.en
   'oidc_discovery_failed',
   'oidc_issuer_mismatch',
   'oidc_endpoint_forbidden',
+  ...BrokerOAuthStartErrorCodeV1Schema.options,
 ]));
 export type ManagedIdentityProviderErrorCodeV1 = z.infer<typeof ManagedIdentityProviderErrorCodeV1Schema>;
 

@@ -1,12 +1,14 @@
+import type { resolveManagedOidcBrokerSignIn } from "@/app/auth/providers/managed/managedOidcBrokerHome";
 import type { ProviderModule } from "@/app/auth/providers/providerModules";
 import type { AuthProviderFeatures, AuthProviderResolver } from "@/app/auth/providers/types";
 import type { AuthPolicy } from "@/app/auth/authPolicy";
 import type { OidcAuthProviderInstanceConfig } from "@/app/auth/providers/oidc/oidcProviderConfig";
 import type { OutboundIdentityNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
 
-import { createOidcOAuthProvider } from "@/app/oauth/providers/oidc/oidcOAuthProvider";
+import { createBrokerOidcOAuthProvider, createOidcOAuthProvider } from "@/app/oauth/providers/oidc/oidcOAuthProvider";
 import {
     createOidcIdentityProvider,
+    type BrokerOidcInstance,
     type OidcTeamIdentityConnection,
 } from "@/app/auth/providers/oidc/oidcIdentityProvider";
 
@@ -42,7 +44,7 @@ export function resolveOidcAuthProviderFeatures(
     };
 }
 
-function createOidcAuthProviderResolver(instance: OidcAuthProviderInstanceConfig): AuthProviderResolver {
+function createOidcAuthProviderResolver(instance: OidcAuthProviderInstanceConfig | BrokerOidcInstance): AuthProviderResolver {
     return Object.freeze({
         id: instance.id,
         resolveFeatures: ({ policy }) => resolveOidcAuthProviderFeatures(instance, policy),
@@ -64,4 +66,19 @@ export function createOidcProviderModule(
         identity: createOidcIdentityProvider(instance, runtimeFingerprint, networkPolicy, teamConnection),
         auth: createOidcAuthProviderResolver(instance),
     }) satisfies ProviderModule;
+}
+
+export function createBrokerOidcProviderModule(
+    instance: BrokerOidcInstance,
+    broker: NonNullable<ReturnType<typeof resolveManagedOidcBrokerSignIn>>,
+    runtimeFingerprint: string,
+    networkPolicy: OutboundIdentityNetworkPolicy,
+    teamConnection?: OidcTeamIdentityConnection,
+): ProviderModule {
+    return Object.freeze({
+        id: instance.id,
+        oauth: createBrokerOidcOAuthProvider(instance, broker, networkPolicy, teamConnection),
+        identity: createOidcIdentityProvider(instance, runtimeFingerprint, undefined, teamConnection),
+        auth: createOidcAuthProviderResolver(instance),
+    });
 }

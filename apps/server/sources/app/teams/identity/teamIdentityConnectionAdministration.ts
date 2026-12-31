@@ -81,6 +81,7 @@ import {
     type ScopedIdentityConnectionV1 as IdentityConnectionV1,
 } from "./teamIdentityConnectionProjection";
 import { resolveTeamIdentityConnectionReturnUrl } from "./teamIdentityConnectionUrls";
+import { readBrokerOAuthStartErrorCodeV1 } from "@happier-dev/protocol/broker/brokerOAuthV1";
 import { readHomeIdentityMethodWithdrawalBlockerInTx, readIdentityProviderLoginImpactInTx } from "./homeIdentityMethodWithdrawal";
 
 import { resolveTeamAdmissionModeApplicabilityInTx } from "./teamAdmissionModeApplicability";
@@ -257,7 +258,7 @@ export async function startTeamIdentityConnectionTestForActor(
     );
     if (!runtime) return { ok: false, error: "identity_provider_unavailable" };
     try {
-        await runtime.provider.validateConfiguration?.({ env: input.env });
+        if (!runtime.provider.brokerSignIn) await runtime.provider.validateConfiguration?.({ env: input.env });
     } catch (error) {
         return { ok: false, error: providerConfigurationError(error) };
     }
@@ -287,8 +288,8 @@ export async function startTeamIdentityConnectionTestForActor(
         return attempt
             ? { ok: true, value: { authorizeUrl: attempt.url, attemptId: attempt.attemptId } }
             : { ok: false, error: "identity_connection_test_invalid" };
-    } catch {
-        return { ok: false, error: "identity_provider_unavailable" };
+    } catch (error) {
+        return { ok: false, error: readBrokerOAuthStartErrorCodeV1(error) ?? "identity_provider_unavailable" };
     }
 }
 

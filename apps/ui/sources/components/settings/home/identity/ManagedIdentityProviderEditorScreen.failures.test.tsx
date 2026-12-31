@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ManagedIdentityProviderErrorCodeV1Schema, ManagedIdentityProviderV1Schema, type ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
+import { BrokerOAuthStartErrorCodeV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { ManagedIdentityProviderErrorCodeV1Schema, ManagedIdentityProviderV1Schema, type ManagedIdentityProviderErrorCodeV1, type ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -120,9 +121,12 @@ describe('managed provider failures through the real Action client', () => {
     });
 
     it('covers all managed provider refusals the validation route can emit', () => {
-        // These codes belong to provider update and removal. Validation can
+        // These codes belong to provider update, removal and the sign-in test. Validation can
         // emit every other managed-provider code through its declared boundary.
-        const lifecycleOnly = new Set(['identity_provider_issuer_immutable', 'identity_provider_credential_required', 'identity_provider_in_use']);
+        const lifecycleOnly = new Set<ManagedIdentityProviderErrorCodeV1>([
+            'identity_provider_issuer_immutable', 'identity_provider_credential_required', 'identity_provider_in_use',
+            ...BrokerOAuthStartErrorCodeV1Schema.options,
+        ]);
         expect(new Set([
             ...settledValidationRefusals.map(refusal => refusal.code),
             validationConflict,

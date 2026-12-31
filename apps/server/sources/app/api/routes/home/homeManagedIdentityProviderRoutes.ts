@@ -34,6 +34,8 @@ import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 
+import { readBrokerOAuthStartErrorCodeV1 } from "@happier-dev/protocol/broker/brokerOAuthV1";
+
 import type { Fastify } from "../../types";
 
 const ManagedProviderRouteErrorV1Schema = z.union([ManagedIdentityProviderErrorV1Schema, TeamIdentityErrorV1Schema]);
@@ -41,9 +43,11 @@ const ERROR_RESPONSES = {
     400: ManagedProviderRouteErrorV1Schema,
     403: ManagedProviderRouteErrorV1Schema,
     404: ManagedProviderRouteErrorV1Schema,
-    409: ManagedProviderRouteErrorV1Schema,
+    409: z.union([ManagedProviderRouteErrorV1Schema, z.strictObject({
+        error: z.literal("oidc_refresh_token_storage_unavailable"),
+    })]),
     502: ManagedProviderRouteErrorV1Schema,
-    503: z.union([ManagedProviderRouteErrorV1Schema, z.strictObject({ error: z.literal("broker_operation_unavailable") })]),
+    503: ManagedProviderRouteErrorV1Schema,
 } as const;
 
 function rejectInvalidProviderInput(reply: FastifyReply): FastifyReply {
@@ -193,8 +197,12 @@ function errorStatus(code: ManagedProviderRouteErrorCode): 400 | 403 | 404 | 409
 }
 
 async function mutationError(result: Readonly<{ status: string; instance?: IdentityProviderInstanceView | null }>) {
-    if (result.status === "broker_operation_unavailable") {
-        return { status: 503, body: { error: result.status } } as const;
+    const brokerError = readBrokerOAuthStartErrorCodeV1(result.status);
+    if (brokerError) {
+        return { status: 503, body: { error: brokerError } } as const;
+    }
+    if (result.status === "oidc_refresh_token_storage_unavailable") {
+        return { status: 409, body: { error: result.status } } as const;
     }
     if (result.status === "team_authentication_required") {
         return {

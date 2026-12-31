@@ -1,3 +1,4 @@
+import { BrokerOAuthStartError } from "@/app/api/routes/connect/oauthExternal/brokerSignInBrowserAttempt";
 import type { OidcBrokerCredentialV1 } from "@happier-dev/protocol/identity/oidcBrokerV1";
 import type { OidcProviderConfig } from "@/app/auth/providers/managed/identityProviderDocuments";
 import {
@@ -494,10 +495,11 @@ export async function startHomeManagedIdentityProviderTest(input: Readonly<{
     });
     if (selected.status !== "selected") return selected;
     try {
-        if (!selected.runtime.provider.validateConfiguration) {
-            return { status: "provider_unavailable" as const };
+        const { provider } = selected.runtime;
+        if (!provider.brokerSignIn) {
+            if (!provider.validateConfiguration) return { status: "provider_unavailable" as const };
+            await provider.validateConfiguration({ env });
         }
-        await selected.runtime.provider.validateConfiguration?.({ env });
         const attempt = await createExternalAuthorizeAttempt({
             flow: "connect",
             providerId: input.id,
@@ -511,6 +513,14 @@ export async function startHomeManagedIdentityProviderTest(input: Readonly<{
             ? { status: "started" as const, attempt }
             : { status: "test_unavailable" as const };
     } catch (error) {
+        if (error instanceof BrokerOAuthStartError) {
+            switch (error.message) {
+                case "broker_not_configured":
+                case "broker_operation_unavailable":
+                case "broker_operation_outcome_uncertain":
+                    return { status: error.message } as const;
+            }
+        }
         return { status: "validation_failed" as const, error };
     }
 }

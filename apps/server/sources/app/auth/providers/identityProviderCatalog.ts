@@ -1,3 +1,4 @@
+import { resolveManagedOidcBrokerSignIn } from "@/app/auth/providers/managed/managedOidcBrokerHome";
 import type { AuthProviderId } from '@happier-dev/protocol/auth/providers';
 import { normalizeOidcAllowRules } from "@happier-dev/protocol/identity/providers";
 import { managedGitHubAppUserAuthorizationCallbackUrl } from "@/app/integrations/github/githubManagedAppManifest";
@@ -28,6 +29,7 @@ import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import {
+    createBrokerOidcProviderModule,
     createOidcProviderModule,
     resolveOidcAuthProviderFeatures,
 } from "@/app/auth/providers/oidc/oidcProviderModuleFactory";
@@ -940,7 +942,6 @@ function projectManagedOidcRuntime(input: Readonly<{
         resolved.status !== "ready"
         || resolved.instance.kind !== "oidc"
         || resolved.instance.config.kind !== "oidc"
-        || resolved.secrets?.kind !== "oidc"
     ) return null;
     const config = resolved.instance.config;
     const connectionSettings = input.connection?.settings.kind === "oidc"
@@ -964,30 +965,42 @@ function projectManagedOidcRuntime(input: Readonly<{
         connection: input.connection,
         networkFingerprint: network.fingerprint,
     });
-    return {
-        module: createOidcProviderModule({
-            id: resolved.instance.id,
-            type: "oidc",
-            displayName: resolved.instance.displayName,
-            issuer: config.issuer,
-            clientId: config.clientId,
+    const broker = resolveManagedOidcBrokerSignIn(resolved.instance, input.publicServerUrl);
+    const instance = {
+        id: resolved.instance.id,
+        type: "oidc" as const,
+        displayName: resolved.instance.displayName,
+        issuer: config.issuer,
+        clientId: config.clientId,
+        clientAuthenticationMethod: config.clientAuthenticationMethod,
+        redirectUrl: managedIdentityProviderCallbackUrl(input.publicServerUrl, resolved.instance),
+        scopes: config.scopes,
+        httpTimeoutSeconds: config.httpTimeoutSeconds,
+        claims: config.claims,
+        allow: config.allow,
+        fetchUserInfo: config.fetchUserInfo,
+        ui: config.ui,
+    };
+    const teamConnection = input.context.kind === "team" && input.connection && connectionAllow
+        ? { teamId: input.context.teamId, connectionId: input.connection.id, allow: connectionAllow }
+        : undefined;
+    let module: ProviderModule;
+    if (config.brokerCredential) {
+        if (!broker) return null;
+        module = createBrokerOidcProviderModule({ ...instance, storeRefreshToken: false }, broker, runtimeFingerprint, network.policy, teamConnection);
+    } else {
+        if (resolved.secrets?.kind !== "oidc") return null;
+        const localConnection = input.context.kind === "team" && input.connection
+            ? { teamId: input.context.teamId, connectionId: input.connection.id, allow: connectionAllow ?? config.allow }
+            : undefined;
+        module = createOidcProviderModule({
+            ...instance,
             clientSecret: resolved.secrets.clientSecret,
-            clientAuthenticationMethod: config.clientAuthenticationMethod,
-            redirectUrl: managedIdentityProviderCallbackUrl(input.publicServerUrl, resolved.instance),
-            scopes: config.scopes,
-            httpTimeoutSeconds: config.httpTimeoutSeconds,
-            claims: config.claims,
-            allow: config.allow,
-            fetchUserInfo: config.fetchUserInfo,
             storeRefreshToken: config.storeRefreshToken,
-            ui: config.ui,
-        }, runtimeFingerprint, network.policy, input.context.kind === "team" && input.connection
-            ? {
-                teamId: input.context.teamId,
-                connectionId: input.connection.id,
-                allow: connectionAllow ?? config.allow,
-            }
-            : undefined),
+        }, runtimeFingerprint, network.policy, localConnection);
+    }
+    return {
+        module,
         reference: {
             id: resolved.instance.id,
             source: "managed",

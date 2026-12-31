@@ -4,7 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { Context } from "@/context";
+import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { createOidcIdentityProvider } from "./oidcIdentityProvider";
+import type { OidcAuthProviderInstanceConfig } from "./oidcProviderConfig";
 import { createOidcIdentityProfile, normalizeOidcIdentityClaims } from "./normalizeOidcIdentityClaims";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
@@ -317,5 +319,49 @@ describe("oidcIdentityProvider.connect (integration)", () => {
             accessToken: "access-token",
         });
         await expect(listContributions()).resolves.toEqual(before.filter(({ teamMembershipId }) => teamMembershipId === otherMembership.id));
+    });
+
+    it("judges a sign-in kept in the private service by the present rules at the next request", async () => {
+        const account = await db.account.create({
+            data: { publicKey: `pk-${Date.now()}-oidc-service-rules` },
+            select: { id: true },
+        });
+        const anyone: OidcAuthProviderInstanceConfig["allow"] = { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] };
+        const onlyAlice = { ...anyone, usersAllowlist: ["alice"] };
+        const onlyBob = { ...anyone, usersAllowlist: ["bob"] };
+        const providerWith = (allow: typeof anyone, connectionAllow: typeof anyone) => createOidcIdentityProvider({
+            id: "oidc-test",
+            type: "oidc",
+            displayName: "OIDC Test",
+            issuer: "https://issuer.example.test",
+            clientId: "cid",
+            clientAuthenticationMethod: "client_secret_post",
+            redirectUrl: "https://server.example.test/v1/oauth/oidc-test/callback",
+            scopes: "openid profile",
+            claims: { login: "preferred_username", email: "email", groups: "groups" },
+            allow,
+            fetchUserInfo: false,
+            storeRefreshToken: false,
+            ui: { buttonColor: null, iconHint: null },
+            httpTimeoutSeconds: 5,
+        }, "test-runtime", undefined, { teamId: "team-1", connectionId: "connection-1", allow: connectionAllow });
+        const nextRequest = (allow: typeof anyone, connectionAllow: typeof anyone) =>
+            providerWith(allow, connectionAllow).enforceLoginEligibility({
+                accountId: account.id, env: process.env, policy: resolveAuthPolicyFromEnv(process.env),
+            });
+
+        await providerWith(onlyAlice, onlyAlice).connect({
+            ctx: Context.create(account.id),
+            profile: {
+                identity: { issuer: "https://issuer.example.test", subject: "sub-1", login: "alice" },
+                membership: "allowed",
+            },
+            accessToken: "",
+        });
+
+        await expect(nextRequest(onlyAlice, onlyAlice)).resolves.toEqual({ ok: true });
+        const refused = { ok: false, statusCode: 403, error: "not-eligible" };
+        await expect(nextRequest(onlyAlice, onlyBob)).resolves.toEqual(refused);
+        await expect(nextRequest(onlyBob, onlyAlice)).resolves.toEqual(refused);
     });
 });

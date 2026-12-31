@@ -620,7 +620,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                         ...redirectBaseParams, error: result.errorCode ?? result.error,
                     }));
                 }
-                if (result.membership === "denied") {
+                if (result.membership === "denied" && !(isIdentityConnectionTest && provider.describeIdentityTest)) {
                     return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectBaseParams, error: "not-eligible" }));
                 }
                 exchange = { profile: result.profile };

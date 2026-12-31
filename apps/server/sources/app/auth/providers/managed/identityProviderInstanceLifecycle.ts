@@ -457,7 +457,7 @@ export async function recordIdentityProviderInstanceSuccessfulTestInTx(
 
 export type CreateIdentityProviderInstanceResult =
     | Readonly<{ status: "created"; instance: IdentityProviderInstanceView }>
-    | Readonly<{ status: "invalid_document" | "broker_operation_unavailable" }>;
+    | Readonly<{ status: "invalid_document" | "broker_operation_unavailable" | "oidc_refresh_token_storage_unavailable" }>;
 
 export async function createIdentityProviderInstanceInTx(tx: Tx, input: Readonly<{
     env?: NodeJS.ProcessEnv;
@@ -482,7 +482,12 @@ export async function createIdentityProviderInstanceInTx(tx: Tx, input: Readonly
         return { status: "invalid_document" };
     }
 
-    if (secrets.value !== null && isHappierCloudCredentialDeployment()) return { status: "broker_operation_unavailable" };
+    if (isHappierCloudCredentialDeployment()) {
+        if (config.value.kind === "oidc" && config.value.storeRefreshToken) {
+            return { status: "oidc_refresh_token_storage_unavailable" };
+        }
+        if (secrets.value !== null) return { status: "broker_operation_unavailable" };
+    }
 
     const githubAppInstallationId = input.githubAppInstallationId?.trim();
     if ((input.kind === "github_app_identity") !== Boolean(githubAppInstallationId)) {
@@ -541,7 +546,7 @@ export async function updateIdentityProviderInstanceInTx(tx: Tx, input: Readonly
     displayName?: string;
     config?: unknown;
     brokerCredential?: OidcBrokerCredentialV1;
-}>): Promise<(InstanceMutationResult & Readonly<{ previousBrokerCredential?: OidcBrokerCredentialV1 }>) | Readonly<{ status: "credential_required" }>> {
+}>): Promise<(InstanceMutationResult & Readonly<{ previousBrokerCredential?: OidcBrokerCredentialV1 }>) | Readonly<{ status: "credential_required" | "oidc_refresh_token_storage_unavailable" }>> {
     const recheckAdmission = await acquireIdentityProviderMutationAdmissionInTx(tx,
         { ...input, intent: input.config === undefined ? "content" : "exclusive" });
     const current = await tx.identityProviderInstance.findUnique({ where: { id: input.id }, select: instanceRuntimeSelect });
@@ -557,6 +562,9 @@ export async function updateIdentityProviderInstanceInTx(tx: Tx, input: Readonly
         const parsed = parseIdentityProviderConfig(currentView.kind, input.config);
         if (!parsed.ok) return { status: "invalid_document" };
         config = parsed.value;
+        if (config.kind === "oidc" && config.storeRefreshToken && isHappierCloudCredentialDeployment()) {
+            return { status: "oidc_refresh_token_storage_unavailable" };
+        }
         if (config.kind === "oidc" && config.brokerCredential) return { status: "invalid_document" };
         if (currentView.config.kind === "oidc" && config.kind === "oidc" && previous && !replacement) {
             if (!sameOidcBrokerSignInBinding(config, currentView.config)) {
