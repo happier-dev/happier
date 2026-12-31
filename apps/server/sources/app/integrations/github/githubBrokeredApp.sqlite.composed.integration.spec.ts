@@ -237,7 +237,9 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[]) {
         const homeMessages: string[] = [];
         /** A Home that names another App than the one the person sees. */
         const lies: { list?: (body: { registrations: Record<string, unknown>[] }) => unknown } = {};
-        const connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId, credentials,
+        let loseAppUpdateReply = false;
+        const connect = (accountId: string, credentials: { token: string }) =>
+            restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId, credentials,
             configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
                 const url = new URL(String(input));
                 if (!homePaths.has(url.pathname)) return homes.request(input, init);
@@ -245,15 +247,29 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[]) {
                 const answer = await homeApi.inject({ method: 'POST', url: url.pathname + url.search,
                     headers: Object.fromEntries(new Headers(init?.headers)), payload });
                 homeMessages.push(url.pathname + ' ' + (payload ?? '') + ' ' + answer.statusCode + ' ' + answer.body);
+                if (loseAppUpdateReply && url.pathname === MANAGED_GITHUB_APP_ACTION_PATHS_V1['identity.githubApps.update']
+                    && answer.statusCode === 200) {
+                    loseAppUpdateReply = false;
+                    throw new TypeError('Lost the response after the Home saved the App keys');
+                }
                 const body = lies.list && url.pathname === MANAGED_GITHUB_APP_ACTION_PATHS_V1['identity.githubApps.list']
                     ? JSON.stringify(lies.list(JSON.parse(answer.body))) : answer.body;
                 return new Response(body, { status: answer.statusCode, headers: { 'content-type': 'application/json' } });
             },
         });
+        let connection = await connect(accountId, credentials);
         closers.push(() => connection.dispose());
         const scope = { serverId: connection.serverId, accountId };
         const { createManagedGitHubAppsClient } = await import('../../../../../ui/sources/components/settings/home/githubApps/managedGitHubAppsClient');
-        const githubApps = createManagedGitHubAppsClient(scope);
+        let githubApps = createManagedGitHubAppsClient(scope);
+        const switchAdministrator = async (replacementId: string) => {
+            const token = await createAccountTokenForTests(replacementId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            await connection.dispose();
+            await homes.addHome({ name: 'GitHub Home', serverUrl: homeOrigin, serverIdentityId: homeId,
+                accountId: replacementId, credentials: { token }, accountEncryptionMode: 'plain' });
+            connection = await connect(replacementId, { token });
+            githubApps = createManagedGitHubAppsClient({ serverId: connection.serverId, accountId: replacementId });
+        };
 
         const returnValueOf = async (attemptDigest: string) => {
             const rows = await db.repeatKey.findMany({ where: { value: { contains: attemptDigest } } });
@@ -377,6 +393,7 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[]) {
         return {
             close, homeId, accountId, token, pin, scope, broker, github, githubApps, homeMessages, brokerRequests, brokerAvailability, listApps, createManually,
             verifyInstallation, readAccess, replaceKeys, entriesOf, lies, expectNoKeys, openBrowser, returnFromGitHub, land, finishInItsOwnBrowser,
+            switchAdministrator, loseNextAppUpdateReply: () => { loseAppUpdateReply = true; },
             inject: (path: string, init?: RequestInit) => homeApi.inject({ method: init?.method === 'POST' ? 'POST' : 'GET', url: path,
                 headers: Object.fromEntries(new Headers(init?.headers)), payload: init?.body == null ? undefined : String(init.body) }),
         };
@@ -403,7 +420,8 @@ async function expectKeysReplaced(journey: Journey, registration: ManagedGitHubA
         const from = github.calls.length;
         await expect(result).resolves.toMatchObject({ kind: 'failed', failure: { code } });
         expect(github.calls.slice(from)).toEqual(calls);
-        await expect(entriesOf(registration.id)).resolves.toEqual(before);
+        expect((await journey.readAccess(registration.id)).secrets.broker!.reference).toEqual(reference);
+        await expect(entriesOf(registration.id)).resolves.toEqual(expect.arrayContaining(before));
     };
     await refused(replaceKeys(registration, { privateKey: renewed.privateKey }), 'github_app_not_configured', []);
     await refused(replaceKeys(registration, renewed, { githubHost: 'https://other-github.test' }), 'revision_conflict', []);
@@ -417,16 +435,26 @@ async function expectKeysReplaced(journey: Journey, registration: ManagedGitHubA
     } } });
     expect(await db.gitHubAppRegistration.findUniqueOrThrow({ where: { id: registration.id } }))
         .toMatchObject({ lastVerifiedAt, verificationHealth: { status: 'verified' } });
-    expect((await journey.readAccess(registration.id)).secrets.broker!.reference).toEqual(reference);
+    const nextReference = (await journey.readAccess(registration.id)).secrets.broker!.reference;
+    expect(nextReference.entryDigest).not.toBe(reference.entryDigest);
     const after = await entriesOf(registration.id);
-    expect(after).toHaveLength(2);
-    expect(after).toContainEqual({ entry_digest: reference.entryDigest, destination: 'https://github.com', sealed: false });
-    expect(after.filter(row => row.sealed)).toHaveLength(1);
-    // The next keys replace these the same way.
+    expect(after).not.toContainEqual(expect.objectContaining({ entry_digest: reference.entryDigest, sealed: true }));
+    expect(after).toContainEqual({ entry_digest: nextReference.entryDigest, destination: 'https://github.com', sealed: true });
+    journey.loseNextAppUpdateReply();
+    await expect(replaceKeys(registration, renewed)).resolves.toMatchObject({ kind: 'failed' });
+    const reopened = (await journey.listApps(registration.owner)).registrations.find(row => row.id === registration.id);
+    expect(reopened).toMatchObject({ state: 'verified', securityRevision: securityRevision + 2 });
+    const interruptedReference = (await journey.readAccess(registration.id)).secrets.broker!.reference;
+    expect(interruptedReference.entryDigest).not.toBe(nextReference.entryDigest);
     await expect(replaceKeys(registration, renewed)).resolves.toMatchObject({
-        kind: 'succeeded', value: { registration: { state: 'verified', securityRevision: securityRevision + 2 } },
+        kind: 'succeeded', value: { registration: { state: 'verified', securityRevision: securityRevision + 3 } },
     });
-    expect((await entriesOf(registration.id)).filter(row => row.sealed)).toHaveLength(1);
+    const latestReference = (await journey.readAccess(registration.id)).secrets.broker!.reference;
+    expect(latestReference.entryDigest).not.toBe(interruptedReference.entryDigest);
+    const latest = await entriesOf(registration.id);
+    expect(latest).not.toContainEqual(expect.objectContaining({ entry_digest: nextReference.entryDigest, sealed: true }));
+    expect(latest).not.toContainEqual(expect.objectContaining({ entry_digest: interruptedReference.entryDigest, sealed: true }));
+    expect(latest).toContainEqual({ entry_digest: latestReference.entryDigest, destination: 'https://github.com', sealed: true });
     // The administrator deletes the old key at GitHub.
     app.keys = renewed;
     app.acceptedKeys = [renewed.privateKey];
@@ -687,24 +715,22 @@ it('creates a Team GitHub App from a manifest and keeps it apart from another Te
         const few = await sync(2);
         expect(await sync(20)).toBe(few);
 
+        const successor = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'member' } });
+        await db.teamMembership.create({ data: { teamId, accountId: successor.id, role: 'admin' } });
+        await db.teamMembership.deleteMany({ where: { teamId, accountId: journey.accountId } });
+        await db.account.update({ where: { id: journey.accountId }, data: { homeRole: 'member' } });
+        const before = await journey.readAccess(registration.id);
+        const entries = await journey.entriesOf(registration.id);
+        await expect(journey.replaceKeys(registration, createAppKeys('former'))).resolves.toMatchObject({ kind: 'failed' });
+        await expect(journey.readAccess(registration.id)).resolves.toEqual(before);
+        await expect(journey.entriesOf(registration.id)).resolves.toEqual(entries);
+        await journey.switchAdministrator(successor.id);
         await expectKeysReplaced(journey, registration, app);
         const reopened = await journey.listApps(owner);
         expect(reopened.registrations).toMatchObject([{ state: 'verified' }]);
         expect(reopened.installations).toMatchObject([{ id: installation.id, revision: installation.revision }]);
         expect(await sync(2)).toBe(few);
 
-        // The administrator who connected the App leaves. The Team keeps its App; the former administrator can't change it.
-        await db.teamMembership.create({ data: { teamId, role: 'owner',
-            accountId: (await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'member' } })).id } });
-        await db.teamMembership.deleteMany({ where: { teamId, accountId: journey.accountId } });
-        await db.account.update({ where: { id: journey.accountId }, data: { homeRole: 'member' } });
-        expect(await sync(2)).toBe(few);
-        const before = await journey.readAccess(registration.id);
-        const entries = await journey.entriesOf(registration.id);
-        const denied = await journey.replaceKeys(registration, createAppKeys('former'));
-        await expect(journey.entriesOf(registration.id)).resolves.toEqual(entries);
-        expect(denied).toMatchObject({ kind: 'failed' });
-        await expect(journey.readAccess(registration.id)).resolves.toEqual(before);
     } finally {
         await journey.close();
     }

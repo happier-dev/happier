@@ -154,7 +154,7 @@ export function createManagedIdentityProviderClient(scope: ServerAccountScope): 
                                 const { owner, id, expectedRevision, clientSecret } = local;
                                 const current = options?.currentProvider?.id === id && options.currentProvider.revision === expectedRevision
                                     ? options.currentProvider : undefined;
-                                const previous = current?.brokerCredential ? { id, credential: current.brokerCredential, mode: 'replace' as const } : undefined;
+                                const previous = current?.brokerCredential ? { id, credential: current.brokerCredential } : undefined;
                                 if (clientSecret !== undefined) {
                                     const prepared = await prepareManagedOidcBrokerCredential({
                                         scope, owner, config: previous ? current?.config : undefined, clientSecret, previous, signal: args.signal,
@@ -173,7 +173,7 @@ export function createManagedIdentityProviderClient(scope: ServerAccountScope): 
                                 }
                                 const prepared = await prepareManagedOidcBrokerCredential({
                                     scope, owner, config, clientSecret: updateSecret, signal: args.signal,
-                                    previous: { id, credential: current.brokerCredential, mode: 'fresh' },
+                                    previous: { id, credential: current.brokerCredential },
                                 });
                                 if (!prepared) {
                                     return { ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' };

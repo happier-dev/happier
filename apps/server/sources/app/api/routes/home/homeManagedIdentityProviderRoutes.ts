@@ -370,6 +370,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
             if (request.validationError) return await rejectInvalidProviderInput(reply);
             const result = await replaceHomeManagedIdentityProviderSecret({
                 actorAccountId: request.userId,
+                signal: createRequestAbortSignal(reply),
                 owner: request.body.owner,
                 id: request.body.id,
                 expectedRevision: request.body.expectedRevision,

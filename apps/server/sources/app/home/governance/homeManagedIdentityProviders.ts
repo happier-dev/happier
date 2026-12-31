@@ -13,7 +13,7 @@ import {
     setIdentityProviderInstanceEnabledInTx,
     updateIdentityProviderInstanceInTx,
 } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
-import { withdrawManagedOidcBrokerCredential } from "@/app/auth/providers/managed/managedOidcBrokerHome";
+import { withdrawHomeBrokerCredential } from "@/app/deployments/privateBroker/submitPrivateBrokerOperation";
 import {
     resolveOAuthRuntimeByIdInTx,
     resolveRuntimeInTx,
@@ -246,7 +246,7 @@ export async function updateHomeManagedIdentityProvider(input: Readonly<{
     const { previousBrokerCredential, instance } = result;
     // The new entry is already current. An unconfirmed withdrawal must be reported with the saved provider.
     const unconfirmed = input.brokerReplacement && previousBrokerCredential
-        && !await withdrawManagedOidcBrokerCredential(previousBrokerCredential, input.brokerReplacement.signal);
+        && !await withdrawHomeBrokerCredential(previousBrokerCredential, input.brokerReplacement.signal);
     return { status: result.status, instance, ...(unconfirmed ? { previousCredentialWithdrawal: "unconfirmed" as const } : {}) };
 }
 
@@ -257,8 +257,9 @@ export async function replaceHomeManagedIdentityProviderSecret(input: Readonly<{
     expectedRevision: number;
     clientSecret?: string;
     brokerCredential?: OidcBrokerCredentialV1;
+    signal?: AbortSignal;
 }> & Partial<TeamOperationAuthenticationContext>) {
-    return await inTx(async (tx) => {
+    const result = await inTx(async (tx) => {
         await acquireHomeProviderMutationAdmissionInTx(tx, input);
         const denied = await authorizeProviderOwnerInTx(tx, input);
         if (denied) return denied;
@@ -279,6 +280,10 @@ export async function replaceHomeManagedIdentityProviderSecret(input: Readonly<{
         });
         return result;
     }, { isolationLevel: "Serializable" /* Provider secret revision participates in current runtime and final-login viability admission. */ });
+    if (result.status === "applied" && result.previousBrokerCredential) {
+        await withdrawHomeBrokerCredential(result.previousBrokerCredential, input.signal ?? new AbortController().signal);
+    }
+    return result;
 }
 
 export async function setHomeManagedIdentityProviderEnabled(input: Readonly<{
@@ -621,7 +626,7 @@ export async function deleteHomeManagedIdentityProvider(input: Readonly<{
             }
             const config = preflight.instance.config;
             if (config.kind === "oidc" && config.brokerCredential
-                && (!input.signal || !await withdrawManagedOidcBrokerCredential(config.brokerCredential, input.signal))) {
+                && (!input.signal || !await withdrawHomeBrokerCredential(config.brokerCredential, input.signal))) {
                 return { status: "broker_operation_unavailable" as const };
             }
         } else if (preflight.status !== "unreadable") {

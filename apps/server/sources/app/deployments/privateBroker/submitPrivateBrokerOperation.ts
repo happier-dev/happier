@@ -7,7 +7,10 @@ import type { BROKER_STREAM_PATH } from './privateBrokerStream';
 import type { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import type { BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import type { BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1 } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
-import { BROKER_ENTRIES_PATH_V1, type BROKER_JOBS_PATH_V1, type BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import {
+    BROKER_ENTRIES_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, BrokerEntrySuccessV1Schema,
+    type BrokerScopedEntryWithdrawalV1, type BROKER_JOBS_PATH_V1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BrokerSignInCompletedV1Schema, BrokerSignInStartedV1Schema, type BrokerSignInReadV1, type BrokerSignInStartV1,
 } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -175,6 +178,15 @@ export async function submitPrivateBrokerRequest<T extends z.ZodMiniType>(
 ): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
     const response = await submitPrivateBrokerRequestWithStatus(path, input, resultSchema, signal, env, query);
     return response.body;
+}
+
+/** End a scoped credential after the Home has authorized the owning mutation. */
+export async function withdrawHomeBrokerCredential(input: BrokerScopedEntryWithdrawalV1, signal: AbortSignal) {
+    const { v, homeId, brokerId, owner, entryDigest } = input;
+    const answer = await submitPrivateBrokerRequest(
+        BROKER_WITHDRAW_ENTRY_PATH_V1, { v, homeId, brokerId, owner, entryDigest }, BrokerEntrySuccessV1Schema, signal,
+    );
+    return answer.ok ? answer.entryDigest === entryDigest : answer.errorCode === 'broker_credential_withdrawn';
 }
 
 export function startHomeBrokerSignIn(input: BrokerSignInStartV1, signal: AbortSignal) {

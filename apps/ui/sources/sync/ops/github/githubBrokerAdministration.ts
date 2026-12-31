@@ -22,7 +22,7 @@ import { prepareInstalledScopedBrokerOAuthEntry, type InstalledBrokerJobAuthorit
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { bindUiBrokerAccount, connectedAccountBrokerFailure, inspectUiDeploymentBrokerProfileCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import {
-    enrollScopedBrokerEntry, grantScopedBrokerPermission, readScopedBrokerEntryDigest, type BoundBroker,
+    enrollScopedBrokerEntry, grantScopedBrokerPermission, type BoundBroker,
 } from '@/sync/ops/connectedAccounts/scopedBrokerEnrollment';
 
 type LocalGitHubAppSecrets = Extract<ManagedGitHubAppCreateInputV1['secrets'], { privateKey: string }>;
@@ -72,7 +72,7 @@ export async function connectGitHubAppBroker(input: Readonly<{
     read: () => Promise<Readonly<{
         /** The registration being repaired; a new App gets a new one. */
         registrationId?: string;
-        /** What the Home already holds for this App. Its new keys replace the old ones, and the reference stays. */
+        /** What the Home already holds for this App. The new keys must use the same Home and owner. */
         previous?: ManagedGitHubAppBrokerReferenceV1;
         app: GitHubAppIdentity;
         secrets: LocalGitHubAppSecrets;
@@ -89,20 +89,18 @@ export async function connectGitHubAppBroker(input: Readonly<{
         if (previous && (previous.homeId !== homeId || previous.brokerId !== brokerId || !sameBrokerOwnerV1(previous.owner, owner))) {
             return connectedAccountBrokerFailure('github_app_mismatch');
         }
-        const replaces = previous && await readScopedBrokerEntryDigest(broker, owner, previous.entryDigest);
         const authority = await broker.authority();
         const { signedEntry, entryDigest } = await enrollScopedBrokerEntry(broker, authority, {
             entry: {
                 owner, ref: registrationRef(registrationId), authenticationModeId: GITHUB_APP_BROKER_MODE_V1,
                 destination: githubHost, settings: createGitHubAppBrokerSettingsV1(githubAppId, homeOrigin),
-                ...(replaces ? { replaces } : {}),
             },
             secret: {
                 credentialValues: { privateKey, ...(clientSecret ? { clientSecret } : {}), ...(webhookSecret ? { webhookSecret } : {}) },
                 configurationValues: { githubHost, githubAppId, githubClientId, ...(githubAppSlug ? { githubAppSlug } : {}) },
             },
         });
-        return previous ?? await permitGitHubApp(broker, authority, signedEntry.entry, entryDigest);
+        return await permitGitHubApp(broker, authority, signedEntry.entry, entryDigest);
     } finally {
         account.dispose();
     }

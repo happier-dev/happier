@@ -163,6 +163,7 @@ it.each(['secret replacement', 'rule changes'] as const)('exchanges a Cloud Team
 
         const messages: string[] = [];
         const enrolledEntries: unknown[] = [];
+        let loseSecretSaveReply = false;
         const connect = (accountId: string, credentials: { token: string }) =>
             restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId,
                 accountId, credentials, configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
@@ -177,6 +178,10 @@ it.each(['secret replacement', 'rule changes'] as const)('exchanges a Cloud Team
                     const answer = await home.inject({ method: 'POST', url: url.pathname,
                         headers: Object.fromEntries(new Headers(init?.headers)), payload });
                     messages.push(JSON.stringify({ payload, output: answer.body }));
+                    if (loseSecretSaveReply && url.pathname === '/v1/identity/providers/secret/replace' && answer.statusCode === 200) {
+                        loseSecretSaveReply = false;
+                        throw new TypeError('Lost the response after the Home saved the secret');
+                    }
                     return new Response(answer.body, { status: answer.statusCode, headers: { 'content-type': 'application/json' } });
                 },
             });
@@ -353,36 +358,77 @@ it.each(['secret replacement', 'rule changes'] as const)('exchanges a Cloud Team
             return;
         }
 
-        const replacement = await client.execute(MANAGED_IDENTITY_PROVIDER_REPLACE_SECRET_ACTION_ID_V1, {
-            id, owner, expectedRevision: saved.value.revision, clientSecret: rotated,
-        }, { currentProvider: saved.value });
-        expect(replacement).toMatchObject({ kind: 'succeeded', value: { brokerCredential, revision: saved.value.revision + 1 } });
+        const rotate = (by: typeof client, current: typeof saved.value, clientSecret: string) =>
+            by.execute(MANAGED_IDENTITY_PROVIDER_REPLACE_SECRET_ACTION_ID_V1, {
+                id, owner, expectedRevision: current.revision, clientSecret,
+            }, { currentProvider: current });
+        const admin = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: admin.id, role: 'admin' } });
+        await db.teamMembership.updateMany({ where: { teamId: team.id, accountId }, data: { role: 'member' } });
+        await db.account.update({ where: { id: accountId }, data: { homeRole: 'member' } });
+        const denied = await rotate(client, saved.value, rotated);
+        expect(denied).toMatchObject({ kind: 'failed' });
+        await expect(db.identityProviderInstance.findUniqueOrThrow({ where: { id } })).resolves.toMatchObject({
+            revision: saved.value.revision, config: { brokerCredential },
+        });
+
+        const adminToken = await createAccountTokenForTests(admin.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        await connection.dispose();
+        connection = undefined;
+        await homes.addHome({ name: 'Cloud Home', serverUrl: homeOrigin, serverIdentityId: homeId,
+            accountId: admin.id, credentials: { token: adminToken }, accountEncryptionMode: 'plain' });
+        connection = await connect(admin.id, { token: adminToken });
+        const adminClient = createManagedIdentityProviderClient({ serverId: connection.serverId, accountId: admin.id });
+        await homes.setActionPolicy(connection.serverId,
+            [MANAGED_IDENTITY_PROVIDER_CREATE_ACTION_ID_V1, MANAGED_IDENTITY_PROVIDER_REPLACE_SECRET_ACTION_ID_V1,
+                MANAGED_IDENTITY_PROVIDER_REMOVE_ACTION_ID_V1], 'ui', 'allowed');
+        const originalFlow = await getFlow();
+        const replacement = await rotate(adminClient, saved.value, rotated);
+        expect(replacement.kind, JSON.stringify(replacement)).toBe('succeeded');
+        if (replacement.kind !== 'succeeded' || !replacement.value.brokerCredential) throw new Error('Expected the replacement');
+        expect(replacement.value.revision).toBe(saved.value.revision + 1);
+        expect(replacement.value.brokerCredential.entryDigest).not.toBe(brokerCredential.entryDigest);
+        const fresh = BrokerScopedEntrySubmissionV1Schema.parse(enrolledEntries.at(-1));
+        expect(fresh.entry.ownerSigningPublicKey).not.toBe(signedEntry.entry.ownerSigningPublicKey);
+        expect(fresh.entry.replaces).toBeUndefined();
+        expect((await originalFlow.start(signal)).status).toBe(403);
         await signIn('second-code', rotated);
         expect(exchanges).toEqual(['outside-team-domain', 'first-code', 'second-code']);
         expect(messages.join('')).not.toContain(secret);
         expect(messages.join('')).not.toContain(rotated);
 
         const direct = await home.inject({ method: 'POST', url: '/v1/identity/providers/create',
-            headers: { authorization: 'Bearer ' + token }, payload: { owner, config, displayName: 'Readable', clientSecret: secret } });
+            headers: { authorization: 'Bearer ' + adminToken }, payload: { owner, config, displayName: 'Readable', clientSecret: secret } });
         expect(direct.statusCode).toBe(503);
-        if (replacement.kind !== 'succeeded') throw new Error('Expected the replacement');
         // The withdrawal scenario starts only after the Team has detached the connection.
         await db.teamIdentityConnection.delete({ where: { id: teamConnection.value.connection.id } });
+        loseSecretSaveReply = true;
+        await expect(rotate(adminClient, replacement.value, rotated)).resolves.toMatchObject({ kind: 'failed' });
+        const listed = await adminClient.execute('identity.providers.list', { owner });
+        const current = listed.kind === 'succeeded' && listed.value.items.find(item => item.id === id);
+        if (!current || current.kind !== 'oidc') throw new Error('Expected the saved provider after reopening');
+        expect(current.revision).toBe(replacement.value.revision + 1);
+        expect(current.brokerCredential?.entryDigest).not.toBe(replacement.value.brokerCredential.entryDigest);
+        const retried = await rotate(adminClient, current, rotated);
+        expect(retried).toMatchObject({ kind: 'succeeded', value: { revision: current.revision + 1 } });
+        if (retried.kind !== 'succeeded') throw new Error('Expected a new provider credential after retry');
+        expect(retried.value.brokerCredential?.entryDigest).not.toBe(current.brokerCredential?.entryDigest);
+        await signIn('after-lost-save-reply', rotated);
         const flow = await getFlow();
-        const removal = { id, owner, expectedRevision: replacement.value.revision };
-        const sibling = await client.execute(MANAGED_IDENTITY_PROVIDER_CREATE_ACTION_ID_V1, {
+        const removal = { id, owner, expectedRevision: retried.value.revision };
+        const sibling = await adminClient.execute(MANAGED_IDENTITY_PROVIDER_CREATE_ACTION_ID_V1, {
             owner, displayName: 'Another Team provider', config, clientSecret: secret,
         });
         if (sibling.kind !== 'succeeded' || !sibling.value.brokerCredential) throw new Error('Expected the sibling provider');
         const siblingInput = { owner, id: sibling.value.id, expectedRevision: sibling.value.revision };
         const updateSibling = (changes: { displayName: string } | { config: typeof config }, expectedRevision = sibling.value.revision) =>
-            home.inject({ method: 'POST', url: '/v1/identity/providers/update', headers: { authorization: 'Bearer ' + token },
+            home.inject({ method: 'POST', url: '/v1/identity/providers/update', headers: { authorization: 'Bearer ' + adminToken },
                 payload: { ...siblingInput, expectedRevision, ...changes } });
 
         const withdrawalStarted = Promise.withResolvers<void>();
         const finishWithdrawal = Promise.withResolvers<void>();
         pendingWithdrawal = { entered: withdrawalStarted.resolve, delivery: finishWithdrawal.promise };
-        const waitingRemoval = client.execute(MANAGED_IDENTITY_PROVIDER_REMOVE_ACTION_ID_V1, removal);
+        const waitingRemoval = adminClient.execute(MANAGED_IDENTITY_PROVIDER_REMOVE_ACTION_ID_V1, removal);
         let changed: Awaited<ReturnType<typeof updateSibling>> | undefined;
         let updating: ReturnType<typeof updateSibling> | undefined;
         try {
@@ -402,11 +448,11 @@ it.each(['secret replacement', 'rule changes'] as const)('exchanges a Cloud Team
         await signIn('after-refused-withdrawal', rotated);
 
         loseWithdrawalReply = true;
-        const interrupted = await client.execute(MANAGED_IDENTITY_PROVIDER_REMOVE_ACTION_ID_V1, removal);
+        const interrupted = await adminClient.execute(MANAGED_IDENTITY_PROVIDER_REMOVE_ACTION_ID_V1, removal);
         expect(interrupted).toMatchObject({ kind: 'failed', failure: { code: 'broker_operation_unavailable' } });
         await expect(db.identityProviderInstance.findUniqueOrThrow({ where: { id } })).resolves.toMatchObject({ revision: removal.expectedRevision });
         expect((await flow.start(signal)).status).toBe(403);
-        const removed = await client.execute(MANAGED_IDENTITY_PROVIDER_REMOVE_ACTION_ID_V1, removal);
+        const removed = await adminClient.execute(MANAGED_IDENTITY_PROVIDER_REMOVE_ACTION_ID_V1, removal);
         expect(removed).toMatchObject({ kind: 'succeeded' });
 
         const siblingRevision = sibling.value.revision + 1;
@@ -417,7 +463,7 @@ it.each(['secret replacement', 'rule changes'] as const)('exchanges a Cloud Team
         const tampered = { ...sibling.value, revision: siblingRevision, brokerCredential: {
             ...sibling.value.brokerCredential, returnUrl: homeOrigin + '/v1/oauth/' + id + '/callback',
         } };
-        const forbiddenRotation = await client.execute(MANAGED_IDENTITY_PROVIDER_REPLACE_SECRET_ACTION_ID_V1, {
+        const forbiddenRotation = await adminClient.execute(MANAGED_IDENTITY_PROVIDER_REPLACE_SECRET_ACTION_ID_V1, {
             ...siblingInput, expectedRevision: siblingRevision, clientSecret: rotated,
         }, { currentProvider: tampered });
         expect(forbiddenRotation).toMatchObject({ kind: 'failed', failure: { code: 'broker_signer_unavailable' } });
