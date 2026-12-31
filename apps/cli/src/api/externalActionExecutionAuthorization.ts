@@ -18,6 +18,7 @@ import { SCM_WORKTREE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/
 import { PROJECT_DEFINITION_ACTION_IDS, isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
+import { readMachineActionAnswerV1 } from '@happier-dev/protocol/actions/executor/readMachineActionAnswerV1';
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
@@ -5284,7 +5285,8 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
   const headers = createExternalActionAuthorizedRequestHeaders({ authorization: params.authorization,
     effectActionId: root.actionId, target: root.target, installationId: params.installationId,
     method: 'POST', path, body, privateKey: params.privateKey });
-  const observe = (execution: ActionExecuteResult) => observeManagedChildApprovalExecution({ execution,
+  const observe = (execution: ActionExecuteResult) => observeManagedChildApprovalExecution({
+    execution: readMachineActionAnswerV1(params.actionId, execution, requestId),
     context: params.context, signal: params.signal,
     expectedOrigin: { actionId: params.actionId, requestId, accountId: root.accountId,
       serverIdentityId: root.serverIdentityId, machineId: target.machineId },

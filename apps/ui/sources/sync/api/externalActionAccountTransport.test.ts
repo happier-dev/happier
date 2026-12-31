@@ -1544,7 +1544,9 @@ describe('captured Account Action response decoding', () => {
             else expect(opened).toMatchObject({ token: createOtherComputerSignInTokenForTests(account!.accountId, machineId) });
             return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: executionAuthorization?.binding.restrictedTarget
                 ? { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId: moved?.sessionId ?? 'restricted-session' }
-                : { type: 'success', sessionId: 'full-session' } } } };
+                : projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId: 'full-session',
+                    executionTarget: { serverId: binding.serverIdentityId, machineId }, organizationPlacement: { folderId: null, tagIds: [] },
+                    initialInput: { status: 'notRequested' } }) } } };
         } });
         homes.answer(serverId, `POST /v1/access-keys/restricted-session/${machineId}`, { body: { success: true } });
         homes.answer(serverId, 'POST /v1/sessions/restricted-session/machine-secret-grants', { body: { ok: true, grants: [] } });
@@ -6168,6 +6170,10 @@ describe('captured Account Action response decoding', () => {
         serverId = await homes.addHome({ name: 'R135 spawn', serverUrl, serverIdentityId: input.executionTarget.serverId,
             accountId: 'owner', currentAccount: true, active: false });
         account = await captureLazyActionAccountContext(serverId);
+        const receipt = projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId: 'created-session',
+            executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+            initialInput: { status: 'notRequested' } });
+        let boundInput: unknown;
         await answerExternalActionAccountForHome(homes, serverId, { machineId: input.executionTarget.machineId,
             tokenEpoch: 0, actionId: 'session.spawn_new',
             execute: async (received, context) => {
@@ -6175,7 +6181,9 @@ describe('captured Account Action response decoding', () => {
                     surface: context.invocation.surface, actionCaller: context.invocation.caller,
                     serverId: input.executionTarget.serverId, externalActionTarget: context.target,
                 });
-                return bound.ok ? bound.input : bound;
+                if (!bound.ok) return bound;
+                boundInput = bound.input;
+                return { ...receipt, newerPresentation: true };
             },
             failure: value => {
                 const parsed = ActionExecuteFailureSchema.safeParse(value);
@@ -6187,7 +6195,8 @@ describe('captured Account Action response decoding', () => {
             requestId: `r135-spawn-${surface}`, machineId: input.executionTarget.machineId,
             authority: 'account_automation', invocation: { caller: { kind: 'host' }, surface, authority: 'account_automation' } });
         const { observeSessionCommit: _observer, ...terminalInput } = input;
-        expect(result, JSON.stringify(result)).toEqual({ ok: true, result: terminalInput });
+        expect(boundInput).toEqual(terminalInput);
+        expect(result, JSON.stringify(result)).toEqual({ ok: true, result: receipt });
     });
     it.each([
         { creator: true, intent: 'delete', accountMode: 'plain' },
@@ -6461,6 +6470,9 @@ describe('captured Account Action response decoding', () => {
             return { body: { v: 1, actionId, requestId: binding.requestId,
                 execution: { ok: true, result: recipient === 'shared'
                     ? { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId: 'created-session' }
+                    : spawn ? projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId: 'created-session',
+                        executionTarget: { serverId: binding.serverIdentityId, machineId: row.id },
+                        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } })
                     : { type: 'success', sessionId: 'created-session' } } } };
         } });
         const accessKeyPath = `/v1/access-keys/created-session/${row.id}`;
@@ -6635,7 +6647,9 @@ describe('captured Account Action response decoding', () => {
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } }) };
         } });
         homes.answer(serverId, actionPath, { body: { v: 1, actionId, requestId: binding.requestId,
-            execution: { ok: true, result: { type: 'success', sessionId: 'member-session' } } } });
+            execution: { ok: true, result: projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created',
+                sessionId: 'member-session', executionTarget: { serverId: homeId, machineId: controller.machineId },
+                organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }) } } });
         const result = await executeOriginalAccountMachineAction({ account, actionId, requestId: binding.requestId, authority: 'present_user',
             machineId: controller.machineId, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
                 sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {}, managedPresetAcquisition: acquisition,
@@ -8104,7 +8118,8 @@ it.each([
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input;
         delivered(runInput);
         return { body: prepareExternalActionResponseV2({ request: envelope, binding: encryptionBinding, executedMachineId: machineId,
-            material: opened.material, randomBytes: getRandomBytes, execution: { ok: true, result: { runId: 'existing-run' } } }).response };
+            material: opened.material, randomBytes: getRandomBytes, execution: { ok: true, result: actionId === EXECUTION_RUN_START_ACTION_ID_V1
+                ? { runId: 'existing-run', callId: 'call', sidechainId: 'sidechain' } : { runId: 'existing-run' } } }).response };
     } });
 
     const result = await executeOriginalAccountMachineAction({ account: captured, actionId, requestId: root.requestId,
@@ -8163,13 +8178,18 @@ it.each([EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1])('Restrict
         } } };
     } });
     const actionPath = `/v1/actions/${actionId}`;
-    const outcome = { runId: 'plain-run' };
+    const outcome = actionId === EXECUTION_RUN_START_ACTION_ID_V1
+        ? { runId: 'plain-run', callId: 'call', sidechainId: 'sidechain', resolvedSelection: { source: 'inherited' } }
+        : { runId: 'plain-run' };
     homes.answer(serverId, actionPath, { select: body => {
         const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         expect(envelope).toMatchObject({ v: 1, input });
         expect(executionAuthorization?.binding.restrictedTarget).toBe(true);
         expect(executionAuthorization?.requesterAccountContext).toBeUndefined();
-        return { body: { v: 1, actionId, requestId: root.requestId, execution: { ok: true, result: outcome } } };
+        const result = outcome.resolvedSelection
+            ? { ...outcome, resolvedSelection: { ...outcome.resolvedSelection, newerPresentation: true } }
+            : outcome;
+        return { body: { v: 1, actionId, requestId: root.requestId, execution: { ok: true, result } } };
     } });
     const result = await executeOriginalAccountMachineAction({ account, actionId, requestId: root.requestId,
         machineId, authority: 'present_user', input, foreignTargetOnly: true,

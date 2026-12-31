@@ -72,6 +72,7 @@ import { projectTeamDirectMaterialReconnectDenialV1 } from '@happier-dev/protoco
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { readMachineActionAnswerV1 } from '@happier-dev/protocol/actions/executor/readMachineActionAnswerV1';
 import { getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -3732,9 +3733,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
 
     function readSuccessfulResponse(payload: unknown): ActionExecuteResult {
-        if (envelope.v === 2 && material) return openExternalActionResponseV2({ envelope: payload, binding, material, request: envelope,
-            onPluginChanges: changes => { if (pluginData) pluginData.changes = changes; } }) ?? failure(invalid);
-        return readPlainResponse(payload, binding.actionId, envelope.requestId, invalid);
+        const execution = envelope.v === 2 && material
+            ? openExternalActionResponseV2({ envelope: payload, binding, material, request: envelope,
+                onPluginChanges: changes => { if (pluginData) pluginData.changes = changes; } }) ?? failure(invalid)
+            : readPlainResponse(payload, binding.actionId, envelope.requestId, invalid);
+        return params.resourceContinuation ? execution : readMachineActionAnswerV1(binding.actionId, execution, envelope.requestId);
     }
     } finally {
         retainedSessionKey?.fill(0);

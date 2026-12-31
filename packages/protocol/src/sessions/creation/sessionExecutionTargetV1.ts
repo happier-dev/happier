@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -13,8 +14,8 @@ export const SessionCreationOpaqueIdV1Schema = lazyZodSchema(() => z.string().ch
  * The server-qualified daemon target selected before Session creation. Display
  * labels and host names are intentionally not part of this identity.
  */
-export const SessionExecutionTargetV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionExecutionTargetV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   serverId: SessionCreationOpaqueIdV1Schema,
   machineId: SessionCreationOpaqueIdV1Schema,
-}));
+})));
 export type SessionExecutionTargetV1 = z.infer<typeof SessionExecutionTargetV1Schema>;

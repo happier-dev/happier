@@ -12,6 +12,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionHttpErrorSchema, isE
   type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionResponseV2, type ExternalActionEncryptionBindingV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { readMachineActionAnswerV1 } from '@happier-dev/protocol/actions/executor/readMachineActionAnswerV1';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
 /** One response owner for original and installed Workflow Action delivery. */
@@ -71,15 +72,18 @@ export async function deliverExternalActionRequest(input: Readonly<{
         ? 'outcome_unknown' : 'project_transport_unavailable';
       return failHttp(errorCode, response.status);
     }
-    if (input.envelope.v === 2 && input.material && input.binding) return openExternalActionResponseV2({ envelope: response.data,
-      binding: input.binding, request: input.envelope, material: input.material }) ?? fail('invalid_action_output');
+    if (input.envelope.v === 2 && input.material && input.binding) {
+      const result = openExternalActionResponseV2({ envelope: response.data,
+        binding: input.binding, request: input.envelope, material: input.material });
+      return result ? readMachineActionAnswerV1(input.binding.actionId, result, input.envelope.requestId) : fail('invalid_action_output');
+    }
     const parsed = parseExternalActionResponseEnvelopeV1(response.data);
     if (!parsed || parsed.actionId !== input.actionId || parsed.requestId !== input.envelope.requestId) {
       return fail('invalid_action_output');
     }
     const result = readExternalActionResponseExecutionV1(parsed);
     return !result.ok && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-      ? await presentRefusal(result, result.details) : result;
+      ? await presentRefusal(result, result.details) : readMachineActionAnswerV1(parsed.actionId, result, parsed.requestId);
   } catch (error) {
     if (error instanceof SignedHomeAuthorizationHttpError) return error.failure;
     const httpStatus = readHttpStatus(error);

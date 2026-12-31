@@ -385,6 +385,14 @@ export const SESSION_PENDING_WITHDRAW_ACTION_ID_V1 = 'session.pending.withdraw' 
 export const SESSION_UPDATE_POST_ACTION_ID_V1 = 'session.update.post' as const;
 export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const;
 
+export function hasVersionedMachineActionAnswerV1(actionId: string): actionId is
+  | typeof SESSION_SPAWN_NEW_ACTION_ID_V1 | typeof SESSION_MESSAGE_SEND_ACTION_ID_V1
+  | typeof SESSION_STOP_ACTION_ID_V1 | typeof EXECUTION_RUN_START_ACTION_ID_V1 | typeof EXECUTION_RUN_GET_ACTION_ID_V1 {
+  return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+    || actionId === SESSION_STOP_ACTION_ID_V1 || actionId === EXECUTION_RUN_START_ACTION_ID_V1
+    || actionId === EXECUTION_RUN_GET_ACTION_ID_V1;
+}
+
 /** Session Actions that Home may prepare on the recipient's own computer. */
 export function isHomeMcpRequesterMachineSessionActionIdV1(actionId: string): boolean {
   return actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_STATUS_GET_ACTION_ID_V1;
