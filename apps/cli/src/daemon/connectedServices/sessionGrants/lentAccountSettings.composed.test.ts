@@ -35,10 +35,10 @@ it.each(['plain', 'e2ee'] as const)("a %s person's lent account keeps its own se
   const happyHomeDir = await mkdtemp(join(tmpdir(), 'lent-account-settings-'));
   onTestFinished(async () => { home.mockRestore(); await rm(happyHomeDir, { recursive: true, force: true }); });
 
-  const lent = await lendConnectedAccount({ credentials: { token: 'person', encryption: accountMode === 'plain' ? null : { type: 'legacy', secret } },
+  const { content: lent } = await lendConnectedAccount({ credentials: { token: 'person', encryption: accountMode === 'plain' ? null : { type: 'legacy', secret } },
     serverHttpBaseUrl: 'http://home.test', accountMode }, account);
-  if (!lent.ok) throw new Error(lent.code);
-  const content = MachineSessionSecretGrantContentV1Schema.parse(lent.content);
+  if ('refusal' in lent) throw new Error(lent.refusal);
+  const content = MachineSessionSecretGrantContentV1Schema.parse(lent);
   if (content.kind !== 'connectedService') throw new Error('Expected the account');
 
   const registry = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, pluginIds: [account.service.pluginId],

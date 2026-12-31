@@ -1,4 +1,4 @@
-import type { ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../connect/qualifiedConnectedAccountsV4.js';
+import type { ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountCredentialSnapshotV4 } from '../connect/qualifiedConnectedAccountsV4.js';
 import { StartSkillV1Schema, type StartSkillV1 } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import { createActionExecuteFailureError, isActionExecuteFailure, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
@@ -16,14 +16,14 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../deployments/machineSecretGrantV1.js';
 import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantContentV1.js';
-import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../connect/pluginConnectedAccountAuthenticationV2.js';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE, resolveConnectedAccountExportDeclarationV1 } from '../connect/pluginConnectedAccountAuthenticationV2.js';
 import { OpenedActionTriggerV1Schema, type OpenedActionTriggerV1 } from '../automations/automationActionTriggerV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { parseAgentPermissionIntentV1Alias } from '../runtime/permissionIntentV1.js';
 import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
 import { RestrictedRunStartContentV1Schema, RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
-import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
+import { projectConnectedServiceSessionGrantContentV1, readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { WorkflowProgressEnvelopeV1 } from './workflowProgressV1.js';
 import { RunStartContentOmissionsV1Schema } from '../sessions/messages/sessionCapabilityNoticeV1.js';
@@ -38,6 +38,10 @@ import { readSessionModelRefProviderConnectionId, readSessionModelSelectionProvi
 import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '../teams/credentials/providerModelSelectionV1.js';
 import { readAuthoredSessionModelSelection, readTeamCredentialProviderModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { readTeamCredentialRefusalCodeV1 } from '../teams/credentials/sessionBindingRejectionV1.js';
+
+import { BuiltInLegacyConnectedServiceCompatibilityError } from '../connect/legacyConnectedServiceCompatibility.js';
+import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '../connect/qualifiedConnectedAccountContentEnvelope.js';
+import { QualifiedConnectedAccountMaterialError, type QualifiedConnectedAccountCredentialPayloadV1 } from '../connect/qualifiedConnectedAccountCredentialPayloadV1.js';
 
 /** Why a connected account could not be lent, as its export owner says it. */
 const refusalSchema = lazyZodSchema(() => z.enum(['connected_account_not_lendable', 'access_only_expiry_unavailable', 'access_only_expired',
@@ -188,6 +192,66 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   startContentOmissions: z.optional(RunStartContentOmissionsV1Schema),
 }));
 export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1Schema>>;
+
+export type LentRunConnectedAccountV1 = WorkflowRunSignInsV1['accounts'][number] & Readonly<{ credentialRevision: string | null }>;
+
+type CredentialSnapshot = QualifiedConnectedAccountCredentialSnapshotV4;
+type CredentialMaterial = Readonly<{
+  snapshot: Extract<CredentialSnapshot, { revisionSemantics: 'revisioned' }> & Readonly<{ authenticationModeId: string }>;
+  credential: QualifiedConnectedAccountCredentialPayloadV1;
+}>;
+
+/** Read and project one picked account for a Run or Session, using the requester's readers. */
+export async function lendRunConnectedAccountV1<Material extends CredentialMaterial>(
+  account: QualifiedConnectedAccountRef,
+  input: Readonly<{
+    readCredential(observe: (snapshot: CredentialSnapshot) => void): Promise<Material | null>;
+    readAuthenticationMode(id: string): Parameters<typeof resolveConnectedAccountExportDeclarationV1>[0] | null | undefined;
+    readConfiguration(material: Material): Promise<Parameters<typeof projectConnectedServiceSessionGrantContentV1>[0]['configuration']>;
+    ownMachine: boolean;
+    restrictedWorkflow?: boolean;
+    nowMs: () => number;
+  }>,
+): Promise<LentRunConnectedAccountV1> {
+  let label = account.accountId;
+  let credentialRevision: string | null = null;
+  const observe = (snapshot: CredentialSnapshot) => {
+    if (!sameQualifiedConnectedAccountRef(snapshot.ref, account)) return;
+    label = snapshot.metadata.displayName?.trim() || label;
+    if (snapshot.revisionSemantics === 'revisioned') credentialRevision = snapshot.credentialRevision;
+  };
+  const refuse = (refusal: z.infer<typeof refusalSchema>): LentRunConnectedAccountV1 =>
+    ({ account, credentialRevision, content: { refusal, label } });
+  try {
+    const material = await input.readCredential(observe);
+    if (!material) return refuse('connected_service_credential_reconnect_required');
+    const { snapshot, credential } = material;
+    const mode = input.readAuthenticationMode(snapshot.authenticationModeId);
+    if (!mode) return refuse('connected_service_credential_reconnect_required');
+    const declaration = resolveConnectedAccountExportDeclarationV1(mode, snapshot.metadata.kind);
+    // A Restricted Workflow may take a static key to a colleague's Machine. Renewable sign-ins stay with their owner.
+    if (input.restrictedWorkflow && !input.ownMachine && (snapshot.metadata.kind === 'oauth' || declaration.accessOnlyExport)) {
+      return refuse(CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED);
+    }
+    const lent = projectConnectedServiceSessionGrantContentV1({
+      ...declaration,
+      authenticationModeId: snapshot.authenticationModeId, credentialRevision: snapshot.credentialRevision,
+      credential, configuration: await input.readConfiguration(material), nowMs: input.nowMs(), ownMachine: input.ownMachine,
+    });
+    return lent.ok ? { account, credentialRevision, content: lent.content } : refuse(lent.code);
+  } catch (error) {
+    if (error instanceof QualifiedConnectedAccountCredentialSecretUnavailableError
+      || error instanceof BuiltInLegacyConnectedServiceCompatibilityError && error.code === 'connected_service_credential_invalid'
+      || error instanceof QualifiedConnectedAccountMaterialError && (
+        error.code === 'credential_snapshot_unfenced' || error.code === 'credential_authentication_mode_unavailable'
+        || error.code === 'credential_content_unavailable' || error.code === 'configuration_content_unavailable'
+        || error.code === 'credential_snapshot_revision_mismatch')) {
+      return refuse('connected_service_credential_reconnect_required');
+    }
+    throw error;
+  }
+}
+
 export function withWorkflowRunPermissionDefaultsV1(signIns: WorkflowRunSignInsV1 | undefined,
   agentTargetKeys: ReadonlySet<string>, settings: Readonly<Record<string, string>> | undefined): WorkflowRunSignInsV1 | undefined {
   if (!settings) return signIns;
@@ -257,7 +321,7 @@ export function withRunOwnAgentsV1(signIns: WorkflowRunSignInsV1 | undefined, ow
 }
 
 /** Why this Run can't start with its accounts, or null. Nothing runs without an account it was given. */
-export function readBackgroundRunSignInRefusalV1(input: unknown, signIns: WorkflowRunSignInsV1 | undefined): z.infer<typeof refusalSchema> | null {
+export function readBackgroundRunSignInRefusalV1(input: unknown, signIns: WorkflowRunSignInsV1 | undefined): Exclude<ReturnType<typeof selectWorkflowStepSignInGrantsV1>, { ok: true }> | null {
   const { connectedServices, agentTargets, defaultServiceIdsByAgentTargetKey } = readBackgroundRunSignInNeedsV1(input);
   const defaults = [...agentTargets.keys()].flatMap(key => {
     const choice = selectRunDefaultServicesV1(signIns?.defaultsByAgentTargetKey[key], defaultServiceIdsByAgentTargetKey?.get(key));
@@ -265,7 +329,7 @@ export function readBackgroundRunSignInRefusalV1(input: unknown, signIns: Workfl
   });
   for (const choice of [...connectedServices, ...defaults]) {
     const lent = selectWorkflowStepSignInGrantsV1(signIns, choice);
-    if (!lent.ok) return lent.code;
+    if (!lent.ok) return lent;
   }
   return null;
 }
@@ -292,10 +356,13 @@ export function readBackgroundRunAccountsV1(run: Readonly<{ agentTargetKey: stri
 
 /** An account bound to the requester's Machine stops a pressed Workflow before dispatch. */
 export function readPressedWorkflowOwnMachineRefusalV1(signIns: WorkflowRunSignInsV1 | undefined): ActionExecuteFailure | undefined {
-  const blocked = signIns?.accounts.find(({ content }) => 'refusal' in content && content.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED);
-  if (!blocked) return undefined;
-  return { ok: false, errorCode: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED,
-    error: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE, details: { service: blocked.account.service }, effectAttempted: false };
+  for (const { account, content } of signIns?.accounts ?? []) {
+    if ('refusal' in content && content.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) {
+      return { ok: false, errorCode: content.refusal, error: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE,
+        details: { service: account.service, accountName: content.label ?? account.accountId }, effectAttempted: false };
+    }
+  }
+  return undefined;
 }
 
 /** Which account a step was stopped for, by its own name. */
@@ -359,6 +426,23 @@ function sharedPoolRunSignInFailure(poolName: string): ActionExecuteFailure {
     details: { poolName },
     effectAttempted: false,
   };
+}
+
+/** Restricted starts without a signed model cannot use an implicitly selected shared Pool. */
+export async function readRestrictedWorkflowSignInChoicesV1<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (isActionExecuteFailure(error) && error.errorCode === CONNECTED_ACCOUNT_NOT_LENDABLE) {
+      throw createRestrictedWorkflowUnsealedAccountRefusalV1();
+    }
+    throw error;
+  }
+}
+
+export function createRestrictedWorkflowUnsealedAccountRefusalV1(service?: QualifiedConnectedAccountRef['service']) {
+  return createActionExecuteFailureError({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
+    error: 'Choose your own computer with Full access to use this sign-in.', ...(service ? { details: { service } } : {}), effectAttempted: false });
 }
 
 export function createSharedPoolRunSignInRefusalV1(poolName: string) {

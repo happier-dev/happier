@@ -616,10 +616,7 @@ const RestrictedWorkflowBirthV1Schema = lazyZodSchema(() => z.strictObject({
   stepApprovalAccountMlDsa65Pk: z.optional(z.string()),
   sources: z.optional(z.array(WorkflowRunSavedSourceV1Schema)),
   replaySourceKey: z.optional(WorkflowReplaySourceKeyV1Schema),
-}).check(z.refine(({ birth: { signIns } }) => signIns === undefined || (
-  Object.keys(signIns.defaultsByAgentTargetKey).length === 0 && signIns.accounts.length === 0
-  && signIns.pools === undefined && signIns.ownAgents === undefined && signIns.reviewChoicesReceipt === undefined
-))));
+}).check(z.refine(({ birth: { signIns } }) => signIns?.reviewChoicesReceipt === undefined)));
 export type RestrictedWorkflowBirthV1 = Readonly<z.infer<typeof RestrictedWorkflowBirthV1Schema>>;
 
 const reviewDataKeyShape = () => ({

@@ -3400,7 +3400,8 @@ async function prepareOriginalAccountAction(
     if (plainStartRecipient?.kind === 'invalid' || plainRestrictedStart && signedAuthorization.managedFiniteWake) {
       return fail('admission_unavailable', 'dispatch.restricted_run_installation');
     }
-    if ((plainDetachedNeedsRecipient || plainGuestBackgroundStart && (workflowChoices?.signIns?.accounts.length || workflowChoices?.signIns?.pools?.some(pool => 'models' in pool))
+    if ((plainDetachedNeedsRecipient || plainGuestBackgroundStart && (workflowChoices?.signIns?.accounts.length || workflowChoices?.signIns?.ownAgents?.length
+      || workflowChoices?.signIns?.pools?.some(pool => 'models' in pool))
       || mode.mode === 'plain' && (workflowChoices?.startEnvironments.length || workflowChoices?.sessionStartRules?.length))
       && plainStartRecipient?.kind !== 'available') return fail('recipient_key_unavailable');
     const preparesScopedRunStart = (encryptedScopedRun || plainStartRecipient?.kind === 'available')
@@ -3596,10 +3597,9 @@ async function prepareOriginalAccountAction(
       if (!picked) return fail('invalid_parameters');
       for (const { credential } of picked) {
         const { lendConnectedAccount } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
-        const lent = await lendConnectedAccount({ credentials: input.credentials, serverHttpBaseUrl: homeUrl,
+        const { content } = await lendConnectedAccount({ credentials: input.credentials, serverHttpBaseUrl: homeUrl,
           accountMode: root.accountEncryptionMode ?? 'unknown', signal: input.signal }, credential, root.accountId === root.custodianAccountId);
-        if (!lent.ok) return fail(lent.code);
-        const { content } = lent;
+        if ('refusal' in content) return { ...fail(content.refusal), details: { accountName: content.label } };
         lentConnectedServices.push({ credential, open: async () => content });
       }
       const pickedTeam = readRestrictedSpawnTeamSelectionV1({ connectedServices: startConnectedServices,

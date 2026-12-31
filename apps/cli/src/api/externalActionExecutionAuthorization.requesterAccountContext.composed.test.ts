@@ -6072,7 +6072,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     'named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool',
     'CLI Preset', 'CLI Preset with a removed Agent', 'named Preset', 'named Preset inside a Session', 'named Preset on a Restricted Machine',
     'Workflow Preset on a Restricted Machine', 'Workflow Preset on a Full Machine', 'Workflow Preset on my Restricted Machine',
-    'Workflow Preset on a Restricted Machine with a plain Account', 'Workflow own rule on a Restricted Machine with a plain Account',
+    'Workflow Preset on a Restricted Machine with a picked API key', 'Workflow Preset on a Restricted Machine with a plain Account', 'Workflow own rule on a Restricted Machine with a plain Account',
     'Workflow disabled rule on a Restricted Machine with a plain Account',
     'Workflow unreadable notify rule on a Restricted Machine with a plain Account',
     'missing Provider', 'named Provider', 'named Provider inside a Session', 'named account and Pool with a Provider', 'unlendable account with a Provider', 'empty Pool with a Provider',
@@ -6123,6 +6123,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const pool = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool' } } };
     const poolService = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
     const poolAccount = { service: poolService, accountId: 'pool-member' };
+    const pickedWorkflowKey = variant === 'Workflow Preset on a Restricted Machine with a picked API key';
+    const workflowServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.claude/anthropic': {
+      source: 'connected' as const, selection: 'profile' as const, profileId: poolAccount.accountId,
+    } } };
     const namedWithPool = { v: 2, bindingsByServiceId: { ...selection.bindingsByServiceId,
       'happier.agent.claude/anthropic': { source: 'connected', selection: 'group', groupId: 'pool' },
     } };
@@ -6197,7 +6201,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
                   ...(workflowPreset ? { profileId: { kind: 'literal' as const, value: presetId } } : {}),
                   teamCredentialBindings: { kind: 'literal' as const, value: [] },
                 },
-              }],
+              }, ...(pickedWorkflowKey ? [{
+                kind: 'step' as const, id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
+                input: [], result: { kind: 'text' as const }, execution: {
+                  conversation: { kind: 'fresh' as const },
+                  agentTarget: { kind: 'agent' as const, identity: { pluginId: poolService.pluginId, localId: 'claude' } },
+                  connectedServices: workflowServices,
+                },
+              }] : [])],
             },
           },
         }
@@ -6385,7 +6396,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       return;
     }
     if (variant === 'empty Pool' || emptyWithProvider || unlendable || variant === 'own Agent that is gone') {
-      expect(result).toMatchObject({ ok: false, errorCode: variant === 'own Agent that is gone' ? 'ACP_CATALOG_UNAVAILABLE' : 'connected_account_not_lendable' });
+      expect(result).toMatchObject({ ok: false, errorCode: variant === 'own Agent that is gone' ? 'ACP_CATALOG_UNAVAILABLE'
+        : unlendable ? 'connected_service_credential_reconnect_required' : 'connected_account_not_lendable' });
       expect(target.readReceived()).toBeUndefined();
       return;
     }
@@ -6475,6 +6487,21 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           ...(fullWorkflow ? { mode: 'notify' } : { mode: 'wait', onFailure: 'refuse' }) },
       }]);
       expect(JSON.stringify(target.readReceived())).not.toContain('fixture-preset-value');
+      if (pickedWorkflowKey) {
+        const { selectWorkflowStepSignInGrantsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+        expect(birth?.signIns?.accounts.map(({ account }) => account)).toEqual([poolAccount]);
+        const grant = selectWorkflowStepSignInGrantsV1(birth?.signIns, workflowServices);
+        expect(grant).toMatchObject({ ok: true, selected: [{ credential: { ...poolAccount, kind: 'connectedService' } }] });
+        if (!grant.ok) throw new Error('Expected the picked account grant');
+        expect(await grant.selected[0]?.open()).toMatchObject({ payload: { values: { token: 'pool-api-key' } } });
+        const forwarded = JSON.stringify(target.readReceived());
+        expect(forwarded).not.toContain('pool-api-key');
+        for (const value of [credentials.token, ...[secret, contentRoot].flatMap(key =>
+          [Buffer.from(key).toString('base64'), Buffer.from(key).toString('base64url')])]) {
+          expect(forwarded).not.toContain(value);
+          expect(JSON.stringify(scopedAccount)).not.toContain(value);
+        }
+      }
       return;
     }
     if (namesPreset) {

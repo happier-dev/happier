@@ -2108,7 +2108,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const needs = readWorkflowRunSignInNeedsV1({ ...signInChoices, roles });
                 const signIns = await readWorkflowRunSignInsInContext(account, needs,
                     { machineId: receivingMachineId, custodianAccountId: custody.custodian.accountId }, params.signal,
-                    plainGuestBackgroundStart ? 'plain-restricted' : 'restricted',
+                    plainGuestBackgroundStart ? 'plain-restricted' : 'plain-own-restricted',
                     account.accountId !== custody.custodian.accountId ? settings.sessionDefaultPermissionModeByTargetKey : undefined);
                 lentTeamModels = readWorkflowLentBrokeredModelsV1(needs.poolModelChoices, signIns?.pools);
                 plainWorkflowSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
@@ -3396,10 +3396,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 }
             }
             const { lendConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-            for (const { account: { service, accountId }, result: lent } of await lendConnectedAccountsInContext(account,
+            for (const { account: { service, accountId }, content } of await lendConnectedAccountsInContext(account,
                 direct, params.signal, !foreignGuest)) {
-                if (!lent.ok) return failure(lent.code);
-                const { content } = lent;
+                if ('refusal' in content) return { ...failure(content.refusal), details: { accountName: content.label } };
                 lentConnectedServices.push({ credential: { kind: 'connectedService', service, accountId }, open: async () => content });
             }
             const pickedTeam = readRestrictedSpawnTeamSelectionV1({ connectedServices: spawnInput.connectedServices,
@@ -3447,7 +3446,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 || isAttachedExecutionRunStartV1(root.actionId, requestedInput));
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         const plainScopedBackgroundStart = custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root);
-        const needsRecipient = plainDetachedNeedsRecipient || Boolean(plainWorkflowSignIns?.accounts.length || plainWorkflowSignIns?.pools?.some(pool => 'models' in pool)
+        const needsRecipient = plainDetachedNeedsRecipient || Boolean(plainWorkflowSignIns?.accounts.length || plainWorkflowSignIns?.ownAgents?.length
+            || plainWorkflowSignIns?.pools?.some(pool => 'models' in pool)
             || plainWorkflowSignIns?.startEnvironments || plainWorkflowSignIns?.sessionStartRules?.length);
         if (needsRecipient && !plainScopedBackgroundStart) return { ...failure('recipient_key_unavailable'), effectAttempted: false };
         if (plainScopedBackgroundStart) {

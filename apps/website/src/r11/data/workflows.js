@@ -725,7 +725,7 @@ export default {
         { icon: 'inbox', href: '/features/decisions', title: 'Questions in one inbox', text: 'A Run that waits for you shows up beside your agents’ questions, on every device.' },
         { icon: 'key', href: '/features/teams', title: 'Shared approval profiles', text: 'Share a profile with people, Teams or Groups; Team and Project defaults only tighten.' },
         { icon: 'team', href: '/features/teams', title: 'Team-visible Runs', text: 'Share Workflows with Can use or Can edit; teammates can answer a held review.' },
-        { icon: 'machines', href: '/features/teams', title: 'Run on a teammate’s Machine', text: 'With Can use, Runs execute on a shared Machine with your own account; the owner can stop them.' },
+        { icon: 'machines', href: '/features/teams', title: 'Run on a teammate’s Machine', text: 'With Can use and Restricted access, you can start a Workflow on a teammate’s computer with the API key you picked. Your Happier sign-in stays with you.' },
         { icon: 'cloud', href: '/features/servers', title: 'Environment jobs and deploy on push', text: 'Run a job on a schedule, or deploy on push or merge, automatically or after you ask.' },
         { icon: 'database', href: '/features/servers', title: 'Backups, restore drills and updates', text: 'Nightly backups, restore drills and Machine updates run as Workflows you can watch.' },
         { icon: 'factory', href: '/features/software-factory', title: 'Work a labelled queue', text: 'Label an issue agent-ok and a Workflow turns it into a reviewed pull request. Turn on Also work on these to include Tasks already labelled agent-ok.' },

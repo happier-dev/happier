@@ -214,9 +214,14 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
                 }
             }
         }
-        if (direct.length > 0) for (const { account: lentAccount, result } of await lendConnectedAccountsInContext(account, direct, signal, custodianAccountId === accountId)) {
-            if (!result.ok && result.code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return ownMachineRequired();
-            if (result.ok) await addConnectedGrant(lentAccount, result.content);
+        if (direct.length > 0) for (const { account: lentAccount, content } of await lendConnectedAccountsInContext(account, direct, signal, custodianAccountId === accountId)) {
+            if ('refusal' in content) {
+                if (content.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) {
+                    return { ...ownMachineRequired(), details: { accountName: content.label } };
+                }
+            } else {
+                await addConnectedGrant(lentAccount, content);
+            }
         }
         for (const { value, ...secret } of secrets) grants.push(await seal({ kind: 'savedSecret', ...secret }, { kind: 'savedSecret', value }));
         if (project) grants.push(await seal({ kind: 'startProject' }, { kind: 'startProject', project }));

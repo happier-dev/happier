@@ -114,7 +114,7 @@ it('refuses a shared Pool immediately for an encrypted restricted Workflow on an
   });
   onTestFinished(() => home.mockRestore());
   await expect(readRestrictedWorkflowRunSignIns(lender, { agentTargets: new Map(), connectedServices: [pooled],
-    providerConnectionIds: new Set(), defaultServiceIdsByAgentTargetKey: new Map() },
+    providerConnectionIds: new Set(), defaultServiceIdsByAgentTargetKey: new Map(), startAgentTargets: new Map() },
     'computer-of-friend', false)).rejects.toMatchObject({ errorCode: 'hosted_worker_use_not_allowed',
       error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false });
 });
@@ -139,6 +139,7 @@ it.each(['due', 'kept', 'retained fire', 'retained fire with withdrawn share'] a
   });
   const catalogReads: { url: string | undefined; authorization: unknown }[] = [];
   const catalog = vi.spyOn(axios, 'request').mockImplementation(async config => {
+    if (config.url === 'http://home.test/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
     catalogReads.push({ url: config.url, authorization: config.headers?.Authorization ?? config.headers?.authorization });
     const request = TeamCredentialResourceDiscoverInputV1Schema.parse(config.data);
     expect(request).toMatchObject({ teamIds: [selection.teamId], resourceIds: [selection.resourceId] });
@@ -239,8 +240,8 @@ it('brings the sign-in as it is when the Run is due, without the part that renew
 it('stops the step of an account that was disconnected and takes no other one', async () => {
   homeWith(null);
   const signIns = await readAtDueTime();
-  expect(signIns?.accounts).toEqual([{ account, content: { refusal: 'connected_service_credential_reconnect_required' } }]);
-  expect(selectWorkflowStepSignInGrantsV1(signIns, picked)).toEqual({ ok: false, code: 'connected_service_credential_reconnect_required' });
+  expect(signIns?.accounts).toEqual([{ account, content: { refusal: 'connected_service_credential_reconnect_required', label: account.accountId } }]);
+  expect(selectWorkflowStepSignInGrantsV1(signIns, picked)).toEqual({ ok: false, code: 'connected_service_credential_reconnect_required', label: account.accountId });
 });
 
 it('names the account whose sign-in has expired', async () => {

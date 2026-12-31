@@ -108,9 +108,9 @@ it('requests a personal Provider alongside the named account and Pool, preservin
   });
   const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{
     account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: work.connected.profileId },
-    content: { refusal: 'connected_service_credential_reconnect_required' },
+    content: { refusal: 'connected_service_credential_reconnect_required', label: 'Work account' },
   }] });
-  expect(readBackgroundRunSignInRefusalV1(input, signIns)).toBe('connected_service_credential_reconnect_required');
+  expect(readBackgroundRunSignInRefusalV1(input, signIns)).toMatchObject({ ok: false, code: 'connected_service_credential_reconnect_required', label: 'Work account' });
 });
 
 it('requests the requester’s named Agent default alongside an explicitly chosen account', () => {
@@ -168,7 +168,7 @@ it('preserves account lending for Runs inside Sessions and Runs on Team Provider
     expect(readBackgroundRunSignInNeedsV1(input)).toMatchObject({
       agentTargets: new Map(), connectedServices: [base.connectedServices], providerConnectionIds: new Set(providerConnectionIds),
     });
-    expect(readBackgroundRunSignInRefusalV1(input, undefined)).toBe('connected_account_not_lendable');
+    expect(readBackgroundRunSignInRefusalV1(input, undefined)).toMatchObject({ ok: false, code: 'connected_account_not_lendable' });
   }
 });
 
@@ -376,9 +376,9 @@ it('looks up the default of a background Run only when it names no account, and 
   const lent = { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { apiKey: 'fixture' } } };
   expect(readBackgroundRunSignInRefusalV1(named, signIns(lent))).toBeNull();
   expect(readBackgroundRunSignInRefusalV1(start, undefined)).toBeNull();
-  expect(readBackgroundRunSignInRefusalV1(named, signIns({ refusal: 'access_only_expired' }))).toBe('access_only_expired');
-  expect(readBackgroundRunSignInRefusalV1(start, signIns({ refusal: 'access_only_expired' }, { [key]: bindings(work.connected) }))).toBe('access_only_expired');
-  expect(readBackgroundRunSignInRefusalV1({ ...start, connectedServices: bindings(work.pool) }, undefined)).toBe('connected_account_not_lendable');
+  expect(readBackgroundRunSignInRefusalV1(named, signIns({ refusal: 'access_only_expired' }))).toMatchObject({ ok: false, code: 'access_only_expired' });
+  expect(readBackgroundRunSignInRefusalV1(start, signIns({ refusal: 'access_only_expired' }, { [key]: bindings(work.connected) }))).toMatchObject({ ok: false, code: 'access_only_expired' });
+  expect(readBackgroundRunSignInRefusalV1({ ...start, connectedServices: bindings(work.pool) }, undefined)).toMatchObject({ ok: false, code: 'connected_account_not_lendable' });
 });
 
 it('sends an own Agent into a Session with only the accounts the Run asks for', () => {

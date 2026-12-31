@@ -1,3 +1,54 @@
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { projectAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
+import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
+import { executeExternalAction } from '../externalActions/executeExternalAction';
+import { readPressedWorkflowMaterial } from './restrictedWorkflowRunClaimPlaintext';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
+import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
+installVitestRnShim();
+import type { EnrolledRunAdmission } from './heldWorkflowAction';
+import type { PluginHostBundledUiDeclaration } from '../../../../ui/sources/sync/domains/plugins/availability/bundledPluginUiArtifactInventory';
+const packagedPlugins = vi.hoisted(() => ({ declarations: [] as PluginHostBundledUiDeclaration[] }));
+vi.mock('../../../../ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', () => ({
+  get BUNDLED_PLUGIN_UI_APP_DECLARATIONS() { return packagedPlugins.declarations; },
+  BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [], BUNDLED_PLUGIN_BRAND_MARKS: [], BUNDLED_PLUGIN_PACKAGED_RESOURCES: [],
+}));
+import { createAccountTokenForTests } from '../../../../ui/sources/dev/testkit/fixtures/accountToken';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
+vi.mock('socket.io-client', async (importOriginal) => {
+  const boundaryPath = new URL('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness.ts', import.meta.url).href;
+  const boundary = await import(boundaryPath);
+  return boundary.createSocketIoClientBoundary(importOriginal);
+});
+vi.mock('react-native', async () => {
+  const { createReactNativeWebRuntime } = await import('../../../../ui/sources/dev/testkit/runtime/reactNativeRuntime');
+  return createReactNativeWebRuntime(undefined, () => import('../../../../ui/sources/dev/reactNativeStub'));
+});
+vi.mock('react-native-typography', async () => {
+  const { createReactNativeTypographyMock } = await import('../../../../ui/sources/dev/testkit/mocks/reactNativeTypography');
+  return createReactNativeTypographyMock();
+});
+vi.mock('@shopify/react-native-skia', async () => {
+  const { createReactNativeSkiaMock } = await import('../../../../ui/sources/dev/testkit/mocks/reactNativeSkia');
+  return createReactNativeSkiaMock();
+});
+vi.mock('expo-updates', async () => {
+  const { createExpoUpdatesMock } = await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates');
+  return createExpoUpdatesMock();
+});
+vi.mock('@more-tech/react-native-libsodium', () => import('libsodium-wrappers'));
+vi.mock('react-native-unistyles', async () => {
+  const { createUnistylesMock } = await import('../../../../ui/sources/dev/testkit/mocks/unistyles');
+  return createUnistylesMock();
+});
+vi.mock('expo-file-system', async () => {
+  const { createExpoFileSystemFileMock } = await import('../../../../ui/sources/dev/testkit/mocks/expoFileSystem');
+  return createExpoFileSystemFileMock().module;
+});
+vi.mock('expo-image', () => ({ Image: 'Image' }));
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/general';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -24,7 +75,7 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/prot
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
@@ -32,7 +83,7 @@ import { deriveWorkflowSessionInputLocalIdV2, readSessionInputRequest } from '@h
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import * as daemonControl from '@/daemon/controlClient';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -91,7 +142,7 @@ import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolv
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
@@ -365,7 +416,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     if (committed.ok && committed.session.attachPayload?.restrictedSessionRuntime) order.push('attach');
     return committed;
   };
-  return { rows, installation, home, teamPicks, sharedAccount, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, sessionReads, folderChecks, births, nativeLaunches, toolNotices, startContentNotices, admittedStartValues, bearers, post, prepare, launch, resolveContext };
+  return { rows, installation, installed, pairing, home, teamPicks, sharedAccount, homeProof, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, sessionReads, folderChecks, births, nativeLaunches, toolNotices, startContentNotices, admittedStartValues, bearers, post, prepare, launch, resolveContext };
 }
 
 /** The Workflow startup of this computer up to the Session launch, for one prepared step. */
@@ -527,7 +578,8 @@ async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixtur
   /** What this computer answers about its Agents. */
   answers: Readonly<Record<string, unknown>> = {},
   nativeRefusal?: Parameters<typeof runStartup>[4],
-  onNativeStart?: Parameters<typeof runStartup>[5]) {
+  onNativeStart?: Parameters<typeof runStartup>[5],
+  enrolledRunAdmission?: EnrolledRunAdmission) {
   const post = vi.mocked(axios.post).getMockImplementation()!;
   vi.mocked(axios.post).mockImplementation(async (url, sent, config) => new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
     ? { status: 200, data: await storage.execute(sent as WorkflowRunStorageTestkitOperation) } : post(url, sent, config));
@@ -538,12 +590,12 @@ async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixtur
     resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry() }) })).release();
   const coordinate = createProductionDaemonWorkflowRuntime({ credentials, accountId: 'bob',
     serverId: configuration.activeServerId, admitWorkflowCheckout: admitWorkflowCheckoutWithIsolationOff }).createCoordinatorForMachine({
-      machineId, serverIdentityId: homeId, installationIdentity: f.installation,
+      machineId, serverIdentityId: homeId, installationIdentity: f.installation, enrolledRunAdmission,
       requesterWorkAttributionV1: { serverId: homeId, accountId: 'bob', machineId, installationId: f.installation.installationId },
       // This computer can't read the guest's Settings, so their Run brings none.
       savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, settingsWithheld: true, machineAdmission: f.admission,
         snapshot: createWithheldRequesterAccountSettings(credentials, 0), serverHttpBaseUrl: 'http://home.test', isCurrent: async () => true }),
-      resolveActionRequesterContext: async () => ({ machineAdmission: f.admission, verifyMachineAdmissionCurrent: async () => true }),
+      resolveActionRequesterContext: async () => ({ machineAdmission: enrolledRunAdmission?.machineAdmission ?? f.admission, verifyMachineAdmissionCurrent: async () => true }),
       machineAdmissionTransport: async request => { await onMessage(request.sessionId, SessionPendingEnqueueByMachineRequestV1Schema.parse(request)); return { status: 'accepted', localId: request.localId }; },
       machineActionDirectTargetTransport: { machineId, invoke: async method => {
         if (method in answers) return answers[method];
@@ -551,7 +603,7 @@ async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixtur
       } },
       sessionStartup: async request => {
         const started = await prepareHeldWorkflowSessionStart({ credentials, runId, creationKey: request.creationKey, workDepth: request.request.workDepth ?? 0,
-          admission: request.actionAdmission!, serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
+          admission: request.actionAdmission!, pressed: enrolledRunAdmission?.pressed, serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
           installation: f.installation, isCurrent: async () => true, isAcceptedStep: request.isAcceptedStep ?? (() => false) });
         return await runStartup(f, started, credentials, request, nativeRefusal, onNativeStart);
       },
@@ -569,7 +621,7 @@ const sentChoices = (createSession: 'allowed' | 'off') => rememberRequesterActio
 
 /** What the vendor Session sent to the Home after reading its real queued input. */
 async function serveCompletedGuestTurn(f: Awaited<ReturnType<typeof createFixture>>, input: SessionPendingEnqueueByMachineRequestV1,
-  answer: string, explicitReply = false) {
+  answer: string, explicitReply = false, requesterToken = token('bob')) {
   const { sessionId, localId, content } = input;
   const birth = f.births.find(({ preparedFinalSessionId }) => preparedFinalSessionId === sessionId);
   if (!birth) throw new Error('The Session did not start for the guest');
@@ -594,7 +646,7 @@ async function serveCompletedGuestTurn(f: Awaited<ReturnType<typeof createFixtur
     const base = `/v1/sessions/${sessionId}`;
     const request = `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}`;
     if (!parsed.pathname.startsWith(base) && !parsed.pathname.startsWith(request)) return get(url, config);
-    expect(config?.headers?.Authorization).toBe(`Bearer ${token('bob')}`);
+    expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
     if (parsed.pathname === `${base}/turns`) return { status: 200, data: buildSessionTurnsProjectionV1({
       sessionId, updatedAt: now, turns: [{ turnId: 'guest-turn', status: 'completed', startedAt: now, updatedAt: now,
         terminalAt: now, transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1], finalAssistantMessageSeq: 2, endSeqInclusive: 2 } }],
@@ -2318,6 +2370,335 @@ describe('prepareHeldWorkflowSessionStart', () => {
       await expect(f.prepare(lending, `workflow:${runId}:empty`, pickPool('empty'))).rejects.toMatchObject({ code: 'connected_account_not_lendable' });
       expect(f.births).toHaveLength(1);
       expect(f.home.grants).toHaveLength(1);
+    });
+  });
+
+  it.each(['App', 'CLI', 'CLI subscription'] as const)(
+    'runs the guest’s pressed Workflow on the picked sign-in (%s)', async surface => {
+      await withGuestRun('guest', async f => {
+        const homeUrl = 'https://pressed-workflow.test';
+        const secret = secrets.guest;
+        const privateAccountMaterial = [secret, deriveAccountContentRootV2(secret)]
+          .flatMap(key => [encodeBase64(key), encodeBase64(key, 'base64url')]);
+        const credentials: StoredCredentials = { token: createAccountTokenForTests('bob', { currentAccount: true, signInId: 'bob-sign-in' }), credentialProvenance: 'stored_session',
+          encryption: { type: 'legacy', secret } };
+        const app = surface === 'App' ? await (async () => {
+          const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import(
+            '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness');
+          const { installLocalStorageMock, installWebLockManagerMock } = await import(
+            '../../../../ui/sources/auth/storage/tokenStorage.web.testHelpers');
+          const storage = installLocalStorageMock();
+          const locks = installWebLockManagerMock();
+          const homes = createHomeGovernanceHarness();
+          installHomeGovernanceBoundaries(homes);
+          onTestFinished(async () => { await homes.reset(); locks.restore(); storage.restore(); });
+          const serverId = await homes.addHome({ name: 'Workflow Home', serverUrl: homeUrl, serverIdentityId: homeId,
+            accountId: 'bob', currentAccount: true, accountEncryptionMode: 'e2ee', active: false,
+            credentials: { token: credentials.token, secret: encodeBase64(secret, 'base64url') } });
+          return { homes, serverId };
+        })() : null;
+        const responses = new Map<string, (body: unknown) => Promise<unknown>>();
+        const traffic: { path: string; input: unknown }[] = [];
+        const answerHome = (path: string, answer: { body: unknown } | {
+          select: (body: unknown) => { body: unknown } | Promise<{ body: unknown }>;
+        }) => {
+          if (app) app.homes.answer(app.serverId, path, answer);
+          responses.set(path, async body => 'select' in answer ? (await answer.select(body)).body : answer.body);
+        };
+        const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', contentKeyFingerprint: guestContentKeyFingerprint, ...f.homeProof });
+        const accountCurrentness = createLegacyAccountEncryptionCurrentnessFixture({ secret });
+        answerHome(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: currentness });
+        answerHome('/v1/account/encryption/currentness', { body: { ...currentness, ...accountCurrentness, accountScopedWriteV2At: 1 } });
+        answerHome('/v1/account/project-rows/list', { body: { status: 'listed', rows: [], coverage: 'complete' } });
+        answerHome(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: { v: 1, rows: [] } });
+        answerHome('/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 1 } });
+        const sealing = { randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+          material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) } };
+        answerHome('/v2/account/settings', { body: { version: 1, content: { t: 'encrypted',
+          c: sealAccountScopedBlobCiphertext({ ...sealing, kind: 'account_settings', payload: {} }) } } });
+        answerHome('/v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
+        answerHome(PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [] } });
+        for (const key of PromptLibraryCatalogKeyV1Schema.options) {
+          answerHome(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`, { body: { status: 'absent' } });
+        }
+        const subscription = surface === 'CLI subscription';
+        const accountId = 'picked';
+        const service = subscription ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' } : anthropic;
+        const agent = subscription ? 'codex' : 'claude';
+        const agentTarget = { kind: 'agent' as const, identity: { pluginId: service.pluginId, localId: agent } };
+        const account = { service, accountId };
+        const apiKey = 'picked-workflow-api-key';
+        const payload = { v: 1, values: subscription
+          ? { accessToken: 'subscription-access', refreshToken: 'subscription-refresh', expiresAtMs: String(Date.now() + 86_400_000) }
+          : { apiKey } };
+        const credentialRecord = {
+          ref: account, authenticationModeId: subscription ? 'oauth' : 'api-key', revisionSemantics: 'revisioned',
+          credentialRevision: `csr_${'a'.repeat(22)}`, configurationRevision: null,
+          metadata: subscription ? { kind: 'oauth', scopes: [], displayName: 'My subscription' } : { kind: 'token' },
+          content: sealQualifiedConnectedAccountContentEnvelope({ ...sealing, kind: 'credential', accountMode: 'e2ee',
+            payload }),
+        };
+        answerHome('/v4/connect/qualified/credential', { body: credentialRecord });
+        const installationId = f.installation.installationId;
+        const target = { kind: 'machine' as const, machineId };
+        const custody = { accountMode: 'e2ee' as const, installationId, installationPublicKey: decodeBase64(f.installed.installationEd25519Pk, 'base64url'),
+          custodian: { accountId: 'alice', displayName: 'Alice' }, accessClass: 'restricted' as const, sessionStart: 'scoped' as const };
+        const machineAdmission = f.admission;
+        const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+        const actionPath = `/v1/actions/${actionId}`;
+        const binding = { actionId, requestId: runId, accountId: 'bob', serverIdentityId: homeId, target, authentication: { kind: 'account' as const, tokenEpoch: 0 } };
+        answerHome(`/v1/machines/${machineId}`, { body: { machine: { id: machineId, managedMachineRef: null, active: true,
+          accessClass: 'restricted', installationPublicKey: encodeBase64(custody.installationPublicKey), kind: 'persistent', storageMode: 'plain', metadata: null, daemonState: null,
+          installationId, revokedAt: null, replacedByMachineId: null, access: { role: 'use', resourceMode: 'plain',
+            custodian: custody.custodian, accessState: 'ready', sessionStart: 'scoped', effectiveAccessClass: 'restricted' } } } });
+        answerHome(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: raw => {
+          const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
+          return { body: ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'home-signed-workflow', installationRecipient: { installationId,
+              installationPublicKey: f.installed.installationEd25519Pk, installationXWingPublicKey: f.installed.installationXWingPk,
+              accessClass: 'restricted', ...f.pairing },
+            binding: { ...binding, machineId, installationId, custodianAccountId: 'alice', admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
+              restrictedTarget: true, restrictedWorkflowStart: true, workflowRequesterConfirmation,
+              requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+              ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+          }) };
+        } });
+        const seed = await readOrCreateInstallationXWingSeed(f.installation);
+        const openedStart = vi.fn<Parameters<typeof executeExternalAction>[0]['executor']['execute']>(async (_id, receivedInput, context) => {
+          const authorization = context?.externalActionExecutionAuthorization;
+          const birth = readPressedWorkflowMaterial(authorization)?.birth;
+          if (!authorization || !birth) throw new Error('The installed computer could not open the signed start');
+          expect(authorization.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'alice' });
+          expect(JSON.stringify(birth)).not.toContain(credentials.token);
+          for (const key of privateAccountMaterial) expect(JSON.stringify(birth)).not.toContain(key);
+          const request = WorkflowRunStartRequestV1Schema.parse(receivedInput);
+          if (request.source.kind !== 'inline') throw new Error('Expected the pressed inline Workflow');
+          const { runDataKey, dataEncryptionKey } = birth.birth;
+          const rawRunKey = decodeBase64(runDataKey);
+          const witness = projectAutomationAccountCurrentnessWitnessV1(accountCurrentness);
+          if (!witness) throw new Error('Expected the current Account key');
+          const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: request.source.definition,
+            admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true }, holdsOnlyRunKey: true,
+            context: { source: { kind: 'inline' }, inputs: request.inputs ?? {}, machineId, executionTarget: { kind: 'session' },
+              workspaceTarget: { project: { machineId, directory: process.cwd(), checkoutRootPath: process.cwd() } },
+              origin: { kind: 'direct', authenticatedStarterV1: { requestRef: authorization.binding.requestId,
+                requester: { accountId: authorization.binding.accountId, serverId: authorization.binding.serverIdentityId } } },
+              authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+          });
+          if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+          const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'e2ee', runDataKey: rawRunKey, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'bob', runId },
+            acceptedSnapshot: accepted.snapshot,
+          }));
+          const storage = createWorkflowRunStorageTestkit({ accountId: 'bob', machineId, runId, state: 'claimed', origin: { kind: 'direct' }, acceptedEnvelope,
+            keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId: 'bob' }), encryptionMode: 'e2ee',
+              ownerAccountCurrentness: witness, dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey } });
+          const installed = bindPressedRestrictedStartToCredentials({ token: token('alice'), encryption: null }, runId, 'bob', birth);
+          const answer = 'Answer from the picked account';
+          const coordinator = await installGuestCoordinator(f, installed, storage, async (sessionId, message) => {
+            const lent = f.home.grants.find(entry => entry.sessionId === sessionId);
+            expect(lent).toMatchObject({ grants: [{ credential: { accountId } }] });
+            const grant = lent?.operation === 'set' ? lent.grants[0] : undefined;
+            const session = f.births.find(entry => entry.preparedFinalSessionId === sessionId);
+            const sessionKey = await openResourceDataKeyEnvelope({ credentials,
+              dataEncryptionKey: session?.dataEncryptionKey ?? '', purpose: 'session' });
+            if (!grant || !sessionKey) throw new Error('Expected the picked account sealed to the guest’s Session');
+            expect(await openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: 'bob' }, grant, sessionId,
+              machineId, installationId, installationXWingSeed: seed, sessionCipher: createSessionDataKeyCipher(sessionKey) }))
+              .toMatchObject({ payload: { values: { apiKey } } });
+            await serveCompletedGuestTurn(f, message, answer, true, installed.token);
+          }, {
+            [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1,
+              projection: { v: 2, generation: 1, familiesById: {}, agentsById: { claude: {
+                id: 'claude', identity: agentTarget.identity, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+              } } } },
+            [RPC_METHODS.CAPABILITIES_DETECT]: { protocolVersion: 1, results: { 'cli.claude': {
+              ok: true, checkedAt: 1, data: { installed: true, version: null, latestVersion: null,
+                update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+                platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] },
+            } } },
+          }, undefined, async (sessionId, _start, options) => {
+            const scopedSessionRequester = readScopedSessionRequester({ token: installed.token, options });
+            if (!scopedSessionRequester) throw new Error('The launch has no scoped Session requester');
+            await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: process.pid, happySessionId: sessionId,
+              startedBy: 'daemon', respawn: { version: 1, directory: options.directory }, scopedSessionRequester });
+          }, { machineAdmission: { ...machineAdmission, encryptionMode: 'e2ee' }, verifyMachineAdmissionCurrent: async () => true,
+            pressed: { runId, accountCurrentness: witness, recipientFingerprint: birth.accountXWingPublicKeyFingerprint } });
+          const outcome = await coordinator({ runId, attempt: 1, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness: witness });
+          const progress = storage.rows().map(({ index, contentEnvelope }) => openWorkflowProgressStoredEnvelopeV1({
+            mode: 'e2ee', runDataKey: rawRunKey, binding: { v: 1, purpose: 'invocation_progress', accountId: 'bob',
+              runId, recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+              memberOrdinal: index.memberOrdinal, attempt: index.attempt }, envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
+          }));
+          expect(outcome, JSON.stringify({ outcome, progress, order: f.order, appPaths: app?.homes.requests.map(({ path }) => path) })).toMatchObject({ state: 'succeeded' });
+          expect(f.births).toHaveLength(1);
+          expect(progress).toContainEqual(expect.objectContaining({ kind: 'available',
+            content: expect.objectContaining({ result: answer }) }));
+          return { ok: true, result: { run: storage.run(), admission: 'created' } };
+        });
+        // Home forwards the client's body to the installed computer and relays its response.
+        answerHome(actionPath, { select: async body => {
+          expect(JSON.stringify(body)).not.toContain(apiKey);
+          expect(JSON.stringify(body)).not.toContain(credentials.token);
+          for (const key of privateAccountMaterial) expect(JSON.stringify(body)).not.toContain(key);
+          const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+          if (!executionAuthorization) throw new Error('Expected the signed Workflow start');
+          const received = await executeExternalAction({
+            actionId, envelope, executionAuthorization, currentMachineId: machineId, currentInstallationId: installationId,
+            currentServerId: configuration.activeServerId, currentServerHttpBaseUrl: 'http://home.test', currentAccountId: 'alice',
+            receivingCustody: testAccountActionCustody, machineAdmission,
+            externalActionMachineRequestPrivateKey: f.installation.privateKey,
+            principal: { accountId: 'bob', authority: 'present_user', authentication: binding.authentication },
+            verifyExecutionAuthorization: async ({ authorization }) => authorization.token === 'home-signed-workflow',
+            resolveTarget: async ({ target }) => target ?? null,
+            surface: app ? 'ui' : 'cli',
+            executor: { execute: openedStart },
+          });
+          return { body: received.kind === 'response' ? received.response : received };
+        } });
+        const input = { runId, source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {},
+          blocks: [{ kind: 'step', id: 'check', input: [], result: { kind: 'text' },
+            document: { text: 'Read the project', references: [], attachments: [] },
+            execution: { conversation: { kind: 'fresh' }, agentTarget, connectedServices: {
+              v: 2, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: {
+                source: 'connected', selection: 'profile', profileId: accountId,
+              } },
+            } },
+          }],
+        } } };
+        const press = async () => {
+          if (app) {
+            const { captureLazyActionAccountContext } = await import('../../../../ui/sources/sync/ops/actions/actionAccountContext');
+            const { ensureBundledPluginUiDeclarationsLoaded, replacePluginAccountAvailabilityProjection } =
+              await import('../../../../ui/sources/sync/domains/plugins/availability/projection');
+            const { executeOriginalAccountActionTransport } = await import('../../../../ui/sources/sync/api/externalActionAccountTransport');
+            const captured = await captureLazyActionAccountContext(app.serverId);
+            if (!captured) throw new Error('Expected the requester’s home');
+            onTestFinished(() => captured.dispose());
+            const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/claude/src/manifest');
+            const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+            const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+            const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
+            const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+            const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Claude',
+              packageName: '@happier-dev/plugins-claude', normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
+              artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
+            packagedPlugins.declarations = [{ ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration }];
+            onTestFinished(() => { packagedPlugins.declarations = []; });
+            await ensureBundledPluginUiDeclarationsLoaded();
+            replacePluginAccountAvailabilityProjection({ scope: captured.accountLifetime.scope,
+              snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+            const { createUiConnectedAccountContent } = await import('../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountContent');
+            app.homes.answer(app.serverId, 'GET /v4/connect/qualified/credential', { body: {
+              ...credentialRecord, content: await createUiConnectedAccountContent(captured).seal('credential', 'e2ee', payload),
+            } });
+            return executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+              binding, authority: 'present_user', input, machineCustody: custody });
+          }
+          // The two clients reach the same Home. The daemon still uses its installed identity below.
+          const get = vi.mocked(axios.get).getMockImplementation()!;
+          const post = vi.mocked(axios.post).getMockImplementation()!;
+          const send = async (url: string, data?: unknown) => {
+            const path = new URL(url).pathname;
+            // Decode the transport's actual wire body, including a compressed start.
+            const input = decodeExternalActionHttpBodyV1(data)?.body ?? data;
+            traffic.push({ path, input });
+            const respond = responses.get(path);
+            if (!respond) throw new Error(`Unexpected requester HTTP request: ${url}`);
+            return { status: 200, data: await respond(input) };
+          };
+          vi.mocked(axios.get).mockImplementation((url, config) => url.startsWith(homeUrl)
+            ? send(url) : get(url, config));
+          vi.mocked(axios.post).mockImplementation((url, data, config) => url.startsWith(homeUrl)
+            ? send(url, data) : post(url, data, config));
+          const confirmation = projectWorkflowRequesterConfirmationInputV1(binding, input);
+          if (!confirmation) throw new Error('Expected the Workflow disclosure');
+          return dispatchOriginalAccountAction({ actionId, requestId: runId, input, target, credentials,
+            serverHttpBaseUrl: homeUrl, serverIdentityId: homeId, authority: 'present_user',
+            invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
+              presentUserConfirmation: { actionId, requestId: runId, accountId: 'bob', serverId: homeId, target,
+                inputDigest: confirmation.inputDigest } } });
+        };
+        const result = await press();
+        if (openedStart.mock.results[0]?.type === 'return') await openedStart.mock.results[0].value;
+        const requests = app ? app.homes.requests : traffic;
+        const deliveries = requests.filter(request => request.path === actionPath);
+        if (subscription) {
+          expect(result, JSON.stringify(requests.map(({ path }) => path))).toMatchObject({ ok: false, errorCode: 'connected_account_own_machine_required',
+            details: { accountName: 'My subscription' }, effectAttempted: false });
+          expect(deliveries).toEqual([]);
+          expect(openedStart).not.toHaveBeenCalled();
+          expect(f.births).toEqual([]);
+          return;
+        }
+        expect(deliveries, JSON.stringify([result, requests.map(({ path }) => path)])).toHaveLength(1);
+        expect(openedStart).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({ ok: true, result: { run: { id: runId, ownerAccountId: 'bob', state: 'succeeded' } } });
+      }, 'restricted');
+    });
+
+  it('starts successive steps of a retained encrypted Workflow with only each step’s picked account', async () => {
+    await withGuestRun('guest', async f => {
+      const installationId = f.installation.installationId;
+      const holder = { homeId, accountId: 'bob', automationId: '44444444-4444-8444-8444-444444444444',
+        triggerId: '55555555-5555-4555-8555-555555555555', machineId, installationId };
+      const installationXWingSeed = await readOrCreateInstallationXWingSeed(f.installation);
+      const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+      const selected = ['work', 'private'];
+      const signIns: RunSignIns = { defaultsByAgentTargetKey: {}, accounts: selected.map(accountId => ({
+        account: { service: anthropic, accountId },
+        content: { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`,
+          payload: { v: 1, values: { apiKey: `fixture-${accountId}-key` } } },
+      })) };
+      const { material, accountCurrentness, automationCause } = await createRetainedArmedWorkflowFixture(holder, installationXWingSeed,
+        signIns, undefined, { agentTarget, directory: process.cwd(), accountXWingPublicKey: f.held.accountXWingPublicKey });
+      const inlineDefinition: WorkflowDefinitionV1 = {
+        version: 1, inputs: [], defaults: { agentTarget, conversation: { kind: 'fresh' } },
+        blocks: selected.map(accountId => ({ kind: 'step', id: accountId, input: [],
+          document: { text: accountId, references: [], attachments: [] }, result: { kind: 'text' },
+          execution: { connectedServices: pick(accountId) },
+        })),
+      };
+      const sealedStart = await sealRetainedArmedWorkflowV1({ holder, randomBytes,
+        installationXWingPublicKey: (await createXWingDraft11Recipient(installationXWingSeed)).publicKey,
+        material: { ...material, definition: { ...material.definition, inlineDefinition } } });
+      const received: string[] = [];
+      const outcome = await runRetainedArmedWorkflow({
+        homeId, happyHomeDir: configuration.happyHomeDir, installationXWingSeed,
+        home: { token: token('alice'), serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' },
+        claim: { runId, automationId: holder.automationId, attempt: 1, expectedRevision: 1,
+          accountCurrentness, automationCause, causeWorkDepth: 0, definitionEnvelope: 'sealed-for-the-guest' } satisfies WorkflowClaimForCoordination,
+        requester: { credentials: f.guest, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId },
+          armedWorkflow: { triggerId: holder.triggerId, sealedStart } },
+        run: async (claim: WorkflowClaimForCoordination, credentials) => {
+          expect(credentials.encryption).toBeNull();
+          const definition = claim.restrictedFirstStart?.definition.inlineDefinition;
+          if (!definition) throw new Error('The retained Workflow did not open its definition');
+          expect(definition).toEqual(inlineDefinition);
+          for (const step of definition.blocks) {
+            if (step.kind !== 'step') throw new Error('Expected an Agent step in the retained Workflow');
+            const started = await f.launch(await f.prepare(credentials, `workflow:${runId}:${step.id}`,
+              step.execution?.connectedServices));
+            if (!started.ok) throw new Error(JSON.stringify(started.result));
+            const sessionId = started.session.sessionId;
+            const lent = f.home.grants.find(entry => entry.sessionId === sessionId);
+            expect(lent).toMatchObject({ grants: [{ credential: { accountId: step.id } }] });
+            const grant = lent?.operation === 'set' ? lent.grants[0] : undefined;
+            const birth = f.births.find(entry => entry.preparedFinalSessionId === sessionId);
+            const sessionKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+              dataEncryptionKey: birth?.dataEncryptionKey ?? '', purpose: 'session' });
+            if (!grant || !sessionKey) throw new Error('Expected the picked account sealed to the Session');
+            expect(await openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: 'bob' }, grant, sessionId,
+              machineId, installationId, installationXWingSeed, sessionCipher: createSessionDataKeyCipher(sessionKey) }))
+              .toMatchObject({ payload: { values: { apiKey: `fixture-${step.id}-key` } } });
+            received.push(sessionId);
+          }
+          return { state: 'succeeded' };
+        },
+      });
+      expect(outcome, JSON.stringify({ outcome, order: f.order })).toMatchObject({ state: 'succeeded' });
+      expect(new Set(received).size).toBe(2);
+      expect(JSON.stringify(f.home.grants)).not.toMatch(/fixture-(?:work|private)-key/u);
     });
   });
 

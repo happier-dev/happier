@@ -2010,26 +2010,6 @@ describe('captured Account Action response decoding', () => {
                 }] } },
             }) } });
     }
-    async function loadPackagedPlugins() {
-        const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
-        const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
-        const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
-        const availability = await import('@/sync/domains/plugins/availability/projection');
-        const packaged = [
-            { displayName: 'Codex', packageName: '@happier-dev/plugins-codex', ...await import('../../../../../packages/plugins/codex/src/manifest') },
-            { displayName: 'Claude', packageName: '@happier-dev/plugins-claude', ...await import('../../../../../packages/plugins/claude/src/manifest') },
-        ];
-        packagedPlugins.cold = await Promise.all(packaged.map(async ({ displayName, packageName, PLUGIN_MANIFEST }) => {
-            const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
-            const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName, packageName,
-                normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
-                artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
-            return { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
-        }));
-        onTestFinished(() => { packagedPlugins.cold = []; });
-        await availability.ensureBundledPluginUiDeclarationsLoaded();
-        return availability;
-    }
     async function installOwnCodexAccount(captured: Awaited<ReturnType<typeof captureEncryptedActionHome>>, mode: 'plain' | 'e2ee' = 'e2ee', settings?: unknown) {
         if (!captured) throw new Error('Expected captured Account');
         const { service, revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
@@ -5182,7 +5162,7 @@ describe('captured Account Action response decoding', () => {
                     execution: { roleId: replayRole.roleId } }] : []),
                 { kind: 'step', id: 'ask', document: { text: 'Go' }, input: [], execution: { agentTarget: { kind: 'agent', identity: { pluginId: ownCodex.service.pluginId, localId: 'codex' } }, connectedServices: ownCodex.selection } },
                 { kind: 'step', id: 'review', document: { text: 'Review it' }, input: [], execution: { roleId: 'reviewer' } },
-                ...['mine', 'borrowed', 'gone'].map(definitionId => ({ kind: 'step', id: `own-${definitionId}`, document: { text: 'Go' }, input: [],
+                ...['mine', 'borrowed'].map(definitionId => ({ kind: 'step', id: `own-${definitionId}`, document: { text: 'Go' }, input: [],
                     execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId } } })),
                 ...['pool', 'deleted'].map(groupId => ({ kind: 'step', id: groupId, document: { text: 'Go' }, input: [], execution: { connectedServices: ownCodexPool(groupId) } })),
                 ...['own-here', 'own-elsewhere', 'shared-by-carol', 'own-other-key'].map(sessionId => ({ kind: 'action', id: sessionId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
@@ -9090,7 +9070,29 @@ it.each([false, true])('reads recovery history only when a detached Run list omi
     expect(homes.requestsFor(ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(retry ? 1 : 0);
 });
 
-it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'explicit Team model',
+async function loadPackagedPlugins() {
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+    const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
+    const availability = await import('@/sync/domains/plugins/availability/projection');
+    const packaged = [
+        { displayName: 'Codex', packageName: '@happier-dev/plugins-codex', ...await import('../../../../../packages/plugins/codex/src/manifest') },
+        { displayName: 'Claude', packageName: '@happier-dev/plugins-claude', ...await import('../../../../../packages/plugins/claude/src/manifest') },
+    ];
+    packagedPlugins.cold = await Promise.all(packaged.map(async ({ displayName, packageName, PLUGIN_MANIFEST }) => {
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+        const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName, packageName,
+            normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
+            artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
+        return { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
+    }));
+    onTestFinished(() => { packagedPlugins.cold = []; });
+    await availability.ensureBundledPluginUiDeclarationsLoaded();
+    return availability;
+}
+
+it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'explicit Team model', 'picked API key', 'withdrawn picked account',
+    'unusable picked account', 'deleted own Agent',
     'Team model full replay with present preset', 'Team model full replay with deleted preset',
     'Team model full replay with deleted preset with a secret'] as const)(
     'checks the custodian signature before sealing a pressed Workflow (%s)', async signer => {
@@ -9104,6 +9106,28 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     const secret = getRandomBytes(32);
     const captured = await captureEncryptedActionHome(secret, 1);
     const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const apiKey = 'picked-workflow-claude-key';
+    const pickedAccount = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'chosen' };
+    const withdrawn = signer === 'withdrawn picked account';
+    const unusable = signer === 'unusable picked account';
+    const deletedAgent = signer === 'deleted own Agent';
+    const picked = signer === 'picked API key' || withdrawn || unusable;
+    const services = { v: 2 as const, bindingsByServiceId: { 'happier.agent.claude/anthropic': {
+        source: 'connected' as const, selection: 'profile' as const, profileId: pickedAccount.accountId,
+    } } };
+    if (picked) {
+        const { replacePluginAccountAvailabilityProjection } = await loadPackagedPlugins();
+        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+        replacePluginAccountAvailabilityProjection({ scope: captured.accountLifetime.scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        homes.answer(serverId, 'GET /v4/connect/qualified/credential', withdrawn
+            ? { status: 404, body: { error: 'connect_credential_not_found' } } : { body: {
+            ref: pickedAccount, authenticationModeId: unusable ? 'removed-mode' : 'api-key', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
+            metadata: { kind: 'token', displayName: 'Work account' },
+            content: await createUiConnectedAccountContent(captured).seal('credential', 'e2ee', { v: 1, values: { token: apiKey } }),
+        } });
+    }
     const model = signer === 'explicit Team model' ? { teamId: 'lender-team', resourceId: 'shared-model',
         expectedResourceRevision: 7, deliveryMode: 'brokered' as const,
         agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'workflow-model' } : undefined;
@@ -9263,6 +9287,11 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
                 ...(model ? { execution: { conversation: { kind: 'fresh' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                     modelSelection: { v: 2, ref: { source: 'team_resource', ...model }, updatedAt: 1 },
+                } } : picked ? { execution: { conversation: { kind: 'fresh' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: pickedAccount.service.pluginId, localId: 'claude' } },
+                    connectedServices: services,
+                } } : deletedAgent ? { execution: { conversation: { kind: 'fresh' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'deleted-agent' },
                 } } : {}) }],
         } } },
         machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installedEd.publicKey, custodian,
@@ -9281,6 +9310,11 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     }
     expect(named?.reviewId).toBe(answersDiscussion ? 'signed-review' : undefined);
     const delivered = homes.requestsFor(actionPath);
+    if (deletedAgent) {
+        expect(result).toMatchObject({ ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE', effectAttempted: false });
+        expect(delivered).toHaveLength(0);
+        return;
+    }
     if (signer === 'unrelated Account') {
         expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
         expect(randomBytes).not.toHaveBeenCalled();
@@ -9297,6 +9331,27 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     expect(opened?.restrictedWorkflowBirth?.birth).toMatchObject({
         runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
     });
+    if (picked) {
+        const { selectWorkflowStepSignInGrantsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+        const signIns = opened?.restrictedWorkflowBirth?.birth.signIns;
+        expect(signIns?.accounts.map(({ account }) => account)).toEqual([pickedAccount]);
+        const grant = selectWorkflowStepSignInGrantsV1(signIns, services);
+        if (withdrawn || unusable) {
+            expect(grant).toEqual({ ok: false, code: 'connected_service_credential_reconnect_required',
+                label: withdrawn ? pickedAccount.accountId : 'Work account' });
+        } else {
+            expect(grant).toMatchObject({ ok: true, selected: [{ credential: { ...pickedAccount, kind: 'connectedService' } }] });
+            if (!grant.ok) throw new Error('Expected the picked account grant');
+            expect(await grant.selected[0]?.open()).toMatchObject({ payload: { values: { token: apiKey } } });
+        }
+        const sent = JSON.stringify([...delivered, ...homes.requestsFor(mintPath)].map(({ input }) => input));
+        expect(sent).not.toContain(apiKey);
+        for (const value of [captured.credentials.token, ...[secret, deriveAccountContentRootV2(secret)]
+            .flatMap(key => [encodeBase64(key), encodeBase64(key, 'base64url')])]) {
+            expect(sent).not.toContain(value);
+            expect(JSON.stringify(opened)).not.toContain(value);
+        }
+    }
     if (presentPreset) {
         const { readWorkflowRunLaunchProfileV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
         expect(readWorkflowRunLaunchProfileV1(opened?.restrictedWorkflowBirth?.birth, 'team-preset')).toMatchObject({

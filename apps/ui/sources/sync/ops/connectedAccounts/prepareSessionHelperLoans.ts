@@ -163,9 +163,9 @@ export async function prepareSessionHelperLoans(input: Readonly<{
                     accountReads.set(key, read);
                 }
                 const records = await read.catch(omitUnavailable);
-                const result = records?.[0]?.result;
-                if (!result?.ok) return;
-                const grant: RestrictedSpawnSelectedGrantV1 = { credential, optional: true, open: async () => result.content };
+                const content = records?.[0]?.content;
+                if (!content || 'refusal' in content) return;
+                const grant: RestrictedSpawnSelectedGrantV1 = { credential, optional: true, open: async () => content };
                 return { ref, key, grant };
             }));
             const loans = opened.filter(loan => loan !== undefined);
