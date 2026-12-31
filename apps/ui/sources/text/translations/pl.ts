@@ -3251,6 +3251,7 @@ export const pl: TranslationStructure = {
     },
     unsafeDetailsTitle: "Tych szczegółów nie można bezpiecznie wyświetlić",
     referenceNameUnavailable: "Nie można pokazać nazwy. Mogło zostać usunięte albo Twoje konto nie może tego otworzyć.",
+    referenceNameNotRead: "Nie można tu pokazać nazwy.",
     permissionNotSpecified: "Nie określono",
     connectedAccountsNone: "Brak",
     unsafeDetailsBody: "Happier nie mógł wyświetlić tego żądania dokładnie tak, jak zostało wysłane, więc nie można go zatwierdzić. Odrzuć je lub poproś o ponowne wysłanie.",

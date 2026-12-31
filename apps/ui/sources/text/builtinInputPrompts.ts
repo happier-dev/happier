@@ -187,6 +187,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Branch": "projects.open.branch",
   "Branches": "files.branchMenu.category.branches",
   "Change": "common.change",
+  "Restricted for me": "machines.sharing.accessClass.restrictedForMe",
   "Commit": "usage.board.work.commit",
   "Commit message": "files.commitMessageEditor.placeholder",
   "Controller": "projects.deployments.sectionController",

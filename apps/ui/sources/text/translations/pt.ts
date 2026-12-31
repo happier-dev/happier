@@ -3451,6 +3451,7 @@ export const pt: TranslationStructure = {
     },
     unsafeDetailsTitle: "Estes detalhes não podem ser mostrados com segurança",
     referenceNameUnavailable: "Não é possível mostrar o nome. Talvez tenha sido removido ou sua conta não consiga abri-lo.",
+    referenceNameNotRead: "Não é possível mostrar o nome aqui.",
     permissionNotSpecified: "Não especificada",
     connectedAccountsNone: "Nenhuma",
     unsafeDetailsBody: "O Happier não conseguiu mostrar este pedido exatamente como foi enviado, por isso não pode ser aprovado. Recuse-o ou peça que seja enviado novamente.",

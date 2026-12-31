@@ -30,7 +30,7 @@ export const machineSharing = createMachineSharingTranslations({
     memberUsersDetail: "每个人都会获得自己的 Linux 用户、主目录和工作副本。机器所有者可以查看传递到这里的资料。独立用户无法收回他人已经复制的密钥或上下文。",
     memberUsersPendingLead: "{machine} 已开启独立用户，但尚未运行。",
     memberUsersPendingDetail: "在它们重新运行之前，其他人的会话无法在此启动。安全设置会说明如何处理。",
-    approval: { share: "这将允许{person}在 {machine} 的工作区启动会话。", remove: "此后，{person}无法再通过此访问权限在 {machine} 上开始新工作。正在运行的工作可以完成。通过其他方式（例如团队）获得的访问权限会保留。", prepareKeys: "这将为共享了 {machine} 的人员准备安全访问。", restrictSelf: "你在 {machine} 上的工作不会获得你的账户密钥。会话仍可使用；部分操作不会在那里运行。", team: "团队“{name}”", group: "群组“{name}”",
+    approval: { share: "这将允许{person}在 {machine} 的工作区启动会话。", remove: "此后，{person}无法再通过此访问权限在 {machine} 上开始新工作。正在运行的工作可以完成。通过其他方式（例如团队）获得的访问权限会保留。", prepareKeys: "这将为共享了 {machine} 的人员准备安全访问。", restrictSelf: "你在 {machine} 上的工作不会获得你的账户密钥。会话仍可使用；部分操作不会在那里运行。", accountAccessUnset: "账户访问：新添加的人为完全访问。已有访问权限的人保留原设置。", team: "团队“{name}”", group: "群组“{name}”",
         unnamed: { machine: "某台机器", account: "某位用户", team: "某个团队", group: "某个群组" } },
     trustedOsLead: "请信任使用 {machine} 共享 Agent 用户的所有人。",
     trustedOsDetail: "成员和所有者的隔离 Agent 目前共用同一 Linux 用户，因此任何一方都可以复制所选凭据、直接交付的密钥和可读的 Session 上下文。即使成员使用独立用户，所有者仍能查看交付的资料。请使用团队专用机器。",

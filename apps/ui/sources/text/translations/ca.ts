@@ -3253,6 +3253,7 @@ export const ca: TranslationStructure = {
         },
         unsafeDetailsTitle: 'Aquests detalls no es poden mostrar amb seguretat',
         referenceNameUnavailable: "No es pot mostrar el seu nom. Potser s’ha eliminat o el teu compte no el pot obrir.",
+        referenceNameNotRead: "No es pot mostrar el seu nom aquí.",
         permissionNotSpecified: "Sense especificar",
         connectedAccountsNone: "Cap",
         unsafeDetailsBody: 'Happier no ha pogut mostrar aquesta sol·licitud exactament tal com es va enviar, així que no es pot aprovar. Rebutja-la o demana que la tornin a enviar.',

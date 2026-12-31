@@ -30,7 +30,7 @@ export const machineSharing = createMachineSharingTranslations({
     memberUsersDetail: "各ユーザーに専用の Linux ユーザー、ホームフォルダー、作業コピーが割り当てられます。マシンの所有者は、ここに渡されたデータを確認できます。個別ユーザーを有効にしても、すでにコピーされたキーやコンテキストは取り消せません。",
     memberUsersPendingLead: "{machine} では個別ユーザーがオンですが、まだ動作していません。",
     memberUsersPendingDetail: "動作が再開するまで、他の人のセッションはここで開始できません。対処方法はセキュリティ設定に表示されます。",
-    approval: { share: "これにより、{person} は {machine} のワークスペースでセッションを開始できます。", remove: "これにより、{person} はこのアクセスでは {machine} で新しい作業を開始できなくなります。実行中の作業は完了できます。チーム経由など、別の方法でのアクセスは残ります。", prepareKeys: "{machine} を共有している相手のために、安全なアクセスを準備します。", restrictSelf: "{machine} でのあなたの作業には、アカウントのキーは渡されません。セッションは引き続き使えますが、一部のアクションは実行されません。", team: "チーム「{name}」", group: "グループ「{name}」",
+    approval: { share: "これにより、{person} は {machine} のワークスペースでセッションを開始できます。", remove: "これにより、{person} はこのアクセスでは {machine} で新しい作業を開始できなくなります。実行中の作業は完了できます。チーム経由など、別の方法でのアクセスは残ります。", prepareKeys: "{machine} を共有している相手のために、安全なアクセスを準備します。", restrictSelf: "{machine} でのあなたの作業には、アカウントのキーは渡されません。セッションは引き続き使えますが、一部のアクションは実行されません。", accountAccessUnset: "アカウントアクセス：新しい相手にはフル。すでにアクセスできる相手の設定は変わりません。", team: "チーム「{name}」", group: "グループ「{name}」",
         unnamed: { machine: "あるマシン", account: "あるユーザー", team: "あるチーム", group: "あるグループ" } },
     trustedOsLead: "{machine} の共有 Agent ユーザーを使う全員を信頼してください。",
     trustedOsDetail: "メンバーと所有者の隔離された Agent は現在同じ Linux ユーザーを共有しているため、どちらも選択済み認証情報、直接配信されたキー、読み取り可能な Session コンテキストをコピーできます。所有者は、ユーザー分離後も提供された情報を確認できます。チーム専用マシンを使ってください。",

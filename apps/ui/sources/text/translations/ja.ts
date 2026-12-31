@@ -3397,6 +3397,7 @@ export const ja: TranslationStructure = {
     },
     unsafeDetailsTitle: "この内容は安全に表示できません",
     referenceNameUnavailable: "名前を表示できません。削除されたか、あなたのアカウントでは開けない可能性があります。",
+    referenceNameNotRead: "ここでは名前を表示できません。",
     permissionNotSpecified: "指定なし",
     connectedAccountsNone: "なし",
     unsafeDetailsBody: "送信されたとおりに表示できなかったため、このリクエストは承認できません。拒否するか、再送を依頼してください。",

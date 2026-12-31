@@ -1,4 +1,5 @@
-import { DiscussionAddressV1Schema } from '../discussions/references.js';
+import { DiscussionAddressV1Schema, DiscussionSessionParticipantRefV1Schema } from '../discussions/references.js';
+import { DiscussionModelParticipantRefV1Schema } from '../discussions/participants.js';
 import { ManagedSessionPlacementV1Schema } from '../teams/managedSessionDefaultsV1.js';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from './actionIds.js';
 import { MachineReachabilityConfigureResultV1Schema, readMachineReachabilityResultWarnings } from '../machines/reachability/actionsV1.js';
@@ -315,6 +316,12 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'homeAccount'; id: string }>
   /** A Discussion, read by the title its viewer can read. */
   | Readonly<{ kind: 'discussion'; id: string }>
+  /** An agent started for a Discussion, read by the name that Discussion shows for it. */
+  | Readonly<{ kind: 'discussionParticipant'; id: string; discussionId: string }>
+  /** A Task or another source's item on a Board, by the Board's own address for it. */
+  | Readonly<{ kind: 'boardTask'; id: string; serverId: string }>
+  /** What a Project shares from, read by the Project's name. */
+  | Readonly<{ kind: 'projectSource'; id: string }>
   /** A review comment, read by its finding's title or the first line it says. */
   | Readonly<{ kind: 'reviewComment'; id: string }>
   /** A Store listing, read by its public title. `elsewhere`: it isn't on the reviewing Home's Index, so only its link name says which. */
@@ -390,13 +397,14 @@ export type ApprovalActionReference =
 const SESSION_REFERENCE_KEYS = new Set([
   'sessionId', 'managerSessionId', 'expectedManagerSessionId', 'leadSessionId', 'expectedLeadSessionId',
   'sourceSessionId', 'targetSessionId', 'returnToSessionId',
-  'underSessionId', 'parentSessionId', 'originSessionId',
+  'underSessionId', 'parentSessionId', 'originSessionId', 'mentionedSessionIds',
 ]);
 
 const PRINCIPAL_OPERAND_REFERENCES = new Map<string, 'account' | 'team'>([
   ['initialOwnerAccountId', 'account'],
   ['recipientAccountId', 'account'],
   ['ownerAccountId', 'account'],
+  ['mentionedAccountIds', 'account'],
   ['primaryTeamId', 'team'],
 ]);
 
@@ -526,6 +534,15 @@ function readApprovalDiscussionReference(value: unknown): ApprovalActionReferenc
   return address.success ? { kind: 'discussion', id: address.data.discussionId } : undefined;
 }
 
+/** A Discussion's Session reads by its title; an agent it started, by the name the Discussion shows for that slot. */
+function readApprovalDiscussionParticipantReference(value: unknown, input: unknown): ApprovalActionReference | undefined {
+  const session = DiscussionSessionParticipantRefV1Schema.safeParse(value);
+  if (session.success) return { kind: 'session', id: session.data.sessionId };
+  const agent = DiscussionModelParticipantRefV1Schema.safeParse(value);
+  return agent.success && isRecord(input) && typeof input.discussionId === 'string'
+    ? { kind: 'discussionParticipant', id: agent.data.participantSlotId, discussionId: input.discussionId } : undefined;
+}
+
 /** An identifier assigned by this request cannot be used to read an existing record. */
 function describeCreatedIdentityPath(actionId: string): string | undefined {
   switch (actionId) {
@@ -543,6 +560,7 @@ function describeCreatedIdentityPath(actionId: string): string | undefined {
 
 /** A host Action's own reading of one of its operands, ahead of the readings every Action shares. */
 function describeActionSpecificApprovalReference(actionId: string, field: ActionInputFieldHint, value: unknown, input: unknown): ApprovalActionReference | undefined {
+  if (actionId.startsWith('discussion.') && field.path === 'participant') return readApprovalDiscussionParticipantReference(value, input);
   if (typeof value !== 'string' || !value.trim()) return undefined;
   if (field.path === 'taskId' && INTERNAL_TASK_ACTION_IDS.some(id => id === actionId)) {
     const ownerAccountId = isRecord(input) && typeof input.ownerAccountId === 'string' ? input.ownerAccountId.trim() : '';
@@ -561,6 +579,7 @@ function describeActionSpecificApprovalReference(actionId: string, field: Action
     return { kind: field.path === 'groupId' ? 'group' : 'teamMembership', id: value.trim(), teamId: input.teamId.trim() };
   }
   if (actionId.startsWith('artifact.') && field.path === 'artifactId') return { kind: 'artifact', id: value };
+  if (actionId.startsWith('artifact.') && field.path === 'projectSourceId') return { kind: 'projectSource', id: value };
   if (isSharedArtifactFolderActionIdV1(actionId) && (field.path === 'folderId' || field.path === 'parentId')) return { kind: 'artifactSharedFolder', id: value };
   if (isPluginCollectionSharingActionIdV1(actionId) && field.path === 'rowId' && isRecord(input)) {
     const collection = PluginCollectionContractRefV1Schema.safeParse(input.collectionRef);

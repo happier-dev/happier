@@ -10,6 +10,7 @@ import { DISCUSSION_HTTP_PATHS_V1 } from '../../discussions/api.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { isDiscussionTaskReturnLocalId, readDiscussionMessagePartsV1, readDiscussionReturnedEditions, readReturnedTaskEditionPart } from '../../discussions/content.js';
 import { SessionExecutionTargetV1Schema } from '../../sessions/creation/sessionExecutionTargetV1.js';
+import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { DISCUSSION_ARCHIVE_CLI_PROJECTION, DISCUSSION_CREATE_CLI_PROJECTION, DISCUSSION_GET_CLI_PROJECTION, DISCUSSION_LIST_CLI_PROJECTION, DISCUSSION_POST_CLI_PROJECTION, DISCUSSION_READ_CLI_PROJECTION, DISCUSSION_READ_STATE_SET_CLI_PROJECTION, DISCUSSION_RENAME_CLI_PROJECTION, DISCUSSION_RESTORE_CLI_PROJECTION } from './discussionCli.js';
 
 function isMountedCanvasDiscussionWithoutInvitations(input: unknown): boolean {
@@ -421,7 +422,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
         { path: 'content.externalSource.senderDisplayName', title: 'From', widget: 'text', visibleWhen: fromChannel },
         { path: 'content.externalSource.conversationDisplayName', title: 'Conversation', widget: 'text', required: true, visibleWhen: fromChannel },
         ...messageContentFields('Message'),
-        { path: 'mentionedAccountIds', title: 'Mentioned Accounts', widget: 'text_list', listSeparator: 'comma' },
+        { path: 'mentionedAccountIds', title: 'Mentioned people', widget: 'text_list', listSeparator: 'comma' },
         { path: 'mentionedSessionIds', title: 'Mentioned Sessions', widget: 'text_list', listSeparator: 'comma' },
       ] },
     },
@@ -619,6 +620,15 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     bindings: { mcpToolName: 'discussion_invite', voiceClientToolName: 'discussion_invite' },
     serverTransport: { method: 'POST', path: DISCUSSION_HTTP_PATHS_V1.invite },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    approvalPresentation: {
+      technicalInputPaths: ['participant.kind', 'participant.participantSlotId', 'participant.choice.kind', 'participant.choice.presetName'],
+      // A new agent reads by the Preset or saved Role it starts as and the Machine it runs on.
+      referenceForField: (path, value, _input, parent) => typeof value !== 'string' ? undefined
+        : path === 'participant.choice.presetId' ? { kind: 'launchProfile', id: value }
+        : path === 'participant.choice.roleId' && ArtifactCreateIdV1Schema.safeParse(value).success ? { kind: 'artifact', id: value }
+        : path.startsWith('participant.') && path.endsWith('.executionTarget.machineId') ? { kind: 'machine', id: value,
+          ...(parent && typeof parent === 'object' && 'serverId' in parent && typeof parent.serverId === 'string' ? { serverId: parent.serverId } : {}) } : undefined,
+    },
     inputHints: { description: 'Invite the selected participant to the Discussion.', fields: [
       { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
       { path: 'participant', title: 'Participant to invite', widget: 'json', required: true },

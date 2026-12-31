@@ -1336,8 +1336,8 @@ describe('approval field presentation', () => {
     const readable = rows.flatMap(row => row.kind === 'value' && !row.technical ? row.entries ?? [] : [])
       .filter(entry => !entry.technical && entry.value !== null);
     expect(readable.map(entry => [entry.value, entry.reference?.kind])).toEqual([
-      ['Widget add', undefined], ['garden', 'artifact'], ['saved', 'artifact']]);
-    expect(getActionSpec('boards.apply').approvalPresentation?.summary?.({ intent: { kind: 'delete', boardId: 'garden' } })).toBeNull();
+      ['garden', 'artifact'], ['saved', 'artifact']]);
+    expect(getActionSpec('boards.apply').approvalPresentation?.summary?.({ intent: { kind: 'delete', boardId: 'garden' } })).toBe('Delete this Board.');
   });
 
   it('reads adding a saved widget by what it is and the network it gets, not by its routing operands', () => {
@@ -1401,7 +1401,8 @@ describe('approval field presentation', () => {
     // The literal stays exact (admission and copy read it); people read the entries.
     expect(row).toMatchObject({ kind: 'value', value: JSON.stringify(intent) });
     expect(row && row.kind === 'value' ? row.entries : undefined).toEqual([
-      { label: 'Kind', value: 'Create', depth: 0 },
+      // The sentence says what kind of edit it is.
+      { label: 'Kind', value: 'Create', depth: 0, technical: true },
       { label: 'Board', value: null, depth: 0 },
       { label: 'Title', value: 'Launch plan', depth: 1 },
       // An unset value stays exact in the literal and reads under Technical details.

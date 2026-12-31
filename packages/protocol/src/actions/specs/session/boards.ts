@@ -7,8 +7,11 @@ import { SESSION_BOARD_GET_CLI_PROJECTION, SESSION_BOARD_ITEM_REMOVE_CLI_PROJECT
 import { SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1 } from '../../../sessions/board/actionIds.js';
 import { describeSessionVisualApprovalSummary } from '../definition.js';
 import { describeWidgetActionApprovalSummary } from '../widgets.js';
+import { phrase } from '../approvalPhrase.js';
+import { BoardItemRefV1Schema, WorkBoardWidgetIntentV1Schema, type WorkBoardIntentV1 } from '../../../boards/workBoardV1.js';
 import { widgetPageChangeNeedsReviewV1 } from '../../../widgets/widgetPageChangeV1.js';
-import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../definition.js';
+import type { ActionSpecProjectionMetadata, ApprovalPresentationContext, PreNormalizedActionSpec } from '../definition.js';
+import type { ApprovalActionReference } from '../../actionApprovalPresentation.js';
 
 export const WORK_BOARD_ACTION_TITLES: Readonly<Record<WorkBoardActionIdV1, string>> = {
   'boards.list': 'List Boards',
@@ -27,19 +30,71 @@ function workBoardIntentNeedsReview(input: unknown): boolean {
   return parsed.data.intent.kind === 'delete' || parsed.data.intent.kind === 'widget_network';
 }
 
+/** What one Board edit does. A widget edit reads as its own Action does; the Board itself is named beside it. */
+function describeWorkBoardIntent(intent: WorkBoardIntentV1, context?: ApprovalPresentationContext): string | null {
+  const widget = (action: Parameters<typeof describeWidgetActionApprovalSummary>[0], change: object = intent) =>
+    describeWidgetActionApprovalSummary(action, change, context);
+  switch (intent.kind) {
+    case 'create': return phrase(context, 'Create the Board “{name}”.', { name: intent.board.name });
+    case 'delete': return phrase(context, 'Delete this Board.');
+    case 'update': return intent.patch.name !== undefined && Object.keys(intent.patch).length === 1
+      ? phrase(context, 'Rename this Board to “{name}”.', { name: intent.patch.name }) : phrase(context, 'Change this Board’s settings.');
+    case 'add_items': return phrase(context, 'Add items to this Board.');
+    case 'remove_item': return phrase(context, 'Remove an item from this Board.');
+    case 'set_positions': return phrase(context, 'Move items on this Board.');
+    case 'board_inputs': return phrase(context, 'Change the settings this Board’s widgets share.');
+    case 'board_inputs_reset': return phrase(context, 'Reset the settings this Board’s widgets share.');
+    case 'widget_add': return widget('widgets.item.add', { surface: intent.ref.surface, instance: intent.instance });
+    case 'widget_remove': return widget('widgets.item.remove', { ref: intent.ref, instance: intent.expectedInstance });
+    case 'widget_move': return phrase(context, 'Move a widget on this Board.');
+    case 'widget_size': return widget('widgets.item.size.set');
+    case 'widget_frame': return widget('widgets.item.frame.set');
+    case 'widget_rename': return widget('widgets.item.rename');
+    case 'widget_inputs': return widget('widgets.item.inputs.set');
+    case 'widget_inputs_reset': return widget('widgets.item.inputs.reset');
+    case 'widget_network': return widget('widgets.item.network.set');
+  }
+}
+
+/** One item on a Board, by what it is. */
+function readBoardItemReference(value: unknown): ApprovalActionReference | undefined {
+  const item = BoardItemRefV1Schema.safeParse(value);
+  if (!item.success) return undefined;
+  const { serverId, id } = item.data.qualifiedId;
+  switch (item.data.kind) {
+    case 'session': return { kind: 'session', id, serverId };
+    case 'machine': return { kind: 'machine', id, serverId };
+    case 'workflow': return { kind: 'workflow', id };
+    case 'workflow_run': return { kind: 'workflowRun', id };
+    case 'task': return { kind: 'boardTask', id, serverId };
+  }
+}
+
 export const WORK_BOARD_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => WORK_BOARD_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => ({
   id, approval: { result: 'required' },
   ...(id === 'boards.apply' ? {
     approvalPresentation: {
-      // The same sentence as adding a widget by its own Action; other edits read from their fields.
       summary: (input, context) => {
         const change = WorkBoardActionInputSchemasV1['boards.apply'].safeParse(input).data?.intent;
-        return change?.kind === 'widget_add'
-          ? describeWidgetActionApprovalSummary('widgets.item.add', { surface: change.ref.surface, instance: change.instance }, context) : null;
+        return change ? describeWorkBoardIntent(change, context) : null;
       },
-      // `boardId` repeats the intent's own.
-      technicalInputPaths: ['boardId', 'intent.ref', 'intent.instance.id', 'intent.instance.definition.kind', 'expectedPages'],
-      referenceForField: (path, value) => typeof value !== 'string' ? undefined
+      // `boardId` repeats the intent's own. The sentence says the kind of edit; places and routing identify nothing for a person.
+      technicalInputPaths: ['boardId', 'intent.kind', 'intent.board.id',
+        ...WorkBoardWidgetIntentV1Schema._zod.def.options.flatMap(option => [...option.shape.kind.def.values].map(equals => ({ path: 'intent.ref', when: { path: 'intent.kind', equals } }))),
+        'intent.positionsByItemRef', 'intent.membership', 'intent.expectedPresentation', 'intent.instance.id', 'intent.instance.definition.kind', 'expectedPages'],
+      clearInputPaths: ['intent.patch.source.sections', 'intent.patch.source.filter'],
+      inputHints: { fields: [
+        { path: 'boardId', title: 'Board', widget: 'text' },
+        { path: 'intent', title: 'Change', widget: 'json', required: true },
+        { path: 'intent.boardId', title: 'Board', widget: 'text' },
+        { path: 'intent.refs', title: 'Items', widget: 'json' },
+        { path: 'intent.ref', title: 'Item', widget: 'json' },
+        { path: 'intent.patch', title: 'Settings', widget: 'json' },
+        { path: 'expectedPages', title: 'Reviewed pages', widget: 'json' },
+      ] },
+      referenceForField: (path, value) => path === 'intent.ref' || path === 'intent.refs.[]' || path === 'intent.patch.source.picked.[]'
+        ? readBoardItemReference(value)
+        : typeof value !== 'string' ? undefined
         : path === 'intent.boardId' || path === 'intent.instance.definition.artifactId'
           ? { kind: 'artifact', id: value, unavailableWithoutName: true }
         : path === 'intent.instance.definition.id' ? { kind: 'builtinWidget', id: value } : undefined,

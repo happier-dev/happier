@@ -3008,6 +3008,7 @@ export const de: TranslationStructure = {
         },
         unsafeDetailsTitle: 'Diese Details können nicht sicher angezeigt werden',
         referenceNameUnavailable: "Der Name kann nicht angezeigt werden. Möglicherweise wurde es entfernt, oder dein Konto kann es nicht öffnen.",
+        referenceNameNotRead: "Der Name kann hier nicht angezeigt werden.",
         permissionNotSpecified: "Nicht angegeben",
         connectedAccountsNone: "Keine",
         unsafeDetailsBody: 'Happier konnte diese Anfrage nicht genau so anzeigen, wie sie gesendet wurde, daher kann sie nicht freigegeben werden. Lehne sie ab oder bitte darum, sie erneut zu senden.',

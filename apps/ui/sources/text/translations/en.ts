@@ -2050,6 +2050,7 @@ const enApprovals = {
   },
   unsafeDetailsTitle: 'These details cannot be shown safely',
   referenceNameUnavailable: "Its name can’t be shown. It may have been removed, or your account can’t open it.",
+  referenceNameNotRead: "Its name can’t be shown here.",
   permissionNotSpecified: "Not specified",
   connectedAccountsNone: "None",
   unsafeDetailsBody:

@@ -3,7 +3,7 @@ import type { MachineAgentIsolationStatusV1 } from '@happier-dev/protocol/machin
 export type MachineSharingCopy = Readonly<{
     title: string; description: string; recipientDescription: string; trustedOsLead: string; trustedOsDetail: string;
     /** A sharing request's own sentence. `{person}` is its subject and `{machine}` stands where people work "on" it, so the unnamed words fit both. */
-    approval: Readonly<{ share: string; remove: string; prepareKeys: string; restrictSelf: string; team: string; group: string;
+    approval: Readonly<{ share: string; remove: string; prepareKeys: string; restrictSelf: string; accountAccessUnset: string; team: string; group: string;
         unnamed: Readonly<{ machine: string; account: string; team: string; group: string }> }>;
     memberUsersLead: string; memberUsersDetail: string; memberUsersPendingLead: string; memberUsersPendingDetail: string;
     recipientTrustLead: string; recipientTrustDetail: string; manageHelp: string; recipientEncryptionIncompatible: string;
@@ -63,6 +63,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             share: (parameters: Readonly<{ person: string; machine: string }>) => format(copy.approval.share, parameters),
             remove: (parameters: Readonly<{ person: string; machine: string }>) => format(copy.approval.remove, parameters),
             prepareKeys: machine(copy.approval.prepareKeys), restrictSelf: machine(copy.approval.restrictSelf),
+            accountAccessUnset: copy.approval.accountAccessUnset,
             team: (parameters: Readonly<{ name: string }>) => format(copy.approval.team, parameters),
             group: (parameters: Readonly<{ name: string }>) => format(copy.approval.group, parameters),
             unnamed: copy.approval.unnamed,

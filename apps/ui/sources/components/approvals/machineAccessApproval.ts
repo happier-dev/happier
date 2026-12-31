@@ -49,8 +49,12 @@ export function describeMachineAccessApproval(request: MachineAccessRequest & Re
         if (data.restrictSelf !== undefined) return data.restrictSelf ? t('machines.sharing.approval.restrictSelf', { machine })
             : t('machines.sharing.recipientTrustLead', { machine });
         const access = t('machines.sharing.approval.share', { person: who(data.principal.kind), machine });
+        // Left out, the Home gives a new grant Full access, so the card says it.
+        const account = data.accessClass === undefined ? t('machines.sharing.approval.accountAccessUnset')
+            : `${t('machines.sharing.accessClass.grantLabel')}: ${t(`machines.sharing.accessClass.${data.accessClass}`)} — ${
+                t(`machines.sharing.accessClass.${data.accessClass}Detail`, { machine })}`;
         return [data.level === 'admin' ? `${access}\n${t('machines.sharing.manage')} — ${t('machines.sharing.manageHelp', { machine })}` : access,
-            trust].join('\n\n');
+            account, trust].join('\n\n');
     }
     if (request.actionId === 'machines.access.grant.remove') {
         const { data } = MachineAccessGrantRemoveInputV1Schema.safeParse(request.actionArgs);

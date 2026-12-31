@@ -18,6 +18,7 @@ import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { resolveBundledStaticModelDisplayName } from '@/sync/domains/models/modelOptions';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, readTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
@@ -208,8 +209,11 @@ async function readApprovalTaskName(reference: Extract<ApprovalReference, { kind
     return (await readApprovalTaskSnapshot(reference, account, signal))?.title.trim() || null;
 }
 
-function readTaskReferenceText(name: string | null, literal: string, resolving = false): ApprovalReferenceReading {
-    return name === null ? { text: literal, named: false, ...(resolving ? { resolving: true } : {}) } : { text: name, named: true };
+/** Which Task is what the person decides, so an unread one says why it isn't named. */
+function readTaskReferenceText(name: string | null, resolving = false): ApprovalReferenceReading {
+    if (name !== null) return { text: name, named: true };
+    return resolving ? { text: t('common.loading'), named: false, resolving: true }
+        : { text: t('approvals.referenceNameUnavailable'), named: false, explained: true };
 }
 
 /** An invocation has captured its Account; references are read there, never on the focused Home. */
@@ -217,7 +221,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     account: LazyActionAccountContext, signal?: AbortSignal): Promise<ApprovalReferenceReading> {
     if (!reference) return { text: '', named: false };
     if (reference.kind === 'task') {
-        return readTaskReferenceText(await readApprovalTaskName(reference, account, signal), reference.id);
+        return readTaskReferenceText(await readApprovalTaskName(reference, account, signal));
     }
     const scope = { serverId: account.serverId, accountId: account.accountId };
     if (reference.kind === 'providerConnection' && !reference.displayName) {
@@ -347,7 +351,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         sources.storeListingName = await readApprovalStoreListingName(reference.id, account, signal);
         account.assertCurrent();
     }
-    if (reference.kind === 'collectionItem' || reference.kind === 'artifactSharedFolder') {
+    if (isSharedSubjectReference(reference)) {
         sources.sharedSubjectName = await readApprovalSharedSubjectName(reference, account, signal);
         account.assertCurrent();
     }
@@ -429,16 +433,52 @@ async function readApprovalStoreListingName(slug: string, account: LazyActionAcc
     }
 }
 
-type SharedSubjectReference = Extract<ApprovalReference, { kind: 'collectionItem' | 'artifactSharedFolder' }>;
+/** A Board addresses a Task by its source's entry; only Happier's own Tasks on this Home are read here. */
+function readBoardTaskEntry(reference: Extract<ApprovalReference, { kind: 'boardTask' }>, serverId: string | null | undefined) {
+    const entry = areServerProfileIdentifiersEquivalent(reference.serverId, serverId) ? readTriageEntryRouteSegmentV1(reference.id) : null;
+    return entry && isInternalTaskReferenceV1(entry) ? entry : null;
+}
 
-/** A shared folder or a plugin's item by its owner's name for it, the reviewer's own or one shared with them; null when it can't be read. */
+type SharedSubjectReference = Extract<ApprovalReference, { kind: 'collectionItem' | 'artifactSharedFolder' | 'discussionParticipant' | 'projectSource' | 'boardTask' }>;
+
+function isSharedSubjectReference(reference: ApprovalReference | undefined): reference is SharedSubjectReference {
+    return reference?.kind === 'collectionItem' || reference?.kind === 'artifactSharedFolder'
+        || reference?.kind === 'discussionParticipant' || reference?.kind === 'projectSource' || reference?.kind === 'boardTask';
+}
+
+/**
+ * A shared folder or a plugin's item by its owner's name for it, a Discussion's agent as its roster shows it, a Project by its name:
+ * the reviewer's own or one shared with them; null when it can't be read.
+ */
 async function readApprovalSharedSubjectName(reference: SharedSubjectReference,
     account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
     try {
         const { accountLifetime } = account;
+        if (reference.kind === 'boardTask') {
+            const entry = readBoardTaskEntry(reference, account.serverId);
+            const ownerAccountId = entry && internalTaskOwnerAccountIdV1(entry, account.accountId);
+            return ownerAccountId ? await readApprovalTaskName({ kind: 'task', id: entry.entryId, ownerAccountId }, account, signal) : null;
+        }
         if (reference.kind === 'artifactSharedFolder') {
             const folders = await listArtifactSharedFolders(accountLifetime.scope, undefined, signal, account);
             return folders.ok ? folders.value.find(folder => folder.id === reference.id)?.name ?? null : null;
+        }
+        if (reference.kind === 'discussionParticipant') {
+            const [{ createDiscussionClient }, { resolveDiscussionParticipantPresentations }] = await Promise.all([
+                import('@/sync/api/discussions/discussionActions'), import('@/components/discussions/discussionParticipantPresentation')]);
+            const roster = await readConfirmationGetUnlessAskFirst(account, 'discussion.participants.list', () =>
+                createDiscussionClient({ scope: accountLifetime.scope, availability: 'available' }).participants(reference.discussionId, signal));
+            if (roster?.kind !== 'succeeded') return null;
+            const { participants } = roster.value;
+            const at = participants.findIndex(({ participant }) => participant.kind === 'model' && participant.participantSlotId === reference.id);
+            return at < 0 ? null : resolveDiscussionParticipantPresentations(participants, accountLifetime.scope.serverId, [],
+                readSessionRecordingVisibility())[at]!.label;
+        }
+        if (reference.kind === 'projectSource') {
+            const [{ readProjectSourcesCatalog }, { createFrontDoorActionExecute }] = await Promise.all([
+                import('@/components/projects/sources/projectSourcesCatalog'), import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')]);
+            return (await readConfirmationGetUnlessAskFirst(account, 'projects.sources.read', () =>
+                readProjectSourcesCatalog(accountLifetime, createFrontDoorActionExecute()).readSource(reference.id).settle()))?.name ?? null;
         }
         const { pluginId, collectionId, id: rowId, ownerAccountId = account.accountId } = reference;
         await ensureAddressedPluginAccountAvailability(accountLifetime, pluginId);
@@ -733,7 +773,7 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     if (reference.kind === 'accountApiToken') return { key, read: account => readApprovalApiTokenName(reference.id, account) };
     if (reference.kind === 'reviewComment') return { key, read: account => readApprovalReviewCommentName(reference.id, account) };
     if (reference.kind === 'storeListing') return reference.elsewhere ? null : { key, read: account => readApprovalStoreListingName(reference.id, account) };
-    if (reference.kind === 'collectionItem' || reference.kind === 'artifactSharedFolder') {
+    if (isSharedSubjectReference(reference)) {
         return { key, read: account => readApprovalSharedSubjectName(reference, account) };
     }
     if (reference.kind === 'signInConnection' || reference.kind === 'signInProvider') {
@@ -894,7 +934,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const workflowRun = useApprovalWorkflowRun(reference?.kind === 'workflowRun' && ownHome ? reference.id : null);
     const homeLayout = useApprovalHomeLayoutItemReading(reference?.kind === 'homeLayoutItem' ? approvalServerId : null, viewer?.serverId);
     const homeLayoutItemName = reference?.kind === 'homeLayoutItem' ? homeLayout.readName(reference.id) : null;
-    if (reference?.kind === 'task') return readTaskReferenceText(lookup.value, literal || reference.id, lookup.resolving);
+    if (reference?.kind === 'task') return readTaskReferenceText(lookup.value, lookup.resolving);
     return signInReading ?? resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machineName, connectedAccount, savedSecret,
         launchProfileName, launchProfileResolving: launchProfileId !== null && ownHome && launchProfileName === undefined,
         managedMachine, managedEnrolledMachineName, managedMachineLoading, sessionMachineName, mcp, registries, project, projectBaseline, projectCensusComplete, agents,
@@ -913,8 +953,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         signInIdentityResolving: signInReference !== null && !signInIdentityName && lookup.resolving,
         storeListingName: reference?.kind === 'storeListing' ? lookup.value : null,
         storeListingResolving: reference?.kind === 'storeListing' && lookup.resolving,
-        sharedSubjectName: reference?.kind === 'collectionItem' || reference?.kind === 'artifactSharedFolder' ? lookup.value : null,
-        sharedSubjectResolving: (reference?.kind === 'collectionItem' || reference?.kind === 'artifactSharedFolder') && lookup.resolving,
+        sharedSubjectName: isSharedSubjectReference(reference) ? lookup.value : null,
+        sharedSubjectResolving: isSharedSubjectReference(reference) && lookup.resolving,
         privateLabelName: privateLabel ? lookup.value : null,
         privateLabelResolving: privateLabel !== null && lookup.resolving,
         teamDomainName: teamReference ? lookup.value : null,
@@ -1204,11 +1244,12 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         return sources.storeListingResolving ? { label, text: t('common.loading'), named: false, resolving: true }
             : { label, text: sources.storeListingName ?? reference.id, named: true };
     }
-    if (reference?.kind === 'collectionItem' || reference?.kind === 'artifactSharedFolder') {
+    if (isSharedSubjectReference(reference)) {
         if (sources.sharedSubjectName != null) return { text: sources.sharedSubjectName, named: true };
         if (sources.sharedSubjectResolving) return { text: t('common.loading'), named: false, resolving: true };
-        // Which folder, item or database is what the person decides, so a folded question says why it can't name it.
-        return { text: t('approvals.referenceNameUnavailable'), named: false, explained: true };
+        // Which folder, item, database, agent or Project is what the person decides, so a folded question says why it can't name it.
+        return { text: t(reference.kind === 'boardTask' && !readBoardTaskEntry(reference, approvalServerId)
+            ? 'approvals.referenceNameNotRead' : 'approvals.referenceNameUnavailable'), named: false, explained: true };
     }
     if (reference?.kind === 'privateLabel') {
         return { text: sources.privateLabelName ?? t(sources.privateLabelResolving ? 'common.loading' : 'common.unavailable'),

@@ -17,7 +17,8 @@ import { SessionHistoryAccessV1Schema, TeamPolicySetInputV1Schema, TeamRoleV1Sch
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 
 import { HOME_IDENTITY_NETWORK_MODE_LABEL_KEYS, homeAdmissionModeLabel, homeGovernancePolicyFieldLabel, homeRoleLabel, homeStoragePolicyLabel, teamCreationPolicyLabel } from '@/components/settings/home/governance/homeGovernanceLabels';
-import { crewAnswerPolicyLabel } from '@/components/discussions/discussionAnswerPolicyLabels';
+import { DiscussionAnswerPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { answerPolicyLabel, crewAnswerPolicyLabel } from '@/components/discussions/discussionAnswerPolicyLabels';
 import { homeServerSettingTitle } from '@/components/settings/home/governance/homeServerSettingLabels';
 import { humanizeIdentifier } from '@/components/settings/home/governance/homeFeatureLabels';
 import { homeSettingTitle } from '@/components/settings/home/governance/homeServerSettingsRows';
@@ -47,11 +48,12 @@ export type ApprovalFieldsRequest = Pick<ApprovalRequest, 'actionId' | 'actionAr
 /**
  * The Session that asked is already said where the fields are read (its own transcript, the page's Requested by), so
  * an ordinary same-Session target keeps only its exact id, in Technical details, and the changed value leads. A
- * destructive target stays readable before the person acts.
+ * destructive target stays readable before the person acts, and so does the Session a Discussion takes in or loses:
+ * that is what the person decides.
  */
 export function demoteAskingSessionTarget(presentation: ApprovalFieldsPresentation, askingSessionId: string | null | undefined): ApprovalFieldsPresentation {
     if (!askingSessionId) return presentation;
-    const isAskingTarget = (row: ApprovalFieldRow) => row.kind === 'value' && !row.technical && row.reference?.kind === 'session'
+    const isAskingTarget = (row: ApprovalFieldRow) => row.kind === 'value' && !row.technical && row.path !== 'participant' && row.reference?.kind === 'session'
         && row.reference.id === askingSessionId && row.reference.presentation !== 'destructive_target';
     if (!presentation.rows.some(isAskingTarget)) return presentation;
     return { ...presentation, rows: presentation.rows.map(row => isAskingTarget(row) ? { ...row, technical: true as const } : row) };
@@ -197,13 +199,13 @@ export const UNNAMED_REFERENCE_VALUE = '—';
 
 /** The reference was read and has no name here; its exact id stays in Technical details. */
 export function isUnnamedApprovalReference(reference: ApprovalReference | undefined, reading: ApprovalReferenceReading): boolean {
-    return reference !== undefined && reference.kind !== 'setting' && reference.kind !== 'task' && !reading.named && !reading.resolving && !reading.explained;
+    return reference !== undefined && reference.kind !== 'setting' && !reading.named && !reading.resolving && !reading.explained;
 }
 
 /** The existing reader owns naming; an unresolved identity stays in Technical details. */
 export function readableApprovalReferenceText(reference: ApprovalReference | undefined, reading: ApprovalReferenceReading,
     format?: (name: string) => string): string {
-    const name = reference && reference.kind !== 'setting' && reference.kind !== 'task' && !reading.named && !reading.explained
+    const name = reference && reference.kind !== 'setting' && !reading.named && !reading.explained
         ? t(reading.resolving ? 'common.loading' : 'common.unavailable')
         : reading.unnamedHome ? t('settingsAccount.thisHomeTitle') : reading.text;
     return format ? format(name) : name;
@@ -378,6 +380,7 @@ export function nameApprovalReferenceLabel(label: string, reference: ApprovalRef
     // Unread, a start from a Preset still says that it makes a machine.
     if (reference?.kind === 'machinePreset' && reference.makesMachine) return t('newSession.managedMachine.title');
     if (reference?.kind === 'launchProfile') return t('artifacts.browser.kindOne.launchProfile');
+    if (reference?.kind === 'projectSource') return t('widgetAdd.inputLabels.project');
     // The slot shows a name, a loading word or an em dash, never the handle itself, so the key is the thing's.
     if (!reference) return label;
     if (reference.kind === 'setting') return localizeBuiltinInputFieldTitle(label);
@@ -426,6 +429,22 @@ function nameInvitedCrewMember(presentation: ApprovalFieldsPresentation, request
         if (row.path === 'placementFallback') return [technical];
         return row.path === 'answerPolicy' && 'answerPolicy' in invite && invite.answerPolicy
             ? [{ ...row, value: crewAnswerPolicyLabel(invite.answerPolicy) }] : [row];
+    }) };
+}
+
+/** Who takes part in a Discussion, and how, in the words its own Agents panel uses. */
+function nameDiscussionParticipation(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined): ApprovalFieldsPresentation {
+    if (!request?.actionId.startsWith('discussion.')) return presentation;
+    return { ...presentation, rows: presentation.rows.map((row): ApprovalFieldRow => {
+        if (row.kind !== 'value') return row;
+        if (row.path === 'answerPolicy') {
+            const policy = DiscussionAnswerPolicyV1Schema.safeParse(row.value).data;
+            return { ...row, title: localizeBuiltinInputFieldTitle('How it takes part'), value: policy ? answerPolicyLabel(policy) : row.value };
+        }
+        if (row.path !== 'participant') return row;
+        const kind = row.reference?.kind;
+        return { ...row, title: kind === 'account' ? t('shareSheet.person')
+            : kind === 'session' ? t('session.collaboration.discussion.participants.session') : t('newSession.startAs.agent') };
     }) };
 }
 
@@ -514,7 +533,7 @@ export function presentRequestFields(presentation: ApprovalFieldsPresentation, r
     serverId: string | null | undefined, viewer: Readonly<{ serverId: string; accountId: string }> | null, sharedDocument: DecryptedArtifact | null = null,
     itemPluginName: string | null = null): ApprovalFieldsPresentation {
     return demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(
-        nameSharedFolderPlace(nameSharedItem(nameShareAccess(nameInvitedCrewMember(sayMissingRunPermission(presentation, request), request), sharedDocument), itemPluginName), request), readAskingSessionId(request)), serverId, viewer));
+        nameSharedFolderPlace(nameSharedItem(nameShareAccess(nameDiscussionParticipation(nameInvitedCrewMember(sayMissingRunPermission(presentation, request), request), request), sharedDocument), itemPluginName), request), readAskingSessionId(request)), serverId, viewer));
 }
 
 /** The stored Action carries the daemon alias and verified Home identity together; that pairing holds only on the matching Home. */
