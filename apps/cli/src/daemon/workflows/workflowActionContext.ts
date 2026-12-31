@@ -141,7 +141,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
     ...(original && binding ? {
       externalActionExecutionAuthorization: original,
       ...(!('authentication' in binding) ? { externalActionCredential: { accountId: binding.accountId, principalId: binding.principalId,
-        credentialId: binding.credentialId, grant: binding.grant } } : {}),
+        credentialId: binding.credentialId, ...(binding.parentTokenId === undefined ? {} : { parentTokenId: binding.parentTokenId }), grant: binding.grant } } : {}),
       externalActionTarget: binding.target,
       runtimeAccountId: binding.accountId,
     } : {}),

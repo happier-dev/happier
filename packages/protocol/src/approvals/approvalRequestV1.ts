@@ -360,6 +360,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   accountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   principalId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   credentialId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  /** Verified API-token family root, retained beside the leaf credential for self-approval admission. */
+  parentTokenId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
   externalActionExecutionAuthorization: zMini.optional(ExternalActionExecutionAuthorizationV1Schema),
   /** Exact signed invocation input retained only while finite daemon replay still needs it. */
   originalActionEnvelope: zMini.optional(ExternalActionRequestEnvelopeSchema),
@@ -769,17 +771,18 @@ export async function admitApprovalRequesterDecisionV1(params: ApprovalRequester
   ok: false; errorCode: 'approval_self_approval_forbidden'; error: string; effectAttempted: false;
 }>> {
   const { request, context, decision } = params;
-  const credentialId = context.externalActionCredential?.credentialId;
-  if (decision === 'approve' && request.status === 'open' && credentialId !== undefined
-    && credentialId === request.executionOriginV1?.credentialId) {
+  const credential = context.externalActionCredential;
+  const origin = request.executionOriginV1;
+  if (decision === 'approve' && request.status === 'open' && credential
+    && ((credential.parentTokenId ?? credential.credentialId) === (origin?.parentTokenId ?? origin?.credentialId)
+      || credential.credentialId === origin?.credentialId)) {
     return { ok: false, errorCode: 'approval_self_approval_forbidden', effectAttempted: false,
-      error: 'This credential cannot approve a request it made. Ask someone to approve it in Happier or use a different credential with Approve.' };
+      error: 'This request came from the same token or connection, so it cannot approve it. Ask someone to approve it in Happier, or use a different token with Approve.' };
   }
   const admission = await admitApprovalRequesterReplayV1(params);
   if (admission.ok || admission.errorCode !== 'approval_requester_unavailable' || decision !== 'reject'
     || request.status !== 'open' || context.requesterApprovalDecision || context.authority !== 'present_user') return admission;
   // Declining runs nothing. Without a person who can confirm, the Account the request waits with may still turn it down.
-  const origin = request.executionOriginV1;
   return origin?.accountId !== undefined && origin.accountId === context.runtimeAccountId
     && (origin.serverIdentityId ?? origin.serverId) === (context.serverIdentityId ?? context.serverId) ? { ok: true } : admission;
 }

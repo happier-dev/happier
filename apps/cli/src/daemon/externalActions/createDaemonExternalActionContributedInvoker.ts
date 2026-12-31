@@ -468,6 +468,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             accountId: origin.accountId,
             principalId: origin.principalId,
             credentialId: origin.credentialId,
+            ...(origin.parentTokenId === undefined ? {} : { parentTokenId: origin.parentTokenId }),
             grant: authorization.binding.grant,
           }) : undefined;
           const externalActionTarget = Object.freeze({ ...origin.target });

@@ -246,8 +246,9 @@ approvals work as before.
 
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
 and requests in its granted targets. For a saved request made by a token, Embed
-visitor, or connected assistant, approval requires a different credential with
-approval access or the person's own sign-in. A full-access token or connected
+visitor, or connected assistant, approval needs a person in Happier or a
+different token with approval access. All visitors of one Embed count as the
+same requester, also after a reload. A full-access token or connected
 assistant with **Approve permission requests** can also answer requests from
 your own background Runs.
 It cannot change root tokens, security or plugin trust. A token answering an Agent's

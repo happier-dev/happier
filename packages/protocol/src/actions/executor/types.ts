@@ -1196,6 +1196,7 @@ export type ActionExecutorContext = Readonly<{
     accountId: string;
     principalId: string;
     credentialId: string;
+    parentTokenId?: string | null;
     grant: ApiTokenGrantV1;
   }>;
   /** Home-issued authorization, usable only with the exact Machine's request signature. */

@@ -67,6 +67,7 @@ export function createAccountServerPatIntrospector(
                 accountId: parsed.data.accountId,
                 principalId: parsed.data.principalId,
                 credentialId: parsed.data.credentialId,
+                parentTokenId: parsed.data.parentTokenId,
                 expiresAt: parsed.data.expiresAt === null ? null : new Date(parsed.data.expiresAt),
                 authority: parsed.data.authority,
                 grant: parsed.data.grant,

@@ -1467,6 +1467,10 @@ it('uses the owner computer for an encrypted Embed’s choices and retains its e
       await expect.soft(read()).resolves.toMatchObject({ ok: true, result: { composerOptionsInput: { permissionMode: 'default' } } });
       await expect.soft(setMode('read_only')).resolves.toMatchObject({ ok: true, result: { sessionId, permissionMode: 'read-only' } });
       await expect.soft(read()).resolves.toMatchObject({ ok: true, result: { composerOptionsInput: { permissionMode: 'read-only' } } });
+      const reloadedPage = await openPage();
+      const reloadedCredential = await parent.embed.createCredential({ sessionId, embedPublicKey: reloadedPage.embedPublicKey, expiresInSeconds: 900 });
+      await expect(reloadedPage.executeExisting(reloadedCredential, 'session.permission_mode.set', { sessionId, permissionMode: 'default' }))
+        .resolves.toMatchObject({ ok: true, result: { sessionId, permissionMode: 'default' } });
       await expect.soft(setMode('yolo')).resolves.toMatchObject({ ok: false });
       await expect(page.executeExisting(credential, 'action.options.resolve', {
         actionId: 'session.permission_mode.set', optionsSourceId: 'sessions.composer.available', fieldPath: 'permissionMode', sessionId: randomUUID(),

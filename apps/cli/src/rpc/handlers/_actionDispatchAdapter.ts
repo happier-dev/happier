@@ -370,6 +370,7 @@ export function buildActionExecutorContextForRpc(
                 accountId: requesterAuthorization.binding.accountId,
                 principalId: requesterAuthorization.binding.principalId,
                 credentialId: requesterAuthorization.binding.credentialId,
+                parentTokenId: requesterAuthorization.binding.parentTokenId ?? null,
                 grant: requesterAuthorization.binding.grant,
             } } : {}),
         } : {}),

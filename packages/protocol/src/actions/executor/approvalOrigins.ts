@@ -483,6 +483,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
       ? {
           principalId: externalCredential.principalId,
           credentialId: externalCredential.credentialId,
+          ...(externalCredential.parentTokenId == null ? {} : { parentTokenId: externalCredential.parentTokenId }),
         }
       : {}),
     ...(externalAuthorization ? { externalActionExecutionAuthorization: externalAuthorization } : {}),

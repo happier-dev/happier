@@ -28638,7 +28638,7 @@ describe("external Action execution authorization", () => {
                 organization: { folderId: null, tagIds: [] }, style: null });
             const embed = await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(),
                 label: await preparePlainAccountApiTokenLabel(accountId, 'Test Embed'), embedConfig,
-                grant: buildEmbedParentGrantV1({ send: true, approve: false, changeModel: false, models: null,
+                grant: buildEmbedParentGrantV1({ send: true, approve: true, changeModel: false, models: null,
                     permissionModes: null, sites: [origin], create: null }, embedConfig) });
             const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
             const sdk = connect({ endpoint, token: embed.token });
@@ -28654,6 +28654,43 @@ describe("external Action execution authorization", () => {
                 expect(minted.statusCode).toBe(200);
                 const visitor = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
                 expect(visitor.binding).toMatchObject({ accountId, target: visitorEnvelope.target, credentialId: expect.any(String) });
+                expect(visitor.binding).toMatchObject({ parentTokenId: embed.tokenId });
+                const frameReload = await sdk.embed.createCredential({ sessionId: unrelated.id, expiresInSeconds: 900,
+                    embedPublicKey: Buffer.alloc(XWING_DRAFT11_PUBLIC_KEY_BYTES).toString('base64url') });
+                const reloadEnvelope = { ...fixture.envelope, requestId: crypto.randomUUID(),
+                    target: { kind: 'session' as const, sessionId: unrelated.id }, input: { sessionId: unrelated.id } };
+                const reloadMinted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${frameReload.token}`, origin },
+                    payload: { v: 1, machineId: source.machineId, envelope: reloadEnvelope } });
+                expect(reloadMinted.statusCode).toBe(200);
+                const reloadVisitor = ExternalActionExecutionAuthorizationV1Schema.parse(reloadMinted.json());
+                expect(reloadVisitor.binding).toMatchObject({ parentTokenId: embed.tokenId });
+                const { admitApprovalRequesterDecisionV1, ApprovalRequestV2Schema } =
+                    await import('@happier-dev/protocol/approvals/approvalRequestV1');
+                const { resolveApprovalExecutionOriginV1 } = await import('../../../../../../../packages/protocol/src/actions/executor/approvalOrigins.js');
+                if (!('grant' in visitor.binding) || !('grant' in reloadVisitor.binding)) throw new Error('Expected signed Embed principals');
+                const originResult = resolveApprovalExecutionOriginV1({ actionId,
+                    input: visitorEnvelope.input, targetSessionId: unrelated.id,
+                    context: { surface: 'api', authority: 'account_automation', serverId: 'home',
+                        actionRequestId: visitorEnvelope.requestId, externalActionTarget: visitor.binding.target,
+                        externalActionCredential: visitor.binding, externalActionExecutionAuthorization: visitor,
+                        signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ ...args,
+                            authorizationToken: args.authorization.token, privateKey: fixture.keyPair.secretKey }) },
+                });
+                expect(originResult).toMatchObject({ ok: true, origin: { credentialId: visitor.binding.credentialId, parentTokenId: embed.tokenId } });
+                if (!originResult.ok) throw new Error(originResult.error);
+                const savedApproval = JSON.stringify(ApprovalRequestV2Schema.parse({ v: 2, status: 'open',
+                    createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' }, requestedSurface: 'api',
+                    actionId, actionArgs: visitorEnvelope.input, summary: 'Cancel the active turn',
+                    approval: { flow: 'blocking', result: 'required' }, executionOriginV1: originResult.origin }));
+                const reopened = ApprovalRequestV2Schema.parse(JSON.parse(savedApproval));
+                expect(reloadVisitor.binding.credentialId).not.toBe(visitor.binding.credentialId);
+                expect(await admitApprovalRequesterDecisionV1({ request: reopened, decision: 'approve',
+                    context: { surface: 'api', authority: 'account_automation', externalActionCredential: reloadVisitor.binding } }))
+                    .toMatchObject({ ok: false, errorCode: 'approval_self_approval_forbidden', effectAttempted: false });
+                expect(await admitApprovalRequesterDecisionV1({ request: reopened, decision: 'approve',
+                    context: { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId, serverId: 'home' } }))
+                    .toMatchObject({ ok: true });
                 const { completeActionResult } = await import('../../../../../../../packages/protocol/src/actions/executor/resultProjection.js');
                 const wrongPacket = packet(lead.id, visitor);
                 const wrong = await request(wrongPacket);

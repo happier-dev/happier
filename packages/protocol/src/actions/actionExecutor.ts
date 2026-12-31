@@ -3284,6 +3284,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               accountId: origin.data.accountId,
               principalId: origin.data.principalId,
               credentialId: origin.data.credentialId,
+              ...(origin.data.parentTokenId === undefined ? {} : { parentTokenId: origin.data.parentTokenId }),
               grant: origin.data.externalActionExecutionAuthorization.binding.grant,
             } }
           : {}),

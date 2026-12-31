@@ -1874,6 +1874,8 @@ export const ExternalActionApiTokenServerPrincipalV1Schema = lazyZodSchema(() =>
   accountId: ExternalActionServerPrincipalIdV1Schema,
   principalId: ExternalActionServerPrincipalIdV1Schema,
   credentialId: ExternalActionServerPrincipalIdV1Schema,
+  /** Verified API-token family root. Null denotes a root token. */
+  parentTokenId: z.optional(z.nullable(ExternalActionServerPrincipalIdV1Schema)),
   authority: z.literal('account_automation'),
   /** Home-admitted policy surface, also retained in the execution binding. */
   patSurface: z.optional(ExternalActionPatSurfaceV1Schema),

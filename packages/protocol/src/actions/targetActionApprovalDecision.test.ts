@@ -59,7 +59,8 @@ describe('target Action approval decision custody', () => {
       replayPlacement: { serverId: 'home', machineId: 'machine' },
       executionOriginV1: { v: 1, actionId: 'action.invoke', requestId: 'external-request',
         authority: 'account_automation', surface: 'api', caller: { kind: 'host' },
-        serverId: 'home', machineId: 'machine', accountId: 'alice', principalId: 'alice', credentialId: 'requester' } });
+        serverId: 'home', machineId: 'machine', accountId: 'alice', principalId: 'alice', credentialId: 'child-a',
+        parentTokenId: 'embed-parent' } });
     let stored = saved;
     const decide = createTargetActionApprovalDecision({
       read: async () => stored,
@@ -70,16 +71,38 @@ describe('target Action approval decision custody', () => {
       },
       executeApproved: async ({ request }) => buildTargetActionApprovalDecisionResult(request),
     });
-    const context = (credentialId: string) => ({ surface: 'api' as const, authority: 'account_automation' as const,
+    const context = (credentialId: string, parentTokenId?: string | null) => ({ surface: 'api' as const, authority: 'account_automation' as const,
       externalActionCredential: { accountId: 'alice', principalId: 'alice', credentialId,
-        grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true } } });
-    const args = { artifactId: 'contributed-decision', decision: 'approve' as const };
-    expect(await decide({ ...args, context: context('requester') }))
+        ...(parentTokenId === undefined ? {} : { parentTokenId }), grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true } } });
+    const args = { artifactId: 'contributed-decision' };
+    expect(await decide({ ...args, decision: 'approve', context: context('child-b', 'embed-parent') }))
       .toMatchObject({ ok: false, errorCode: 'approval_self_approval_forbidden' });
     expect(stored).toEqual(saved);
-    expect(await decide({ ...args, context: context('different-token') }))
+    expect(await decide({ ...args, decision: 'approve', context: context('embed-parent', null) }))
+      .toMatchObject({ ok: false, errorCode: 'approval_self_approval_forbidden' });
+    expect(stored).toEqual(saved);
+    const { parentTokenId: _parent, ...legacyOrigin } = saved.executionOriginV1!;
+    stored = TargetActionApprovalRequestV1Schema.parse({ ...saved,
+      executionOriginV1: { ...legacyOrigin, credentialId: 'embed-parent' } });
+    expect(await decide({ ...args, decision: 'approve', context: context('child-a', 'embed-parent') }))
+      .toMatchObject({ ok: false, errorCode: 'approval_self_approval_forbidden' });
+    stored = TargetActionApprovalRequestV1Schema.parse({ ...saved,
+      executionOriginV1: legacyOrigin });
+    expect(await decide({ ...args, decision: 'approve', context: context('child-a', 'embed-parent') }))
+      .toMatchObject({ ok: false, errorCode: 'approval_self_approval_forbidden' });
+    stored = saved;
+    expect(await decide({ ...args, decision: 'approve', context: context('child-c', 'other-parent') }))
+      .toMatchObject({ ok: true, result: { status: 'approved' } });
+    stored = saved;
+    expect(await decide({ ...args, decision: 'approve', context: context('different-token') }))
       .toMatchObject({ ok: true, result: { status: 'approved' } });
     expect(stored.status).toBe('approved');
+    stored = saved;
+    expect(await decide({ ...args, decision: 'reject', context: context('child-b', 'embed-parent') }))
+      .toMatchObject({ ok: true, result: { status: 'rejected' } });
+    stored = saved;
+    expect(await decide({ ...args, decision: 'cancel', context: context('child-b', 'embed-parent') }))
+      .toMatchObject({ ok: true, result: { status: 'canceled' } });
   });
 
   it("lets a person's settings answer only an Ask for their saved data, and names nobody", async () => {

@@ -16,6 +16,7 @@ function verifiedPat(overrides: Partial<Extract<DaemonPatVerification, { ok: tru
         accountId: "account-a",
         principalId: "account-a",
         credentialId: "credential-a",
+        parentTokenId: null,
         expiresAt: null,
         authority: "account_automation",
         grant: fullGrant,

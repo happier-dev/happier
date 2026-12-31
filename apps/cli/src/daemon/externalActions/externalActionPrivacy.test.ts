@@ -67,7 +67,7 @@ import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const credentialId = '00000000-0000-4000-8000-000000000001';
-const principal = { accountId: 'account-1', principalId: 'principal-1', credentialId,
+const principal = { accountId: 'account-1', principalId: 'principal-1', credentialId, parentTokenId: null,
   grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
 const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
 const rootMaterial = { ...material, contentRoot: new Uint8Array(32).fill(10) };

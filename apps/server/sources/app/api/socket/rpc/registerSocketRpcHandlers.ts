@@ -3028,6 +3028,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         serverIdentityId: await getOrCreateServerIdentityId(),
                         accountId: principal.accountId, principalId: principal.principalId,
                         credentialId: principal.credentialId, grant: principal.grant,
+                        ...(principal.parentTokenId === null ? {} : { parentTokenId: principal.parentTokenId }),
                         machineId: projection.machineId, actionId: callerInputActionId, requestId,
                         requestEnvelopeDigest: computeExternalActionSocketRpcRequestDigestV1({
                             method: admittedMethod, params: callParams, requestId, target: sessionTarget,

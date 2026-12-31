@@ -76,7 +76,7 @@ const accountToken = `${encodeTokenPart({ alg: 'none' })}.${encodeTokenPart({
 })}.signature`;
 const target = { kind: 'machine' as const, machineId: 'alice-machine' };
 const envelope = { v: 1 as const, requestId: 'bob-open', target, input: { message: 'Opened' } };
-const principal = { accountId: 'bob', principalId: 'bob', credentialId: 'bob-service',
+const principal = { accountId: 'bob', principalId: 'bob', credentialId: 'bob-service', parentTokenId: null,
   grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
   v: 1, token: 'bob-home-proof', installationRecipient: installationRecipientAnswerFixture(keys, 'alice-installation'), binding: {

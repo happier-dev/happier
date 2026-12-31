@@ -9,7 +9,7 @@ import type { ActionExecuteResult, ActionExecutorContext } from './executor/type
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
 import { ApiTokenGrantReadV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
 import { ApprovalExecutionOriginCallerV1Schema, ApprovalExecutionOriginV1Schema } from '../approvals/approvalRequestV1.js';
-import { ExternalActionTargetV1Schema } from './externalActionApi.js';
+import { ExternalActionApiTokenServerPrincipalV1Schema, ExternalActionTargetV1Schema } from './externalActionApi.js';
 import { withClientActionInput } from './clientActionInput.js';
 import { isSettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
 import { RPC_METHODS } from '../rpc/methods.js';
@@ -177,6 +177,7 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
     externalActionCredential: z.optional(z.strictObject({
       accountId: z.string().check(z.minLength(1)), principalId: z.string().check(z.minLength(1)), credentialId: z.string().check(z.minLength(1)),
+      parentTokenId: ExternalActionApiTokenServerPrincipalV1Schema.shape.parentTokenId,
       grant: ApiTokenGrantReadV1Schema,
     })),
     externalActionTarget: z.optional(ExternalActionTargetV1Schema),

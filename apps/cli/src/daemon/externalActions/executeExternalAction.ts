@@ -1959,6 +1959,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
             accountId: apiTokenPrincipal.accountId,
             principalId: apiTokenPrincipal.principalId,
             credentialId: apiTokenPrincipal.credentialId,
+            parentTokenId: patAdmission?.parentTokenId ?? apiTokenPrincipal.parentTokenId ?? null,
             grant: tokenGrant,
           },
         }

@@ -49,6 +49,7 @@ describe("createAccountServerPatIntrospector", () => {
             principalId: "account-a",
             credentialId: CREDENTIAL_ID,
             expiresAt: new Date("2030-08-22T12:01:00.000Z"),
+            parentTokenId: null,
             authority: "account_automation",
             grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default'] },
         });

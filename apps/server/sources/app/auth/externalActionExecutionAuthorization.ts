@@ -1124,6 +1124,7 @@ export function projectExternalActionBoundPrincipal(binding: ExternalActionExecu
     if ('authentication' in current) return null;
     return { accountId: binding.accountId, authority: 'account_automation', principalId: binding.principalId,
         credentialId: binding.credentialId, grant: binding.grant,
+        ...(binding.parentTokenId == null ? {} : { parentTokenId: binding.parentTokenId }),
         ...(binding.patSurface === undefined ? {} : { patSurface: binding.patSurface }),
         ...(binding.workflowActionOrigin ? { workflowActionOrigin: binding.workflowActionOrigin } : {}) };
 }
@@ -1147,9 +1148,9 @@ function projectAcceptedDeploymentPrincipal(binding: ExternalActionExecutionAuth
             authority: readExternalActionBindingAuthority(binding),
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) }
         : { accountId: binding.accountId, principalId: binding.principalId, credentialId: binding.credentialId,
-            authority: 'account_automation', grant: binding.grant,
-            // These credential-management facts are not consumed by finite deployment effects.
-            expiresAt: null, parentTokenId: null, embedConfig: null };
+            parentTokenId: binding.parentTokenId ?? null, authority: 'account_automation', grant: binding.grant,
+            // Live expiry and Embed configuration are outside this finite deployment admission.
+            expiresAt: null, embedConfig: null };
     const bound = projectExternalActionBoundPrincipal(binding, captured);
     return bound ? { ...captured, ...bound } : null;
 }
@@ -1715,9 +1716,9 @@ function projectAdmittedHandoffPrincipal(binding: ExternalActionExecutionAuthori
     // The signed root owns bounded work. Credential/grant withdrawal is
     // observed by the next admission; the daemon owns Stop and cancellation.
     if (!('authentication' in binding)) return { accountId: binding.accountId, principalId: binding.principalId,
-        credentialId: binding.credentialId, authority: 'account_automation', grant: binding.grant,
-        // These live-bearer fields do not govern a retained signed admission.
-        expiresAt: null, parentTokenId: null, embedConfig: null };
+        credentialId: binding.credentialId, parentTokenId: binding.parentTokenId ?? null, authority: 'account_automation', grant: binding.grant,
+        // Live expiry and Embed configuration are outside this retained admission.
+        expiresAt: null, embedConfig: null };
     const evidence = binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {};
     // Session-origin and terminal bindings are automation by the binding-authority owner's rule.
     if (binding.sessionActionOrigin) return { accountId: binding.accountId, authentication: binding.authentication,

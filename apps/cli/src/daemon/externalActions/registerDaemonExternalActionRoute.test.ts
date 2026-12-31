@@ -74,6 +74,7 @@ function verifier(): DaemonPatVerifier {
     credentialId: 'credential-1',
     grant: API_TOKEN_FULL_GRANT_V1,
     expiresAt: null,
+    parentTokenId: null,
     authority: 'account_automation' as const,
   }));
 }
@@ -408,6 +409,7 @@ describe('registerDaemonExternalActionRoute', () => {
             accountId: 'account-1',
             principalId: 'principal-1',
             credentialId: 'credential-1',
+            parentTokenId: null,
             grant: API_TOKEN_FULL_GRANT_V1,
           },
         }),

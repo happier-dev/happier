@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { buildUiActionDispatchRequestV1, UiActionDispatchRequestV1Schema } from './clientDispatchV1.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { createHostReviewedChildPortV1 } from './executor/deploymentRoleChild.js';
@@ -67,5 +68,21 @@ describe('file editor approval dispatch context', () => {
       context: { surface: 'agent', authority: 'account_automation', approvalRequired: true },
     });
     expect(ordinary.context).not.toHaveProperty('approvalRequired');
+  });
+});
+
+describe('client Action token credentials', () => {
+  it.each([
+    { kind: 'root token', credentialId: 'root', parentTokenId: null },
+    { kind: 'Embed child', credentialId: 'child', parentTokenId: 'embed-parent' },
+  ])('delivers the $kind credential to the App', ({ credentialId, parentTokenId }) => {
+    const credential = { accountId: 'account', principalId: 'account', credentialId, parentTokenId, grant: API_TOKEN_FULL_GRANT_V1 };
+    const request = buildUiActionDispatchRequestV1({
+      actionId: 'clipboard.write',
+      input: { text: 'copy selection' },
+      context: { surface: 'api', authority: 'account_automation', externalActionCredential: credential },
+    });
+    const received = UiActionDispatchRequestV1Schema.parse(JSON.parse(JSON.stringify(request)));
+    expect(received.context.externalActionCredential).toEqual(credential);
   });
 });

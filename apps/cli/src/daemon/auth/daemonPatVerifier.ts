@@ -12,6 +12,7 @@ export type VerifiedDaemonPat = Readonly<{
     accountId: string;
     principalId: string;
     credentialId: string;
+    parentTokenId: string | null;
     expiresAt: Date | null;
     authority: "account_automation";
     grant: ApiTokenGrantV1;
@@ -34,6 +35,7 @@ type CacheEntry = Readonly<{
     accountId: string;
     principalId: string;
     credentialId: string;
+    parentTokenId: string | null;
     patExpiresAtMs: number | null;
     grant: ApiTokenGrantV1;
     cacheExpiresAtMonotonicMs: number;
@@ -64,6 +66,7 @@ function verificationFromEntry(entry: CacheEntry): VerifiedDaemonPat {
         accountId: entry.accountId,
         principalId: entry.principalId,
         credentialId: entry.credentialId,
+        parentTokenId: entry.parentTokenId,
         expiresAt: entry.patExpiresAtMs === null ? null : new Date(entry.patExpiresAtMs),
         authority: "account_automation",
         grant: entry.grant,
@@ -76,6 +79,7 @@ function verificationFromServer(result: VerifiedDaemonPat): VerifiedDaemonPat {
         accountId: result.accountId,
         principalId: result.principalId,
         credentialId: result.credentialId,
+        parentTokenId: result.parentTokenId,
         expiresAt: result.expiresAt === null ? null : new Date(result.expiresAt.getTime()),
         authority: "account_automation",
         grant: result.grant,
@@ -167,6 +171,7 @@ export function createDaemonPatVerifier(options: DaemonPatVerifierOptions): Daem
             accountId: verified.accountId,
             principalId: verified.principalId,
             credentialId: verified.credentialId,
+            parentTokenId: verified.parentTokenId,
             grant: verified.grant,
             patExpiresAtMs,
             cacheExpiresAtMonotonicMs,

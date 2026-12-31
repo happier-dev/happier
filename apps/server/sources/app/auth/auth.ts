@@ -1593,12 +1593,14 @@ class AuthModule {
             // A child request cannot replace those facts with its own body fields.
             const principal = context.managedCreationAdmission.principal;
             const admittedBinding = { ...supplied };
+            if (!('authentication' in admittedBinding)) delete admittedBinding.parentTokenId;
             delete admittedBinding.sessionActionOrigin;
             delete admittedBinding.sessionActionSource;
             delete admittedBinding.workflowActionOrigin;
             supplied = ExternalActionExecutionAuthorizationBindingV1Schema.parse({ ...admittedBinding,
                 ...('authentication' in principal ? { authentication: principal.authentication }
-                    : { principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant }),
+                    : { principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+                        ...(principal.parentTokenId == null ? {} : { parentTokenId: principal.parentTokenId }) }),
                 ...('sessionActionOrigin' in principal && principal.sessionActionOrigin ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
                 ...(context.managedCreationAdmission.sessionActionSource
                     ? { sessionActionSource: context.managedCreationAdmission.sessionActionSource } : {}),
@@ -1752,7 +1754,7 @@ class AuthModule {
             // The key ends here. Behind it the start is the person's work on that Machine, under the one sign-in listed
             // for it; the key's id stays only to say who started the Session.
             const { principalId: _principalId, credentialId: startedByApiTokenId, grant: _grant, patSurface: _patSurface,
-                ...start } = supplied;
+                parentTokenId: _parentTokenId, ...start } = supplied;
             const firstInputCreationTag = projectPresentSessionSpawnFirstInputCreationTagV1(context.input, supplied.requestId);
             const { tokenEpoch, signInId } = await inTx(async tx => {
                 const { tokenEpoch } = await tx.account.findUniqueOrThrow({ where: { id: supplied.accountId }, select: { tokenEpoch: true } });

@@ -91,6 +91,7 @@ export function readExternalActionRequestPrincipal(
         accountId: verified.accountId,
         principalId: verified.principalId,
         credentialId: verified.credentialId,
+        ...(verified.parentTokenId === null ? {} : { parentTokenId: verified.parentTokenId }),
         grant: verified.grant,
         authority: verified.authority,
         ...(origin?.envelope ? { patSurface: readExternalActionPatAdmissionSurfaceV1(origin.envelope.surface) } : {}),
