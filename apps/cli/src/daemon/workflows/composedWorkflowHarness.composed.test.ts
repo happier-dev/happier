@@ -4529,10 +4529,11 @@ describe('composed Automation workflow claim and optional receipt', () => {
           workspaceTarget: { project: { machineId, directory: sourceDirectory, checkoutRootPath: sourceDirectory } },
         } });
         if (opened.kind !== 'available') throw new Error(opened.kind);
-        for (const blockId of ['inherit-quiet-report', 'disable-quiet-report']) {
+        for (const [blockId, afterMinutes, source] of [
+          ['inherit-quiet-report', 14, 'workflow'], ['disable-quiet-report', null, 'step'],
+        ] as const) {
           const leaf = opened.content.materializedLeaves.find(candidate => candidate.blockId === blockId);
-          expect(leaf?.selection).toBeDefined();
-          expect(leaf?.selection).not.toHaveProperty('helperQuietReport');
+          expect(leaf?.selection).toMatchObject({ helperQuietReport: { value: { afterMinutes }, source } });
         }
         expect(copyScheduledProjectFiles).not.toHaveBeenCalled();
         return;
