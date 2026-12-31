@@ -9,6 +9,9 @@ import { openStoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comment
 import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema,
     ReviewCommentPrepareMutationResponseV1Schema, type ReviewCommentPrepareMutationResponseV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { computeReviewContentArtifactTagV1, REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1,
+    REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1,
+    ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 
 import { standardCleanup } from '@/dev/testkit';
 import { DestinationInstanceContext, type DestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -48,8 +51,16 @@ afterEach(async () => {
 const READ = 'Dear hosts,\n\nNothing is lost. We will move everything over for you soon.\n\nYour old login keeps working.\n\nJust write to us.';
 const NEWEST = 'Dear hosts,\n\nNothing is lost. We move your bookings on the night of 14 March.\n\nYour old login keeps working.';
 
-/** A Home with a letter and one Review whose round read version 2 of it. */
+const EARLIER_RETURN = { v: 1, at: 2, by: { kind: 'session', id: 'removed-session' }, bodyVersion: 2 } as const;
+
+function letterRound(ordinal: number, version: number, name: string, startedAt: number) {
+    return { ordinal, state: 'completed', startedAt, finishedAt: startedAt + 1, reviewerIds: ['reviewer-1'], runs: [],
+        reviewerDisplayNames: { 'reviewer-1': name }, subject: { kind: 'document', artifactId: 'letter', bodyVersion: version } };
+}
+
+/** A Home with a letter and a Review that read version 2. */
 async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVersion?: number; rounds?: readonly Record<string, unknown>[]; reportedAgain?: boolean;
+    earlierReturn?: Readonly<{ onReviewBodyRead: (reviewId: string) => void }>;
     /** Another page over the same Home, and a finding somebody took on there. */
     page?: React.ReactElement; accepted?: string; leftByAnother?: boolean; shared?: boolean; /** Stored as a saved prompt: the words lie in an envelope. */ prompt?: boolean; /** One more finding, about no single sentence. */ whole?: boolean; /** Its newest version waits to be accepted. */ onAccept?: (path: string) => void; /** Version 2 was accepted before anything was opened here. */ acceptedBefore?: boolean; reviewMissing?: boolean; offlineDecision?: boolean; loseDecisionReply?: boolean; onCommit?: (comment: ReviewCommentV1) => void }>) {
     const serverUrl = `https://${input.name}.test`;
@@ -76,24 +87,50 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
     let acceptance: ArtifactRevisionAcceptanceV1 | null = input.acceptedBefore ? { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 5 } : null;
     const saysAcceptance = (init?: RequestInit) => (input.onAccept || input.acceptedBefore) && new Headers(init?.headers).get('accept') === ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1;
     let prepared: ReviewCommentPrepareMutationResponseV1 | undefined;
-    const rounds = input.rounds ?? [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['reviewer-1'], runs: [],
-        reviewerDisplayNames: { 'reviewer-1': 'Claude' }, subject: { kind: 'document', artifactId: 'letter', bodyVersion: 2 } }];
+    const rounds = input.rounds ?? [letterRound(1, 2, 'Claude', 1)];
     const plain = (id: string, header: ArtifactHeader, body: string, bodyVersion: number) => createPlainArtifactHttpFixture({ id, title: 'x', isDecrypted: true,
         header, body, ownerAccountId: id === 'letter' && input.shared ? 'another-account' : 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion, seq: 1, createdAt: 1, updatedAt: 3 }, 'alice');
-    const review = plain('check', { kind: 'review.v1', v: 1, reviewId: 'check', title: 'Letter' }, JSON.stringify({ v: 1, rounds }), 1);
-    // The Home's Review reads carry the Artifact without the hints its own list adds.
-    const contentArtifact = projectArtifactBoundaryReadRow(review);
-    const last = rounds.at(-1) ?? { state: 'completed', ordinal: 1, finishedAt: 2 };
-    const row = { reviewId: 'check', projectSourceId: null, workflowId: null, subjectKind: 'document', sourceKind: 'direct', state: last.state,
-        currentRoundOrdinal: last.ordinal, startedAt: 1, finishedAt: last.finishedAt, createdAt: 1, updatedAt: 2, counts: { total: 3, needsDecision: 3 } };
-    const needsYou = { reviewId: 'check', roundOrdinal: last.ordinal, reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false };
+    const makeReview = (reviewId: string, reviewRounds: readonly Record<string, unknown>[]) => {
+        const artifact = plain(reviewId, { kind: 'review.v1', v: 1, reviewId, title: 'Letter' }, JSON.stringify({ v: 1, rounds: reviewRounds }), 1);
+        // Review reads carry the Artifact without the hints its own list adds.
+        const contentArtifact = projectArtifactBoundaryReadRow(artifact);
+        const last = reviewRounds.at(-1) ?? { state: 'completed', ordinal: 1, finishedAt: 2 };
+        const row = { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'document', sourceKind: 'direct', state: last.state,
+            currentRoundOrdinal: last.ordinal, startedAt: 1, finishedAt: last.finishedAt, createdAt: 1, updatedAt: 2, counts: { total: 3, needsDecision: 3 } };
+        const needsYou = { reviewId, roundOrdinal: last.ordinal, reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false };
+        return { artifact, contentArtifact, last, row, needsYou };
+    };
+    const review = makeReview('check', rounds);
+    const reviews = input.earlierReturn
+        ? [makeReview('another-check', [letterRound(1, 2, 'Sam', 3)]), review] : [review];
     fixture = await createSessionFilesViewFixture({ serverUrl, request: async (url, init) => {
-        const path = new URL(String(url)).pathname;
-        if (path === '/v1/reviews/list') return Response.json({ cursor: null, items: rounds.length === 0 ? [] : [{ ...row, needsYou, roundEvidence: { contentArtifact,
-            rounds: [{ roundOrdinal: last.ordinal, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: true }] } }] });
-        if (path === '/v1/reviews/get' && input.reviewMissing) return Response.json({ error: 'review_not_found' }, { status: 404 });
-        if (path === '/v1/reviews/get') return Response.json({ review: row, contentArtifact,
-            human: { reviewId: 'check', roundOrdinal: last.ordinal, requests: [], verdicts: [], needsYou } });
+        const { pathname: path, searchParams } = new URL(String(url));
+        if (path === '/v1/reviews/list') {
+            const includeEvidence = searchParams.get(REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1) === 'true';
+            return Response.json({ cursor: null, items: rounds.length === 0 ? [] : reviews.map(({ row, needsYou, last, contentArtifact }) => {
+                if (!includeEvidence) return { ...row, needsYou };
+                input.earlierReturn?.onReviewBodyRead(row.reviewId);
+                return { ...row, needsYou, roundEvidence: { contentArtifact,
+                    rounds: [{ roundOrdinal: last.ordinal, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: true }] } };
+            }) });
+        }
+        if (path === '/v1/reviews/get') {
+            const request = ReviewGetHttpBodyV1Schema.parse(JSON.parse(String(init?.body)));
+            const selected = reviews.find(({ row }) => row.reviewId === request.reviewId);
+            if (input.reviewMissing || !selected) return Response.json({ error: 'review_not_found' }, { status: 404 });
+            const { row, needsYou, last, contentArtifact } = selected;
+            const includeContent = searchParams.get(REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1) === 'true';
+            const unchanged = includeContent && searchParams.get(REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1)
+                === computeReviewContentArtifactTagV1(contentArtifact);
+            if (includeContent && !unchanged) input.earlierReturn?.onReviewBodyRead(row.reviewId);
+            return Response.json({ review: row,
+                ...(unchanged ? { contentArtifactUnchanged: true } : includeContent ? { contentArtifact } : {}),
+                human: { reviewId: row.reviewId, roundOrdinal: last.ordinal, requests: [], verdicts: [], needsYou } });
+        }
+        if (path === '/v1/sessions/removed-session') return Response.json({ error: 'session_not_found' }, { status: 404 });
+        if (input.earlierReturn && reviews.some(({ row }) => path === '/v1/artifacts/' + row.reviewId)) {
+            input.earlierReturn.onReviewBodyRead(path.slice('/v1/artifacts/'.length));
+        }
         if (path === '/v1/reviews/comments') return Response.json({ items: comments.map(storePlainReviewCommentFixture), cursor: null });
         if (path === '/v1/reviews/comments/mutations/prepare') {
             if (input.offlineDecision) throw new TypeError('Network request failed');
@@ -126,8 +163,8 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
         // The Document and the Review themselves are read from the Home's own store.
         return null;
     } });
-    fixture.artifacts.replaceStoredRow(plain('letter', input.prompt ? { v: 1, kind: 'prompt_doc.v2', title: 'Letter to the hosts' } : { kind: 'markdown', title: 'Letter to the hosts' }, stored(input.newest === 3 ? NEWEST : READ), input.newest));
-    fixture.artifacts.replaceStoredRow(review);
+    fixture.artifacts.replaceStoredRow(plain('letter', input.prompt ? { v: 1, kind: 'prompt_doc.v2', title: 'Letter to the hosts' } : { kind: 'markdown', title: 'Letter to the hosts', ...(input.earlierReturn ? { returned: EARLIER_RETURN } : {}) }, stored(input.newest === 3 ? NEWEST : READ), input.newest));
+    for (const { artifact } of reviews) fixture.artifacts.replaceStoredRow(artifact);
     if (input.shared) fixture.artifacts.seedAccountGrant('letter', 'alice', 'view');
     return fixture.render(input.page ?? <LetterPage bodyVersion={input.bodyVersion} />);
 }
@@ -155,10 +192,14 @@ it('says under a version made after the last reading that it was not read, and w
 
 it('keeps an earlier version and what was said about it readable on a phone, and only leads to the latest', async () => {
     width = 390;
-    const screen = await openLetter({ name: 'letter-earlier', newest: 3, bodyVersion: 2 });
+    const readBodies: string[] = [];
+    const screen = await openLetter({ name: 'letter-earlier', newest: 3, bodyVersion: EARLIER_RETURN.bodyVersion,
+        rounds: [letterRound(1, 2, 'Alex', 1), letterRound(2, 2, 'Claude', 5), letterRound(3, 3, 'Robin', 7)],
+        reportedAgain: true, earlierReturn: { onReviewBodyRead: reviewId => readBodies.push(reviewId) } });
     try {
         await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa')).not.toBeNull(), { timeout: 10_000 });
-        expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 3 }));
+        expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 1 }));
+        expect(readBodies).toEqual(['another-check', 'check']);
         expect(screen.findHostByTestId('artifact:earlierVersion')).not.toBeNull();
         expect(screen.findHostByTestId('artifact:viewLatest')).not.toBeNull();
         for (const id of ['document-finding:aa.leave', 'document-review:have', 'document-review:ask', 'document-review:fix']) expect(screen.findHostByTestId(id)).toBeNull();

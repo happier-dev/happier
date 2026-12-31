@@ -15,7 +15,7 @@ import { useReviewComments } from '@/components/sessions/reviews/findings/useRev
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { Modal } from '@/modal';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
-import { readReviewList, type DocumentReviewListReadResult } from '@/sync/api/reviews/list';
+import { readReviewList, type DocumentReviewListReadResult, type DocumentReviewRound } from '@/sync/api/reviews/list';
 import { readOwnReviewFindingDecisionUndo } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { serverAccountScopedResourceKey, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -27,7 +27,7 @@ import { documentFindingVersion, projectDocumentReviewFindings } from './documen
 import type { DocumentReviewFindings } from './useDocumentReviewMargin';
 
 type Round = ReviewArtifactV1['rounds'][number];
-type Reading = Readonly<{ reviewId: string; round: Round; rounds: readonly Round[] }>;
+type Reading = Pick<DocumentReviewRound, 'reviewId' | 'round' | 'openedArtifact'> & Readonly<{ rounds: readonly Round[] }>;
 
 const DOCUMENT_REVIEWS: ReviewListRequestV1 = { subjectKind: 'document', limit: 1 };
 const NOTHING: readonly ReviewCommentV1[] = [];
@@ -94,7 +94,9 @@ function useDocumentReadings(artifactId: string, scope: ServerAccountScope | nul
             if (rounds) rounds.push(round);
             else roundsByReview.set(reviewId, [round]);
         }
-        return known.rounds.map(({ reviewId, round }) => ({ reviewId, round, rounds: roundsByReview.get(reviewId)! }));
+        return known.rounds.map(({ reviewId, round, openedArtifact }) => ({
+            reviewId, round, openedArtifact, rounds: roundsByReview.get(reviewId)!,
+        }));
     }, [known]);
     // Whether anybody read it is unknown when the list itself didn't answer: the page says no more than that.
     const unanswered = items === null && error !== null;
@@ -114,7 +116,9 @@ export function useDocumentReview(input: Readonly<{
     const list = useDocumentReadings(artifactId, scope, enabled);
     const { readings } = list;
     const candidate = React.useMemo(() => enabled ? readingBeside(readings, shownVersion) : null, [enabled, readings, shownVersion]);
-    const detail = useReviewDetail(candidate?.reviewId ?? '', { scope, enabled: candidate !== null, includeRecord: true });
+    const detail = useReviewDetail(candidate?.reviewId ?? '', {
+        scope, enabled: candidate !== null, includeRecord: true, openedArtifact: candidate?.openedArtifact,
+    });
     const reading = detail.error && (detail.error.code === 'review_not_found' || isAuthoritativeScopedSnapshotRefusalKind(detail.error.kind))
         ? null : candidate;
     const reviewId = reading?.reviewId ?? null;
