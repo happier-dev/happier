@@ -93,7 +93,7 @@ import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployment
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
-import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { captureRequesterCurrentnessRefusal, createDaemonBoundHomeIdentityReader } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -1120,20 +1120,23 @@ describe('admitted requester Action projection', () => {
       const source = readFileSync(sourcePath, 'utf8');
       const initializer = source.match(/const resolveCurrentMachineExecutionOriginContext\s*=\s*(createCurrentMachineExecutionOriginContextResolver\(\{[\s\S]*?\}\));/u)?.[1];
       if (!initializer) throw new Error('Missing production origin composition');
-      // The daemon shares this lexical resolver with its Machine target owner;
-      // evaluate its production body too rather than replacing it in the fixture.
-      const homeIdentityHelper = source.match(/const resolveBoundHomeServerIdentityId = \(\) => \{[\s\S]*?\n {4}\};/u)?.[0] ?? '';
       const homeTransportCancellation = new AbortController();
       const serverFeaturesSnapshotStore = createServerUrlServerFeaturesSnapshotStore({
         serverUrl: resolveServerHttpBaseUrl(), token: credentials.token,
       });
       await serverFeaturesSnapshotStore.refresh();
-      const resolveOrigin = new Function('createCurrentMachineExecutionOriginContextResolver', 'configuration',
-        'readManagedPolicyServerHttpBaseUrl', 'readMachineRuntimeServerHttpBaseUrl', 'machineId', 'homeTransportCancellation', 'homeTarget', 'homeIrohTransport', 'serverFeaturesSnapshotStore',
-        `${homeIdentityHelper}\nreturn ${initializer};`).call({ machine: { id: 'machine' }, lifecycleDependencies: {} },
-          createCurrentMachineExecutionOriginContextResolver, configuration, resolveServerHttpBaseUrl, resolveServerHttpBaseUrl, 'machine',
-          homeTransportCancellation, { homeServerIdentityId: null }, null, serverFeaturesSnapshotStore) as
-          ReturnType<typeof createCurrentMachineExecutionOriginContextResolver>;
+      const resolveBoundHomeServerIdentityId = createDaemonBoundHomeIdentityReader(homeTransportCancellation.signal, () => {
+        const snapshot = serverFeaturesSnapshotStore.getSnapshot();
+        return snapshot?.status === 'ready'
+          ? snapshot.features.capabilities.serverIdentity.serverIdentityId ?? null
+          : null;
+      });
+      const resolveOrigin = new Function('createCurrentMachineExecutionOriginContextResolver',
+        'readManagedPolicyServerHttpBaseUrl', 'readMachineRuntimeServerHttpBaseUrl', 'machineId', 'resolveBoundHomeServerIdentityId',
+        `return ${initializer};`).call({
+          machine: { id: 'machine' }, lifecycleDependencies: { resolveCurrentServerIdentityId: resolveBoundHomeServerIdentityId },
+        }, createCurrentMachineExecutionOriginContextResolver, resolveServerHttpBaseUrl, resolveServerHttpBaseUrl, 'machine',
+        resolveBoundHomeServerIdentityId) as ReturnType<typeof createCurrentMachineExecutionOriginContextResolver>;
       const executor = createActionExecutor(createUnavailableActionTransportDeps());
       prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose,
         machineId: 'machine', serverId: 'fx18-test-profile', serverHttpBaseUrl: resolveServerHttpBaseUrl(),
