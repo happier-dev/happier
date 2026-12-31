@@ -34,7 +34,7 @@ export function useExperimentRunView(input: Readonly<{
     stop?: ExperimentVisitorStop;
     /** The Run's Workflow, whose steps carry the names a stopped one is told by. */
     definition?: WorkflowDefinitionV1 | null;
-}>): Readonly<{ view: ExperimentView | null; experiment: ExperimentRun | null; failure: unknown }> {
+}>): Readonly<{ view: ExperimentView | null; experiment: ExperimentRun | null; withVisitors: boolean | undefined; failure: unknown }> {
     const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition } = input;
     const { failure } = useWorkflowRunInvocationHistory(run.id, accountLifetime, { includeContent: true });
     const storeKey = workflowRunStoreKey(run.id, accountLifetime.scope);
@@ -54,5 +54,8 @@ export function useExperimentRunView(input: Readonly<{
     const { name: place } = useEnvironmentName(accountLifetime.scope.serverId, recorded?.unnamedPlaceId ?? null);
     const visitors = React.useMemo(() => recorded === undefined || place === null ? recorded : { ...recorded, place }, [place, recorded]);
     const view = React.useMemo(() => tried === null || visitors === undefined ? tried : readExperimentVisitorView(tried, visitors, EXPERIMENT_VISITOR_WORDS), [tried, visitors]);
-    return { view, experiment, failure };
+    // A cached history index can exist before any opened steps establish how the Run decides.
+    const hasMeasurementSteps = experiment !== null && (experiment.rule !== undefined || experiment.baseline !== undefined || experiment.attempts.length > 0);
+    const withVisitors = visitors !== undefined ? true : hasMeasurementSteps ? false : undefined;
+    return { view, experiment, withVisitors, failure };
 }

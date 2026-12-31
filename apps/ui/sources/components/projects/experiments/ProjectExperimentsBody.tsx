@@ -67,7 +67,7 @@ export const ProjectExperimentsBody = React.memo(function ProjectExperimentsBody
         });
     }, [binding, projectSourceId, visitorTests.items]);
     const entries = React.useMemo(() => [...experiments.map(({ row, run }): ExperimentsEntry => ({
-        id: run.id, title: formatWorkflowRunRowTitle(row), withVisitors: false,
+        id: run.id, title: formatWorkflowRunRowTitle(row),
         state: isTerminalWorkflowRunState(run.state) ? 'ended' : run.attentionRequired ? 'waiting' : 'running',
         ...(isTerminalWorkflowRunState(run.state) ? { when: formatCalendarDate(Date.parse(run.updatedAt)) } : {}),
     })), ...visitorEntries], [experiments, visitorEntries]);
@@ -106,10 +106,10 @@ function RunEntry(props: Readonly<{
     run: WorkflowRunSummaryV1; accountLifetime: ServerAccountScopeLifetime; entry: ExperimentsEntry; draw: (entry: ExperimentsEntry) => React.ReactNode;
 }>) {
     const { run, accountLifetime, entry, draw } = props;
-    const { view } = useExperimentRunView({ run, accountLifetime, title: entry.title, maxTries: null });
+    const { view, withVisitors } = useExperimentRunView({ run, accountLifetime, title: entry.title, maxTries: null });
     if (view === null) return draw(entry);
     const { sentence, tally } = describeExperimentHeadline(view);
     const now = view.end !== null ? undefined : view.asksAfterId ? t('experiments.rounds.waits') : view.paused ? t('experiments.paused')
         : describeExperimentVisitorRound(view) ?? (view.current ? t('experiments.nowTry', { order: view.current.order, of: view.maxTries, stage: describeExperimentStage(view.current) }) : undefined);
-    return draw({ ...entry, title: view.title, line: sentence === null ? tally : `${sentence}. ${tally}`, view, ...(now ? { now } : {}) });
+    return draw({ ...entry, title: view.title, line: sentence === null ? tally : `${sentence}. ${tally}`, view, ...(withVisitors === undefined ? {} : { withVisitors }), ...(now ? { now } : {}) });
 }
