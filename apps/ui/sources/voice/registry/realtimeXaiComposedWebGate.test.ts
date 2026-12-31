@@ -755,7 +755,8 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(storage.getState().sessionPending[call.address.sessionId]?.messages.map(({ text }) => text)).toEqual(['Add a test']);
       expect(storage.getState().sessionPending[call.secondSessionId]?.messages.map(({ text }) => text)).toEqual(['Update the changelog']);
       expect(call.pending.map(boundary => boundary.enqueued.size)).toEqual([1, 1]);
-      expect(call.messages.filter(message => message.path !== `/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`)).toEqual([]);
+      // Messages an earlier case left waiting for its own Session may still be delivered here.
+      expect(call.messages.filter(({ path }) => [call.address.sessionId, call.secondSessionId].some(id => path.includes(`/${id}/`)))).toEqual([]);
     } finally { await call.dispose(); }
   });
 
