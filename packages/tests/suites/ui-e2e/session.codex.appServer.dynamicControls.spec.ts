@@ -13,9 +13,9 @@ import {
     openNewSessionPathSelection,
     selectCurrentPathCheckoutIfPresent,
 } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
-import { clickWelcomeSignupProvider } from '../../src/testkit/uiE2e/clickWelcomeSignupProvider';
+import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
-import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
+import { setSessionReplayEnabled } from '../../src/testkit/uiE2e/ensureSessionReplayForkEnabled';
 import { enableEnhancedSessionWizard } from '../../src/testkit/uiE2e/enableEnhancedSessionWizard';
 import { selectNewSessionAgent } from '../../src/testkit/uiE2e/selectNewSessionAgent';
 
@@ -179,36 +179,6 @@ async function fillAndClickComposerSend(params: Readonly<{
     await sendButton.click();
 }
 
-async function ensureSignedIn(page: Page, uiBaseUrl: string): Promise<void> {
-    const deadlineMs = Date.now() + 180_000;
-    const settingsSessionItem = page.getByTestId('settings-session-replay-enabled-item');
-
-    while (Date.now() < deadlineMs) {
-        // The most stable "signed in + app booted" proof we currently have in this suite is
-        // the settings session screen existing. UI can render chrome (sidebar) even while
-        // still blocked by getting-started guidance; don't treat that as signed-in.
-        await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/session`).catch(() => {});
-        if ((await settingsSessionItem.count()) > 0) return;
-
-        await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/new`).catch(() => {});
-        await waitForInitialAppUi({ page, timeoutMs: 30_000 }).catch(() => {});
-
-        await clickWelcomeSignupProvider({ page, timeoutMs: 1_000 }).catch(() => {});
-        await page.waitForTimeout(750);
-    }
-
-    const debugTestIds = await page.locator('[data-testid]').evaluateAll((nodes) => {
-        return nodes
-            .map((node) => node.getAttribute('data-testid'))
-            .filter((value): value is string => typeof value === 'string' && value.length > 0)
-            .filter((value) => value.startsWith('welcome-') || value.startsWith('settings-') || value.startsWith('session-getting-started-kind-'));
-    }).catch(() => []);
-
-    throw new Error(`Timed out ensuring signed-in state on ${page.url()}. Visible testIDs: ${
-        debugTestIds.length > 0 ? debugTestIds.slice(0, 80).join(', ') : '(none)'
-    }`);
-}
-
 async function ensureOnNewSessionComposer(page: Page, uiBaseUrl: string): Promise<void> {
     const composer = page.getByTestId('new-session-composer-input');
     const blockingGuidance = page.locator('[data-testid^="session-getting-started-kind-"]');
@@ -285,32 +255,15 @@ async function setCodexBackendModeToAppServer(page: Page, uiBaseUrl: string): Pr
     await selectCodexAppServer(page);
 }
 
-async function setSessionReplayEnabled(page: Page, uiBaseUrl: string, enabled: boolean): Promise<void> {
-    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/session`);
-    const replayItem = page.getByTestId('settings-session-replay-enabled-item');
-    await expect(replayItem).toHaveCount(1, { timeout: 60_000 });
-    const replaySwitch = replayItem.locator('input[type="checkbox"]').first();
-    if ((await replaySwitch.count()) === 0) {
-        if (enabled) await replayItem.click();
-        return;
-    }
-    const checked = await replaySwitch.isChecked().catch(() => false);
-    if (checked !== enabled) {
-        await replayItem.click();
-    }
-    if (enabled) {
-        await expect(replaySwitch).toBeChecked({ timeout: 60_000 });
-    } else {
-        await expect(replaySwitch).not.toBeChecked({ timeout: 60_000 });
-    }
-}
-
 async function connectDaemonWithFakeCodexAppServer(params: Readonly<{
     page: Page;
     testDir: string;
     server: StartedServer;
     uiBaseUrl: string;
 }>): Promise<Readonly<{ daemon: StartedDaemon; requestLogPath: string; machineId: string }>> {
+    await params.page.goto(params.uiBaseUrl, { waitUntil: 'domcontentloaded' });
+    await ensureAccountReadyForConnect({ page: params.page });
+
     await mkdir(resolve(join(params.testDir, 'cli-home')), { recursive: true });
     await writeFile(resolve(join(params.testDir, 'cli-home', 'AGENTS.md')), '# UI e2e fixture\n', 'utf8');
 
@@ -358,7 +311,7 @@ async function connectDaemonWithFakeCodexAppServer(params: Readonly<{
 
     await setCodexBackendModeToAppServer(params.page, params.uiBaseUrl);
     await enableEnhancedSessionWizard({ page: params.page, baseUrl: params.uiBaseUrl });
-    await setSessionReplayEnabled(params.page, params.uiBaseUrl, false);
+    await setSessionReplayEnabled({ page: params.page, uiBaseUrl: params.uiBaseUrl, enabled: false });
 
     const machineId = await readDaemonMachineIdFromHappyHomeDir({ happyHomeDir: resolve(join(params.testDir, 'cli-home')) });
     await waitForDaemonMachineToAppearInUi({ page: params.page, uiBaseUrl: params.uiBaseUrl, machineId });
@@ -795,7 +748,6 @@ test.describe('ui e2e: Codex app-server dynamic controls', () => {
         await mkdir(testDir, { recursive: true });
         await page.setViewportSize({ width: 390, height: 844 });
 
-        await ensureSignedIn(page, uiBaseUrl);
         const prepared = await connectDaemonWithFakeCodexAppServer({ page, testDir, server, uiBaseUrl });
         daemon = prepared.daemon;
 
@@ -849,7 +801,6 @@ test.describe('ui e2e: Codex app-server dynamic controls', () => {
         await mkdir(testDir, { recursive: true });
         await page.setViewportSize({ width: 390, height: 844 });
 
-        await ensureSignedIn(page, uiBaseUrl);
         const prepared = await connectDaemonWithFakeCodexAppServer({ page, testDir, server, uiBaseUrl });
         daemon = prepared.daemon;
 
@@ -922,7 +873,6 @@ test.describe('ui e2e: Codex app-server dynamic controls', () => {
         await mkdir(testDir, { recursive: true });
         await page.setViewportSize({ width: 390, height: 844 });
 
-        await ensureSignedIn(page, uiBaseUrl);
         const prepared = await connectDaemonWithFakeCodexAppServer({ page, testDir, server, uiBaseUrl });
         daemon = prepared.daemon;
 

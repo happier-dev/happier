@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { selectCodexAppServer } from '../../src/testkit/uiE2e/codexRoutingSettings';
+import { setSessionReplayEnabled } from '../../src/testkit/uiE2e/ensureSessionReplayForkEnabled';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
@@ -133,28 +134,6 @@ async function writeFakeCodexAppServerScript(params: { scriptPath: string }): Pr
 async function setCodexBackendModeToAppServer(page: Page, uiBaseUrl: string): Promise<void> {
     await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/settings/agents/codex`, '/settings/agents/codex');
     await selectCodexAppServer(page);
-}
-
-async function setSessionReplayEnabled(page: Page, uiBaseUrl: string, enabled: boolean): Promise<void> {
-    await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/settings/session`, '/settings/session');
-    const replayItem = page.getByTestId('settings-session-replay-enabled-item');
-    await expect(replayItem).toHaveCount(1, { timeout: 60_000 });
-    const replaySwitch = replayItem.locator('input[type="checkbox"]').first();
-    if ((await replaySwitch.count()) === 0) {
-        if (enabled) {
-            await replayItem.click();
-        }
-        return;
-    }
-    const checked = await replaySwitch.isChecked().catch(() => false);
-    if (checked !== enabled) {
-        await replayItem.click();
-    }
-    if (enabled) {
-        await expect(replaySwitch).toBeChecked({ timeout: 60_000 });
-    } else {
-        await expect(replaySwitch).not.toBeChecked({ timeout: 60_000 });
-    }
 }
 
 async function createCodexSessionFromComposer(params: {
@@ -312,7 +291,7 @@ test.describe('ui e2e: Codex app-server fork from session info', () => {
         });
 
         await setCodexBackendModeToAppServer(page, uiBaseUrl);
-        await setSessionReplayEnabled(page, uiBaseUrl, false);
+        await setSessionReplayEnabled({ page, uiBaseUrl, enabled: false });
 
         const machineId = await waitForDaemonMachineId({ cliHomeDir });
         const parentSessionId = await createCodexSessionFromComposer({

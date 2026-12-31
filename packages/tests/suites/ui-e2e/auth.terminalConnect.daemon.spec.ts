@@ -371,7 +371,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
       await reloadCreatedSessionFromNewSessionComposer({ page, session: createdSession });
       await expect(getVisibleSessionComposer(page)).toHaveCount(1, { timeout: 120_000 });
 
-      stage = 'checking the queued follow-up';
+      stage = 'sending the follow-up after the daemon reconnected';
       const followup = `UI_E2E_MESSAGE_RECONNECT_${run.runId}`;
       const composer = getVisibleSessionComposer(page);
       await expect(composer).toHaveCount(1, { timeout: 120_000 });
@@ -379,8 +379,17 @@ test.describe('ui e2e: auth + terminal connect', () => {
       await page.getByTestId('session-composer-send').click();
       // Reconnecting the daemon restores machine presence, not the stopped agent
       // process. Keep the follow-up visible until the session is resumed.
-      await expect(page.locator('[data-testid^="pendingMessages.message:"]', { hasText: followup })).toBeVisible({ timeout: 60_000 });
-      await expect(page.getByRole('button', { name: 'Pending messages · Queued' })).toBeVisible({ timeout: 60_000 });
+      const pendingMessage = page.locator('[data-testid^="pendingMessages.message:"]', { hasText: followup });
+      const pendingRow = page.locator('[data-testid^="pendingMessages.row:"]').filter({ has: pendingMessage });
+      const queuedLabel = pendingRow.getByText('Queued', { exact: true });
+      stage = 'finding the queued follow-up after the daemon reconnected';
+      await expect(pendingMessage).toBeVisible({ timeout: 60_000 });
+      await expect(queuedLabel).toBeVisible({ timeout: 60_000 });
+
+      stage = 'finding the queued follow-up after reopening its Session';
+      await reloadCreatedSessionFromNewSessionComposer({ page, session: createdSession });
+      await expect(pendingMessage).toBeVisible({ timeout: 60_000 });
+      await expect(queuedLabel).toBeVisible({ timeout: 60_000 });
     } catch {
       throw new Error(`Terminal Connect witness stopped while ${stage}`);
     }
