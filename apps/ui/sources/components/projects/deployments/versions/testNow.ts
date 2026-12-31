@@ -2,6 +2,7 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { DeploymentVersionTestView, DeploymentVersionView } from './deploymentVersionViews';
+import { fallbackWords } from './testFallback';
 
 /** What a running test's two dates mean now: the Home follows them without anybody pressing. */
 export function testNow(test: DeploymentVersionTestView, nowMs: number): DeploymentVersionTestView {
@@ -28,7 +29,7 @@ export function testJustBegun(test: DeploymentVersionTestView | null, nowMs: num
     return test?.state === 'running' && test.startedAtMs !== null && nowMs - test.startedAtMs < DAY_MS;
 }
 
-/** Until when whoever has a version keeps it after the result; null when everybody gets the original with the result. */
+/** Until when whoever has a version keeps it after the result; null when the result takes them back from everybody. */
 export function versionsKeptUntil(test: DeploymentVersionTestView | null, nowMs: number): number | null {
     return test?.endsAtMs !== undefined && nowMs < test.endsAtMs ? test.endsAtMs : null;
 }
@@ -49,12 +50,12 @@ export const testWeekdayWords = (atMs: number) => formatWithCachedDateTimeFormat
 export const testDayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { day: 'numeric', month: 'long' });
 
 /** How far a running test is and when it ends: "9 of 28 days. New visitors until 9 June, result on 16 June." A row says only how far. Null without dates. */
-export function testProgressWords(test: DeploymentVersionTestView, nowMs: number, row = false, anew = false): string | null {
+export function testProgressWords(test: DeploymentVersionTestView, serving: DeploymentVersionView['serving'], nowMs: number, row = false, anew = false): string | null {
     const { startedAtMs, newVisitorsUntilMs: until, resultOnMs } = test;
     if (testPaused(test)) return [t('visitorVersions.pausedLine'), ...(until === null ? [] : [t('visitorVersions.stillEnds', { day: testWeekdayWords(until) })])].join(' ');
     if (startedAtMs === null || until === null || resultOnMs === null) return null;
     const last = testDayWords(until), result = testDayWords(resultOnMs);
-    if (nowMs >= until) return row ? t('visitorVersions.untilWithResult', { last: result }) : t('visitorVersions.lastVisitorsLine', { last, result });
+    if (nowMs >= until) return row ? t('visitorVersions.untilWithResult', { last: result }) : t('visitorVersions.lastVisitorsLine', { last, result, version: fallbackWords(serving) });
     const number = (days: number) => formatWithCachedNumberFormatter(days);
     const all = Math.max(1, Math.round((until - startedAtMs) / DAY_MS)), gone = Math.min(all, Math.max(0, Math.floor((nowMs - startedAtMs) / DAY_MS)));
     const far = gone === 0 ? t(anew ? 'visitorVersions.startedAnew' : 'visitorVersions.justStarted') : t('visitorVersions.daysGone', { gone: number(gone), all: number(all) });

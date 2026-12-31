@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { decideDeploymentVersionV1, projectDeploymentVersionAudiencesV1, type DeploymentVersionServingV1 } from './deploymentVersionsV1.js';
+import { decideDeploymentVersionV1, projectDeploymentVersionAudiencesV1, resolveDeploymentVersionTestFallbackV1, type DeploymentVersionServingV1 } from './deploymentVersionsV1.js';
 
 it('keeps admitted visitors until the result date, then serves the original if no version was kept', () => {
     const serving: DeploymentVersionServingV1 = {
@@ -102,4 +102,54 @@ it('separates enrollment, reading and outer expiry for new and pinned visitors',
             expect.soft(answer?.assignment).toBeUndefined();
         }
     }
+});
+
+it.each([
+    { boundary: 'last day', nowMs: 10, consent: 'allowed', pinned: false },
+    { boundary: 'paused enrollment', nowMs: 5, consent: 'allowed', pinned: false, enrollmentPaused: true as const },
+    { boundary: 'result date with a losing pin', nowMs: 20, consent: 'allowed', pinned: true },
+    { boundary: 'result date without consent', nowMs: 20, consent: 'refused', pinned: false, endsAtMs: 30 },
+    { boundary: 'outer end with a losing pin', nowMs: 30, consent: 'allowed', pinned: true, endsAtMs: 30 },
+    { boundary: 'reweight with no share left for the pinned version', nowMs: 5, consent: 'allowed', pinned: true, reweightedFromAllocationRevision: 2 },
+] as const)('uses the kept version at $boundary', ({ nowMs, consent, pinned, ...timing }) => {
+    const test = {
+        id: 'test-1', ruleId: 'landing', round: 2, allocationRevision: 3, startedAtMs: 1,
+        shares: [{ versionId: 'b', percent: 0 }, { versionId: 'c', percent: 100 }],
+        newVisitorsUntilMs: 10, resultOnMs: 20, state: 'running' as const, endedAtMs: null, keptVersionId: null,
+        ...timing,
+    };
+    const reweighted = 'reweightedFromAllocationRevision' in timing;
+    if (reweighted) test.shares = [{ versionId: 'c', percent: 0 }, { versionId: 'a', percent: 100 }];
+    const serving: DeploymentVersionServingV1 = {
+        versions: ['a', 'b', 'c'].map(id => ({ id, value: { kind: 'text', text: id } })),
+        originalVersionId: 'a', allowedOrigins: [],
+        rules: [{ id: 'landing', kind: 'everyone', off: false, versionId: 'b' }], test,
+    };
+    const visitor = { path: '/', consent, visitorId: 'visitor', pins: pinned ? [{
+        testId: test.id, visitorId: 'visitor', versionId: 'c',
+        allocationRevision: reweighted ? 2 : 3, untilMs: 'endsAtMs' in timing ? timing.endsAtMs : 20,
+    }] : [] };
+    const row = { serving, key: 'signup-page', revision: 3 };
+    expect(decideDeploymentVersionV1(row, visitor, nowMs))
+        .toMatchObject({ versionId: 'a', reason: 'test' });
+    expect(decideDeploymentVersionV1({ ...row, serving: { ...serving, test: { ...test, fallbackVersionId: 'b' } } }, visitor, nowMs))
+        .toMatchObject({ versionId: 'b', reason: 'test' });
+});
+
+it('resolves a fallback only for the kept, on version of the tested rule', () => {
+    const serving: DeploymentVersionServingV1 = {
+        versions: ['a', 'b', 'c'].map(id => ({ id, value: { kind: 'text', text: id } })),
+        originalVersionId: 'a', allowedOrigins: [],
+        rules: [{ id: 'landing', kind: 'everyone', off: false, versionId: 'b' }],
+        test: {
+            id: 'test-1', ruleId: 'landing', round: 1, allocationRevision: 2, startedAtMs: 1,
+            shares: [{ versionId: 'a', percent: 0 }, { versionId: 'b', percent: 100 }],
+            newVisitorsUntilMs: null, resultOnMs: null, state: 'kept', endedAtMs: 10, keptVersionId: 'b',
+        },
+    };
+    expect(resolveDeploymentVersionTestFallbackV1(serving, 'landing')).toBe('b');
+    expect(resolveDeploymentVersionTestFallbackV1({ ...serving, test: { ...serving.test!, state: 'running', keptVersionId: null } }, 'landing')).toBe('a');
+    expect(resolveDeploymentVersionTestFallbackV1({ ...serving, rules: [{ ...serving.rules[0]!, off: true }] }, 'landing')).toBe('a');
+    expect(resolveDeploymentVersionTestFallbackV1({ ...serving, rules: [{ ...serving.rules[0]!, versionId: 'c' }] }, 'landing')).toBe('a');
+    expect(resolveDeploymentVersionTestFallbackV1({ ...serving, test: { ...serving.test!, state: 'stopped', keptVersionId: null, fallbackVersionId: 'b' } }, 'landing')).toBe('b');
 });

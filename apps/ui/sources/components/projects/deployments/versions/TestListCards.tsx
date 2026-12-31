@@ -9,6 +9,7 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
+import { fallsBehindToday, testFallbackId } from './testFallback';
 import { testJustBegun, testPaused } from './testNow';
 import type { DeploymentTestReading, TestAnswer } from './testReading';
 import { sharesAreEven, visitorsPerWeek } from './testReading';
@@ -30,8 +31,8 @@ const otherThan = (version: DeploymentVersionView, front: DeploymentVersionChoic
 export const RunningTestLanes = React.memo(function RunningTestLanes({ version, reading }: Pick<Entry, 'version' | 'reading'>) {
     const running = version.test?.state === 'running' && !testPaused(version.test);
     const shares = React.useMemo(() => version.choices.map((choice) => version.test?.shares.find((share) => share.versionId === choice.id)?.percent ?? 0), [version]);
-    // Paused, and after the last day for new visitors, everybody new gets the original.
-    const arriving = React.useMemo(() => running ? shares : version.choices.map((choice) => choice.original ? 100 : 0), [running, shares, version]);
+    // Paused, and after the last day for new visitors, everybody new gets what the test falls back to.
+    const arriving = React.useMemo(() => running ? shares : version.choices.map((choice) => choice.id === testFallbackId(version.serving) ? 100 : 0), [running, shares, version]);
     const line = React.useCallback((_: unknown, index: number): VersionLaneLine | null => reading ? null : shareLine(shares[index]!, running), [reading, running, shares]);
     const below = React.useMemo(() => reading ? (choice: DeploymentVersionChoiceView, _: number, widthPx: number) => (
         <VersionFigure reading={reading} versionId={choice.id} widthPx={widthPx} size="normal" winner={false} close={false} over={false} />
@@ -50,7 +51,7 @@ export const TestPicture = React.memo(function TestPicture({ version, answer }: 
 export function doneTestLine({ version, reading, answer, words }: Pick<Entry, 'version' | 'reading' | 'answer' | 'words'>): string {
     const kept = keptOf(version);
     return kept && !kept.original ? t('visitorVersions.keptName', { name: versionName(kept) || versionValueWords(kept.value) })
-        : version.test?.state === 'stopped' ? t('visitorVersions.stoppedRow')
+        : version.test?.state === 'stopped' ? fallsBehindToday(version.serving) ? `${t('visitorVersions.histStopped')}.` : t('visitorVersions.stoppedRow')
         : reading?.comparison.case === 'too-close' ? t('visitorVersions.noDifference') : answer && version.test?.state === 'decide' ? `${answer.title}.` : kept ? `${t('visitorVersions.stayedTitle')}.` : words;
 }
 

@@ -18,7 +18,7 @@ import {
 } from '@happier-dev/protocol';
 import type { DeploymentVisitorVersionCandidateV1, DeploymentVisitorVersionEvidenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1, deploymentVersionCountedMeasureUnitV1,
-    deploymentVersionStartAllocationRevisionV1, DeploymentVersionCountedResultsV1Schema, resolveDeploymentVersionContinuedShareV1, resolveDeploymentVersionTestRuleV1,
+    deploymentVersionStartAllocationRevisionV1, DeploymentVersionCountedResultsV1Schema, resolveDeploymentVersionContinuedShareV1, resolveDeploymentVersionTestFallbackV1, resolveDeploymentVersionTestRuleV1,
     deploymentVersionEnrollmentClosedV1, deploymentVersionOuterEndIsValidV1, deploymentVersionReadingReachedV1,
     DeploymentVersionHostedCountedPlanV1Schema as hostedCountedPlan,
     type DeploymentVersionCountedResultV1, type DeploymentVersionReadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
@@ -221,12 +221,14 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
                 (resultOnMs !== null && resultOnMs <= nowMs) ||
                 (newVisitorsUntilMs !== null && resultOnMs !== null && resultOnMs < newVisitorsUntilMs)) return null;
             const continuedShare = resolveDeploymentVersionContinuedShareV1(serving, ruleId, shares);
+            const fallbackVersionId = resolveDeploymentVersionTestFallbackV1(serving, ruleId);
             return { ...serving, test: {
                 id: test?.id ?? randomUUID(), round: lastRound + 1,
                 allocationRevision: deploymentVersionStartAllocationRevisionV1(change.input.expectedRevision), ruleId, shares, startedAtMs: nowMs,
                 newVisitorsUntilMs, resultOnMs, state: 'running', endedAtMs: null, keptVersionId: null,
                 ...(endsAtMs === undefined ? {} : { endsAtMs }),
                 ...(continuedShare ? { continuedShareRuleId: continuedShare.id } : {}),
+                ...(fallbackVersionId === serving.originalVersionId ? {} : { fallbackVersionId }),
                 startOperandsDigest: startOperandsDigest(change.input),
                 ...(running ? { reweightedFromAllocationRevision: running.reweightedFromAllocationRevision ?? running.allocationRevision } : {}),
             } };
@@ -239,11 +241,13 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
                 ...(change.input.enrollmentPaused ? { enrollmentPaused: true } : {}),
             } };
         }
-        case 'stop':
-            if (!activeDeploymentVersionTest(test)) return null;
-            return test?.continuedShareRuleId === undefined
-                ? turnOffDeploymentVersionServing(serving, nowMs, 'tested')
-                : stopDeploymentVersionTest(serving, nowMs);
+        case 'stop': {
+            const active = activeDeploymentVersionTest(test);
+            if (!active) return null;
+            return active.fallbackVersionId !== undefined || active.continuedShareRuleId !== undefined
+                ? stopDeploymentVersionTest(serving, nowMs)
+                : turnOffDeploymentVersionServing(serving, nowMs, 'tested');
+        }
         case 'turnOff':
             return turnOffDeploymentVersionServing(serving, nowMs, 'tested');
         case 'keep':

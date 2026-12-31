@@ -34,7 +34,7 @@ export type TestStartFilterRecovery = Readonly<{
 }>;
 
 /** What the test looks for, how long it takes, and one line for everything already decided. */
-export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, disabled, notes, filterRecovery, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
+export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, today, disabled, notes, filterRecovery, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
     plan: TestPlan;
     numbers: TestStartNumbers;
     /** All versions; `taken` are those left out before the start. */
@@ -45,6 +45,8 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     estimate: TestEstimate | null;
     dates: TestDates | null;
     nowMs: number;
+    /** What comes back after this test, as people know it. */
+    today: string;
     disabled: boolean;
     notes: readonly VersionNote[];
     filterRecovery?: TestStartFilterRecovery;
@@ -76,7 +78,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     const unsure = estimate ? plan.limits.filter((limit) => (estimate.surest[limit.id] ?? 0) > limit.allowed) : [];
     const known: VersionNote[] = [
         ...notes,
-        { id: 'sees', icon: 'check-circle', text: t('visitorVersions.knowEnd') },
+        { id: 'sees', icon: 'check-circle', text: t('visitorVersions.knowEnd', { version: today }) },
         { id: 'message', icon: 'bell', text: t(plan.decides === 'person' ? 'visitorVersions.knowMessage' : 'visitorVersions.knowNumbers') },
         { id: 'robots', icon: 'robot', text: t('visitorVersions.knowRobots') },
         { id: 'own', icon: 'users', text: t('visitorVersions.knowOwn') },
@@ -156,7 +158,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
                 </StartLine>
                 <StartLine {...line('end')} title={t('visitorVersions.lineEnd')} value={t(plan.decides === 'person' ? 'visitorVersions.youChoose' : 'visitorVersions.byResults')}>
                     <SelectionTiles<'person' | 'numbers'> testIdPrefix="visitor-start.decides" density="compact" minimumTileWidth={220} value={plan.decides} onChange={(next) => { if (next) onChange({ ...plan, decides: next }); }}
-                        options={[{ id: 'person', title: t('visitorVersions.youChoose'), subtitle: t('visitorVersions.youChooseBody') }, { id: 'numbers', title: t('visitorVersions.byResults'), subtitle: t('visitorVersions.byResultsBody') }]} />
+                        options={[{ id: 'person', title: t('visitorVersions.youChoose'), subtitle: t('visitorVersions.youChooseBody', { version: today }) }, { id: 'numbers', title: t('visitorVersions.byResults'), subtitle: t('visitorVersions.byResultsBody', { version: today }) }]} />
                 </StartLine>
                 <StartLine {...line('know')} title={t('visitorVersions.lineKnow')} value={t('visitorVersions.deviceShort')} last>
                     <VersionNotes notes={known} />

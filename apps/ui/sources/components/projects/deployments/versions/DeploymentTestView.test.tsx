@@ -576,7 +576,7 @@ describe('a test with visitors', () => {
         const stopped: DeploymentVersionView = { ...running, test: { ...running.test!, state: 'stopped', endedAtMs: newVisitorsUntilMs! - 86_400_000 } };
         const kept = await show(stopped, 'stopped');
         expect(kept.findByTestId('visitor-test.numbers')).not.toBeNull();
-        const words = t('visitorVersions.stoppedAfter', testDaysRun(stopped.test!)!);
+        const words = t('visitorVersions.stoppedAfter', { ...testDaysRun(stopped.test!)!, version: t('visitorVersions.backToday') });
         expect(kept.getTextContent()).toContain(words);
         // Nothing was compared, so no version is said to be close, and its steps are done.
         expect(kept.getTextContent()).not.toContain(t('visitorVersions.resClose'));
@@ -601,15 +601,15 @@ describe('a test with visitors', () => {
 
     it('says that whoever has a version keeps it until the whole experiment ends', async () => {
         const endsAtMs = VISITOR_VERSIONS_NOW + 5 * 86_400_000;
-        const keeps = t('visitorVersions.overKeepsVersions', { end: testDayWords(endsAtMs) });
+        const keeps = t('visitorVersions.overKeepsVersions', { end: testDayWords(endsAtMs), version: t('visitorVersions.backToday') });
         const between = await show({ ...over, test: { ...over.test!, endsAtMs } }, 'one-winner');
         expect(between.getTextContent()).toContain(keeps);
-        expect(between.getTextContent()).not.toContain(t('visitorVersions.overUntilYouChoose'));
+        expect(between.getTextContent()).not.toContain(t('visitorVersions.overUntilYouChoose', { version: t('visitorVersions.backToday') }));
         await between.unmount();
         // With nobody to ask, the end alone counts.
         const reader = await renderScreen(<DeploymentTestView change={change} version={{ ...over, test: { ...over.test!, endsAtMs } }} actions={createVisitorVersionActions()} counted readOnly reading={createVisitorReading('one-winner')}
             nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
-        expect(reader.getTextContent()).toContain(t('visitorVersions.overKeepsToEnd', { end: testDayWords(endsAtMs) }));
+        expect(reader.getTextContent()).toContain(t('visitorVersions.overKeepsToEnd', { end: testDayWords(endsAtMs), version: t('visitorVersions.backToday') }));
         await reader.unmount();
         // While it runs, the end stands under its days, apart from the result.
         const end = running.test!.resultOnMs! + 14 * 86_400_000, whole = t('visitorVersions.wholeEnds', { end: testDayWords(end) });
@@ -618,7 +618,65 @@ describe('a test with visitors', () => {
         expect(round.getTextContent()).toContain(whole);
         await round.unmount();
         const ended = await show({ ...over, test: { ...over.test!, endsAtMs: VISITOR_VERSIONS_NOW - 1 } }, 'one-winner');
-        expect(ended.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose'));
+        expect(ended.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose', { version: t('visitorVersions.backToday') }));
+    });
+
+    describe.each([
+        { before: 'the original', versionId: 'original', kept: false, later: 'backOriginal', today: 'backToday', everybody: 'original' },
+        { before: 'a version somebody kept', versionId: 'b', kept: true, later: 'backKept', today: 'backToday', everybody: 'b' },
+        { before: 'a published version nobody kept', versionId: 'b', kept: false, later: 'backOriginal', today: 'backOriginal', everybody: 'original' },
+    ] as const)('after $before', ({ versionId, kept, later, today, everybody }) => {
+        const back = { version: t(`visitorVersions.${later}`) }, now = { version: t(`visitorVersions.${today}`) };
+        const at = (version: DeploymentVersionView): DeploymentVersionView => {
+            const { id, shares, startedAtMs, newVisitorsUntilMs, resultOnMs, endedAtMs, state } = version.test!;
+            return { ...version, serving: { ...version.serving,
+                rules: [{ id: 'everyone', kind: 'everyone', versionId, off: state === 'stopped' && !kept && versionId !== 'original' }],
+                test: { id, ruleId: 'everyone', shares: [...shares], allocationRevision: 1, round: 1, startedAtMs: startedAtMs ?? 1, newVisitorsUntilMs, resultOnMs, endedAtMs, keptVersionId: null,
+                    state: state === 'stopped' ? 'stopped' : state === 'decide' ? 'finished' : 'running', ...(kept ? { fallbackVersionId: versionId } : {}) } } };
+        };
+        const page = (version: DeploymentVersionView, actions: Partial<DeploymentVersionActions> = {}) => renderScreen(<DeploymentTestView change={change} version={versionNow(at(version), VISITOR_VERSIONS_NOW)}
+            actions={{ ...createVisitorVersionActions(), ...actions }} counted={false} nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+
+        it('names what new visitors get after the last day, and what Stop brings back', async () => {
+            const screen = await page(running);
+            expect(screen.getTextContent()).toContain(t('visitorVersions.afterLastDay', { last: testDayWords(running.test!.newVisitorsUntilMs!), ...back }));
+            expect(screen.getTextContent()).toContain(back.version);
+            modal.spies.confirm.mockResolvedValueOnce(false);
+            await choose(screen, 'visitor-test.menu.trigger', 'visitor-test.stop');
+            expect(modal.spies.confirm).toHaveBeenLastCalledWith(t('visitorVersions.stopTitle'), t('visitorVersions.stopBody', now), expect.anything());
+            expect(modal.spies.confirm.mock.lastCall?.[1]).toContain(now.version);
+            await screen.unmount();
+            const last = VISITOR_VERSIONS_NOW - 3_600_000, result = VISITOR_VERSIONS_NOW + 5 * 86_400_000;
+            const closing = await page({ ...running, test: { ...running.test!, newVisitorsUntilMs: last, resultOnMs: result } });
+            expect(closing.getTextContent()).toContain(t('visitorVersions.lastVisitorsLine', { last: testDayWords(last), result: testDayWords(result), ...back }));
+            expect(closing.getTextContent()).toContain(t('visitorVersions.newGetToday', now));
+        });
+
+        it('shows everybody on that version once the test is over', async () => {
+            const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
+            const stopped = await page({ ...running, test: { ...running.test!, state: 'stopped', endedAtMs: VISITOR_VERSIONS_NOW } });
+            for (const { id } of four.choices) expect(stopped.findByTestId(`visitor-test.version.${id}`)?.props.accessibilityLabel.includes(t('visitorVersions.everybody'))).toBe(id === everybody);
+            await stopped.unmount();
+            const screen = await page(over, { keep });
+            expect(screen.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose', now));
+            for (const { id } of four.choices) expect(screen.findByTestId(`visitor-test.version.${id}`)?.props.accessibilityLabel.includes(t('visitorVersions.everybody'))).toBe(id === everybody);
+            // "Stay with today's version" keeps what people had before this test.
+            await screen.pressByTestIdAsync('visitor-test.stay');
+            expect(keep).toHaveBeenLastCalledWith(expect.objectContaining({ versionId }));
+        });
+
+        it('says before the start what comes back', async () => {
+            const { serving } = at(running);
+            const before = kept ? { ...serving.test!, state: 'kept' as const, keptVersionId: versionId, fallbackVersionId: undefined } : null;
+            const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+            const numbers = { ...createVisitorStartNumbers(), loadTraffic: async () => ({ visitorsPerWeek: 7400, goalRate: 3, keepsDays: 180 }) };
+            await act(async () => { void openTestStart({ change, version: { ...four, test: null, serving: { ...serving, test: before } }, actions: createVisitorVersionActions(), counted: true, numbers }); });
+            await sheet.pressByTestIdAsync('visitor-start.know.open');
+            expect(sheet.getTextContent()).toContain(t('visitorVersions.knowEnd', now));
+            expect(t('visitorVersions.knowEnd', now)).toContain(now.version);
+            await sheet.pressByTestIdAsync('visitor-start.end.open');
+            expect(sheet.getTextContent()).toContain(t('visitorVersions.youChooseBody', now));
+        });
     });
 
     it('gives the least number of visitors when the shares are unequal', async () => {
@@ -645,7 +703,7 @@ describe('a test with visitors', () => {
         const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
         const props = { change, actions: { ...createVisitorVersionActions(), keep }, counted: false, nowMs: VISITOR_VERSIONS_NOW, onBack: () => {}, onStart: () => {}, onTurnOnInsights: () => {}, onOpenApproval: () => {} };
         const past = await renderScreen(<DeploymentTestView {...props} version={over} />);
-        expect(past.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose'));
+        expect(past.getTextContent()).toContain(t('visitorVersions.overUntilYouChoose', { version: t('visitorVersions.backToday') }));
         expect(past.findByTestId('visitor-test.menu.trigger')).toBeNull();
         await past.pressByTestIdAsync('visitor-test.keep.b');
         expect(keep).toHaveBeenLastCalledWith(expect.objectContaining({ versionId: 'b' }));

@@ -53,6 +53,7 @@ export const DeploymentVersionTestV1Schema = z.object({
     startedAtMs: time, ...testTiming, state: z.enum(['running', 'stopped', 'kept', 'finished']),
     enrollmentPaused: z.literal(true).optional(),
     continuedShareRuleId: identifier.optional(),
+    fallbackVersionId: identifier.optional(),
     startOperandsDigest: z.hash('sha256').optional(),
     reweightedFromAllocationRevision: revision.optional(),
     endedAtMs: time.nullable(), keptVersionId: identifier.nullable(),
@@ -79,6 +80,19 @@ export function resolveDeploymentVersionTestRuleV1(serving: Pick<DeploymentVersi
 ): Readonly<{ ruleId: string; baselineVersionId: string }> | null {
     const rule = ruleId === undefined ? serving.rules[0] : serving.rules.find(rule => rule.id === ruleId);
     return rule ? { ruleId: rule.id, baselineVersionId: ordinaryVersionForRule(serving, rule) } : null;
+}
+
+export function resolveDeploymentVersionTestFallbackV1(
+    serving: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId' | 'test'>,
+    ruleId: string,
+): string {
+    const rule = serving.rules.find(rule => rule.id === ruleId);
+    const test = serving.test;
+    if (rule && !rule.off && rule.versionId !== serving.originalVersionId && test?.ruleId === ruleId
+        && ((test.state === 'kept' && test.keptVersionId === rule.versionId) || test.fallbackVersionId === rule.versionId)) {
+        return rule.versionId;
+    }
+    return serving.originalVersionId;
 }
 
 export function resolveDeploymentVersionContinuedShareV1(
@@ -518,7 +532,7 @@ export function decideDeploymentVersionV1(
     const untilMs = test.endsAtMs ?? test.resultOnMs;
     if ((test.endsAtMs !== undefined && nowMs >= test.endsAtMs)
         || (readingReached && (test.endsAtMs === undefined || visitorId === undefined))) {
-        return selected(originalVersionId, 'test', groupName);
+        return selected(test.fallbackVersionId ?? originalVersionId, 'test', groupName);
     }
     if (visitorId === undefined) return selected(ordinary, reason, groupName);
 
@@ -528,7 +542,7 @@ export function decideDeploymentVersionV1(
         && pin.allocationRevision >= firstAllocation && pin.allocationRevision < test.allocationRevision);
     if (retained) {
         const versionId = test.shares.some(share => share.versionId === retained.versionId && share.percent > 0)
-            ? retained.versionId : originalVersionId;
+            ? retained.versionId : (test.fallbackVersionId ?? originalVersionId);
         return selected(versionId, 'test', groupName, undefined, { ...retained, untilMs });
     }
 
@@ -549,7 +563,7 @@ export function decideDeploymentVersionV1(
         && pin.allocationRevision === test.allocationRevision && pin.versionId === versionId);
     if (readingReached && pin) return selected(versionId, 'test', groupName, undefined, { ...pin, untilMs });
     if (!pin && (test.enrollmentPaused || deploymentVersionEnrollmentClosedV1(test, nowMs))) {
-        return selected(originalVersionId, 'test', groupName);
+        return selected(test.fallbackVersionId ?? originalVersionId, 'test', groupName);
     }
     return selected(versionId, 'test', groupName, {
         testId: test.id, visitorId, versionId, round: test.round,

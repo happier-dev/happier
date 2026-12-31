@@ -19,6 +19,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { testAnswer, type DeploymentTestReading, type TestAnswer } from './testReading';
 import { DoneTestRow, ReadyTestCard, RunningTestCard, WaitingTestCard } from './TestListCards';
+import { todayWords } from './testFallback';
 import { testPaused, testProgressWords, testWaits, versionsKeptUntil } from './testNow';
 import { TestRow } from './TestRow';
 import { VersionsEmpty } from './VersionsEmpty';
@@ -38,13 +39,13 @@ export function deploymentTestEntries(changes: readonly DeploymentChangeView[], 
 function testStateLine(version: DeploymentVersionView, nowMs: number, row: boolean): string {
     const { test, changedAtMs } = version;
     if (testPaused(test)) return t('visitorVersions.paused');
-    if (test && versionTestRuns(version)) return testProgressWords(test, nowMs, row) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? changedAtMs, nowMs) });
+    if (test && versionTestRuns(version)) return testProgressWords(test, version.serving, nowMs, row) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? changedAtMs, nowMs) });
     if (test?.state === 'stopped') return t('visitorVersions.histStopped');
     if (test?.state === 'kept') {
         const kept = version.choices.findIndex((choice) => choice.id === test.keptVersionId);
         return kept < 0 || version.choices[kept]!.original ? t('visitorVersions.stayedTitle') : t('visitorVersions.chosenTitle', { version: versionLetter(kept) });
     }
-    if (test && testWaits(test)) return t(versionsKeptUntil(test, nowMs) === null ? 'visitorVersions.untilYouChoose' : 'visitorVersions.newUntilYouChoose');
+    if (test && testWaits(test)) return t(versionsKeptUntil(test, nowMs) === null ? 'visitorVersions.untilYouChoose' : 'visitorVersions.newUntilYouChoose', { version: todayWords(version.serving) });
     return test?.state === 'planned' ? t('visitorVersions.planned') : t('visitorVersions.readyRow');
 }
 

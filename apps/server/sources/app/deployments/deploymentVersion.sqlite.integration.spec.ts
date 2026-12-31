@@ -955,7 +955,7 @@ describe('Deployment wording versions through the Home', () => {
         }, { authentication: 'real' });
     });
 
-    it('protects the tested audience, serves the original at the result date, and refuses Stop after Keep', async () => {
+    it('protects the tested audience, serves the kept version at the result date and after Stop, and refuses Stop after Keep', async () => {
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
             const source = await inTx(tx => createProjectSourceInTx(tx, actor.id, {
@@ -1020,13 +1020,13 @@ describe('Deployment wording versions through the Home', () => {
                 clock.mockReturnValue(resultOnMs);
                 for (const consent of ['allowed', 'unknown', 'refused'] as const) {
                     const atResult = await answer(consent, 'test-visitor');
-                    expect.soft(atResult, consent).toMatchObject({ versionId: 'a', revision: 4 });
+                    expect.soft(atResult, consent).toMatchObject({ versionId: 'b', revision: 4 });
                     expect(atResult.assignment).toBeUndefined();
                 }
                 expect(await otherAudience()).toEqual(otherBefore);
                 const stopped = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: 4 });
                 expect(stopped.statusCode, stopped.body).toBe(200);
-                expect(await answer('refused')).toMatchObject({ versionId: 'a', revision: 5 });
+                expect(await answer('refused')).toMatchObject({ versionId: 'b', revision: 5 });
                 expect(await otherAudience()).toMatchObject({ versionId: 'b', revision: 5 });
             } finally {
                 clock.mockRestore();
@@ -1519,6 +1519,117 @@ describe('Deployment wording versions through the Home', () => {
             expect(access.statusCode, access.body).toBe(200);
             expect(access.json().items).toEqual([{ environmentId: environment.id, read: true, deploy: false,
                 askNames: ['Owner on Home'] }]);
+        }, { authentication: 'real' });
+    });
+
+    it('keeps a kept version through stopped rounds and turns it off only explicitly', async () => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, actor.id, {
+                serverId, requestKey: randomUUID(), name: 'Kept fallback', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Project Source');
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.source.id, createdByAccountId: actor.id, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const bearer = await createAccountTokenForTests(actor.id, { kind: 'account', authority: 'present_user' });
+            const requestWrite = (flagKey: string, id: DeploymentVersionWriteActionIdV1, input: object) => {
+                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, environmentId: environment.id, key: flagKey, ...input });
+                return app.inject({ method: 'POST', url: bound.path,
+                    headers: { authorization: `Bearer ${bearer}` }, payload: bound.body as object });
+            };
+            const write = async (id: DeploymentVersionWriteActionIdV1, input: object, flagKey = key) => {
+                const result = await requestWrite(flagKey, id, input);
+                expect(result.statusCode, result.body).toBe(200);
+                return DeploymentVersionWriteResultV1Schema.parse(result.json()).revision;
+            };
+            const readServing = async (flagKey = key) => {
+                const bound = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { serverId, projectSourceId: source.source.id });
+                const result = await app.inject({ method: 'POST', url: bound.path,
+                    headers: { authorization: `Bearer ${bearer}` }, payload: bound.body as object });
+                expect(result.statusCode, result.body).toBe(200);
+                const item = DeploymentVersionListResultV1Schema.parse(result.json()).items.find(item => item.key === flagKey);
+                if (!item?.serving) throw new Error('Expected serving');
+                return item.serving;
+            };
+            const answer = async (consent: 'allowed' | 'unknown' | 'refused', visitorId?: string, flagKey = key) => {
+                const result = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/answer`,
+                    payload: { path: '/', consent, pins: [], ...(visitorId ? { visitorId } : {}) } });
+                expect(result.statusCode, result.body).toBe(200);
+                return DeploymentVersionAnswerV1Schema.parse(result.json()).versions.find(version => version.key === flagKey);
+            };
+            const serving = {
+                versions: [
+                    { id: 'a', value: { kind: 'text', text: 'Original' } },
+                    { id: 'b', value: { kind: 'text', text: '1-1' } },
+                    { id: 'c', value: { kind: 'text', text: '2-1' } },
+                ],
+                originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', off: false, versionId: 'a' }], allowedOrigins: [],
+            };
+            let revision = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving });
+            const schedule = { ruleId: 'rollout', shares: [{ versionId: 'a', percent: 0 }, { versionId: 'b', percent: 100 }], newVisitorsUntilMs: null, resultOnMs: null };
+            revision = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { expectedRevision: revision, ...schedule });
+            expect(await answer('allowed', 'round-1')).toMatchObject({ versionId: 'b' });
+            revision = await write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, { expectedRevision: revision, versionId: 'b' });
+            expect(await answer('refused')).toMatchObject({ versionId: 'b' });
+            const laterSchedule = { ...schedule, shares: [{ versionId: 'b', percent: 50 }, { versionId: 'c', percent: 50 }] };
+            revision = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { expectedRevision: revision, ...laterSchedule });
+            revision = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: revision });
+            for (const consent of ['allowed', 'unknown', 'refused'] as const) {
+                expect.soft(await answer(consent, 'after-round-2')).toMatchObject({ versionId: 'b' });
+            }
+            expect((await readServing()).rules[0]).toMatchObject({ off: false, versionId: 'b' });
+            const stoppedVersion = await db.deploymentVersion.findUniqueOrThrow({
+                where: { environmentId_key: { environmentId: environment.id, key } },
+                select: { id: true },
+            });
+            const history = await db.deploymentVersionHistory.findFirst({
+                where: { versionId: stoppedVersion.id }, orderBy: { revision: 'desc' },
+            });
+            expect(history?.kind).toBe('stopped');
+            revision = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+                expectedRevision: revision, ...schedule, shares: [{ versionId: 'a', percent: 50 }, { versionId: 'c', percent: 50 }],
+            });
+            const running = await readServing();
+            const { test: _test, ...runningPublication } = running;
+            const changed = running.versions.map(version => version.id === 'b'
+                ? { ...version, value: { kind: 'text', text: 'Changed fallback' } } : version);
+            for (const versions of [changed, running.versions.filter(version => version.id !== 'b')]) {
+                const rejected = await requestWrite(key, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                    expectedRevision: revision, serving: { ...runningPublication, versions },
+                });
+                expect(rejected.statusCode, rejected.body).toBe(409);
+                expect(rejected.json()).toMatchObject({ error: 'deployment_conflict',
+                    details: { reason: 'deployment_version_test_running' } });
+            }
+            revision = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: revision });
+            expect(await answer('refused')).toMatchObject({ versionId: 'b' });
+            revision = await write(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, { expectedRevision: revision });
+            expect(await answer('refused')).toMatchObject({ versionId: 'a' });
+            const publishedKey = 'published-only';
+            const published = { ...serving, rules: [{ ...serving.rules[0], versionId: 'b' }] };
+            let publishedRevision = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving: published }, publishedKey);
+            expect(await answer('refused', undefined, publishedKey)).toMatchObject({ versionId: 'b' });
+            const now = Date.now();
+            const resultOnMs = now + 60_000;
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+            try {
+                publishedRevision = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+                    expectedRevision: publishedRevision, ...laterSchedule, resultOnMs,
+                }, publishedKey);
+                clock.mockReturnValue(resultOnMs);
+                for (const consent of ['allowed', 'unknown', 'refused'] as const) {
+                    expect(await answer(consent, 'never-kept', publishedKey)).toMatchObject({ versionId: 'a' });
+                }
+                await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: publishedRevision }, publishedKey);
+                for (const consent of ['allowed', 'unknown', 'refused'] as const) {
+                    expect(await answer(consent, 'never-kept', publishedKey)).toMatchObject({ versionId: 'a' });
+                }
+                expect((await readServing(publishedKey)).rules[0]).toMatchObject({ id: 'rollout', off: true });
+            } finally {
+                clock.mockRestore();
+            }
         }, { authentication: 'real' });
     });
 });

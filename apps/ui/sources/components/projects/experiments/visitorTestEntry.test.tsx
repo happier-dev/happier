@@ -21,7 +21,7 @@ it('says what a finished test kept and what that brought', () => {
             reading: { ...reading, choice: { kind: 'keep', versionId: keptVersionId } } } },
     }, facts);
     const words = kept(reading.comparison.keepVersion ?? better!.id).line!;
-    expect(words).not.toBe(t('visitorVersions.untilYouChoose'));
+    expect(words).not.toBe(t('visitorVersions.untilYouChoose', { version: t('visitorVersions.backToday') }));
     expect(words).toContain('Sign-ups');
     expect(kept(original!.id).line).toBe(`${t('visitorVersions.stayedTitle')}.`);
 });

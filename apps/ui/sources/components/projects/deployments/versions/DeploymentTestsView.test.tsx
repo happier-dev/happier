@@ -70,9 +70,26 @@ it('says in the list when only new visitors get today’s version until somebody
     const version = change.environments[0]!;
     const page = (endsAtMs?: number) => <DeploymentTestsView nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} entries={[{ change, version: { ...version, test: { ...version.test!, state: 'decide', ...(endsAtMs === undefined ? {} : { endsAtMs }) } } }]} />;
     const screen = await renderScreen(page());
-    expect(screen.getTextContent()).toContain(t('visitorVersions.untilYouChoose'));
+    expect(screen.getTextContent()).toContain(t('visitorVersions.untilYouChoose', { version: t('visitorVersions.backToday') }));
     await screen.update(page(VISITOR_VERSIONS_NOW + 86_400_000));
-    expect(screen.getTextContent()).toContain(t('visitorVersions.newUntilYouChoose'));
+    expect(screen.getTextContent()).toContain(t('visitorVersions.newUntilYouChoose', { version: t('visitorVersions.backToday') }));
+});
+
+it('says that everything stayed as it was only where a stop gave people back what they had', async () => {
+    const change = createVisitorChanges()[1]!;
+    const version = change.environments[0]!;
+    const stopped = (versionId: string): DeploymentVersionView => {
+        const test = { ...version.test!, state: 'stopped' as const, endedAtMs: VISITOR_VERSIONS_NOW };
+        return { ...version, test, serving: { ...version.serving, rules: [{ id: 'everyone', kind: 'everyone', versionId, off: versionId !== 'original' }],
+            test: { id: test.id, ruleId: 'everyone', shares: [...test.shares], allocationRevision: 1, round: 1, startedAtMs: 1, newVisitorsUntilMs: null, resultOnMs: null, state: 'stopped', endedAtMs: VISITOR_VERSIONS_NOW, keptVersionId: null } } };
+    };
+    const page = (versionId: string) => <DeploymentTestsView nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} entries={[{ change, version: stopped(versionId) }]} />;
+    const screen = await renderScreen(page('original'));
+    expect(screen.getTextContent()).toContain(t('visitorVersions.stoppedRow'));
+    // B was out for everybody and nobody had kept it: the stop brought the original.
+    await screen.update(page('b'));
+    expect(screen.getTextContent()).not.toContain(t('visitorVersions.stoppedRow'));
+    expect(screen.getTextContent()).toContain(t('visitorVersions.histStopped'));
 });
 
 it('lists a Project test in each Environment where it runs and preserves the Insights scope', () => {

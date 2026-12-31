@@ -30,6 +30,7 @@ import { GoalCheckLine, type GoalCheck } from './GoalCheckLine';
 import { KeptBand } from './KeptBand';
 import { RoundsApart, roundsApart } from './RoundsApart';
 import { choiceByResults, testDayWords, testDaysRun, testJustBegun, testPaused, testProgressWords, testWeekdayWords, versionsKeptUntil } from './testNow';
+import { fallbackWords, testFallbackId, todayWords } from './testFallback';
 import type { DeploymentTestLink } from './useDeploymentTestLinks';
 import { testVersionChoices } from './testVersionChoices';
 import { useNarrowPage } from './useNarrowPage';
@@ -98,16 +99,18 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     check?: GoalCheck | null;
 }>) {
     const { test, environmentId, environmentName, key, revision } = version;
-    // The result date has passed: the Home serves today's version until there is a choice.
+    // The result date has passed: the Home serves what the test falls back to until there is a choice.
     const choose = test?.state === 'decide';
     const awaitingClose = choose && test.countedClosePending === true;
     const canChoose = choose && !readOnly;
     const testVersions = reading?.comparison.versions;
     const choices = React.useMemo(() => {
         if (testVersions) return testVersionChoices(version.choices, testVersions.map(({ version }) => version));
-        if (test && (awaitingClose || test.countedCloseUnavailable) && version.serving.test?.id === test.id) {
+        if (test && version.serving.test?.id === test.id) {
             const ordinary = resolveDeploymentVersionTestRuleV1(version.serving, version.serving.test.ruleId)?.baselineVersionId;
-            if (ordinary) return testVersionChoices(version.choices, [
+            // What people had before the test is today's version, also when another one than the original was on.
+            const replaced = test.state !== 'kept' && ordinary !== version.serving.originalVersionId;
+            if (ordinary && (awaitingClose || test.countedCloseUnavailable || replaced)) return testVersionChoices(version.choices, [
                 ordinary, ...test.shares.filter(({ versionId }) => versionId !== ordinary).map(({ versionId }) => versionId),
             ]);
         }
@@ -132,19 +135,20 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const paused = testPaused(test);
     const beforeLastDay = test?.state === 'running';
     const takesNew = beforeLastDay && !paused;
+    const fallbackId = testFallbackId(version.serving), today = todayWords(version.serving), fallback = fallbackWords(version.serving);
     const percents = React.useMemo(() => choices.map((choice) => running
         ? test?.shares.find((share) => share.versionId === choice.id)?.percent ?? 0
-        : kept ? (choice.id === kept.id ? 100 : 0) : choice.original ? 100 : 0), [choices, kept, running, test]);
-    // Paused, and after the last day for new visitors, new ones get today's version while the others keep theirs.
-    const arriving = React.useMemo(() => running && !takesNew ? choices.map((choice) => choice.original ? 100 : 0) : percents, [choices, percents, running, takesNew]);
+        : kept ? (choice.id === kept.id ? 100 : 0) : choice.id === fallbackId ? 100 : 0), [choices, fallbackId, kept, running, test]);
+    // Paused, and after the last day for new visitors, new ones get what the test falls back to while the others keep theirs.
+    const arriving = React.useMemo(() => running && !takesNew ? choices.map((choice) => choice.id === fallbackId ? 100 : 0) : percents, [choices, fallbackId, percents, running, takesNew]);
     const setPaused = (enrollmentPaused: boolean) => void run('pause', () => actions.pause({ environmentId, key, expectedRevision: revision, enrollmentPaused }));
     const endTest = React.useCallback(() => run('stop', () => actions.stop({ environmentId, key, expectedRevision: revision })), [actions, environmentId, key, revision, run]);
     const stop = React.useCallback(async () => {
-        const confirmed = await Modal.confirm(t('visitorVersions.stopTitle'), t('visitorVersions.stopBody'), {
+        const confirmed = await Modal.confirm(t('visitorVersions.stopTitle'), t('visitorVersions.stopBody', { version: today }), {
             confirmText: t('visitorVersions.stop'), cancelText: t('visitorVersions.stopKeep'),
         });
         if (confirmed) await endTest();
-    }, [endTest]);
+    }, [endTest, today]);
     const keep = React.useCallback((versionId: string) => run(versionId, () => actions.keep({ environmentId, key, expectedRevision: revision, versionId })), [actions, environmentId, key, revision, run]);
     const keepNow = React.useCallback(async (versionId: string, letter: string) => {
         const confirmed = await Modal.confirm(t('visitorVersions.keepNowTitle', { version: letter }), t('visitorVersions.keepNowBody', { version: letter }), {
@@ -158,9 +162,9 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const line = React.useCallback((choice: DeploymentVersionChoiceView, index: number): VersionLaneLine | null => {
         if (read) return null;
         if (running) return shareLine(percents[index]!, takesNew);
-        if (kept ? choice.id === kept.id : choice.original) return { text: t('visitorVersions.everybody') };
+        if (choice.id === (kept?.id ?? fallbackId)) return { text: t('visitorVersions.everybody') };
         return { text: t(over ? 'visitorVersions.nobody' : 'visitorVersions.onlyBeforeStart') };
-    }, [kept, over, percents, read, running, takesNew]);
+    }, [fallbackId, kept, over, percents, read, running, takesNew]);
 
     const originalId = original.id;
     const originalWasTested = tested.has(originalId);
@@ -201,11 +205,11 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     // Only a version the finished numbers named as better is promised to bring more.
     const more = kept && !kept.original && reading && answer?.winner && answer.versionId === kept.id ? moreAWeek(reading, kept.id, originalId) : null;
     const nothingWorse = Boolean(kept && reading?.comparison.limits.length && reading.comparison.limits.every((limit) => limit.contrasts.some((contrast) => contrast.version === kept.id && contrast.judgment === 'within')));
-    const status = awaitingClose ? t(keepsUntil === null ? closeAway ? 'visitorVersions.closeAwayBody' : 'visitorVersions.closePendingBody' : closeAway ? 'visitorVersions.closeAwayNew' : 'visitorVersions.closePendingNew') : byResults ? [answer?.description, t(everybody && nothingWorse ? 'visitorVersions.keptByResults' : 'visitorVersions.keptByResultsPlain', { version: letterOf(kept!.id) })].filter(Boolean).join(' ')
+    const status = awaitingClose ? t(keepsUntil === null ? closeAway ? 'visitorVersions.closeAwayBody' : 'visitorVersions.closePendingBody' : closeAway ? 'visitorVersions.closeAwayNew' : 'visitorVersions.closePendingNew', { version: today }) : byResults ? [answer?.description, t(everybody && nothingWorse ? 'visitorVersions.keptByResults' : 'visitorVersions.keptByResultsPlain', { version: letterOf(kept!.id) })].filter(Boolean).join(' ')
         : kept ? more ? t('visitorVersions.moreIfItStays', more) : answer?.description
-        : choose ? [answer?.description ?? (test.countedCloseUnavailable ? closeWords(test.countedCloseRefusal) : null), keepsUntil !== null ? t(canChoose ? 'visitorVersions.overKeepsVersions' : 'visitorVersions.overKeepsToEnd', { end: formatDay(keepsUntil) }) : canChoose ? t('visitorVersions.overUntilYouChoose') : null].filter(Boolean).join(' ')
-        : running && test ? testProgressWords(test, nowMs, false, roundsApart(version).length > 0) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? version.changedAtMs, nowMs) })
-        : stopped ? ran && reading ? t('visitorVersions.stoppedAfter', ran) : t('visitorVersions.stoppedLine', { when: formatMoment(test?.endedAtMs ?? version.changedAtMs, nowMs) })
+        : choose ? [answer?.description ?? (test.countedCloseUnavailable ? closeWords(test.countedCloseRefusal) : null), keepsUntil !== null ? t(canChoose ? 'visitorVersions.overKeepsVersions' : 'visitorVersions.overKeepsToEnd', { end: formatDay(keepsUntil), version: today }) : canChoose ? t('visitorVersions.overUntilYouChoose', { version: today }) : null].filter(Boolean).join(' ')
+        : running && test ? testProgressWords(test, version.serving, nowMs, false, roundsApart(version).length > 0) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? version.changedAtMs, nowMs) })
+        : stopped ? ran && reading ? t('visitorVersions.stoppedAfter', { ...ran, version: today }) : t('visitorVersions.stoppedLine', { when: formatMoment(test?.endedAtMs ?? version.changedAtMs, nowMs), version: today })
             : t('visitorVersions.readyLine');
     const notes: VersionNote[] = [];
     if (running) {
@@ -215,7 +219,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
             ...(reading ? [begun || came < 100 ? t('visitorVersions.firstVisitors') : t('visitorVersions.peopleSoFar', { people: formatWithCachedNumberFormatter(Math.round(came / 100) * 100) }),
                 test?.resultOnMs ? t('visitorVersions.chanceUntil', { result: formatDay(test.resultOnMs) }) : t('visitorVersions.chance'),
                 ...(!begun && reading.comparison.cohorts.some((cohort) => cohort.versions.some((entry) => entry.waiting > 0)) ? [t('visitorVersions.stripedDays')] : [])] : []),
-            ...(!beforeLastDay ? reading ? [] : [t('visitorVersions.newGetToday')] : [test?.newVisitorsUntilMs ? keepsUntil !== null ? t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayToEnd' : 'visitorVersions.afterLastDayWhole', { last: formatDay(test.newVisitorsUntilMs), end: formatDay(keepsUntil) }) : t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayResults' : 'visitorVersions.afterLastDay', { last: formatDay(test.newVisitorsUntilMs) }) : paused ? '' : t('visitorVersions.keepsTheirs')]),
+            ...(!beforeLastDay ? reading ? [] : [t('visitorVersions.newGetToday', { version: today })] : [test?.newVisitorsUntilMs ? keepsUntil !== null ? t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayToEnd' : 'visitorVersions.afterLastDayWhole', { last: formatDay(test.newVisitorsUntilMs), end: formatDay(keepsUntil), version: fallback }) : t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayResults' : 'visitorVersions.afterLastDay', { last: formatDay(test.newVisitorsUntilMs), version: fallback }) : paused ? '' : t('visitorVersions.keepsTheirs')]),
         ].filter(Boolean).join(' ');
         // Paused without a last day, the line under the title says it all.
         if (chance) notes.push({ id: 'chance', icon: 'hourglass', text: chance });
@@ -235,7 +239,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
 
     const menu: PageHeaderMenuAction[] = [];
     const shareRow: PageHeaderMenuAction = { id: 'share', category: 'test', icon: 'link', testID: 'visitor-test.share', title: t('visitorVersions.shareTest'), subtitle: t('visitorVersions.shareHint'), onSelect: () => onShare?.() };
-    const stopRow: PageHeaderMenuAction = { id: 'stop', category: 'stop', icon: 'stop', testID: 'visitor-test.stop', title: t('visitorVersions.stop'), subtitle: t('visitorVersions.stopHint'), loading: busy === 'stop', onSelect: () => void stop() };
+    const stopRow: PageHeaderMenuAction = { id: 'stop', category: 'stop', icon: 'stop', testID: 'visitor-test.stop', title: t('visitorVersions.stop'), subtitle: t('visitorVersions.stopHint', { version: today }), loading: busy === 'stop', onSelect: () => void stop() };
     if (readOnly) { if (onShare) menu.push(shareRow); } else if (running) {
         if (onChangeShares && beforeLastDay) menu.push({ id: 'shares', category: 'test', icon: 'sliders-horizontal', testID: 'visitor-test.shares', title: t('visitorVersions.changeShares'), subtitle: t('visitorVersions.changeSharesHint'), onSelect: onChangeShares });
         if (beforeLastDay) menu.push(paused ? { id: 'pause', category: 'test', icon: 'play', testID: 'visitor-test.goOn', title: t('visitorVersions.goOn'), subtitle: t('visitorVersions.goOnHint'), loading: busy === 'pause', onSelect: () => setPaused(false) }
