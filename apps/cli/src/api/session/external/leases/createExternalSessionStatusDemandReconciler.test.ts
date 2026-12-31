@@ -64,6 +64,30 @@ describe('createExternalSessionStatusDemandReconciler', () => {
         ]);
     });
 
+    it('applies and clears current link demand from newer Home pushes', async () => {
+        const reconciler = createExternalSessionStatusDemandReconciler({
+            isCurrentLink: async ({ linkGeneration }) => linkGeneration === 'generation-current',
+            onDemandChanges: async () => {},
+        });
+        const link = { sessionId: 'session-1', linkGeneration: 'generation-current' };
+        const entry = { ...link, demand: 'visible' as const, newerField: true };
+
+        await expect(reconciler.accept({
+            ...replace('client-1', 1, [entry]),
+            newerField: true,
+        })).resolves.toEqual({ state: 'applied', admittedEntries: 1 });
+        expect(reconciler.readDemand(link)).toBe('visible');
+
+        await expect(reconciler.accept({
+            v: 1,
+            type: 'disconnect',
+            clientConnectionId: 'client-1',
+            newerField: true,
+        })).resolves.toEqual({ state: 'applied', admittedEntries: 0 });
+        expect(reconciler.readDemand(link)).toBeNull();
+        await reconciler.dispose();
+    });
+
     it('rejects stale revisions and stale link generations', async () => {
         const onDemandChanges = vi.fn(async () => {});
         const reconciler = createExternalSessionStatusDemandReconciler({

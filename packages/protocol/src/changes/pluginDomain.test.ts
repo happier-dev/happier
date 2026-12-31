@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { answerReader } from '../json/storedReadSchema.js';
 
 import {
   ChangeEntrySchema,
   ChangeKindSchema,
+  ChangesResponseSchema,
   PluginDomainAvailabilityChangeHintSchema,
   PluginDomainChangeHintSchema,
   PluginDomainWebhookChangeHintSchema,
@@ -77,6 +79,20 @@ describe('pluginDomain AccountChange entries', () => {
         hint,
       })).toMatchObject({ kind: 'pluginDomain', hint });
     }
+  });
+
+  it('reads additive plugin changes without relaxing the publisher or accepting a mismatched identity', () => {
+    const hint = { pluginDomain: 'availability', pluginId: 'example.tasks' };
+    const entry = { cursor: 9, kind: 'pluginDomain', entityId: buildPluginDomainAccountChangeEntityId(hint), changedAt: 10, hint };
+    const newerEntry = { ...entry, hint: { ...hint, zzNewField: true }, zzNewField: true };
+    const page = { changes: [newerEntry], nextCursor: 9 };
+    const read = answerReader(ChangesResponseSchema);
+
+    expect(read.parse({ ...page, changes: [entry] })).toEqual({ ...page, changes: [entry] });
+    expect(ChangeEntrySchema.safeParse({ ...entry, hint: newerEntry.hint }).success).toBe(false);
+    expect(read.safeParse({ ...page, changes: [{ ...newerEntry, entityId: 'pluginDomain/example.other/availability' }] }).success).toBe(false);
+    expect(read.safeParse({ ...page, changes: [{ ...newerEntry, hint: { ...newerEntry.hint, pluginDomain: 'unknown' } }] }).success).toBe(false);
+    expect(read.parse(page)).toEqual({ ...page, changes: [entry] });
   });
 
   it('keeps availability and webhook invalidations content-free and level-triggered', () => {

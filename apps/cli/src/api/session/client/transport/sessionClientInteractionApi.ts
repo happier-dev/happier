@@ -63,7 +63,7 @@ import {
 import type { SessionCatchUpRequest } from '../../sessionChangesSyncOnConnect';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
 import { SessionInputAdmissionReceiptV1Schema, assertSessionInputAdmissionReceiptForRequest, assertSessionInputStartedWorkReturnV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readProtectedPendingInputAdmission, readSessionInputAuthority, readSessionInputSenderSessionIdV1, projectSettledSessionInputMeta, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { answerReader, createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5, PENDING_INPUT_PROTOCOL_VERSION_V7, PENDING_INPUT_PROTOCOL_VERSION_V8 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionBroadcastContainerSchema } from '@happier-dev/protocol/updates';
 import type { SessionInputRequest, SessionInputAuthority, SessionInputSettlementValidationV1, SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol';
@@ -75,6 +75,9 @@ import { findTranscriptEncryptedMessageByLocalIdV2 } from '../../transcriptMessa
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SessionInputDispatchAdmissionError } from '../../sessionInputDispatchAdmissionError';
 import type { DiscussionAddressingV1, DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
+
+const sessionHumanPresenceSnapshotAnswer = answerReader(SessionHumanPresenceSnapshotV1Schema);
+const sessionHumanPresenceVisibleReplaceAnswer = answerReader(SessionHumanPresenceVisibleReplaceResultV1Schema);
 
 export type SessionInputProviderDispatchReconciliation = Readonly<{
     localId: string;
@@ -1408,7 +1411,7 @@ export function createSessionClientInteractionApi(
                     v: 1, sessionIds: [deps.sessionId], pendingMessageEdits: [],
                 }, (raw) => {
                     if (!isCurrentSocket() || !socket.connected || pendingMessageEditHoldIds !== null) return;
-                    const result = SessionHumanPresenceVisibleReplaceResultV1Schema.safeParse(raw);
+                    const result = sessionHumanPresenceVisibleReplaceAnswer.safeParse(raw);
                     // Older strict presence servers refuse the additive opt-in.
                     // No edit can have been admitted there; ordinary Pending stays usable.
                     if (result.success && !result.data.ok
@@ -1422,7 +1425,7 @@ export function createSessionClientInteractionApi(
             });
             socket.on(SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, (raw) => {
                 if (!isCurrentSocket() || !socket.connected) return;
-                const parsed = SessionHumanPresenceSnapshotV1Schema.safeParse(raw);
+                const parsed = sessionHumanPresenceSnapshotAnswer.safeParse(raw);
                 if (!parsed.success || parsed.data.sessionId !== deps.sessionId
                     || parsed.data.pendingMessageEditHoldIds === undefined) return;
                 replacePendingMessageEditHoldIds(parsed.data.pendingMessageEditHoldIds);

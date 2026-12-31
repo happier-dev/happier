@@ -47,7 +47,7 @@ import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/
 import type { AutomationAssignmentChanges } from '@/daemon/automation/automationTypes';
 import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, AUTOMATION_SETTINGS_CHANGE_ENTITY_ID, AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID, buildMachineAutomationAssignmentResidencyChangeEntityIdV1, changeRowsAlreadyHeld, isAutomationDefinitionChangeV1, isChangesPageFull, readAutomationRunSummaryAutomationIdV1, readConnectedServicesAccountChangeV1, readPushedAccountChangesPageV1, readProviderAccountUsageRefreshRecordIdV1, readSessionWorkflowOriginChangedV1, readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/pluginDomain';
+import { safeParsePluginDomainChangeEntry } from '@happier-dev/protocol/changes/pluginDomain';
 import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { projectManagedActivityPresenceV1, type ActivityDecisionV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
@@ -9387,7 +9387,7 @@ export class ApiMachineClient {
                 }))];
                 const hasAutomationSourceChange = changes.some(isAutomationDefinitionChangeV1);
                 const webhookAdmissionPluginIds = [...new Set(changes.flatMap(change => {
-                    const parsed = PluginDomainChangeEntrySchema.safeParse(change);
+                    const parsed = safeParsePluginDomainChangeEntry(change);
                     return parsed.success && (parsed.data.hint.pluginDomain === 'webhook'
                         || parsed.data.hint.pluginDomain === 'availability') ? [parsed.data.hint.pluginId] : [];
                 }))];

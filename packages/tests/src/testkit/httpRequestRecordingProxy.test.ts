@@ -9,6 +9,7 @@ import { brotliCompressSync, gzipSync } from 'node:zlib';
 
 import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -83,6 +84,8 @@ describe('startHttpRequestRecordingProxy', () => {
     };
     const access = { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' };
     const update = { id: 'update', seq: 1, createdAt: 3, body: { t: 'update-machine', machineId: 'machine', access } };
+    const hint = { pluginDomain: 'availability', pluginId: 'example.tasks' };
+    const change = { kind: 'pluginDomain', cursor: 9, changedAt: 10, entityId: buildPluginDomainAccountChangeEntityId(hint), hint };
     const request = '4212' + JSON.stringify([SOCKET_RPC_EVENTS.REQUEST, {
       method: 'machine:stop',
       machineAdmission: { v: 1, actorAccountId: 'owner' },
@@ -91,11 +94,11 @@ describe('startHttpRequestRecordingProxy', () => {
     const target = createServer((req, res) => {
       if (req.url?.startsWith(socketPath)) {
         res.setHeader('content-type', 'text/plain');
-        res.end('2\x1e42["update",' + JSON.stringify(update) + ']\x1e' + request);
+        res.end('2\x1e42["update",' + JSON.stringify(update) + ']\x1e' + request + '\x1e4313[{"ok":true}]');
         return;
       }
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ rows: [row] }));
+      res.end(JSON.stringify({ rows: [row], changes: [change] }));
     });
     const updates = new WebSocketServer({ server: target });
     updates.on('connection', (ws) => {
@@ -105,8 +108,9 @@ describe('startHttpRequestRecordingProxy', () => {
     await listen(target);
     const address = target.address();
     if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+    let mode: true | 'socket-ack' = true;
     const proxy = await startHttpRequestRecordingProxy({
-      targetBaseUrl: `http://127.0.0.1:${address.port}`, simulateNewerHome: true,
+      targetBaseUrl: `http://127.0.0.1:${address.port}`, simulateNewerHome: () => mode,
     });
     const ws = new WebSocket(proxy.baseUrl.replace('http:', 'ws:') + socketPath + '?EIO=4&transport=websocket');
     try {
@@ -117,7 +121,7 @@ describe('startHttpRequestRecordingProxy', () => {
         zzNewField: true,
       };
       expect(await (await fetch(proxy.baseUrl + '/v2/changes')).json()).toEqual({
-        rows: [expanded], zzNewField: true,
+        rows: [expanded], changes: [{ ...change, hint: { ...hint, zzNewField: true }, zzNewField: true }], zzNewField: true,
       });
       for (const path of [
         '/v1/auth/request',
@@ -126,7 +130,7 @@ describe('startHttpRequestRecordingProxy', () => {
         '/v2/sessions/data-key/envelopes/due',
         '/v2/sessions/test-session/data-key/envelopes',
       ]) {
-        expect(await (await fetch(proxy.baseUrl + path)).json(), path).toEqual({ rows: [row] });
+        expect(await (await fetch(proxy.baseUrl + path)).json(), path).toEqual({ rows: [row], changes: [change] });
       }
       const expandedUpdate = { ...update, zzNewField: true, body: {
         ...update.body, zzNewField: true, access: { ...access, zzNewField: true,
@@ -142,6 +146,13 @@ describe('startHttpRequestRecordingProxy', () => {
       expect(UpdateContainerSchema.parse(event[1]).body).toMatchObject({
         t: 'update-machine', machineId: 'machine', access,
       });
+
+      mode = 'socket-ack';
+      expect(await (await fetch(proxy.baseUrl + '/v2/changes')).json()).toEqual({ rows: [row], changes: [change] });
+      const acknowledgementOnly = await (await fetch(proxy.baseUrl + socketPath + '?EIO=4&transport=polling')).text();
+      expect(acknowledgementOnly.split('\x1e')).toEqual([
+        '2', '42["update",' + JSON.stringify(update) + ']', request, '4313[{"ok":true,"zzNewField":true}]',
+      ]);
     } finally {
       ws.terminate();
       for (const client of updates.clients) client.terminate();

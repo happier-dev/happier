@@ -83,6 +83,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
   }>) | null = null;
   let journey: FinJourneyFixture | null = null;
   let tokenServer: ConnectedServiceRecoveryTokenServer | null = null;
+  let newerHomeReplacement: Awaited<ReturnType<typeof replaceService>> | undefined;
   /** The five-hour limit the provider reports for the account; null answers that it can't be read. */
   let fiveHourLimit: Readonly<{ utilization: number; resets_at: string | null }> | null = null;
   let rpcSocket: SocketCollector | null = null;
@@ -91,8 +92,9 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     rpcSocket?.close();
     rpcSocket = null;
     try {
-      await journey?.stop();
+      try { await newerHomeReplacement?.stop(); } finally { await journey?.stop(); }
     } finally {
+      newerHomeReplacement = undefined;
       await tokenServer?.stop();
       fixture = null;
       journey = null;
@@ -114,7 +116,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
         expires_in: 3600, token_type: 'Bearer', scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
       } }),
     });
-    let simulateNewerHome = false;
+    let simulateNewerHome: boolean | 'socket-ack' = false;
     const creationCases = [
       ['organizationPlacement'],
       ['launchWitness'],
@@ -231,7 +233,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       providerAccountId: 'acct-claude-usage-limit', providerOrganizationId: 'org-claude-usage-limit', expiresAt: Date.now() + 3600_000,
     });
     const enrolledFixture = fixture;
-    const spawnLimitedSession = () => spawnConnectedClaudeSession({ fixture: enrolledFixture, sessionId: randomUUID(), profileId: 'work' });
+    const spawnLimitedSession = (target = enrolledFixture) =>
+      spawnConnectedClaudeSession({ fixture: target, sessionId: randomUUID(), profileId: 'work' });
     if (options.newerHome) {
       // Only the two named sections are changed in these birth receipts.
       for (const sections of creationCases) {
@@ -248,16 +251,40 @@ describe('core e2e: Claude due usage-limit continuation', () => {
         expect(listed.data.children?.filter(child => child.happySessionId === id), sections.join(' + ')).toHaveLength(1);
       }
       console.info('Newer Home creation: original Session ID and one start in each of 3 cases');
-      simulateNewerHome = true;
     }
-    return { testDir, account, home: journey, enrolled, daemonEnv, fakeClaudeLogPath, spawnLimitedSession };
+    return { testDir, account, home: journey, enrolled, daemonEnv, fakeClaudeLogPath, spawnLimitedSession,
+      enableNewerHome: (mode: true | 'socket-ack') => { simulateNewerHome = mode; } };
   }
 
   async function startLimitedSession(options: LimitFixtureOptions = {}): Promise<{ sessionId: string; initialPrompt: string; runnerPid: number }> {
     const prepared = await prepareLimitedDaemon(options);
     if (!fixture) throw new Error('Missing enrolled daemon');
-    const sessionId = await prepared.spawnLimitedSession();
-    if (options.newerHome) await exerciseNewerHomeSession(sessionId, await prepared.account.executeFromEnrolledCli(prepared.enrolled));
+    if (options.newerHome) {
+      prepared.enableNewerHome('socket-ack');
+      newerHomeReplacement = await replaceService(prepared, 'graceful stop', { keepProviderProofPending: true });
+      fixture = { ...fixture, daemon: newerHomeReplacement, daemonPort: newerHomeReplacement.state.httpPort,
+        controlToken: newerHomeReplacement.state.controlToken };
+      expect(newerHomeReplacement.state.pid).not.toBe(prepared.enrolled.daemon.state.pid);
+      expect(prepared.home.requestProxy?.upgradedMessages().some(packet =>
+        /^43\d+\[/.test(packet) && packet.includes('"zzNewField":true')
+        && packet.includes('"v":1') && packet.includes('"result":"success"') && packet.includes('"revision":')),
+      'Fixture delivered an augmented readiness acknowledgement to the replacement computer').toBe(true);
+      console.info('Newer Home: restarted computer ready with additive socket acknowledgements');
+    }
+    const sessionId = await prepared.spawnLimitedSession(fixture);
+    if (options.newerHome) {
+      const execute = await prepared.account.executeFromEnrolledCli(prepared.enrolled);
+      const machineId = prepared.enrolled.target.machineId;
+      await exerciseNewerHomeSession(sessionId, (actionId, input) => execute(actionId, input, {
+        externalActionTarget: { kind: 'machine', machineId,
+          project: { machineId, directory: prepared.enrolled.workspaceDir } },
+      }), () => {
+        expect(prepared.home.requestProxy?.upgradedMessages().some(packet =>
+          /^43\d+\[/.test(packet) && packet.includes('"zzNewField":true')),
+        'Fixture delivered an augmented socket acknowledgement before the first reply').toBe(true);
+        prepared.enableNewerHome(true);
+      });
+    }
     const initialPrompt = `${limitPromptPrefix}${randomUUID()}`;
     const initialLocalId = randomUUID();
     const { crypto } = await readSessionContent(sessionId);
@@ -296,6 +323,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
   async function exerciseNewerHomeSession(
     sessionId: string,
     execute: Awaited<ReturnType<Awaited<ReturnType<FinJourneyFixture['createAccount']>>['executeFromEnrolledCli']>>,
+    afterFirstReply: () => void,
   ): Promise<void> {
     async function sendAndReadReply(message: string) {
       const before = (await fetchMessagesSince({
@@ -326,7 +354,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       });
     }
     await sendAndReadReply('Answer in the newly created Session');
-    console.info('Newer Home: first reply');
+    console.info('Newer Home: first reply after restarting the computer');
+    afterFirstReply();
     const stop = await execute(SESSION_STOP_ACTION_ID_V1, { sessionId });
     if (!stop.ok) throw new Error(`Session stop refused (${stop.errorCode})`);
     await waitFor(async () => !(await readSessionContent(sessionId)).session.active,
@@ -890,7 +919,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
   type Replacement = 'graceful stop' | 'SIGKILL';
   type DetachedLimitFixture = Awaited<ReturnType<typeof prepareLimitedDaemon>>;
   async function replaceService({ testDir, home, enrolled, daemonEnv, fakeClaudeLogPath }: DetachedLimitFixture, stop: Replacement,
-    options: Readonly<{ offline?: true; original?: typeof enrolled.daemon }> = {}) {
+    options: Readonly<{ offline?: true; original?: typeof enrolled.daemon; keepProviderProofPending?: true }> = {}) {
     return await replaceTestDaemonWithoutStoppingSessions({
       testDir: resolve(testDir, options.original ? 'second-replacement' : 'replacement'), happyHomeDir: enrolled.homeDir,
       originalDaemon: options.original ?? enrolled.daemon, requireMachineControlReady: !options.offline,
@@ -898,7 +927,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       ...(stop === 'graceful stop' ? { shutdown: 'graceful' } : {}),
       afterOriginalDaemonExit: () => {
         if (options.offline) home.homeConnection?.interrupt();
-        return writeFile(fakeClaudeLogPath + '.accept', '');
+        if (!options.keepProviderProofPending) return writeFile(fakeClaudeLogPath + '.accept', '');
       },
       env: {
         ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',

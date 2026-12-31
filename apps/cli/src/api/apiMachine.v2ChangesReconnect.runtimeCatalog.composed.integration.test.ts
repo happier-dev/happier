@@ -978,8 +978,9 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             expect(sourcesInvalidated).toHaveBeenCalledTimes(1);
             events.length = 0;
             cursor++;
-            changes = [{ cursor, kind: 'pluginDomain', entityId: 'pluginDomain/example.tasks/availability', changedAt: 1,
-                hint: { pluginDomain: 'availability', pluginId: 'example.tasks' } }];
+            const newerChange = { cursor, kind: 'pluginDomain', entityId: 'pluginDomain/example.tasks/availability', changedAt: 1,
+                hint: { pluginDomain: 'availability', pluginId: 'example.tasks', zzNewField: true }, zzNewField: true };
+            changes = [newerChange];
             await sync();
             expect(events).toEqual(['wake', 'cursor']);
             events.length = 0;

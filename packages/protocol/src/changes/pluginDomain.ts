@@ -1,3 +1,4 @@
+import { answerReader } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -143,3 +144,9 @@ export const PluginDomainChangeEntrySchema = lazyZodSchema(() => z.strictObject(
   }
 })));
 export type PluginDomainChangeEntry = z.infer<typeof PluginDomainChangeEntrySchema>;
+
+const pluginDomainChangeEntryAnswer = answerReader(PluginDomainChangeEntrySchema);
+
+export function safeParsePluginDomainChangeEntry(value: unknown): ReturnType<typeof PluginDomainChangeEntrySchema.safeParse> {
+  return pluginDomainChangeEntryAnswer.safeParse(value);
+}

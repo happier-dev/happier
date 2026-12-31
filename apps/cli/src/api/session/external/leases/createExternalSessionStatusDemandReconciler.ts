@@ -1,7 +1,10 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { ExternalSessionStatusDemandDaemonMessageV1Schema, isExternalSessionStatusDemandRevisionNewerV1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 import type { ExternalSessionStatusDemandDaemonMessageV1, ExternalSessionStatusDemandLevelV1 } from '@happier-dev/protocol';
 
 import { computeExponentialBackoffMs } from '@/subprocess/supervision/backoff';
+
+const externalSessionStatusDemandMessageAnswer = answerReader(ExternalSessionStatusDemandDaemonMessageV1Schema);
 
 export type ExternalSessionStatusDemandChange = Readonly<{
     sessionId: string;
@@ -394,7 +397,7 @@ export function createExternalSessionStatusDemandReconciler(
             | Readonly<{ state: 'invalid-message' }>
             | Readonly<{ state: 'disposed' }>
         > {
-            const parsed = ExternalSessionStatusDemandDaemonMessageV1Schema.safeParse(message);
+            const parsed = externalSessionStatusDemandMessageAnswer.safeParse(message);
             if (!parsed.success) {
                 return Promise.resolve({ state: 'invalid-message' });
             }

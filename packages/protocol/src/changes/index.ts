@@ -69,6 +69,7 @@ export {
   PluginDomainSettingsChangeHintSchema,
   PluginDomainWebhookChangeHintSchema,
   buildPluginDomainAccountChangeEntityId,
+  safeParsePluginDomainChangeEntry,
   type PluginDomainAvailabilityChangeHint,
   type PluginDomainChangeEntry,
   type PluginDomainChangeHint,
@@ -466,14 +467,14 @@ export const SessionOrganizationChangeHintSchema = lazyZodSchema(() => z.looseOb
 
 export type SessionOrganizationChangeHint = z.infer<typeof SessionOrganizationChangeHintSchema>;
 
-export const ChangeEntrySchema = lazyZodSchema(() => z.strictObject({
+const NonPluginChangeEntrySchema = lazyZodSchema(() => z.strictObject({
   cursor: z.number().check(z.int(), z.minimum(0)),
   kind: z.string().check(z.trim(), z.minLength(1)),
   entityId: z.string(),
   changedAt: z.number().check(z.int(), z.minimum(0)),
   hint: z.optional(z.nullable(z.unknown())),
 }).check(z.superRefine((entry, context) => {
-  if (entry.kind === 'pluginDomain' && !PluginDomainChangeEntrySchema.safeParse(entry).success) {
+  if (entry.kind === 'pluginDomain') {
     context.addIssue({
       code: "custom",
       message: 'Invalid pluginDomain AccountChange entry.',
@@ -496,6 +497,12 @@ export const ChangeEntrySchema = lazyZodSchema(() => z.strictObject({
     }
   }
 })));
+
+// Keep the hint shape visible to additive answer readers.
+export const ChangeEntrySchema = lazyZodSchema(() => z.union([
+  NonPluginChangeEntrySchema,
+  PluginDomainChangeEntrySchema,
+]));
 
 export type ChangeEntry = z.infer<typeof ChangeEntrySchema>;
 

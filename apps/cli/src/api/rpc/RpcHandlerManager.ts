@@ -6,6 +6,7 @@ import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions
 import { isPluginError, type PluginErrorContractData } from '@happier-dev/protocol/plugins/errors';
 import { createSocketRpcAbortError, createSocketRpcContinuation, type SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 import { SocketRpcContinuationReturnV1Schema, SocketRpcRegistrationBatchReceiptV1Schema, supportsSocketRpcResponseContentV1 } from '@happier-dev/protocol/socketRpc';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PendingNativeAnswerV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { openWorkspaceSyncTargetOperationContinuation } from './workspaceSyncOperationContinuation';
 import { isExecutionRunStartRpcPurpose, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -164,6 +165,8 @@ type RequestDiagnostic = {
         causeCode?: string;
     }>;
 };
+
+const socketRpcRegistrationBatchReceiptAnswer = answerReader(SocketRpcRegistrationBatchReceiptV1Schema);
 
 // One family table owns both request decoding and response encoding. Dual-use
 // reads retain ordinary encrypted client admission; the other families are Home-only.
@@ -2074,7 +2077,7 @@ export class RpcHandlerManager {
             });
             socket.on(SOCKET_RPC_EVENTS.REGISTERED_BATCH, (data: unknown) => {
                 if (this.socket !== socket || !this.initialRegistrationOffer) return;
-                const receipt = SocketRpcRegistrationBatchReceiptV1Schema.safeParse(data);
+                const receipt = socketRpcRegistrationBatchReceiptAnswer.safeParse(data);
                 if (!receipt.success) return;
                 this.initialRegistrationOffer = null;
                 for (const rejection of receipt.data.rejected) onRegistrationError(rejection);

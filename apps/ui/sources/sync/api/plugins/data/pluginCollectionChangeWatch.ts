@@ -2,7 +2,7 @@ import type { PlannedKvAction } from '@/sync/runtime/orchestration/changesPlanne
 import type { PluginAccountDataObservationV1, PluginAccountDataChangeV1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
 import { buildTaskResourceChangeEntityIdV1, readTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { classifyAccountJsonKvKey } from '@happier-dev/protocol/account/accountJsonKv';
-import { ChangeEntrySchema, PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes';
+import { ChangeEntrySchema, safeParsePluginDomainChangeEntry } from '@happier-dev/protocol/changes';
 import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/changes/pluginDomain';
 import type { PluginCollectionInvalidation } from '@happier-dev/plugin-sdk/collections';
 
@@ -200,7 +200,7 @@ export function publishActivePluginCollectionChanges(
             }
             continue;
         }
-        const parsed = PluginDomainChangeEntrySchema.safeParse(rawChange);
+        const parsed = safeParsePluginDomainChangeEntry(rawChange);
         if (!parsed.success) continue;
         if (parsed.data.hint.pluginDomain === 'dataKv') {
             const { hint, cursor } = parsed.data;

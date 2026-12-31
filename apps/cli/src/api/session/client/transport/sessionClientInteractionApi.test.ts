@@ -302,7 +302,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     socket.trigger('session-human-presence:snapshot', { ...snapshot(['other-session']), sessionId: 's2' });
     socket.trigger('session-human-presence:snapshot', { ...snapshot(['malformed']), viewers: 'invalid' });
     expect(api.getPendingMessageEditHoldIds()).toBeNull();
-    socket.trigger('session-human-presence:snapshot', snapshot(['editing']));
+    socket.trigger('session-human-presence:snapshot', { ...snapshot(['editing']), zzNewField: true });
     expect(api.getPendingMessageEditHoldIds()).toEqual(['editing']);
     const live = api.getPendingMessageEditHoldIds();
     socket.trigger('session-human-presence:snapshot', snapshot(['editing']));
@@ -333,7 +333,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       socket.trigger('connect');
       const acknowledge = socket.emit.mock.calls.at(-1)?.[2];
       if (typeof acknowledge !== 'function') throw new Error('Presence declaration did not expose its acknowledgement');
-      acknowledge({ v: 1, ok: false, errorCode });
+      acknowledge({ v: 1, ok: false, errorCode, zzNewField: true });
       expect(api.getPendingMessageEditHoldIds()).toEqual(errorCode === 'UNAVAILABLE' ? null : []);
     },
   );

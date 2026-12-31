@@ -17,7 +17,7 @@ import {
     type PluginAvailabilityMaterializationsReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
-import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes';
+import { safeParsePluginDomainChangeEntry } from '@happier-dev/protocol/changes';
 
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { ServerFetchReadSupersededError, type ServerFetch } from '@/sync/http/client';
@@ -264,7 +264,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
     const invalidate = (changes: readonly unknown[]): readonly string[] => {
         const affectedPluginIds = new Set<string>();
         for (const change of changes) {
-            const parsed = PluginDomainChangeEntrySchema.safeParse(change);
+            const parsed = safeParsePluginDomainChangeEntry(change);
             if (!parsed.success || parsed.data.hint.pluginDomain !== 'availability') continue;
             affectedPluginIds.add(parsed.data.hint.pluginId);
         }

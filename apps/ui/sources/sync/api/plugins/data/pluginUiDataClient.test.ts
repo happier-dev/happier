@@ -1291,10 +1291,14 @@ it('pushes configured health result batches without per-row reads or equal-resul
             kvKey: healthResultCheckpointKey(id), lifetime, onInvalidated: listener }).dispose,
         publish: value => published.push(value) });
     const reads = () => harness.transport.mock.calls.filter(([path]) => path === '/v1/account/plugin-storage/' + pluginId).length;
-    const { buildPluginDomainAccountChangeEntityId, PluginDomainChangeEntrySchema } = await import('@happier-dev/protocol/changes');
-    const hint = (cursor: number, id: string) => publishActivePluginCollectionChanges([PluginDomainChangeEntrySchema.parse({ kind: 'pluginDomain', changedAt: 1,
-        entityId: buildPluginDomainAccountChangeEntityId({ pluginDomain: 'dataKv', pluginId, keys: [id] }),
-        cursor, hint: { pluginDomain: 'dataKv', pluginId, keys: [id] } })]);
+    const { buildPluginDomainAccountChangeEntityId } = await import('@happier-dev/protocol/changes');
+    const hint = (cursor: number, id: string) => {
+        const changeHint = { pluginDomain: 'dataKv', pluginId, keys: [id] };
+        const change = { kind: 'pluginDomain', changedAt: 1, cursor,
+            entityId: buildPluginDomainAccountChangeEntityId(changeHint), zzNewField: true,
+            hint: { ...changeHint, zzNewField: true } };
+        publishActivePluginCollectionChanges([change]);
+    };
     try {
         await vi.waitFor(() => expect(published).toHaveLength(1));
         expect(reads()).toBe(1);

@@ -242,7 +242,8 @@ function isNewerHomeRoute(path: string): boolean {
   return !newerHomeExclusions.routes.some(({ pattern }) => pattern.test(path));
 }
 
-function rewriteNewerHomeSocketPacket(packet: string): string {
+function rewriteNewerHomeSocketPacket(packet: string, acknowledgementsOnly = false): string {
+  if (acknowledgementsOnly && !packet.startsWith('43')) return packet;
   // Only application events and acknowledgements have JSON. Engine.IO and Socket.IO
   // open, connect, heartbeats, and binary packets carry transport state.
   const at = packet.indexOf('[', 2);
@@ -378,7 +379,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   /** Retain what upgraded connections deliver, so a test can read what a daemon receives over its socket. */
   captureUpgradedMessages?: boolean;
   /** Add a future field to JSON answer and Socket.IO event objects at the test boundary. */
-  simulateNewerHome?: boolean | (() => boolean);
+  simulateNewerHome?: boolean | (() => boolean | 'socket-ack');
   /** Return true to close this tunnel before forwarding the chunk with the matched packet. */
   disconnectBeforeWebSocketMessage?: (direction: 'toGuest' | 'fromGuest', message: string, connection: object) => boolean;
   /**
@@ -410,7 +411,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   const newerHomeRewriter: NonNullable<typeof params.rewriteResponseBody> = {
     when: (request) => request.method !== 'HEAD' && isNewerHomeRoute(request.path),
     rewrite: (request, body) => isSocketIoPath(request.path)
-      ? body.split('\x1e').map(rewriteNewerHomeSocketPacket).join('\x1e')
+      ? body.split('\x1e').map(packet => rewriteNewerHomeSocketPacket(packet, newerHomeEnabled() === 'socket-ack')).join('\x1e')
       : rewriteNewerHomeJson(body, request.path),
   };
   if (target.protocol !== 'http:') {
@@ -659,7 +660,9 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     const headers = { ...req.headers, host: target.host };
     // A rewritten body is composed from decoded text, so ask upstream for identity encoding.
     // Only eligible requests pay that cost; every other request streams as it did before.
-    const simulateNewerHome = newerHomeEnabled() && newerHomeRewriter.when(snapshot(entry));
+    const newerHome = newerHomeEnabled();
+    const simulateNewerHome = newerHomeRewriter.when(snapshot(entry))
+      && (newerHome === true || (newerHome === 'socket-ack' && isSocketIoPath(entry.path)));
     if (rewriteResponseBody || simulateNewerHome) headers['accept-encoding'] = 'identity';
     const upstream = httpRequest({
       protocol: target.protocol,
@@ -788,7 +791,10 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
       const rewriteSocket = params.simulateNewerHome !== undefined && params.simulateNewerHome !== false
         && isSocketIoPath(entry.path);
       const outbound = rewriteSocket
-        ? createNewerHomeSocketRewriter(packet => newerHomeEnabled() ? rewriteNewerHomeSocketPacket(packet) : packet)
+        ? createNewerHomeSocketRewriter(packet => {
+            const newerHome = newerHomeEnabled();
+            return newerHome ? rewriteNewerHomeSocketPacket(packet, newerHome === 'socket-ack') : packet;
+          })
         : upstream;
       if (rewriteSocket) {
         outbound.once('error', (error) => {
