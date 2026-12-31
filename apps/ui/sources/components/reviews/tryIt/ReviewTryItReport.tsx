@@ -106,13 +106,15 @@ export type ReviewTryItReportProps = Readonly<{
  * the recording, the tester, the target and the words all follow from it.
  */
 export const ReviewTryItReport = React.memo(function ReviewTryItReport(props: ReviewTryItReportProps) {
-  const { findings, focus, testers } = props;
+  const { findings, focus, testers: reported } = props;
+  // A tester without a step has nothing to stand at; it only says what it couldn't cover.
+  const testers = React.useMemo(() => reported.filter(tester => tester.report.steps.length > 0), [reported]);
   const expectations = React.useMemo(() => projectTryItExpectations(testers), [testers]);
   const [selection, setSelection] = React.useState<TryItSelection | null>(() => focus && asSelection(focus));
   const first = React.useMemo(() => readTryItSelection(testers, expectations, firstTryItSelection(expectations)), [expectations, testers]);
   const current = React.useMemo(() => readTryItSelection(testers, expectations, selection) ?? first, [expectations, first, selection, testers]);
-  if (!current) return null;
-  return <OpenedTryItReport {...props} expectations={expectations} current={current} findings={findings} onSelect={setSelection} />;
+  if (!current) return <TryItNotCovered testers={reported} />;
+  return <OpenedTryItReport {...props} testers={testers} reported={reported} expectations={expectations} current={current} findings={findings} onSelect={setSelection} />;
 });
 
 function keptRecording(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): ReviewTryItRecordingV1 | null {
@@ -128,6 +130,8 @@ function asSelection(step: ReviewTryItStepRefV1): TryItSelection {
 }
 
 function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
+  /** Everybody who reported, also without a step. */
+  reported: readonly TryItTester[];
   expectations: readonly TryItExpectation[];
   current: NonNullable<ReturnType<typeof readTryItSelection>>;
   onSelect: (selection: TryItSelection) => void;
@@ -341,7 +345,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
         leads={big.state === 'open'} title={step.title} caption={place < 0 ? step.title : `${place + 1}. ${step.title}`} screenRef={big.to} onClose={big.close} /> : card('big')}
     </FillTryItBigView>}
     <TryItFacts tester={tester} testers={testers} target={target} host={host} code={code} finishedAt={step.carriedFrom ? triedIn?.finishedAt ?? null : tester.finishedAt} serverId={props.lifetime?.scope.serverId} narrow={stacked} />
-    <TryItNotCovered testers={testers} />
+    <TryItNotCovered testers={props.reported} />
     {props.onKeepAll && expectations.length > 1 && expectations.every(item => item.verdict === 'passed') ? <TryItKeepAll onPress={props.onKeepAll} /> : null}
   </View>;
 }

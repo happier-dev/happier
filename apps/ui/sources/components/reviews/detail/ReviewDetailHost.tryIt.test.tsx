@@ -28,7 +28,7 @@ afterEach(async () => { await standardCleanup(); await fixture?.dispose(); fixtu
 const stepOf = (reviewId: string): ReviewTryItStepRefV1 => ({ reviewId, roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-5',
   targetId: 'desktop', occurrence: 1, attempt: 1 });
 
-async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed'; step?: string; focusThreadId?: string; access?: 'view'; workflow?: boolean }>) {
+async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed'; step?: string; focusThreadId?: string; access?: 'view'; workflow?: boolean; onlyNotCovered?: string }>) {
   const root = buildReviewCommentFixture({ id: 'qa-finding', threadId: 'qa-finding', reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1,
     findingIdentity: 'a'.repeat(64), evidence: [{ kind: 'tryIt', ...stepOf(reviewId) }],
     finding: { id: 'qa-finding', title: 'Renaming shows every transaction', summary: 'The filter is lost', severity: 'high', category: 'correctness' } });
@@ -39,7 +39,8 @@ async function open(reviewId: string, options: Readonly<{ tester?: boolean; fail
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Add saved filters' },
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: options.failed ? 'failed' : 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['qa'], reviewerDisplayNames: { qa: 'QA' }, runs: options.workflow ? [{ kind: 'workflow', runId: '11111111-1111-4111-8111-111111111111' }] : [],
       ...(options.failed ? { tryItReviewerIds: ['qa'] } : {}),
-      reviewerOutcomes: [{ reviewerId: 'qa', outcome: options.failed ? 'failed' : 'completed', ...(options.failed || options.tester === false ? {} : { tryIt: buildReviewTryItReportFixture({ recording: 'unavailable', story: options.story }) }) }] }] }),
+      reviewerOutcomes: [{ reviewerId: 'qa', outcome: options.failed ? 'failed' : 'completed', ...(options.failed || options.tester === false ? {} : { tryIt: options.onlyNotCovered ? { v: 1, targets: [], scenarios: [], recordings: [], steps: [], notCovered: [options.onlyNotCovered] }
+        : buildReviewTryItReportFixture({ recording: 'unavailable', story: options.story }) }) }] }] }),
     ownerAccountId: 'alice', access: options.access ?? 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   return await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} step={options.step} focusThreadId={options.focusThreadId} />);
@@ -86,6 +87,16 @@ it('calls a tester that could not start a tester', async () => {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:runs')).not.toBeNull());
     expect(screen.getTextContent()).toContain('Testers');
     expect(screen.getTextContent()).not.toMatch(/reviewer|read the/i);
+  } finally { await screen.unmount(); }
+});
+
+it('says what a tester could not cover when it carried out no step', async () => {
+  const screen = await open('only-not-covered', { onlyNotCovered: 'The tester did not return a readable Try it report.' });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:not-covered')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('The tester did not return a readable Try it report.');
   } finally { await screen.unmount(); }
 });
 

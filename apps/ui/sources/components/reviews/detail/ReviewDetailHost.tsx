@@ -167,7 +167,7 @@ import { readTryItStepRouteParam, writeTryItStepRouteParam } from '../tryIt/tryI
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { readReviewNextCode } from './useReviewCheckout';
 import { ReviewTryItShortcuts } from '../tryIt/ReviewTryItShortcuts';
-import { readFindingTryItSteps, useReviewTryIt } from '../tryIt/useReviewTryIt';
+import { readFindingTryItSteps, saysWhatWasTried, useReviewTryIt } from '../tryIt/useReviewTryIt';
 import { ReviewPagePluginContent } from '../plugins/ReviewPluginContent';
 import type { PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
 
@@ -750,7 +750,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const humanActions = useReviewHumanActions(scope, human);
   const storedRound = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
   const isDocumentReview = storedRound?.subject?.kind === 'document' || review?.subjectKind === 'document';
-  const hasTester = storedRound?.reviewerOutcomes?.some(outcome => (outcome.tryIt?.steps.length ?? 0) > 0) ?? false;
+  const hasTester = storedRound?.reviewerOutcomes?.some(outcome => saysWhatWasTried(outcome.tryIt)) ?? false;
   // Only a captured comparison has a Walkthrough (a Document, or an older round, has none).
   const hasWalkthrough = Boolean(storedRound?.comparisonCapture);
   // A round nobody tried the app for has no QA tab, whatever the address or the round before it said.

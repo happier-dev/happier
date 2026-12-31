@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import type { ReviewTryItReportV1, ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
@@ -10,6 +10,11 @@ import type { ReviewRoundReviewer } from '../reviewRoundReviewers';
 import type { TryItFinding, TryItTester } from './tryItReport';
 import { countTryIt, projectTryItExpectations } from './tryItReport';
 import { tryItFact } from './tryItWords';
+
+/** A tester that carried out no step still says what it couldn't cover. */
+export function saysWhatWasTried(report: ReviewTryItReportV1 | undefined): report is ReviewTryItReportV1 {
+  return report !== undefined && (report.steps.length > 0 || report.notCovered.length > 0);
+}
 
 /** The tried steps a finding is proven by. */
 export function readFindingTryItSteps(comment: Pick<ReviewCommentV1, 'evidence'> | undefined): readonly ReviewTryItStepRefV1[] {
@@ -36,7 +41,7 @@ export function useReviewTryIt(input: Readonly<{
     const byId = new Map(reviewers?.map(reviewer => [reviewer.reviewerId, reviewer]));
     return previousTesters.current = retainKeyedRows(previousTesters.current, outcomes?.flatMap((outcome): TryItTester[] => {
       const reviewer = byId.get(outcome.reviewerId);
-      return outcome.tryIt && outcome.tryIt.steps.length > 0 ? [{ rowId: outcome.reviewerId, name: reviewer?.name ?? outcome.reviewerId, agentId: reviewer?.agentId ?? null, model: readReviewerModel(reviewer),
+      return saysWhatWasTried(outcome.tryIt) ? [{ rowId: outcome.reviewerId, name: reviewer?.name ?? outcome.reviewerId, agentId: reviewer?.agentId ?? null, model: readReviewerModel(reviewer),
         finishedAt: reviewer?.finishedAt ?? null, report: outcome.tryIt }] : [];
     }) ?? [], tester => tester.rowId);
   }, [outcomes, reviewers]);
