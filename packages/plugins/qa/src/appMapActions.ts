@@ -1,0 +1,81 @@
+import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { encodeBase64, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { APP_FEATURE_PAGE_FOLDER, parseAppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
+import { z } from 'zod/v4';
+
+import { APP_MAP_ACTION_IDS } from './appMapActionIds.js';
+import { AppMapReadInputSchema, AppMapReadResultSchema, type AppMapReadResult } from './appMapReadContract.js';
+
+export const appMapCheckoutAccess = {
+    id: 'qa-app-map-checkout', capability: 'filesystem',
+    reason: 'Read app feature pages and their pictures from the selected project checkout.',
+    scope: { locations: [{ root: 'workspace' }], access: ['read'] },
+} as const;
+
+async function readAppMap(
+    { workspaceId, machineId, pictures }: z.infer<typeof AppMapReadInputSchema>,
+    context: PluginInvocationContext,
+): Promise<AppMapReadResult> {
+    try {
+        const checkout = await context.services.worktreeEnvironment?.admitCheckout?.({ workspaceId, machineId, access: 'read' });
+        if (!checkout) return { state: 'unavailable', reason: 'no_checkout' };
+        const entries = await checkout.listDirectory(APP_FEATURE_PAGE_FOLDER) ?? [];
+        const files = new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.name));
+        const pageNames = [...files].filter(file => file.endsWith('.md') && file.length > 3).map(file => file.slice(0, -3));
+        const knownNames = new Set(pageNames);
+        const pictureNames = [...new Set(pictures)].filter(name => knownNames.has(name) && files.has(`${name}.png`));
+        const paths = [...pageNames.map(name => `${name}.md`), ...pictureNames.map(name => `${name}.png`)]
+            .map(file => `${APP_FEATURE_PAGE_FOLDER}/${file}`);
+        const contents = paths.length ? await checkout.readFiles(paths) : [];
+        const decoder = new TextDecoder('utf-8', { fatal: true });
+        const pages = pageNames.flatMap((name, index) => {
+            const bytes = contents[index];
+            if (!bytes) return [];
+            let text: string;
+            try { text = decoder.decode(bytes); } catch { return []; }
+            const page = parseAppFeaturePageV1(name, text);
+            return page ? [page] : [];
+        });
+        const pagesWithPicture = new Set(pages.filter(page => page.picture).map(page => page.name));
+        return {
+            state: 'ready', pages, unreadable: pageNames.length - pages.length,
+            ...(pictures ? { pictures: pictureNames.flatMap((name, index) => {
+                const bytes = contents[pageNames.length + index];
+                return bytes && pagesWithPicture.has(name) ? [{ name, pngBase64: encodeBase64(bytes) }] : [];
+            }) } : {}),
+        };
+    } catch (error) {
+        context.signal.throwIfAborted();
+        // Preserve host authorization refusals. Filesystem failures make this checkout unreadable.
+        if (error instanceof PluginError) throw error;
+        return { state: 'unavailable', reason: 'unreadable' };
+    }
+}
+
+function actionSchema(schema: z.core.$ZodType): PluginJsonSchema {
+    return JSON.parse(JSON.stringify(z.toJSONSchema(schema, { target: 'draft-07' })));
+}
+
+export const appMapActions = {
+    [APP_MAP_ACTION_IDS.read]: {
+        title: 'Read app map',
+        execution: { target: 'daemon' },
+        scopes: ['global', 'machine'],
+        surfaces: ['plugin'],
+        dangerLevel: 'safe',
+        readOnly: true,
+        returnsContent: 'files',
+        hostAccess: [appMapCheckoutAccess.id],
+        inputSchema: actionSchema(AppMapReadInputSchema),
+        resultSchema: actionSchema(AppMapReadResultSchema),
+        run(value: JsonValue, context: PluginInvocationContext) {
+            const input = AppMapReadInputSchema.safeParse(value);
+            if (!input.success) throw new PluginError({ code: 'invalid_arguments', message: 'Select a project checkout.' });
+            return readAppMap(input.data, context);
+        },
+    },
+} satisfies Record<string, PluginActionDeclaration & {
+    run(value: JsonValue, context: PluginInvocationContext): Promise<JsonValue>;
+}>;

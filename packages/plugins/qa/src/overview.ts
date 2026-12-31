@@ -122,7 +122,7 @@ export const repositoryTestKey = (projectKey: string, workflow: string) => `proj
 
 export const checkoutTestKey = (workspaceId: string, workflow: string) => `checkout:${workspaceId}:${workflow}`;
 
-export const isRed = (outcome: QaOutcome) => outcome === 'failed' || outcome === 'not_set_up';
+export const isRed = (outcome: string | undefined) => outcome === 'failed' || outcome === 'not_set_up';
 /** A Run that was stopped or skipped the test says nothing about it. */
 const isVerdict = (outcome: QaOutcome | undefined): outcome is QaOutcome => outcome !== undefined && outcome !== 'not_run' && outcome !== 'skipped';
 
