@@ -1,5 +1,6 @@
 import type { ActionExecutorContext } from './actionExecutor.js';
 import type { ActionSurfaces } from './actionSpecs.js';
+import { readInitiatingActionCallerV1 } from './invocationAuthority.js';
 
 type NonAgentActionSurfaceKey = Exclude<keyof ActionSurfaces, 'agent'>;
 const NON_AGENT_ACTION_SURFACE_KEY_RECORD = {
@@ -17,6 +18,17 @@ export function resolveApprovalSurface(ctx?: Readonly<{ surface?: ActionExecutor
   if (surface === 'agent') return { kind: 'agent', surface };
   if (typeof surface === 'string' && NON_AGENT_ACTION_SURFACE_KEYS.has(surface)) return { kind: 'non_agent', surface: surface as NonAgentActionSurfaceKey };
   return { kind: 'ambiguous' };
+}
+
+export function readWorkflowTokenApprovalSurface(
+  ctx: Pick<ActionExecutorContext, 'actionCaller' | 'externalActionExecutionAuthorization'> | null | undefined,
+  purpose?: 'saved_approval',
+): 'api' | 'mcp' | undefined {
+  // A nested plugin retains the Run's policy provenance. Grant and named-token consent callers use the immediate caller.
+  const caller = purpose === 'saved_approval' ? readInitiatingActionCallerV1(ctx?.actionCaller) : ctx?.actionCaller;
+  const binding = ctx?.externalActionExecutionAuthorization?.binding;
+  return caller?.kind === 'workflowRun' && caller.authorization.principal.kind === 'api'
+    && binding && !('authentication' in binding) ? binding.patSurface ?? 'api' : undefined;
 }
 
 /** Unknown caller surfaces share the Agent trust boundary and fail closed. */

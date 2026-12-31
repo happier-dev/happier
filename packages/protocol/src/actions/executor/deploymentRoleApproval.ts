@@ -11,10 +11,10 @@ import { parseActionSurfaceKey } from './callerContext.js';
 import { resolveActionSurfaceAvailability } from '../actionSurfaceAvailability.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, readPersonsYesV1, type ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
-import { resolveApprovalSurface, sharesAgentApprovalDefault } from '../actionApprovalSurface.js';
+import { readWorkflowTokenApprovalSurface, resolveApprovalSurface, sharesAgentApprovalDefault } from '../actionApprovalSurface.js';
 import { isHomeAdmittedPresentUserHostInvocation, readHomeDeliveredContextV1 } from '../invocationAuthority.js';
 import { isHomeKeptRunStartV1 } from '../externalActionBindingAuthority.js';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '../sessionWorkspaceReturnActionIdsV1.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import { resolveProfiledActionsSettingsV1 } from '../approvalProfiles.js';
@@ -39,19 +39,23 @@ export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlan
   const settings = context.actionsSettings;
   const surface = resolveApprovalSurface(context);
   if (!settings || surface.kind === 'ambiguous') return null;
-  // Explicit child preferences are read on the same profiled settings the router decides on.
-  const profiled = resolveProfiledActionsSettingsV1(settings, context.approvalProfileId, {
-    actionId: typeof child.action === 'string' ? child.action : formatQualifiedPluginActionId(child.action),
-    boundProfile: context.approvalProfile ?? null,
-    approvalProfileTeamOrGroupDerived: context.approvalProfileTeamOrGroupDerived,
-    context,
-  }).settings;
+  const credentialSurface = readWorkflowTokenApprovalSurface(context, 'saved_approval');
   const operand = child.input === undefined ? child.scopeInput : child.input;
-  // A token that names the parent Action already answered for its steps.
-  const explicitlyRequired = (id: ActionSettingsActionId) => readPersonsYesV1(context, id, operand, parentActionId) !== 'named_token'
-    && readExplicitActionApprovalPreferenceV1(id, profiled, context, approvalScope) === true;
+  const explicitlyRequired = (id: ActionSettingsActionId) => {
+    // A token that names the parent Action already answered for its steps.
+    const personsYes = readPersonsYesV1(context, id, operand, parentActionId, 'saved_approval');
+    if (personsYes === 'named_token' && context.surface !== 'plugin') return false;
+    const profiled = resolveProfiledActionsSettingsV1(settings, context.approvalProfileId, {
+      actionId: id,
+      boundProfile: context.approvalProfile ?? null,
+      approvalProfileTeamOrGroupDerived: context.approvalProfileTeamOrGroupDerived,
+      credentialSurface,
+      context,
+    }).settings;
+    return readExplicitActionApprovalPreferenceV1(id, profiled, context, approvalScope, personsYes) === true;
+  };
   const candidateIds: readonly ActionSettingsActionId[] = typeof child.action === 'string'
-    ? [child.action] : ['action.invoke', formatQualifiedPluginActionId(child.action)];
+    ? [child.action] : [ACTION_INVOKE_ACTION_ID_V1, formatQualifiedPluginActionId(child.action)];
   // Home signs the App's press for the Action the person pressed. On their own computer its steps are the same press,
   // as when the App runs them itself; a saved "Ask first" and a step's own confirmation still count.
   // A Run it kept for a new computer starts there with that same press.
@@ -75,7 +79,7 @@ export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlan
           requiredByPolicy: explicitlyRequired(id) } : {}),
         ...(parentActionId ? { reviewedParentActionId: parentActionId } : {}),
         ...(approvalScope ? { approvalScope } : {}) })
-      : resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: id, spec: getActionSpec('action.invoke'),
+      : resolveActionApprovalRouting({ actionId: ACTION_INVOKE_ACTION_ID_V1, profileActionId: id, spec: getActionSpec(ACTION_INVOKE_ACTION_ID_V1),
         input: child.input === undefined ? child.scopeInput : child.input,
         context: routingContext, settings, reviewAdmitted,
         requiredByPolicy: explicitlyRequired(id),

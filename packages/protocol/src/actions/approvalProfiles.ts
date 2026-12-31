@@ -8,7 +8,7 @@ import { isActionEnabledByActionsSettings, projectEffectiveEnvironmentApprovalSc
   type ActionSettingsActionId, type ActionSettingsOverride, type ActionsSettingsV1 } from './actionSettings.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
 import { isDelegatedActionRequesterV1 } from './delegatedRequesterV1.js';
-import type { ActionApprovalPolicyScopeV1 } from './actionApprovalPolicy.js';
+import type { ActionApprovalPolicyScopeV1, readPersonsYesV1 } from './actionApprovalPolicy.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import type { DatabaseAgentLevelV1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import type { ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
@@ -329,11 +329,12 @@ export type ProfiledActionsSettingsOptionsV1 = Readonly<{
   /** Produced once by the creation-default resolver; an explicit pick clears this bit. */
   approvalProfileTeamOrGroupDerived?: boolean;
   /** Carries the caller Session's own rows (`sessionApprovalConsents`), bound once by the executor at admission. */
-  context?: Pick<ActionExecutorContext, 'surface' | 'callerSurface' | 'actionCaller' | 'actionsSettings' | 'authority' | 'sessionApprovalConsents'>;
+  context?: Pick<ActionExecutorContext, 'surface' | 'callerSurface' | 'actionCaller' | 'actionsSettings' | 'authority' | 'sessionApprovalConsents' | 'externalActionExecutionAuthorization'>;
   targetApproval?: ActionTargetApprovalV1;
   credentialActionPolicy?: Readonly<Record<string, ApprovalProfileActionRowV1>>;
   /** The signed requester surface when a Workflow acts for a credential. */
   credentialSurface?: 'api' | 'mcp';
+  personsYes?: ReturnType<typeof readPersonsYesV1>;
   /** True when the Action spec declares a mutating, external, or dangerous effect that the built-in External / Restricted profile must tighten. */
   restrictActionBySpec?: boolean;
   /** The exact preference whose Session Allow provenance the router needs. */
@@ -345,12 +346,12 @@ export type ProfiledActionsSettingsOptionsV1 = Readonly<{
 function applyAdmittedTargetApproval(account: ActionsSettingsV1, profiled: ActionsSettingsV1,
   options: ProfiledActionsSettingsOptionsV1): ActionsSettingsV1 {
   const target = options.targetApproval;
-  const surface = options.context?.surface;
+  const surface = options.context?.surface === 'agent' && options.credentialSurface ? options.credentialSurface : options.context?.surface;
   // The same delegated-requester fact the database access decider admits agents by (SEC-1117 M1).
   if (!target || !surface || !isDelegatedActionRequesterV1(options.context ?? {})
     || (target.databaseAgentLevel !== 'readWriteAsk' && target.databaseAgentLevel !== 'readWriteNoApproval')) return profiled;
   const required = target.databaseAgentLevel === 'readWriteAsk'
-    || readExplicitActionApprovalPreferenceFromSettingsV1(target.actionId, profiled, options.context, target.approvalScope) === true;
+    || readExplicitActionApprovalPreferenceFromSettingsV1(target.actionId, profiled, options.context, target.approvalScope, false, options.personsYes) === true;
   // Project onto the same effective scope the preference reader consumes. This is
   // an invocation-local overlay; inherited template identity is never persisted
   // as part of a child preference.
@@ -410,14 +411,23 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
   const beforeSession = effectiveProfile && !tightens ? applyProfile(settings, effectiveProfile, 'full') : settings;
   const withSession = applySessionApprovalConsentsV1(beforeSession, sessionConsents);
   const inherited = effectiveProfile && tightens ? applyProfile(withSession, effectiveProfile, 'tighten-only') : withSession;
-  const profiled = isReadOnly && sessionConsents?.rows.length ? tightenActionsSettingsV1(settings, inherited) : inherited;
+  // An effective profile can still hold the executor's Agent step when the
+  // token's own Account preference is read on its signed audience.
+  const credentialSurface = options.credentialSurface;
+  const keepsExecutorAsk = actionId && options.context?.surface === 'agent' && credentialSurface
+    && effectiveProfile?.actions?.[actionId]?.approvalRequiredSurfaces?.includes('agent');
+  const withExecutorAsk = keepsExecutorAsk
+    ? applyApprovalProfileActionRowsV1(inherited,
+      { actions: { [actionId]: { approvalRequiredSurfaces: [credentialSurface] } } }, 'tighten-only')
+    : inherited;
+  const profiled = isReadOnly && sessionConsents?.rows.length ? tightenActionsSettingsV1(settings, withExecutorAsk) : withExecutorAsk;
   // The Session row answers the person's own Account Ask here too; only the target's Ask stands above it.
   const effective = options.targetApproval
     ? applyAdmittedTargetApproval(beforeSession === settings ? withSession : applySessionApprovalConsentsV1(settings, sessionConsents), profiled, options)
     : profiled;
   const interest = options.sessionAllowInterest;
   const surfaceRows = interest && sessionConsents?.rows.filter(row =>
-    row.actionId === interest.actionId && row.audience === options.context?.surface);
+    row.actionId === interest.actionId && row.audience === (options.credentialSurface ?? options.context?.surface));
   // Capture the preference the Session Allow can replace, below the tightening layers.
   // Those layers can still hold the effective request. They never supply a Session Allow.
   let preferenceBeforeSessionAllow: { required?: boolean } | undefined;
@@ -429,14 +439,15 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
       ? applyAdmittedTargetApproval(settings, beforeAllow, options)
       : beforeAllow;
     preferenceBeforeSessionAllow = { required: readExplicitActionApprovalPreferenceFromSettingsV1(
-      interest.actionId, beforeTarget, options.context, interest.scope, interest.ignoreGlobalWaiver) };
+      interest.actionId, beforeTarget, options.context, interest.scope, interest.ignoreGlobalWaiver, options.personsYes) };
   }
   const context = options.context;
-  const surface = context?.surface;
-  const credentialSurface = options.credentialSurface ?? surface;
-  const credentialRequiresApproval = credentialSurface != null && credentialAsk?.includes(credentialSurface);
-  const credentialAskOnInvocation = options.credentialSurface === undefined ? credentialAsk
-    : credentialRequiresApproval && surface ? [surface] : undefined;
+  const approvalSurface = credentialSurface ?? context?.surface;
+  // Preserve the Plugins choice when a Workflow profile is also read for a plugin child.
+  const credentialAskOnInvocation = credentialSurface === undefined ? credentialAsk
+    : credentialAsk?.filter(audience => audience === credentialSurface || audience === 'plugin');
+  const credentialRequiresApproval = approvalSurface != null && credentialAskOnInvocation?.includes(approvalSurface)
+    || credentialSurface !== undefined && context?.surface === 'plugin' && credentialAskOnInvocation?.includes('plugin');
   const retainedInvitationPolicy = options.actionId && isDiscussionInviteActionIdV1(options.actionId)
     && context?.actionCaller?.kind === 'workflowRun' && context.actionCaller.discussionModelReservation !== undefined
     ? context.actionsSettings : undefined;

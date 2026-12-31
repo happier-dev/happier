@@ -48,7 +48,7 @@ import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } fro
 import { isMountedScheduleChange } from '@happier-dev/protocol/actions/specs/workflows';
 import { asksAfterTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { originalPersonAwaitsLiveResult, readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { originalPersonAwaitsLiveResult, readExplicitActionApprovalPreferenceV1, readPersonsYesV1, readWorkflowTokenApprovalSurface } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -409,16 +409,20 @@ function resolveInvocationActionCaller(
 async function hasSavedAsk(actionId: ActionId, input: unknown, source: ActionExecutorContext | undefined,
     context: ActionExecutorContext, readApprovalScope: PluginActionsHostExecutor['readApprovalScope']): Promise<boolean> {
     if (!source?.actionsSettings) return false;
+    const credentialSurface = readWorkflowTokenApprovalSurface(source, 'saved_approval');
+    const pluginContext = { ...source, surface: 'plugin' as const };
+    const personsYes = credentialSurface ? readPersonsYesV1(pluginContext, actionId, input, undefined, 'saved_approval') : undefined;
     const { settings } = resolveProfiledActionsSettingsV1(source.actionsSettings, source.approvalProfileId, { actionId,
-        boundProfile: source.approvalProfile ?? null, context: source,
+        boundProfile: source.approvalProfile ?? null, context: source, credentialSurface,
+        ...(credentialSurface ? { credentialActionPolicy: source.externalActionCredential?.grant.actionPolicy } : {}),
         approvalProfileTeamOrGroupDerived: source.approvalProfileTeamOrGroupDerived });
     // Only a choice saved for one computer or Environment needs to know where this step runs.
     const scope = settings.scopedApprovalPreferences?.some(row => row.actionId === actionId)
         ? await readApprovalScope?.(actionId, input, context) : undefined;
     // The step's own call then gives that refusal, before anything ran.
     if (scope && 'ok' in scope) return true;
-    return ([source.surface, 'plugin'] as const).some(surface =>
-        readExplicitActionApprovalPreferenceV1(actionId, settings, { ...source, surface }, scope?.approvalScope) === true);
+    return readExplicitActionApprovalPreferenceV1(actionId, settings, pluginContext, scope?.approvalScope, personsYes) === true
+        || (!credentialSurface && readExplicitActionApprovalPreferenceV1(actionId, settings, source, scope?.approvalScope) === true);
 }
 
 function executorFailure(
