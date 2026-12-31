@@ -58,6 +58,7 @@ let statementCensusPath: string;
 const setupProbeHeader = 'x-happier-test-setup-census';
 const SetupStatementCensusRecord = z.object({ route: z.string(), status: z.number(), signed: z.boolean(), probe: z.optional(z.string()), statements: z.array(z.object({
   operation: z.string(), relations: z.array(z.string()), rows: z.optional(z.number()),
+  shape: z.optional(z.literal('source-attachment-audience-owners')),
 })) });
 async function readSetupStatementCensus() {
   return (await readFile(statementCensusPath, 'utf8')).trim().split('\n')
@@ -361,6 +362,13 @@ describe('Team setup A: published Project setup', () => {
         expect(selected.filter(event => event.route === 'row-mutate'), phase).toHaveLength(writes);
         expect(selected.filter(event => event.route !== 'row-list' && inventoryRoutes.includes(event.route)), phase).toEqual([]);
         const statements = selected.filter(event => event.route !== 'row-list').flatMap(event => event.statements);
+        const attachmentOwnerReads = selected.filter(event => event.route === 'source-write')
+          .flatMap(event => event.statements)
+          .filter(statement => statement.shape === 'source-attachment-audience-owners');
+        if (publish) {
+          expect(attachmentOwnerReads, 'publish: owners of the replaced and replacement attachments')
+            .toEqual([expect.objectContaining({ rows: 2 })]);
+        }
         for (const relation of ['ProjectSource', 'Artifact', 'UserKVStore']) {
           const reads = statements.filter(statement => statement.operation === 'SELECT' && statement.relations.includes(relation));
           if ((relation === 'ProjectSource' && (proposed || publish)) || (relation === 'Artifact' && (proposed || acceptedCopy))
@@ -369,6 +377,7 @@ describe('Team setup A: published Project setup', () => {
           }
           for (const read of reads) {
             expect(read.rows, `${phase}: selected ${relation} cardinality`).toBeDefined();
+            if (publish && relation === 'Artifact' && read === attachmentOwnerReads[0]) continue;
             expect(read.rows, `${phase}: selected ${relation} cardinality`).toBeLessThanOrEqual(1);
           }
         }
@@ -1586,6 +1595,7 @@ describe('Linked Project setup', () => {
     let ui: Awaited<ReturnType<typeof connectUiSignedInActionClient>> | undefined;
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     let restoreCredentialRead: (() => void) | undefined;
+    let restoreLinkedHomeForwarding: (() => void) | undefined;
     const releaseRead = createDeferred<void>();
     let phase = 'linked Home sign-in';
     onTestFailed(() => { console.info('[TS.A.link] phase at failure:', phase); });
@@ -1624,6 +1634,15 @@ describe('Linked Project setup', () => {
 
       phase = 'first focused Account sign-in';
       await ui.close();
+      // The focused client forwards its own Home and falls back to native fetch for other origins.
+      // Keep the linked Home on its recording proxy across both focused sign-ins.
+      const { createPublishedHomeOutputFetch } = await import('../../../../apps/ui/sources/dev/testkit/machineClientEnrollmentOutputFixture');
+      const linkedFetch = createPublishedHomeOutputFetch({
+        publishedOrigin: linkedHome.personActionConnection.addressAnchorUrl,
+        loopbackUrl: linkedHome.personActionConnection.serverUrl,
+      });
+      const linkedFetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(linkedFetch);
+      restoreLinkedHomeForwarding = () => linkedFetchSpy.mockRestore();
       ui = await connectUiSignedInActionClient({ ...focusedHome.personActionConnection,
         accountSecret: firstFocusedAccount.auth.accountSigningSeed, withAccountLifecycle: false });
       await waitFor(async () => storage.getState().profileScope?.accountId === readAccountIdFromToken(firstFocusedAccount.credentials.token));
@@ -1677,9 +1696,13 @@ describe('Linked Project setup', () => {
       expect(screen.findHostByTestId('projects.sources.empty')).toBeNull();
       expect(screen.getTextContent()).toContain(source.source.name);
       expect(catalog.getSnapshot()).toMatchObject({ status: 'ready', rows: [{ id: source.source.id }] });
-      expect(linkedHome.takeRequestObservations().filter(request => request.path.startsWith('/v1/projects/sources')))
-        .toEqual([{ method: 'GET', path: `/v1/projects/sources/${encodeURIComponent(source.source.id)}?serverId=${encodeURIComponent(linkedServerId)}`, statusCode: 200 }]);
-      expect(focusedHome.takeRequestObservations().filter(request => request.path.startsWith('/v1/projects/sources'))).toEqual([]);
+      const linkedProxy = linkedHome.requestProxy;
+      if (!linkedProxy) throw new Error('Linked Home request observation was not enabled');
+      const linkedSourceRequests = () => linkedProxy.entries()
+        .filter(request => request.path.startsWith('/v1/projects/sources'))
+        .map(({ method, path, statusCode }) => ({ method, path, statusCode }));
+      await waitFor(() => linkedSourceRequests().some(request => request.statusCode !== null),
+        { context: 'signed-in linked Source detail response' });
 
       phase = 'Open draft on the linked Home';
       await screen.pressByTestIdAsync('projects.sources.detail.open');
@@ -1700,11 +1723,13 @@ describe('Linked Project setup', () => {
         accountId: readAccountIdFromToken(nextFocusedAccount.credentials.token) }, draft)).toBeNull();
       expect(storage.getState().profileScope).toMatchObject({ serverId: focusedServerId,
         accountId: readAccountIdFromToken(nextFocusedAccount.credentials.token) });
-      expect(linkedHome.takeRequestObservations().filter(request => request.method !== 'GET'
-        && request.path.startsWith('/v1/projects/sources'))).toEqual([]);
+      expect(linkedSourceRequests()).toEqual([{ method: 'GET',
+        path: `/v1/projects/sources/${encodeURIComponent(source.source.id)}?serverId=${encodeURIComponent(linkedServerId)}`, statusCode: 200 }]);
+      expect(focusedHome.takeRequestObservations().filter(request => request.path.startsWith('/v1/projects/sources'))).toEqual([]);
     } finally {
       releaseRead.resolve();
       restoreCredentialRead?.();
+      restoreLinkedHomeForwarding?.();
       await screen?.unmount();
       await act(async () => { router.setParams({ source: undefined, target: undefined }); });
       await ui?.close();

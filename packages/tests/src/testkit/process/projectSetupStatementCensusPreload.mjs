@@ -60,7 +60,13 @@ Client.prototype.query = function (...args) {
   // Store only the statement class and cardinality. Never retain identifiers, bindings or content.
   const operation = /^\s*(\w+)/.exec(text)?.[1]?.toUpperCase() ?? 'OTHER';
   const relations = ['ProjectSource', 'Artifact', 'UserKVStore', 'Machine'].filter(relation => text.includes(`"${relation}"`));
-  const statement = { operation, relations };
+  // The publish mutation reads owner identities for the replaced and replacement attachments.
+  // Classify by the projection and ID predicate so a growing result still hits the exact assertion.
+  const sourceAttachmentAudienceOwners = operation === 'SELECT'
+    && /^\s*SELECT "t0"\."id", "t0"\."accountId", "t0"\."kind" FROM "public"\."Artifact" AS "t0"/.test(text)
+    && text.includes('"t0"."id" IN (')
+    && text.includes('"t0"."ownerTeamId" IS NULL');
+  const statement = { operation, relations, ...(sourceAttachmentAudienceOwners ? { shape: 'source-attachment-audience-owners' } : {}) };
   statements.push(statement);
   const record = value => { if (typeof value?.rowCount === 'number') statement.rows = value.rowCount; };
   // The Server hands its own query objects to the driver, which answers them through their callback.
