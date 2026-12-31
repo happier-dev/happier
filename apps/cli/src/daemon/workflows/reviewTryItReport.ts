@@ -1,6 +1,6 @@
 import {
   normalizeReviewTryItStepAddressV1, reviewTryItStepAddressKeyV1, ReviewTryItModelReportV1Schema, ReviewTryItModelStepRefV1Schema,
-  type ReviewTryItActionV1, type ReviewTryItInputV1, type ReviewTryItRecordingV1,
+  type ReviewTryItActionV1, type ReviewTryItAddedExpectationV1, type ReviewTryItInputV1, type ReviewTryItRecordingV1,
   reviewTryItExpectationKeyV1, type ReviewTryItRetryExpectationV1,
   type ReviewTryItReportV1, type ReviewTryItStepRefV1, type ReviewTryItStepResultV1, type ReviewTryItTargetV1,
 } from '@happier-dev/protocol/reviews/reviewTryItV1';
@@ -50,6 +50,8 @@ export function joinReviewTryItReport(input: Readonly<{
   tryIt: ReviewTryItInputV1; answer: Readonly<Record<string, unknown>> | null;
   views: ReadonlyMap<string, ReviewTryItViewFacts>;
   retry?: readonly ReviewTryItRetryExpectationV1[];
+  /** What a person added while this tester worked; null when that couldn't be read. */
+  added?: readonly ReviewTryItAddedExpectationV1[] | null;
 }>): Readonly<{ tryIt: ReviewTryItReportV1; evidence: ReadonlyMap<string, ReviewTryItStepRefV1> }> {
   const { round, reviewerId, machineId, tryIt, answer, views } = input;
   const model = ReviewTryItModelReportV1Schema.safeParse(answer?.tryIt);
@@ -59,14 +61,16 @@ export function joinReviewTryItReport(input: Readonly<{
   });
   const viewRecordings = targets.flatMap(({ targetId }) => views.get(targetId)?.recordings
     .map(recording => ({ ...recording, targetId })) ?? []);
-  const notCovered = model.success ? redactTranscriptSecrets(model.data.notCovered) : ['The tester did not return a readable Try it report.'];
+  const notCovered = model.success ? [...redactTranscriptSecrets(model.data.notCovered)] : ['The tester did not return a readable Try it report.'];
+  if (input.added === null) notCovered.push('Expectations added while the tester worked couldn’t be read.');
   const scenarios = model.success ? model.data.scenarios : [];
   const targetIds = new Set(targets.map(target => target.targetId));
   const retryKeys = input.retry && new Set(input.retry.flatMap(({ scenarioId, targetId, row, steps }) => steps.map(step =>
     reviewTryItStepAddressKeyV1(normalizeReviewTryItStepAddressV1({ ...step, scenarioId, targetId, row })))));
+  const addedIds = new Set(input.added?.map(expectation => expectation.scenarioId));
   const claims = scenarios.flatMap(({ scenarioId, steps }) => steps.filter(step => targetIds.has(step.targetId))
     .map(step => ({ step, address: normalizeReviewTryItStepAddressV1({ ...step, scenarioId }), requestIds: [...new Set(step.requestIds)] })))
-    .filter(({ address }) => !retryKeys || retryKeys.has(reviewTryItStepAddressKeyV1({ ...address, attempt: 1 })));
+    .filter(({ address }) => !retryKeys || addedIds.has(address.scenarioId) || retryKeys.has(reviewTryItStepAddressKeyV1({ ...address, attempt: 1 })));
   const claimsByAddress = indexUnique(claims, claim => reviewTryItStepAddressKeyV1(claim.address));
   const claimsByRequest = indexUnique(claims.flatMap(claim => claim.requestIds), id => id);
   const actionsByTarget = new Map(targets.map(({ targetId }) => [
@@ -156,8 +160,13 @@ export function joinReviewTryItReport(input: Readonly<{
       }
     }
   }
+  for (const { scenarioId, title } of input.added ?? []) for (const { targetId } of targets) {
+    if (!steps.some(step => step.scenarioId === scenarioId && step.targetId === targetId)) steps.push({
+      scenarioId, stepId: scenarioId, targetId, occurrence: 1, attempt: 1, title: redactTranscriptSecrets(title),
+      verdict: 'not_run', verification: 'unavailable', reason: 'The tester finished before trying this.', actions: [], moments: [] });
+  }
   const coveredScenarios = new Set(steps.map(step => step.scenarioId));
-  const scenarioTitles = new Map((input.retry ?? scenarios).filter(scenario => coveredScenarios.has(scenario.scenarioId))
+  const scenarioTitles = new Map([...input.retry ?? scenarios, ...input.added ?? []].filter(scenario => coveredScenarios.has(scenario.scenarioId))
     .map(({ scenarioId, title }) => [scenarioId, redactTranscriptSecrets(title)]));
   const machineName = [...views.values()].find(view => view.machineName)?.machineName;
   const hasWithheldNavigation = steps.some(step => step.actions.some(action =>

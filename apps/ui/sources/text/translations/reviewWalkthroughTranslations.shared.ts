@@ -236,6 +236,10 @@ export type ReviewWalkthroughTranslations = {
           sawPass: (params: Readonly<{ name: string }>) => string;
           sawBlocked: (params: Readonly<{ name: string }>) => string;
           sawNotRun: (params: Readonly<{ name: string }>) => string;
+          groupWaiting: (params: Readonly<{ count: number }>) => string;
+          addExpectation: string;
+          addedByYou: string;
+          addedNotTried: string;
           expected: string;
           whatHappened: string;
           personSaw: (params: Readonly<{ name: string }>) => string;
@@ -813,6 +817,10 @@ export const en: ReviewWalkthroughTranslations = {
           sawPass: ({ name }) => `${name} saw it pass`,
           sawBlocked: ({ name }) => `${name} couldn’t check it`,
           sawNotRun: ({ name }) => `${name} didn’t try it`,
+          groupWaiting: ({ count }) => `${count} waiting`,
+          addExpectation: 'Add an expectation…',
+          addedByYou: 'Added by you',
+          addedNotTried: 'The test ended before this was tried.',
           expected: 'Expected',
           whatHappened: 'What happened',
           personSaw: ({ name }) => `${name} saw`,

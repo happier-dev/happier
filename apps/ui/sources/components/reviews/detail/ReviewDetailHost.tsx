@@ -150,7 +150,7 @@ import { countOpenReviewFindings, isOpenReviewFinding, reviewFindingNeedsDecisio
 import { presentReviewFindingsError } from '../finding/reviewFindingsError';
 import { projectReviewRoundThreads } from './reviewRoundThreads';
 import { projectReviewImproveGlance, projectReviewImproveState, reviewImproveLeftWork } from './reviewImprove';
-import { readRunningReviewerRuns, type RunningReviewerRun } from '../runningReviewerProgress';
+import { readRunningReviewerRuns, readRunningTesters, type RunningReviewerRun } from '../runningReviewerProgress';
 import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useWorkflowInlineRunControls, useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -169,6 +169,8 @@ import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server
 import { readReviewNextCode } from './useReviewCheckout';
 import { ReviewTryItShortcuts } from '../tryIt/ReviewTryItShortcuts';
 import { readFindingTryItSteps, saysWhatWasTried, useReviewTryIt } from '../tryIt/useReviewTryIt';
+import { ReviewTryItAdded } from '../tryIt/ReviewTryItAdded';
+import { useAddedTryItExpectations, type RunningTester } from '../tryIt/useAddedTryItExpectations';
 import { ReviewPagePluginContent } from '../plugins/ReviewPluginContent';
 import type { PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
 
@@ -755,21 +757,28 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const storedRound = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
   const isDocumentReview = storedRound?.subject?.kind === 'document' || review?.subjectKind === 'document';
   const hasTester = storedRound?.reviewerOutcomes?.some(outcome => saysWhatWasTried(outcome.tryIt)) ?? false;
+  const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
+  const runningWorkflowRunId = storedRound?.state === 'running'
+    ? reviewRoundWorkflowRunId(storedRound, detail.data?.review.workflowRunId) : null;
+  const [reviewerRuns, setReviewerRuns] = React.useState<WorkflowReviewerRuns>();
+  const liveReviewers = reviewerRuns?.runId === runningWorkflowRunId && reviewerRuns?.lifetime === binding ? reviewerRuns : undefined;
+  const reportedTryItIds = React.useMemo(() => new Set(storedRound?.reviewerOutcomes?.flatMap(({ tryIt }) =>
+    tryIt?.scenarios.map(({ scenarioId }) => scenarioId) ?? [])), [storedRound?.reviewerOutcomes]);
+  const addedTryIt = useAddedTryItExpectations({ lifetime: binding, reviewId: artifact.id, roundOrdinal: storedRound?.ordinal ?? selectedRound,
+    ended: storedRound !== undefined && storedRound.state !== 'running', enabled: canEdit && !embedded && presented,
+    testers: liveReviewers?.testers, reportedIds: reportedTryItIds });
+  const hasQa = hasTester || addedTryIt.canAdd || addedTryIt.expectations.length > 0;
   // Only a captured comparison has a Walkthrough (a Document, or an older round, has none).
   const hasWalkthrough = Boolean(storedRound?.comparisonCapture);
   // A round nobody tried the app for has no QA tab, whatever the address or the round before it said.
-  const activeTab = (tab === 'qa' && !hasTester) || (isDocumentReview && (tab === 'changes' || tab === 'walkthrough'))
+  const activeTab = (tab === 'qa' && !hasQa) || (isDocumentReview && (tab === 'changes' || tab === 'walkthrough'))
     ? 'findings' : tab === 'walkthrough' && !hasWalkthrough ? 'changes' : tab;
   const showsChanges = activeTab === 'changes' || activeTab === 'walkthrough';
-  const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
   const roster = React.useMemo(() => record ? reviewRosterOf(record.rounds) : undefined, [record]);
-  const runningWorkflowRunId = storedRound?.state === 'running'
-    ? reviewRoundWorkflowRunId(storedRound, detail.data?.review.workflowRunId) : null;
   const directRun = canEdit && storedRound?.state === 'running' && !runningWorkflowRunId
     ? storedRound.runs.find(run => run.kind === 'execution') : undefined;
   const canRecoverFromDirectRun = !runningWorkflowRunId && readRunningDirectReviewRun(storedRound) !== undefined;
-  const [reviewerRuns, setReviewerRuns] = React.useState<WorkflowReviewerRuns>();
-  const liveReviewerRuns = reviewerRuns?.runId === runningWorkflowRunId && reviewerRuns?.lifetime === binding ? reviewerRuns.runs : undefined;
+  const liveReviewerRuns = liveReviewers?.runs;
   const reviewerReferences = React.useMemo(() => {
     if (!liveReviewerRuns?.length) return storedRound?.runs;
     const storedRunIds = new Set(storedRound?.runs.map(ref => ref.runId));
@@ -1092,13 +1101,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const findingsCount = comments.status === 'loaded' && !comments.cursor ? findings.rows.length || null : null;
   const tabs = React.useMemo((): readonly ReviewDetailTab[] => [
     { id: 'findings', count: findingsCount },
-    ...(hasTester ? [{ id: 'qa' as const, count: tryIt.needsPerson || null }] : []),
+    ...(hasQa ? [{ id: 'qa' as const, count: tryIt.needsPerson || null }] : []),
     ...(isDocumentReview ? [] : [{ id: 'changes' as const }]),
     ...(!isDocumentReview && hasWalkthrough ? [{ id: 'walkthrough' as const }] : []),
     // A tab with nothing under it carries no count ("Runs", never "Runs 0").
     { id: 'runs', count: (round ? reviewRoundReviewerRowCount(round) : 0) || null },
     { id: 'activity' },
-  ], [findingsCount, hasTester, hasWalkthrough, isDocumentReview, round, tryIt.needsPerson]);
+  ], [findingsCount, hasQa, hasWalkthrough, isDocumentReview, round, tryIt.needsPerson]);
   const checkerVerdicts = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, reviewFindingCheckerVerdict(comment)])), [comments.comments]);
   const titleForComment = React.useCallback((id: string) => {
     const target = commentById.get(id);
@@ -1977,7 +1986,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       ) : null}
       </React.Suspense>}
       tabs={tabs}
-      tabsTrailing={activeTab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}
+      tabsTrailing={activeTab === 'qa' && hasTester && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}
       activeTab={activeTab}
       onSelectTab={tab => { void viewCommands.invoke('review.detail.tab', { tab }); }}
     >
@@ -1985,7 +1994,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       {activeTab === 'qa' && scope && compareApprovalId ? <ActionApprovalPendingNotice
         testID="review-detail:compare-approval" message={t('approvals.title')}
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(compareApprovalId)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
-      {activeTab === 'qa' && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
+      {activeTab === 'qa' ? <ReviewTryItAdded key={`added:${selectedRound}`} added={addedTryIt} /> : null}
+      {activeTab === 'qa' && hasTester && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
         <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} findings={tryIt.findings}
           focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain} compare={tryItCompare} opensCompare={props.comparing} linkTo={linkToTryItStep}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
@@ -2351,7 +2361,7 @@ function ReviewExecutionRunStop(props: Readonly<{
 function noStart(): void {}
 
 type ReviewerSteps = ReturnType<typeof projectRoundReviewerSteps> | undefined;
-type WorkflowReviewerRuns = Readonly<{ runId: string; lifetime: ServerAccountScopeLifetime; runs: readonly RunningReviewerRun[] }>;
+type WorkflowReviewerRuns = Readonly<{ runId: string; lifetime: ServerAccountScopeLifetime; runs: readonly RunningReviewerRun[]; testers: readonly RunningTester[] }>;
 
 /**
  * A running round's reviewers that ended or wait for approval, read from its Workflow run (pushed, never polled) and
@@ -2373,13 +2383,16 @@ function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: strin
     onSteps(previous => previous?.size === steps?.size && [...steps ?? []].every(([id, step]) =>
       stands(previous?.get(id)) === stands(step)) ? previous : steps);
   }, [invocations, onSteps, reviewId, round]);
+  const runningTesters = React.useMemo(() => readRunningTesters(
+    invocations?.map(({ index, progress }) => ({ lifecycle: index.lifecycle, progress })) ?? [], round.tryItReviewerIds), [invocations, round.tryItReviewerIds]);
   React.useEffect(() => {
     onRuns(previous => {
       const runs = retainKeyedRows(previous?.runs ?? [], reviewerRuns, ({ reviewerId }) => reviewerId);
-      return previous?.runId === runId && previous.lifetime === lifetime && previous.runs === runs
-        ? previous : { runId, lifetime, runs };
+      const testers = retainKeyedRows(previous?.testers ?? [], runningTesters, ({ reviewerId }) => reviewerId);
+      return previous?.runId === runId && previous.lifetime === lifetime && previous.runs === runs && previous.testers === testers
+        ? previous : { runId, lifetime, runs, testers };
     });
-  }, [lifetime, onRuns, reviewerRuns, runId]);
+  }, [lifetime, onRuns, reviewerRuns, runId, runningTesters]);
   React.useEffect(() => () => { onSteps(undefined); onRuns(undefined); }, [onRuns, onSteps]);
   return null;
 }

@@ -1,6 +1,6 @@
 import { isWorkflowSessionTurnForInput } from '@happier-dev/session-core/transcript';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
-import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import type { ReviewTryItAddedExpectationV1, ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
@@ -27,6 +27,7 @@ import type { CliReviewServices } from '@/session/actions/createCliActionExecuto
 import type { WorkflowCoordinatorInvocation, WorkflowStepExecutionResult, WorkflowStepExecutor } from './coordinator';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import { readWorkflowSessionReplyFailureCode, type WorkflowSessionInputObservation } from './stepExecution';
+import { readAddedTryItExpectations } from './addedTryItExpectations';
 import { collectReviewTryItViews, joinReviewTryItReport, type ReadReviewTryItViewFacts } from './reviewTryItReport';
 
 import { WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1, WorkflowLocatorRepairStepV1Schema } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
@@ -154,6 +155,8 @@ export async function materializeAuthorizedWorkflowSessionReview(
   if (!agentId) return { kind: 'failed', code: 'review_engine_unavailable' };
   return await materializeWorkflowSessionReview({ ...input, context, comments: services.comments, reviewDocument: deps.reviewDocument,
     readTryItView: deps.readTryItView,
+    readAddedExpectations: round => readAddedTryItExpectations({ credentials: deps.credentials, sessionId: input.sessionId,
+      ctx: owner.target.ctx, round, ...(context.signal ? { signal: context.signal } : {}) }),
     readTryItTurn: async () => {
       const projection = await fetchSessionTurnsProjection({
         token: deps.credentials.token, sessionId: input.sessionId, signal: context.signal,
@@ -186,6 +189,8 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
   reviewRecords?: ReviewRecordPortV1;
   readTryItView?: ReadReviewTryItViewFacts;
   readTryItTurn?: () => Promise<ReviewTryItReportV1['sourceTurn']>;
+  /** What a person added while the tester worked; null when that can't be read. */
+  readAddedExpectations?: (round: z.infer<typeof ReviewPreparedRoundV1Schema>['reviewRound']) => Promise<readonly ReviewTryItAddedExpectationV1[] | null>;
   executeCapturedFile?: (request: ScmDiffFileActionRequest) => Promise<unknown>;
   executeCapturedComparison?: (request: ScmComparisonCaptureActionInput) => Promise<unknown>;
   workspace: ReviewCommentWorkspaceV1;
@@ -217,7 +222,9 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
     return { kind: 'failed', ...interruption };
   }
   if (!content) return { kind: 'failed', code: readWorkflowSessionReplyFailureCode(input.rawText, 'invalid_output') };
+  const added = step.tryIt ? await input.readAddedExpectations?.(reviewRound) : undefined;
   const tryIt = step.tryIt && joinReviewTryItReport({
+    added,
     round: reviewRound, reviewerId: step.reviewerId, machineId: input.workspace.machineId,
     tryIt: step.tryIt, answer: readReviewOutputRecord(answer), retry: step.tryItRetry,
     views: await collectReviewTryItViews({ round: reviewRound, reviewerId: step.reviewerId,

@@ -249,6 +249,35 @@ export function retriedReviewTryItExpectationsV1(report: ReviewTryItReportV1) {
   return projectReviewTryItExpectationsV1(report).filter(({ verdict }) => verdict === 'failed' || verdict === 'could_not_do');
 }
 
+type ReviewTryItRoundV1 = Pick<ReviewTryItStepRefV1, 'reviewId' | 'roundOrdinal'>;
+export type ReviewTryItAddedExpectationV1 = Readonly<{ scenarioId: string; title: string }>;
+
+const addedExpectationPrefix = (round: ReviewTryItRoundV1) => `try-it-add:${round.reviewId}:${round.roundOrdinal}:`;
+const addedScenarioId = (id: string) => `added-${id}`;
+
+/**
+ * An expectation a person adds while the testers of a round work: an ordinary message to each tester's Session. Its
+ * local ID names the round and the expectation, so those Sessions keep what was added and no other record is needed.
+ */
+export function createReviewTryItAddedExpectationV1(round: ReviewTryItRoundV1, id: string, title: string) {
+  const expectation: ReviewTryItAddedExpectationV1 = { scenarioId: addedScenarioId(id), title };
+  return { expectation, localId: `${addedExpectationPrefix(round)}${id}`, messageMeta: { displayText: title },
+    message: `${title}
+
+The sentence above is one more expectation for your Try it report. Try it last, on every target you were given, before you stop the recording. Report it as its own scenario with the scenarioId ${JSON.stringify(expectation.scenarioId)} and that sentence as its title. Go on with what you are doing: this message needs no answer of its own, and your final answer stays the one report.` };
+}
+
+/** The expectation a tester's user message added to this round; null for every other message. */
+export function readReviewTryItAddedExpectationV1(
+  round: ReviewTryItRoundV1, message: Readonly<{ localId?: unknown; displayText?: unknown }>,
+): ReviewTryItAddedExpectationV1 | null {
+  const prefix = addedExpectationPrefix(round);
+  const { displayText, localId } = message;
+  if (typeof localId !== 'string' || !localId.startsWith(prefix) || localId.length === prefix.length) return null;
+  return typeof displayText === 'string' && displayText.trim()
+    ? { scenarioId: addedScenarioId(localId.slice(prefix.length)), title: displayText } : null;
+}
+
 /** The step a finding or a saved test points to. Another attempt, row or target never stands in for it. */
 export function findReviewTryItStepV1(report: ReviewTryItReportV1, address: ReviewTryItStepAddressV1): ReviewTryItStepResultV1 | null {
   const key = reviewTryItStepAddressKeyV1(address);

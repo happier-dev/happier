@@ -92,6 +92,16 @@ it('turns the recorded steps of a real tester into a test that needs no decision
 });
 
 describe('Try it report', () => {
+  it('keeps an expectation added during a retry beside the retried ones', () => {
+    const added = { scenarioId: 'added-one', title: 'Works offline' };
+    const { tryIt: report } = joinReviewTryItReport({ round, reviewerId, tryIt, views: new Map(), added: [added],
+      retry: [{ scenarioId: 'rename', targetId: 'desktop', title: 'Rename', steps: [{ stepId: 'r1', occurrence: 1, title: 'Rename it' }] }],
+      answer: { tryIt: { notCovered: [], scenarios: ['rename', 'added-one', 'invented'].map(scenarioId => ({ scenarioId, title: scenarioId,
+        steps: [{ stepId: scenarioId === 'rename' ? 'r1' : 's1', targetId: 'desktop', title: 'Step', verdict: 'passed', requestIds: [] }] })) } } });
+    expect(report.scenarios).toEqual([{ scenarioId: 'rename', title: 'Rename' }, added]);
+    expect(report.steps.map(step => [step.scenarioId, step.verdict])).toEqual([['rename', 'passed'], ['added-one', 'passed']]);
+  });
+
   it('keeps safe check reasons and the tester’s words except for a protected check', () => {
     const { tryIt: report } = joinReviewTryItReport({
       round, reviewerId, machineId: 'review-machine', tryIt,

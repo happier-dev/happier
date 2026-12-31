@@ -4,6 +4,7 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { ReviewDetailView, type ReviewDetailTabId } from '@/components/reviews/detail/ReviewDetailView';
 import { ReviewTryItReport, type ReviewTryItReportProps } from '@/components/reviews/tryIt/ReviewTryItReport';
+import { ReviewTryItAdded } from '@/components/reviews/tryIt/ReviewTryItAdded';
 import { ReviewTryItShortcuts } from '@/components/reviews/tryIt/ReviewTryItShortcuts';
 import { reviewHeadFacts } from '@/components/reviews/detail/reviewGlance';
 import { countTryIt, projectTryItExpectations, testersOf, type TryItTester } from '@/components/reviews/tryIt/tryItReport';
@@ -94,11 +95,20 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
     quality={null} rounds={NO_ROUNDS} roundChoices={several ? ROUND_CHOICES : undefined} selectedRound={ordinal} onSelectRound={setOrdinal} submit={null} qualityReviewerCount={0}
     tabs={[{ id: 'findings' }, { id: 'qa', count: counts.failed + counts.could_not_do || null }, { id: 'changes' }, { id: 'walkthrough' }, { id: 'runs', count: 3 }, { id: 'activity' }]}
     activeTab={tab} onSelectTab={setTab} tabsTrailing={tab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}>
-    {tab === 'qa' ? <ReviewTryItReport key={ordinal} title="Add saved filters" testers={testers} findings={findings} focus={null} isActive lifetime={LIFETIME}
+    {tab === 'qa' && props.scene.startsWith('qa-adding') ? <AddingScene missed={props.scene === 'qa-adding-missed'} /> : tab === 'qa' ? <ReviewTryItReport key={ordinal} title="Add saved filters" testers={testers} findings={findings} focus={null} isActive lifetime={LIFETIME}
       code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={several ? AGAIN_3 : AGAIN} compare={comparison?.compare} linkTo={LINK} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} onKeepAll={noop} /> : null}
   </ReviewDetailView></NavigationTitleChromeProvider>
     {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
   </View></PagePinnedBarSlotContext.Provider>;
+}
+
+/** While QA works (lab `live`): one expectation added, and the line that takes another; or the round ended first. */
+function AddingScene(props: Readonly<{ missed: boolean }>) {
+  const { missed } = props;
+  const draft = React.useRef({ key: 'specimen', text: '' });
+  const [titles, setTitles] = React.useState<readonly string[]>(['Empty sidebar when nothing is saved']);
+  const add = React.useCallback(async (title: string) => { setTitles(previous => [...previous, title]); return null; }, []);
+  return <ReviewTryItAdded added={{ canAdd: !missed, add, draft, expectations: titles.map((title, index) => ({ scenarioId: `added-${index}`, title, mine: true, missed })) }} />;
 }
 
 const noop = () => undefined;
