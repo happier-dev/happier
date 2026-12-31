@@ -426,8 +426,7 @@ function useCreateInboxModel(
     const approvalSourceDisplayNames = React.useMemo(() => new Map(approvalSourceAddresses.map((address, index) =>
         [address.artifactId, isRecordingVisible(address) ? approvalSourceTitles[index] ?? null : null] as const)),
         [approvalSourceAddresses, approvalSourceTitles, isRecordingVisible]);
-    const approvalArtifacts = React.useMemo(() => [...openApprovalEntries.map(entry => entry.artifact), ...failedReceipts], [openApprovalEntries, failedReceipts]);
-    const approvalTitles = useInboxApprovalTitles(approvalArtifacts, profileScope?.serverId ?? null, isRecordingVisible);
+    const approvalTitles = useInboxApprovalTitles(openApprovalEntries, failedReceipts, profileScope?.serverId ?? null, isRecordingVisible);
     const automationDefinitionsAreCurrent = selectActiveServerAccountScopeForServer(profileScope, automationAttention.serverId) !== null;
     const automationIds = React.useMemo(() => automationDefinitionsAreCurrent
         ? [...new Set(automationRuns.flatMap(row => row.automation ? [row.automation.automationId] : []))]

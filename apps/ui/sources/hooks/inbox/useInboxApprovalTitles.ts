@@ -3,7 +3,7 @@ import * as React from 'react';
 import { readActionApprovalSubject } from '@/components/approvals/actionApprovalPresentation';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle } from '@/components/approvals/resolveApprovalRequestTitle';
-import { readAdmittedApprovalArtifactBody } from '@/sync/domains/artifacts/approvalArtifactAdmission';
+import { readAdmittedApprovalArtifactBody, type ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
@@ -18,14 +18,25 @@ import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitl
  * its own row. A machine or Session is named only from what this device already holds; without a name the Action's
  * title stands alone, so listing approvals never asks the Home for anything.
  */
-export function useInboxApprovalTitles(artifacts: readonly DecryptedArtifact[], accountServerId: string | null,
-    isRecordingVisible: (address: Readonly<{ serverId: string; sessionId: string }>) => boolean): ReadonlyMap<string, string> {
+export function useInboxApprovalTitles(
+    openApprovals: readonly ListedOpenApproval[],
+    failedReceipts: readonly DecryptedArtifact[],
+    accountServerId: string | null,
+    isRecordingVisible: (address: Readonly<{ serverId: string; sessionId: string }>) => boolean,
+): ReadonlyMap<string, string> {
     const language = usePreferredLanguage();
-    const requests = React.useMemo(() => artifacts.map(artifact => {
-        const input = readApprovalArtifactTitleInput(artifact, readAdmittedApprovalArtifactBody(artifact)?.parsed ?? null);
-        const serverId = resolveApprovalHomeServerId(artifact.header, artifact.sourceServerId ?? accountServerId) || (accountServerId ?? '');
-        return { id: artifact.id, input, serverId, subject: readActionApprovalSubject({ ...input, actionId: input.actionId ?? '' }) };
-    }), [artifacts, accountServerId]);
+    const requests = React.useMemo(() => {
+        const titleRequest = (artifact: DecryptedArtifact, header: DecryptedArtifact['header'],
+            parsed: Parameters<typeof readApprovalArtifactTitleInput>[1]) => {
+            const input = readApprovalArtifactTitleInput({ header, title: artifact.title }, parsed);
+            const serverId = resolveApprovalHomeServerId(header, artifact.sourceServerId ?? accountServerId) || (accountServerId ?? '');
+            return { id: artifact.id, input, serverId, subject: readActionApprovalSubject({ ...input, actionId: input.actionId ?? '' }) };
+        };
+        return [
+            ...openApprovals.map(({ artifact, header, admitted }) => titleRequest(artifact, header, admitted?.parsed ?? null)),
+            ...failedReceipts.map(artifact => titleRequest(artifact, artifact.header, readAdmittedApprovalArtifactBody(artifact)?.parsed ?? null)),
+        ];
+    }, [openApprovals, failedReceipts, accountServerId]);
     const machineTargets = React.useMemo(() => requests.flatMap(({ subject, serverId }) =>
         subject?.kind === 'machine' ? [{ serverId, machineId: subject.id }] : []), [requests]);
     const machineNames = useServerScopedMachineRecordSelection(machineTargets, state => machineTargets.map(({ serverId, machineId }) =>

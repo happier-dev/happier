@@ -318,8 +318,9 @@ describe('the Session Work operation source', () => {
             return buildSessionListRenderableFromSession({ ...session, viewer: createSessionOwnerViewerFixture(session) });
         };
         const source = { serverId, serverIdentityId: null, sessionId: 'builder' };
-        const listed = { approval: { artifact: { id: 'approval', createdAt: 5, sourceServerId: serverId, header: { sessionId: 'builder' } },
-            admitted: null, source, discussionAttention: null } } as unknown as ReturnType<typeof storage.getState>['artifactListedOpenApprovals'];
+        const header = { sessionId: 'builder' };
+        const listed = { approval: { artifact: { id: 'approval', createdAt: 5, sourceServerId: serverId, header },
+            header, admitted: null, source, discussionAttention: null } } as unknown as ReturnType<typeof storage.getState>['artifactListedOpenApprovals'];
         storage.setState({ sessionListRowsByServerId: { [serverId]: { lead: row('lead'), builder: row('builder', 'lead') } } });
         try {
             const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId, ownerMetadata: null,
