@@ -143,10 +143,18 @@ export const BrowserCommandErrorCodeV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type BrowserCommandErrorCodeV1 = z.infer<typeof BrowserCommandErrorCodeV1Schema>;
 
+export const BrowserNavigationFailureV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('network'), errorText: z.string().check(z.regex(/^net::ERR_[A-Z0-9_]+$/u)) }),
+  z.strictObject({ kind: z.literal('download') }),
+  z.strictObject({ kind: z.literal('timeout') }),
+]));
+export type BrowserNavigationFailureV1 = z.infer<typeof BrowserNavigationFailureV1Schema>;
+
 export const BrowserCommandDispatchErrorV1Schema = lazyZodSchema(() => z.strictObject({
     code: BrowserCommandErrorCodeV1Schema,
     message: z.string().check(z.trim(), z.minLength(1)),
     retryable: z.optional(z.boolean()),
+    navigationFailure: z.optional(BrowserNavigationFailureV1Schema),
   }));
 export type BrowserCommandDispatchErrorV1 = z.infer<typeof BrowserCommandDispatchErrorV1Schema>;
 

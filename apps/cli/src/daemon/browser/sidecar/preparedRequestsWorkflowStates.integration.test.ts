@@ -36,6 +36,9 @@ import { createInMemoryWorkflowCoordinatorStore } from '../../workflows/workflow
 import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
 import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
 import { writeReviewedHar } from '../diagnostics/saveHar';
+import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
+import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
+import { createBrowserAutomationDaemonService } from '../automation/service';
 import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserDaemonControlRoutes } from '../control/routes';
@@ -59,6 +62,11 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     const leaked: string[] = [];
     const profileVisits: string[] = [];
     const sealed = createServer((q, r) => {
+      if (q.url === '/missing-open' || q.url === '/missing-navigate') {
+        r.writeHead(404, { 'Content-Type': 'text/html' });
+        r.end('<!doctype html><link rel="icon" href="data:,"><body>' + q.url);
+        return;
+      }
       if (q.url?.startsWith('/profile/')) {
         const seed = /^\/profile\/seed\/(member|admin)$/.exec(q.url)?.[1];
         const user = /(?:^|; )suite_user=(member|admin)(?:;|$)/.exec(q.headers.cookie ?? '')?.[1] ?? 'signed out';
@@ -120,7 +128,13 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       if (!runtime.ok || !runtime.requestRules) throw new Error('Managed Chromium and its request rules are required');
       const broker = createBrowserDaemonControlBroker();
       broker.registerAdapter(runtime.adapter);
-      const control = createBrowserDaemonControlRoutes({ broker, requestRules: runtime.requestRules,
+      const automation = createBrowserAutomationDaemonService({
+        adapter: createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({
+          adapter: runtime.adapter, contextCapture: runtime.contextCapture,
+        }) }),
+        subscribeViewLifecycle: runtime.adapter.subscribeViewLifecycle,
+      });
+      const control = createBrowserDaemonControlRoutes({ broker, requestRules: runtime.requestRules, automation: () => automation,
         saveReviewedHar: (review, context) => {
           beforeSaveRecording?.();
           return writeReviewedHar({ ...review, rootPath: root, signal: context.signal });
@@ -212,7 +226,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         ...(machineAdmission ? { machineAdmission, verifyMachineAdmissionCurrent: async () => true } : {}),
         ...(approvalDeps ? { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
           expectedAccountId: 'account', defaultSessionMachineId: 'machine' } : {}),
-        actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: approvalDeps !== undefined }) }),
+        actionsSettings: setActionApprovalOverride({
+          settings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: approvalDeps !== undefined }),
+          actionId: 'browser.navigate', surface: 'agent', approvalRequired: false,
+        }) }),
         observeRun: async () => { throw new Error('none'); } } });
     const childRef = randomUUID();
     const accept = async (definition: WorkflowDefinitionV1, child?: WorkflowDefinitionV1, sibling?: { id: string; definition: WorkflowDefinitionV1 }, sourceArtifactId?: string) => {
@@ -737,6 +754,41 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       } finally { await t.close(); }
     },
   );
+
+  it('loads Workflow 404 documents and keeps refused connection reasons in failed steps', async () => {
+    const t = await setup();
+    try {
+      const listener = createServer();
+      listener.listen(0, '127.0.0.1');
+      await once(listener, 'listening');
+      const refused = 'http://127.0.0.1:' + (listener.address() as AddressInfo).port;
+      await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+      const run = async (block: WorkflowActionLeafV1) => {
+        const store = createInMemoryWorkflowCoordinatorStore();
+        await t.coordinator(store).run({ ...await t.accept(t.def([block])), runId: randomUUID(), observesRunFromStart: true });
+        return store.list().find(row => row.blockId === block.id);
+      };
+      const open = (id: string, url: string, viewId?: string) => {
+        const input = t.open(id, viewId);
+        return t.leaf(id, 'browser.view.open', { ...input, target: { ...input.target, url } });
+      };
+      const navigate = (id: string, url: string) => t.leaf(id, 'browser.navigate', {
+        kind: 'navigate', commandId: id, browserSessionId: 'b', viewId: 'v', url,
+      });
+
+      expect(await run(open('missingOpen', t.address + '/missing-open'))).toMatchObject({ lifecycle: 'completed' });
+      await t.readBody('b', 'v', '/missing-open');
+      expect(await run(navigate('missingNavigate', t.address + '/missing-navigate'))).toMatchObject({ lifecycle: 'completed' });
+      await t.readBody('b', 'v', '/missing-navigate');
+
+      for (const step of [navigate('refusedNavigate', refused), open('refusedOpen', refused, 'refused-view')]) {
+        expect(await run(step)).toMatchObject({
+          lifecycle: 'failed',
+          failureCause: { phase: step.actionId, nativeErrorCode: 'net::ERR_CONNECTION_REFUSED' },
+        });
+      }
+    } finally { await t.close(); }
+  });
 
   it('refuses a named Browser already open without the suite answers', async () => {
     const t = await setup();

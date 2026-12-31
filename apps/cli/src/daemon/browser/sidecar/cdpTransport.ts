@@ -1,3 +1,4 @@
+import { BrowserNavigationFailureV1Schema, type BrowserNavigationFailureV1 } from '@happier-dev/protocol/browser/control/v1';
 import { attachPreparedBrowserRequests } from './preparedRequestsCdp';
 import type { PreparedBrowserRequests } from './preparedRequests';
 import type { Readable, Writable } from 'node:stream';
@@ -113,6 +114,12 @@ function recordValue(input: unknown): Record<string, unknown> | null {
     return input && typeof input === 'object' && !Array.isArray(input)
         ? input as Record<string, unknown>
         : null;
+}
+
+export function readBrowserSidecarNavigationFailure(reply: Record<string, unknown> | null): BrowserNavigationFailureV1 | undefined {
+    const network = BrowserNavigationFailureV1Schema.safeParse({ kind: 'network', errorText: reply?.errorText });
+    if (network.success) return network.data;
+    return reply?.isDownload === true ? { kind: 'download' } : undefined;
 }
 
 function hasOwn(input: Record<string, unknown>, key: string): boolean {
@@ -271,7 +278,8 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
     async function openPage(pageInput: BrowserSidecarCdpOpenPageInput): Promise<BrowserSidecarCdpOpenedPage> {
         const scope = { signal: pageInput.signal, deadlineMs: pageInput.deadlineMs };
         if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('not_dispatched');
-        const navigateAfterAttach = prepared !== undefined || pageInput.beforeNavigate !== undefined;
+        // Workflow open needs Chromium's navigation reply to diagnose an unreachable page.
+        const navigateAfterAttach = prepared !== undefined || pageInput.beforeNavigate !== undefined || pageInput.workflowAction === true;
         // Drain an issued creation response on cancellation. Its target ID is needed to close the page.
         const createTargetResult = await sendCommand({
             deadlineMs: scope.deadlineMs,
@@ -302,7 +310,9 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
             if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('unknown');
             // With pre-navigation setup, Page.navigate can finish before the view starts observing CDP events.
             const initialNavigationAborted = navigation?.isDownload === true || navigation?.errorText === 'net::ERR_ABORTED';
-            return { targetId, sessionId, ...(initialNavigationAborted ? { initialNavigationAborted: true } : {}) };
+            if (initialNavigationAborted) return { targetId, sessionId, initialNavigationAborted: true };
+            const navigationFailure = pageInput.workflowAction ? readBrowserSidecarNavigationFailure(navigation ?? null) : undefined;
+            return { targetId, sessionId, ...(navigationFailure ? { navigationFailure } : {}) };
         } catch (error) {
             try {
                 await sendCommand({ method: 'Target.closeTarget', params: { targetId } });
