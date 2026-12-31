@@ -1245,10 +1245,12 @@ export function applyWorkflowInvocationFactV1(
   const { result, reading, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, checkReading, ...fields } = owned;
   // An approval hold is provisional: it ends when the approved work goes on (a Code step runs again before it
   // settles) or settles, so that work's own outcome is what stays recorded. Other retained reasons stay immutable.
-  const retiresApprovalHold = observation?.previousLifecycle === 'waiting_for_approval'
-    && (observation.lifecycle === 'running' || observation.lifecycle === 'completed' || observation.lifecycle === 'failed'
-      || observation.lifecycle === 'skipped' || observation.lifecycle === 'outcome_uncertain')
-    && currentProgress.reason?.code === 'approval_required';
+  const settlesApprovalStop = observation?.lifecycle === 'cancelled'
+    && (observation.previousLifecycle === 'waiting_for_approval' || observation.previousLifecycle === 'cancel_requested');
+  const retiresApprovalHold = currentProgress.reason?.code === 'approval_required'
+    && (settlesApprovalStop || (observation?.previousLifecycle === 'waiting_for_approval'
+      && (observation.lifecycle === 'running' || observation.lifecycle === 'completed' || observation.lifecycle === 'failed'
+        || observation.lifecycle === 'skipped' || observation.lifecycle === 'outcome_uncertain')));
   const retiresQuotaWait = observation !== undefined && observation.lifecycle !== 'running'
     && currentProgress.reason?.code === WORKFLOW_SESSION_QUOTA_WAIT_REASON;
   const retiresRunObservation = observation?.previousLifecycle === 'needs_attention'

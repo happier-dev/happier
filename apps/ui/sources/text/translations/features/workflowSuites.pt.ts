@@ -37,6 +37,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `Linha ${number}`,
     resultsUnavailable: 'Não foi possível ler os resultados dos testes.',
     unanswered: ({ request }) => `Não havia resposta preparada para ${request}. Adiciona-a à preparação e executa de novo.`,
+    browserUnavailable: "O navegador não estava disponível para esta etapa. Execute-a novamente quando o computador estiver conectado.",
     answersGone: 'As respostas preparadas já não existiam depois de uma pausa ou de um reinício, por isso este passo não foi executado. Executa de novo desde o início.',
     recording: {
         title: 'Gravação', notYet: 'Ainda não há gravação', notRecorded: 'Este teste não foi gravado',

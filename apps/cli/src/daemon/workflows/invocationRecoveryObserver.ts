@@ -673,6 +673,10 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       } }) : ActionApprovalRequestCreatedResultSchema.safeParse(execution.output).success
         ? { kind: 'unresolved' as const, code: 'approval_unavailable' } : null;
       if (approval) {
+        if (approval.kind === 'failed' && approval.code === 'approval_canceled'
+          && (input.cancellationRequested || input.run?.state === 'cancelled')) {
+          return { kind: 'cancelled', code: 'cancelled' };
+        }
         if (approval.kind === 'unresolved' && approval.code === 'approval_required'
           && !input.observationOnly && params.observeApproval) {
           const receipt = ActionApprovalRequestCreatedResultSchema.parse(execution.output);

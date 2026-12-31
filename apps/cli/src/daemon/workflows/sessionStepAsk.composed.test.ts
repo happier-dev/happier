@@ -1,14 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
-import { AutomationRunCauseSchema } from '@happier-dev/protocol';
+import {
+  AutomationRunCauseSchema, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1,
+  sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
+  sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
-import { createWorkflowCoordinator, WorkflowRuntimeInterruption, type WorkflowActionExecutor } from './coordinator';
+import {
+  createWorkflowCoordinator, stopsWorkflowOwnedWork, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption,
+  type WorkflowActionExecutor,
+} from './coordinator';
+import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
+import { DurableWorkflowCoordinatorStore } from './production';
+import { createWorkflowRunRecoveryReader } from './recovery';
+import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
 import { createProductionWorkflowConversationOwner, createWorkflowSessionStepExecutor } from './sessionStepExecutor';
 import { buildWorkflowActionContext } from './workflowActionContext';
@@ -37,11 +48,12 @@ type Case = Readonly<{
   roleInstructions?: () => string | undefined;
   /** A person pressed start, with the same choice to be asked. */
   startedByPerson?: boolean;
+  asSuite?: boolean;
 }>;
 
 /** A Run a trigger started, whose one step writes into a Session the person already had. */
 async function startedByTrigger({ mode, conversation = 'existing_session', profileId = EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
-  source = 'trigger', stepProfileId, permissionMode, opener, createdBy, roleInstructions, startedByPerson, homeOrigin, withAttachment = true }: Case) {
+  source = 'trigger', stepProfileId, permissionMode, opener, createdBy, roleInstructions, startedByPerson, asSuite, homeOrigin, withAttachment = true }: Case) {
   const settings = ActionsSettingsV1Schema.parse({ v: 1 });
   const toSession = conversation === 'existing_session'
     ? { kind: 'existing_session' as const, sessionId: 'session-1', machineId: 'machine-1' } : { kind: 'origin_session' as const };
@@ -56,7 +68,11 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
     execution: { conversation: opener ? { kind: 'from_step', producer: { blockId: 'open', scope: { kind: 'current' } } } : toSession,
       ...(permissionMode === undefined ? {} : { permissionMode }),
       ...(stepProfileId === undefined ? {} : { approvalProfileId: stepProfileId }) } }] };
-  const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: { source: { kind: 'inline' }, inputs: {},
+  const testRef = '00000000-0000-4000-8000-000000000001';
+  const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: asSuite
+    ? { version: 1, purpose: 'suite', inputs: [], defaults: {}, blocks: [
+      { kind: 'workflow', id: 'check', workflowRef: testRef, input: {} },
+    ] } : definition, context: { source: { kind: 'inline' }, inputs: {},
     machineId: 'machine-1', executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
     origin: { kind: 'direct', ...(conversation === 'origin_session' ? { originSessionId: 'session-1' } : {}),
       // Production names the Account whose trigger started the Run.
@@ -64,9 +80,45 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
       actionPolicy: { authority: 'account_automation', approvalProfileId: profileId,
         approvalProfileSource: source } },
     authorization: { principal: { kind: 'host' } } },
-  admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+  admission: { kind: 'user' }, effects: {
+    resolveTargetAvailability: async () => true,
+    ...(asSuite ? { readWorkflowDefinition: async () => ({ sourceKey: testRef, definition: { ...definition, purpose: 'test' as const } }) } : {}),
+  } });
   if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
-  const store = createInMemoryWorkflowCoordinatorStore();
+  const runId = 'run-1';
+  const accountId = 'account-1';
+  const machineId = 'machine-1';
+  const rootRecordId = 'suite-root';
+  const binding = { v: 1, accountId, runId } as const;
+  const encryption = { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+    runCrypto: { mode: 'plain' } } as const;
+  const durable = asSuite ? createWorkflowRunStorageTestkit({ runId, accountId, machineId,
+    state: 'claimed', origin: { kind: 'direct' },
+    acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot' }, acceptedSnapshot: accepted.snapshot,
+    })),
+  }) : undefined;
+  const checkpoint = { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
+    frontier: { nextBlockOrdinal: 0, paused: false } } as const;
+  if (durable) await durable.execute({
+    operation: 'initialize', runId, expectedRevision: 0, parentAttempt: 0,
+    accountCurrentness: encryption.witness, rootLifecycle: 'running',
+    checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+      mode: 'plain', binding: { ...binding, purpose: 'checkpoint' }, checkpoint,
+    })),
+    rootInvocation: { id: rootRecordId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain', binding: { ...binding, purpose: 'invocation_progress', recordId: rootRecordId,
+        sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+        blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId },
+    })) },
+  });
+  const memory = createInMemoryWorkflowCoordinatorStore();
+  const store = durable ? await DurableWorkflowCoordinatorStore.load({
+    runId, accountId, machineId, rootRecordId, checkpoint, encryption, revision: durable.run().revision,
+    parentAttempt: 0, storage: durable, authoredDefinition: accepted.snapshot.authoredDefinition,
+    definition: accepted.snapshot.definition, frozenChildren: accepted.snapshot.frozenChildren,
+  }) : memory;
   let stored: ApprovalRequestV2 | undefined;
   let questions = 0;
   let invocations = 0;
@@ -95,7 +147,7 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
       runtimeAccountId: 'account-1', externalActionTarget: { kind: 'machine', machineId: 'machine-1',
         project: { machineId: 'machine-1', directory: '/repo' } } }),
     observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => await host.observeRecordedApprovalExecution({
-      artifactId, signal, shouldWithdrawOnAbort: () => false,
+      artifactId, signal, shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
       expectedOrigin: { actionId: actionId!, requestId: actionRequestId, accountId: 'account-1', serverIdentityId: 'srv_home', machineId: 'machine-1' },
       isCurrent: async () => !signal.aborted }),
     observeRun: async () => { throw new Error('No Run to observe'); } };
@@ -128,6 +180,7 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
           result: { kind: 'final_text', text: 'fixed' } }),
       } });
     return createWorkflowCoordinator({ store, action, allocateInvocationRecordId: () => `invocation-${++invocations}`,
+      ...(durable ? { rootInvocationRecordId: rootRecordId } : {}),
       prepareStep: async params => ({ preparedStep: await conversations.prepare(params),
         conversationWorkspace: { machineId: 'machine-1', directory: '/repo' } }),
       resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace, scm: {
@@ -138,12 +191,28 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
           await offer(correspondence, text); offered.push(text ?? ''); } } : {}) });
       } });
   };
-  const run = (signal: AbortSignal) => createCoordinator().run({ ...accepted.snapshot, runId: 'run-1', signal,
+  const run = (signal: AbortSignal) => createCoordinator().run({ ...accepted.snapshot, runId, signal,
     ...(startedByPerson ? {} : { automationCause: AutomationRunCauseSchema.parse({ kind: 'conversation', occurredAt: 1, occurrenceKey: 'A'.repeat(43) }) }),
     ...(conversation === 'origin_session' ? { originSessionId: 'session-1' } : {}) });
+  const durableRows = () => (durable?.rows() ?? []).map(({ index, contentEnvelope, destinationEnvelopes }) => {
+    const { id: recordId, sequence, parentRecordId, memberOrdinal, attempt } = index;
+    const opened = openWorkflowProgressSnapshotV1({ mode: 'plain',
+      binding: { ...binding, purpose: 'invocation_progress', recordId, sequence, parentRecordId, memberOrdinal, attempt },
+      envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope), destinationEnvelopes,
+    });
+    if (opened.kind !== 'available') throw new Error('Invalid stored progress');
+    return { blockId: opened.content.invocationPath.blockId, lifecycle: index.lifecycle, reason: opened.content.reason?.code };
+  });
+  const recover = durable && createWorkflowRunRecoveryReader({ accountId, machineId,
+    storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+      ? { candidates: [{ run: durable.run(), parentAttempt: 0 }] } : durable.execute(operation, options) },
+    resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+    reconcileInvocation: createWorkflowInvocationRecoveryObserver({ credentials, machineId, actionExecutor: host.executor }),
+  });
   return { run, sent, offered, homeInputs, actionSends, questions: () => questions, stored: () => stored,
-    row: () => store.list().find(row => row.blockId === 'fix'),
-    waits: async (blockId = 'fix') => await vi.waitFor(() => expect(store.list().find(row => row.blockId === blockId))
+    durable, durableRows, recover,
+    row: () => memory.list().find(row => row.blockId === 'fix'),
+    waits: async (blockId = 'fix') => await vi.waitFor(() => expect((durable ? durableRows() : memory.list()).find(row => row.blockId === blockId))
       .toMatchObject({ lifecycle: 'waiting_for_approval', reason: 'approval_required' }), 20_000),
     decide: async (decision: 'approve' | 'reject') => await host.executor.execute('approval.request.decide', { artifactId: `question-${questions}`, decision },
       { surface: 'ui', authority: 'present_user', serverId: 'server-1', serverIdentityId: 'srv_home', runtimeAccountId: 'account-1' }) };
@@ -206,6 +275,28 @@ describe('a step that writes strangers’ text into a Session that runs changes 
     await world.decide('approve');
     expect(await running).toMatchObject({ state: 'succeeded' });
     expect(world.questions()).toBe(2); expect(world.sent).toHaveLength(2);
+  });
+
+  it('stops a suite while a test step is waiting for approval and closes the question', async () => {
+    const world = await startedByTrigger({ mode: 'yolo', asSuite: true, startedByPerson: true });
+    const stop = new AbortController();
+    const running = world.run(stop.signal);
+    await world.waits();
+
+    if (!world.durable || !world.recover) throw new Error('Expected durable suite');
+    await world.durable.execute({ operation: 'cancel', runId: 'run-1', expectedRevision: world.durable.run().revision });
+    stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+
+    expect(await running).toMatchObject({ state: 'cancelled' });
+    expect(world.stored()?.status).toBe('canceled');
+    await world.recover('control', undefined, 'run-1');
+
+    expect(world.sent).toEqual([]);
+    expect(world.durable.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+    const rows = world.durableRows();
+    expect.soft(rows.find(row => row.blockId === 'check')?.lifecycle).toBe('cancelled');
+    expect.soft(rows.find(row => row.blockId === 'fix')).toMatchObject({ lifecycle: 'cancelled', reason: 'cancelled' });
+    expect.soft(rows.filter(row => row.lifecycle === 'failed')).toHaveLength(0);
   });
 
   it.each([

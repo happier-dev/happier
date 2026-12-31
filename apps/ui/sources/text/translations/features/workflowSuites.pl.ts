@@ -37,6 +37,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `Wiersz ${number}`,
     resultsUnavailable: 'Nie udało się odczytać wyników testów.',
     unanswered: ({ request }) => `Nie przygotowano odpowiedzi dla ${request}. Dodaj ją do przygotowania i uruchom ponownie.`,
+    browserUnavailable: "Przeglądarka była niedostępna na tym etapie. Uruchom go ponownie, gdy komputer będzie połączony.",
     answersGone: 'Po przerwie lub ponownym uruchomieniu komputera przygotowanych odpowiedzi już nie było, więc tego kroku nie uruchomiono. Uruchom ponownie od początku.',
     recording: {
         title: 'Nagranie', notYet: 'Nie ma jeszcze nagrania', notRecorded: 'Ten test nie został nagrany',

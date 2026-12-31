@@ -37,6 +37,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `${number}行目`,
     resultsUnavailable: 'テスト結果を読み取れませんでした。',
     unanswered: ({ request }) => `${request} への応答が準備されていませんでした。準備に追加してから、もう一度実行してください。`,
+    browserUnavailable: "このステップではブラウザーを利用できませんでした。コンピューターが接続されたら、もう一度実行してください。",
     answersGone: '一時停止または再起動の後、準備された応答がなくなっていたため、このステップは実行されませんでした。最初からもう一度実行してください。',
     recording: {
         title: '録画', notYet: '録画はまだありません', notRecorded: 'このテストは録画されませんでした',

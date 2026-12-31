@@ -37,6 +37,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `Ligne ${number}`,
     resultsUnavailable: 'Impossible de lire les résultats des tests.',
     unanswered: ({ request }) => `Aucune réponse n’était préparée pour ${request}. Ajoutez-la à la préparation, puis relancez.`,
+    browserUnavailable: "Le navigateur n’était pas disponible pour cette étape. Relancez-la lorsque l’ordinateur est connecté.",
     answersGone: 'Les réponses préparées n’étaient plus là après une pause ou un redémarrage, donc cette étape n’a pas été exécutée. Relancez depuis le début.',
     recording: {
         title: 'Enregistrement', notYet: 'Pas encore d’enregistrement', notRecorded: 'Ce test n’a pas été enregistré',

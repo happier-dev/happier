@@ -37,6 +37,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `第 ${number} 行`,
     resultsUnavailable: '无法读取测试结果。',
     unanswered: ({ request }) => `没有为 ${request} 准备响应。请在准备步骤中添加，然后重新运行。`,
+    browserUnavailable: "此步骤无法使用浏览器。请在电脑连接后重新运行此步骤。",
     answersGone: '暂停或重启后，准备好的响应已不可用，因此没有运行此步骤。请从头重新运行。',
     recording: {
         title: '录像', notYet: '还没有录像', notRecorded: '此测试没有录像',

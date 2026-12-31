@@ -37,6 +37,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `Fila ${number}`,
     resultsUnavailable: 'No s’han pogut llegir els resultats de les proves.',
     unanswered: ({ request }) => `No hi havia cap resposta preparada per a ${request}. Afegeix-la a la preparació i torna a executar.`,
+    browserUnavailable: "El navegador no estava disponible per a aquest pas. Torna a executar-lo quan l’ordinador estigui connectat.",
     answersGone: 'Les respostes preparades ja no hi eren després d’una pausa o un reinici, així que aquest pas no s’ha executat. Torna a executar des del principi.',
     recording: {
         title: 'Gravació', notYet: 'Encara no hi ha cap gravació', notRecorded: 'Aquesta prova no es va gravar',

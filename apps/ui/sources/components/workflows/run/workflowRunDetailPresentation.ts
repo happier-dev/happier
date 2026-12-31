@@ -55,6 +55,7 @@ import {
     type WorkflowRunCoverage,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 
+const BROWSER_UNAVAILABLE_REASON_PREFIX = 'runtime_action_disabled:browser:';
 const ANSWERS_GONE_MESSAGE = readWorkflowOperationProblemCopyV1('browser_request_rules_unsupported').text;
 
 /**
@@ -394,6 +395,9 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             params.progress.blockKind === 'root' ? 'run' : 'step')?.message
             ?? deploymentRefusal ?? (params.progress.reason.code === 'browser_request_unanswered' && params.progress.reason.message
             ? t('workflowSuites.unanswered', { request: params.progress.reason.message }) : null)
+            ?? (params.progress.reason.code.startsWith(BROWSER_UNAVAILABLE_REASON_PREFIX)
+                || params.progress.reason.message?.startsWith(BROWSER_UNAVAILABLE_REASON_PREFIX)
+                ? t('workflowSuites.browserUnavailable') : null)
             // The Browser owner can report a specific setup remedy for rules it couldn't install.
             ?? (params.progress.reason.code === 'browser_request_rules_unsupported'
                 ? params.progress.reason.message && params.progress.reason.message !== ANSWERS_GONE_MESSAGE

@@ -418,6 +418,25 @@ describe('managed workflow Run presentation', () => {
         expect(sentence).not.toContain('GEMINI_API_KEY');
     });
 
+    it.each([
+        { code: 'runtime_action_disabled', message: 'runtime_action_disabled:browser:browser_ui_automation_unavailable' },
+        { code: 'runtime_action_disabled:browser:browser_automation_route_unavailable' },
+    ])('explains the unavailable browser on the Run and step for $code', (reason) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+            logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'open', scope: [] },
+            reason,
+        });
+        const params = { run, invocation, progress, machineHomeDirectory: null };
+        const sentence = "The browser wasn’t available for this step. Run it again when the computer is connected.";
+        const failure = projectWorkflowRunFailure({ ...params, structure: new Map(), projection: null });
+        expect(failure && formatWorkflowRunFailureCauseLine(failure)).toBe(sentence);
+        expect(projectWorkflowInvocationRecovery(params).failureCause).toMatchObject({ headline: sentence });
+    });
+
     it('shows the attached Run’s Resume instruction when a person stopped its Session', () => {
         const code = 'held_by_person';
         const message = 'A person stopped this Session. Open the Session and choose Resume.';

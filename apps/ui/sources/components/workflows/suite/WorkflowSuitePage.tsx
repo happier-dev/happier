@@ -19,7 +19,7 @@ import { isTerminalWorkflowRunState } from '../presentation/workflowLifecyclePre
 import { WorkflowSentenceWhenHeadingContext } from '../sentence/WorkflowSentenceChip';
 import { WorkflowPullRequestStartContext } from '../triggers/WorkflowTriggerTestsRow';
 import { useWorkflowSuiteRunResults } from './useWorkflowSuiteRunResults';
-import { SHOWN_SUITE_RUNS, WorkflowSuiteLastRuns } from './WorkflowSuiteLastRuns';
+import { WorkflowSuiteLastRuns } from './WorkflowSuiteLastRuns';
 import type { SuitePlace } from './suiteStartingStateSources';
 import { WorkflowSuitePullRequestSection } from './WorkflowSuitePullRequestSection';
 import { WorkflowSuiteRepairsItem } from './WorkflowSuiteRepairsItem';
@@ -82,12 +82,7 @@ export function WorkflowSuitePage(props: Readonly<{
     const runs = props.repositoryRuns ?? (readsOwnRuns ? ownRuns : null);
     const [allRuns, setAllRuns] = React.useState(false);
     const finished = React.useMemo(() => (runs?.rows ?? []).flatMap(({ id, summary }) => summary !== null && isTerminalWorkflowRunState(summary.state) ? [id] : []), [runs?.rows]);
-    const newest = finished[0];
-    const wanted = React.useMemo(() => {
-        const shown = new Set((runs?.rows ?? []).slice(0, allRuns ? undefined : SHOWN_SUITE_RUNS).map((row) => row.id));
-        return finished.filter((id) => id === newest || shown.has(id));
-    }, [allRuns, finished, newest, runs?.rows]);
-    const results = useWorkflowSuiteRunResults({ finishedRunIds: wanted, accountLifetime: runs?.accountLifetime ?? null });
+    const results = useWorkflowSuiteRunResults({ finishedRunIds: finished, accountLifetime: runs?.accountLifetime ?? null });
     const issues = useWorkflowEditorSelector(draftStore, (draft) => revealIssues ? readBlockIssues(draft, readValidation(draft)) : NO_ISSUES, sameEntries);
     const onPullRequest = React.useMemo(() => <WorkflowSuitePullRequestSection draftStore={draftStore} onChange={onChange} editable={editable} testIDPrefix={`${prefix}-pull-request`} />,
         [draftStore, editable, onChange, prefix]);

@@ -37,6 +37,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `Row ${number}`,
     resultsUnavailable: 'Couldn’t read the test results.',
     unanswered: ({ request }) => `No answer was prepared for ${request}. Add one to the setup, then run again.`,
+    browserUnavailable: "The browser wasn’t available for this step. Run it again when the computer is connected.",
     answersGone: 'The prepared answers were gone after a pause or a restart, so this step didn’t run. Run again from the start.',
     recording: {
         title: 'Recording', notYet: 'No recording yet', notRecorded: 'This test wasn’t recorded',

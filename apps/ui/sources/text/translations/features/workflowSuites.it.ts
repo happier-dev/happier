@@ -37,6 +37,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     row: ({ number }) => `Riga ${number}`,
     resultsUnavailable: 'Impossibile leggere i risultati dei test.',
     unanswered: ({ request }) => `Nessuna risposta era preparata per ${request}. Aggiungila alla preparazione, poi esegui di nuovo.`,
+    browserUnavailable: "Il browser non era disponibile per questo passaggio. Eseguilo di nuovo quando il computer è connesso.",
     answersGone: 'Le risposte preparate non c’erano più dopo una pausa o un riavvio, quindi questo passaggio non è stato eseguito. Esegui di nuovo dall’inizio.',
     recording: {
         title: 'Registrazione', notYet: 'Ancora nessuna registrazione', notRecorded: 'Questo test non è stato registrato',
