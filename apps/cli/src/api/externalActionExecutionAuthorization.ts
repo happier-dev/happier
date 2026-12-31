@@ -211,7 +211,7 @@ import { hasStoredSessionCredentialProvenance, isMachineCliSignIn, type StoredCr
 import { ExternalActionSignedAuthenticationV1Schema, type ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { z } from 'zod/mini';
-import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { readProjectRequestRowsScopeV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openResourceDataKeyEnvelope, requireOwnAccountSelfBirthRoot } from '@/api/encryption/resourceDataKey';
@@ -226,7 +226,7 @@ import { PQ_ACCOUNT_FOREIGN_MACHINE, createPairedTerminalSessionStartFailure, cr
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -2631,10 +2631,13 @@ async function prepareOriginalAccountAction(
           honorAccountSettingsModeEnv: false, ...(input.signal ? { signal: input.signal } : {}) })));
       if (snapshot.source !== 'network') return fail('requester_account_material_unavailable');
       const runs = approvedAction ?? { actionId, input: input.input };
-      const projectRows = transportMaterial && foreign && input.target.kind === 'machine' && readsProjectRequestRowsV1(runs.actionId, runs.input)
+      const target = input.target;
+      const projectRowsScope = transportMaterial && foreign && target.kind === 'machine'
+        ? readProjectRequestRowsScopeV1(runs.actionId, runs.input, target.machineId) : undefined;
+      const projectRows = projectRowsScope && target.kind === 'machine'
         ? await (await import('@/workspaces/activation/projectRequestDevice')).readProjectRequestRowsOnDevice({ credentials: input.credentials,
-          serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, machineId: input.target.machineId, ...(input.signal ? { signal: input.signal } : {}) },
-          { ...runs, workspaceRefId: input.target.project?.workspaceRefId }) : undefined;
+          serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, machineId: target.machineId, ...(input.signal ? { signal: input.signal } : {}) },
+          { ...runs, workspaceRefId: target.project?.workspaceRefId }, projectRowsScope.kind === 'checkouts' ? projectRowsScope.workspaceIds : undefined) : undefined;
       if (!await isCurrent()) return fail('requester_account_material_unavailable');
       const projected = projectExternalActionRequesterInvocationV1({ actionId,
         account: { accountId, serverId: input.serverIdentityId! }, target: input.target, authentication: authentication.data,
@@ -3831,7 +3834,7 @@ async function prepareOriginalAccountAction(
       const prepared = await prepareDelivery(invocation, signal);
       const result = 'deliver' in prepared ? await prepared.deliver() : prepared;
       const runs = approvedAction ?? { actionId, input: input.input };
-      if (!result.ok || !foreign || input.target.kind !== 'machine' || !readsProjectRequestRowsV1(runs.actionId, runs.input)) return result;
+      if (!result.ok || !foreign || input.target.kind !== 'machine' || !isProjectWorkspaceSyncOpenActionV1(runs.actionId)) return result;
       return await (await import('@/workspaces/activation/projectRequestDevice')).saveProjectRequestRowsOnDevice(result, runs.actionId, {
         credentials: input.credentials, serverId: serverIdentityId, serverHttpBaseUrl: homeUrl, machineId: input.target.machineId });
     };

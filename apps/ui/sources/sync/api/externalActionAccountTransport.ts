@@ -164,7 +164,7 @@ import { prepareForeignRunLaunch, type readForeignRunLaunchProfile } from '@/syn
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import type { CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
-import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { readProjectRequestRowsScopeV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { applyRepositoryWorkflowCatalogConsentOnDevice, readProjectRequestRowsOnDevice, readStartProjectOnDevice, saveProjectRequestRowsOnDevice } from '@/sync/api/projects/projectRequestDevice';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { readWorkspaceSyncProjectOpenV1, readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
@@ -2224,10 +2224,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 surface: params.invocation?.surface ?? 'ui',
                 authority: params.invocation?.authority ?? params.authority ?? 'present_user',
             };
-            const projectRows = recipientTransport && foreignGuest && binding.target.kind === 'machine'
-                && readsProjectRequestRowsV1(runs.actionId, runs.input)
-                ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, { ...runs, workspaceRefId: binding.target.project?.workspaceRefId,
-                    agreedWorkflowFiles: params.agreedWorkflowFiles }, params.signal) : undefined;
+            const target = binding.target;
+            const projectRowsScope = recipientTransport && foreignGuest && target.kind === 'machine'
+                ? readProjectRequestRowsScopeV1(runs.actionId, runs.input, target.machineId) : undefined;
+            const projectRows = projectRowsScope && target.kind === 'machine'
+                ? await readProjectRequestRowsOnDevice(account, target.machineId, { ...runs, workspaceRefId: target.project?.workspaceRefId,
+                    agreedWorkflowFiles: params.agreedWorkflowFiles }, params.signal,
+                    projectRowsScope.kind === 'checkouts' ? projectRowsScope.workspaceIds : undefined) : undefined;
             const presentUserConfirmation = context.presentUserConfirmation ?? params.invocation?.presentUserConfirmation;
             const confirmedHttpRequestHeaders = httpHeaderRevisions && (params.approvedAction || (presentUserConfirmation
                 && (await import('@happier-dev/protocol/actions/executor/approvalReview')).hasMatchingPresentUserActionConfirmationV1(

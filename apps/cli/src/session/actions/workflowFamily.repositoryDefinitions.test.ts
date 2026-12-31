@@ -20,7 +20,7 @@ import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protoc
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { addWorkflowFileConsentV1, readReviewedWorkflowFilesV1, readsProjectRequestRowsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addWorkflowFileConsentV1, readReviewedWorkflowFilesV1, readProjectRequestRowsScopeV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createMachineInstallationIdentityFixture } from '../../../../../packages/tests/src/testkit/machineIdentity';
@@ -308,7 +308,7 @@ describe('workflowFamily addressed repository definitions', () => {
     const requestFor = async (actionId: WorkflowActionIdV1, input: unknown,
       saved: Readonly<Record<string, string>> = {}, agreedWorkflowFiles?: Readonly<Record<string, string>>, selectedTarget = target) => {
       // The guest's device sends the yes to the file they start, and none of the others.
-      const projectRows = readsProjectRequestRowsV1(actionId, input) ? await addWorkflowFileConsentV1({ actionId, input, workspaceRefId: selectedTarget.project.workspaceRefId,
+      const projectRows = readProjectRequestRowsScopeV1(actionId, input, machineId)?.kind === 'projects' ? await addWorkflowFileConsentV1({ actionId, input, workspaceRefId: selectedTarget.project.workspaceRefId,
         ...(agreedWorkflowFiles ? { agreedWorkflowFiles } : {}) }, selectProjectRequestRowsV1({ workspaceRefs: [own], organizations: [] }, machineId),
       async () => ({ ...saved, '.happier/workflows/other.yaml': 'c'.repeat(64) })) : undefined;
       expect(JSON.stringify(projectRows)).not.toContain('other.yaml');

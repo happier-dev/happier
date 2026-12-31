@@ -6218,7 +6218,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       .some(value => carried.includes(value))).toBe(false);
   });
 
-  it.each(['pressed', 'approved Ask', 'another plugin'] as const)('sends an encrypted person\'s own Project along when they open Databases on another person’s Machine (%s)', async way => {
+  it.each(['pressed', 'approved Ask', 'another plugin', 'Design repo list', 'Design Project list', 'Design Project system files', 'Design checkout image import', 'Design repository work', 'Design frame edit', 'Design transfer chunk', 'Design Account work'] as const)('sends an encrypted person\'s own Project along only for Actions that read it on another person’s Machine (%s)', async way => {
     const { randomBytes } = await import('node:crypto');
     const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
     const { TargetActionApprovalRequestV1Schema } = await import('@happier-dev/protocol/approvals/targetActionApprovalRequestV1');
@@ -6230,7 +6230,30 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const projectCipher = createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing });
     const [here, elsewhere] = ['alice-machine', 'bob-machine'].map(machineId => ({ id: `project-on-${machineId}`, serverId: homeIdentityId, machineId, rootPath: '/tmp', createdAtMs: 1 }));
     const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } };
-    const invoke = { action: { pluginId: way === 'another plugin' ? 'example.notes' : 'happier.database', localId: 'targets/list' }, input: {} };
+    const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design');
+    const checkout = { machineId: here!.machineId, workspaceId: here!.id };
+    const sameMachine = { ...here!, id: 'other-checkout-on-alice-machine', rootPath: '/private-unrelated-project' };
+    const ref = { kind: 'repo', ...checkout, path: '.happier/designs/launch/work.json' };
+    const projectCheckout = { projectKey: here!.id, workspace: { ...checkout, serverId: here!.serverId, rootPath: here!.rootPath } };
+    const designRequest = {
+      'Design repo list': { localId: DESIGN_ACTION_IDS.repoList, input: checkout },
+      'Design Project list': { localId: DESIGN_ACTION_IDS.listRepo, input: checkout },
+      'Design Project system files': { localId: DESIGN_ACTION_IDS.extract, input: { kind: 'repo', file: 'DESIGN.md',
+        checkout: projectCheckout } },
+      'Design checkout image import': { localId: DESIGN_ACTION_IDS.assetsImport, input: { artifactId: 'private-design',
+        expectedRevision: { headerVersion: 1, bodyVersion: 1 }, path: 'media/logo.png', mime: 'image/png', checkout: projectCheckout } },
+      'Design repository work': { localId: DESIGN_ACTION_IDS.read, input: { ref } },
+      'Design frame edit': { localId: DESIGN_ACTION_IDS.edit, input: { ref, frameId: 'beta', expectedFrameRevision: 1,
+        mutationId: 'beta-css', repoSaveBasis: { manifestHash: 'a'.repeat(64), files: {} },
+        operations: [{ op: 'set_stylesheet', stylesheet: '.title { color: red }' }] } },
+      'Design transfer chunk': { localId: DESIGN_ACTION_IDS.read, input: { ref, assetChunk: { transferId: 'current-transfer',
+        assetId: 'logo', path: 'assets/logo.png', mime: 'image/png', offset: 0, length: 1, expectedHash: 'b'.repeat(64) } } },
+      'Design Account work': { localId: DESIGN_ACTION_IDS.read, input: { ref: { kind: 'artifact', artifactId: 'private-design', serverId: homeIdentityId } } },
+    };
+    const design = way in designRequest ? designRequest[way as keyof typeof designRequest] : undefined;
+    const invoke = design
+      ? { action: { pluginId: DESIGN_PLUGIN_ID, localId: design.localId }, input: design.input }
+      : { action: { pluginId: way === 'another plugin' ? 'example.notes' : 'happier.database', localId: 'targets/list' }, input: {} };
     const target = { kind: 'machine' as const, machineId: 'alice-machine' };
     // The person's Ask, as their Home stores it: only their own devices can open it.
     const ask = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
@@ -6251,7 +6274,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }),
       restrictedProfile: { installationXWingPublicKey: '', observeGrants: async () => {},
         read: url => url.pathname === '/v1/artifacts/ask-1' ? storedAsk
-          : url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` ? { status: 'listed', coverage: 'complete', rows: [here!, elsewhere!].map(value => {
+          : url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` ? { status: 'listed', coverage: 'complete', rows: [here!, elsewhere!, sameMachine].map(value => {
             const key = { kind: 'workspace-ref' as const, serverId: homeIdentityId, id: value.id };
             return { key, revision: 0, content: projectCipher.seal({ key, value }) };
           }) } : undefined } });
@@ -6265,7 +6288,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       includeInvocation: true, machineId: target.machineId, installationId: 'alice-installation', serverIdentityId: homeIdentityId,
       installationXWing: installationXWingFixture(owners.privateKey) });
     // Only the folders on that computer, and nothing about setup steps: reading a list runs none. Another plugin gets neither.
-    expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual(way === 'another plugin' ? undefined : { workspaceRefs: [here] });
+    const expectedRows = way === 'another plugin' || way === 'Design Account work' || way === 'Design transfer chunk'
+      ? undefined : { workspaceRefs: design ? [here] : [here, sameMachine] };
+    expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual(expectedRows);
   });
 
   it.each(['unseen', 'app already told', 'pending with forged owner'] as const)('prints the foreign Machine notice once across CLI calls (%s)', async state => {

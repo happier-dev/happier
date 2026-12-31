@@ -4,7 +4,7 @@ import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
 import type { ProjectAccountWorkspaceRefV1 } from './projectAccountRowsV1.js';
 import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, type ProjectTrustRevocationListRowV1 } from '../workspaces/projectSetup/projectTrustRowV1.js';
-import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, createSentWorkspaceExecutionConfigClientV1, openProjectRequestSetupsV1, prepareStartProjectV1, readReviewedWorkflowFilesV1, readsProjectRequestRowsV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
+import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, createSentWorkspaceExecutionConfigClientV1, openProjectRequestSetupsV1, prepareStartProjectV1, readReviewedWorkflowFilesV1, readProjectRequestRowsScopeV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { createDefaultWorkspaceExecutionSettingsV1 } from '../workspaces/projectWorkerPreferencesV1.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
@@ -178,16 +178,16 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
 
   it.each(['projects.prepare', 'projects.script.run', 'projects.compute.exec', 'workflow.run.start', 'deployments.deploy',
     'deployments.promote'])('goes along with %s', actionId => {
-    expect(readsProjectRequestRowsV1(actionId, {})).toBe(true);
+    expect(readProjectRequestRowsScopeV1(actionId, {}, 'machine')).toEqual({ kind: 'projects' });
   });
 
   it('goes along with a press on Databases, which lists that Project\'s own, and with no other plugin\'s Action', async () => {
     const invoke = (pluginId: string, localId: string) => ({ action: { pluginId, localId }, input: {} });
-    expect(readsProjectRequestRowsV1('action.invoke', invoke('happier.database', 'targets/list'))).toBe(true);
+    expect(readProjectRequestRowsScopeV1('action.invoke', invoke('happier.database', 'targets/list'), 'machine')).toEqual({ kind: 'projects' });
     // The rest of the Workbench works in the person's own folders there too.
-    expect(readsProjectRequestRowsV1('action.invoke', invoke('happier.database', 'statement/run'))).toBe(true);
-    expect(readsProjectRequestRowsV1('action.invoke', invoke('example.notes', 'targets/list'))).toBe(false);
-    expect(readsProjectRequestRowsV1('action.invoke', { action: 'happier.database/actions/targets/list' })).toBe(false);
+    expect(readProjectRequestRowsScopeV1('action.invoke', invoke('happier.database', 'statement/run'), 'machine')).toEqual({ kind: 'projects' });
+    expect(readProjectRequestRowsScopeV1('action.invoke', invoke('example.notes', 'targets/list'), 'machine')).toBeUndefined();
+    expect(readProjectRequestRowsScopeV1('action.invoke', { action: 'happier.database/actions/targets/list' }, 'machine')).toBeUndefined();
     // Reading a list starts nothing, so it says nothing about the steps the person agreed to.
     const rows = selectProjectRequestRowsV1({ workspaceRefs: [folder('a', 'machine', '/a')], organizations: [] }, 'machine');
     expect(await addProjectSetupConsentsV1('action.invoke', rows, async () => { throw new Error('read'); })).toBe(rows);

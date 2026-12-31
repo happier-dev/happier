@@ -98,6 +98,7 @@ import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1, DESIGN_REPO_LIST_LOCAL_IDS_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncRelationshipV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -8555,6 +8556,62 @@ it.each(['apply', 'rollout'] as const)('seals a Full encrypted guest’s confirm
         machineId, installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey),
         purpose: { kind: 'external_action' }, includeInvocation: true });
     expect(Boolean(opened?.workflowRunBirth)).toBe(true);
+});
+
+it('sends only the selected checkout when an encrypted guest opens repository Designs', async () => {
+    const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const secret = new Uint8Array(32).fill(91);
+    const captured = await captureEncryptedActionHome(secret);
+    if (!captured) throw new Error('Expected the encrypted requester Account');
+    const actionId = 'action.invoke';
+    const machineId = 'machine-1';
+    const action = { pluginId: DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId, localId: DESIGN_REPO_LIST_LOCAL_IDS_V1.fromProject };
+    const root = { ...binding, actionId, requestId: 'guest-project-designs', target: { kind: 'machine' as const, machineId } };
+    const installationId = 'custodian-installation';
+    const custodian = { accountId: 'custodian' };
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const crypto = { material: { type: 'legacy' as const, secret }, writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, randomBytes: getRandomBytes };
+    const selected = { id: 'guest-checkout', serverId: root.serverIdentityId, machineId, rootPath: '/guest-project', createdAtMs: 1 };
+    const other = { ...selected, id: 'other-checkout', rootPath: '/other-project' };
+    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', ...crypto });
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
+        rows: [selected, other].map(value => {
+            const key = { kind: 'workspace-ref' as const, serverId: root.serverIdentityId, id: value.id };
+            return { key, revision: 1, content: cipher.seal({ key, value }) };
+        }),
+    } });
+    await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+    homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'encrypted',
+        c: sealAccountScopedBlobCiphertext({ ...crypto, kind: 'account_settings',
+            payload: { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [] } } } },
+        }),
+    } } });
+    homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { body: { v: 1, token: 'home-design-proof', binding: { ...root, machineId, installationId, admittedMachineRole: 'manage',
+            accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId,
+            contributedActionId: formatQualifiedPluginActionId(action),
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+        installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full' } } };
+    } });
+    const received = vi.fn();
+    homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
+        received(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).executionAuthorization);
+        return { body: {} };
+    } });
+
+    const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root,
+        input: { action, input: { workspaceId: selected.id, machineId } },
+        authority: 'present_user',
+        machineCustody: { accountMode: 'e2ee', accessClass: 'full', installationId, installationPublicKey: installation.publicKey, custodian },
+    });
+
+    expect(received, dispatched.ok ? undefined : dispatched.errorCode).toHaveBeenCalledOnce();
+    const opened = openExternalActionRequesterAccountContextV1({ authorization: received.mock.calls[0]![0],
+        machineId, installationId, serverIdentityId: root.serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey),
+        purpose: { kind: 'external_action' }, includeInvocation: true });
+    expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [selected] });
 });
 
 describe("a Sync link of an encrypted person on another person's computer", () => {

@@ -10,10 +10,10 @@ import { createProjectAccountSnapshotMutation, mutateProjectAccountOrganization,
 type Device = Readonly<{ credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string; signal?: AbortSignal }>;
 
 /** This computer holds the person's keys, so it opens their rows for work on another person's computer. */
-async function readSelectedRows({ credentials, serverId, serverHttpBaseUrl, machineId, signal }: Device) {
+async function readSelectedRows({ credentials, serverId, serverHttpBaseUrl, machineId, signal }: Device, checkoutIds?: readonly string[]) {
   const rows = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({ credentials, serverId,
-    ...(signal ? { signal } : {}), selection: { kinds: ['workspace-ref', 'project-organization'] } }));
-  return selectProjectRequestRowsV1(rows, machineId);
+    ...(signal ? { signal } : {}), selection: { kinds: checkoutIds ? ['workspace-ref'] : ['workspace-ref', 'project-organization'] } }));
+  return selectProjectRequestRowsV1(rows, machineId, checkoutIds);
 }
 
 async function readRows(device: Device, actionId: string) {
@@ -38,7 +38,8 @@ const readExecutionSettings = ({ credentials, serverHttpBaseUrl, signal }: Devic
   };
 };
 
-export async function readProjectRequestRowsOnDevice(device: Device, request: ProjectRequestV1) {
+export async function readProjectRequestRowsOnDevice(device: Device, request: ProjectRequestV1, checkoutIds?: readonly string[]) {
+  if (checkoutIds) return await readSelectedRows(device, checkoutIds);
   const rows = await addWorkflowFileConsentV1(request, await readRows(device, request.actionId),
     async project => (await trustOf(device).readWorkflowTrust(project)).digestsByPath);
   const placed = await addProjectExecutionSettingsV1(request, rows, readExecutionSettings(device));

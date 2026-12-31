@@ -8,6 +8,8 @@ import { isProjectCheckoutRemovalActionIdV1, isProjectFiniteActionIdV1, isProjec
 import { PROJECT_DEFINITION_ACTION_IDS } from '../actions/projectDefinitionActionIdsV1.js';
 import type { ActionExecuteResult } from '../actions/executor/types.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1, DESIGN_REPO_LIST_LOCAL_IDS_V1 } from '../artifacts/artifactDesignBuildActionIdsV1.js';
+import { CanvasDesignIdV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveWorkspaceProjectKeyV1, resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '../workspaces/workspaceRefResolutionV1.js';
 import type { ProjectTrustRevocationListRowV1 } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
@@ -23,37 +25,59 @@ import { parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRef
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, readAcceptedProjectSetupV1, type ProjectSetupArtifactV1 } from './projectSetupV1.js';
 
-/**
- * Another person's computer can't open an encrypted person's Project rows. Their own device sends the
- * folders they have on that computer, with those Projects' saved setup, inside the sealed request. It saves what an Open changed.
- */
-export function readsProjectRequestRowsV1(actionId: string, input: unknown): boolean {
+type ProjectRequestRowsScopeV1 = Readonly<{ kind: 'projects' } | { kind: 'checkouts'; workspaceIds: readonly string[] }>;
+
+const designCheckout = z.object({ machineId: CanvasDesignIdV1Schema, workspaceId: CanvasDesignIdV1Schema });
+
+/** The initiating device sends only the Project data the Action uses, inside the request for the admitted computer. */
+export function readProjectRequestRowsScopeV1(actionId: string, input: unknown, machineId: string): ProjectRequestRowsScopeV1 | undefined {
   if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
-    // Databases are those of the person's own Projects there.
     const invoked = ActionInvokeInputSchema.safeParse(input);
-    return invoked.success && readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(invoked.data.action)) === 'use';
+    if (!invoked.success) return undefined;
+    const { action, input: operands } = invoked.data;
+    if (readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(action)) === 'use') return { kind: 'projects' };
+    if (action.pluginId !== DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId) return undefined;
+    const args = readRecord(operands);
+    // A transfer already has an admitted checkout. Its chunk and close requests need no rows.
+    if (args.assetChunk || args.assetTransferClose) return undefined;
+    const { fromProject, onCheckout } = DESIGN_REPO_LIST_LOCAL_IDS_V1;
+    const addresses = action.localId === fromProject || action.localId === onCheckout
+      ? [args] : [args.ref, args.target].map(readRecord).filter(address => address.kind === 'repo');
+    const source = readRecord(args.source);
+    if (source.kind === 'repo-folder') addresses.push(source);
+    addresses.push(readRecord(readRecord(args.checkout).workspace));
+    const workspaceIds = new Set<string>();
+    for (const address of addresses) {
+      const checkout = designCheckout.safeParse(address);
+      if (checkout.success && checkout.data.machineId === machineId) workspaceIds.add(checkout.data.workspaceId);
+    }
+    return workspaceIds.size ? { kind: 'checkouts', workspaceIds: [...workspaceIds] } : undefined;
   }
-  return isProjectWorkspaceSyncOpenActionV1(actionId) || actionId === 'machines.terminal.list'
+  const needsProjects = isProjectWorkspaceSyncOpenActionV1(actionId) || actionId === 'machines.terminal.list'
     || actionId === 'localServices.launcher.start' || actionId === 'localServices.actions.restartManaged' || actionId === 'execution.run.start'
     || isWorkflowProjectTrustReadActionIdV1(actionId) || isMachineTerminalOpenOrRestartActionIdV1(actionId)
     || PROJECT_DEFINITION_ACTION_IDS.some(id => id === actionId) || isProjectFiniteActionIdV1(actionId)
     || isProjectCheckoutRemovalActionIdV1(actionId)
     // These deploy from the person's own checkout there.
     || isDeploymentRolloutActionIdV1(actionId);
+  return needsProjects ? { kind: 'projects' } : undefined;
 }
 
 /** Only this computer's folders, without the names the person gave them, and what a start in those Projects uses. */
 export function selectProjectRequestRowsV1(rows: Readonly<{
   workspaceRefs: readonly WorkspaceRefV1[];
   organizations: readonly Readonly<{ key: Extract<ProjectAccountRowKeyV1, { kind: 'project-organization' }>; value: ProjectAccountOrganizationV1 }>[];
-}>, machineId: string): ProjectRequestRowsV1 {
-  const here = rows.workspaceRefs.filter(ref => resolveWorkspaceSyncExecutionMachineIdV1(ref) === machineId);
+}>, machineId: string, checkoutIds?: readonly string[]): ProjectRequestRowsV1 {
+  const here = rows.workspaceRefs.filter(ref => resolveWorkspaceSyncExecutionMachineIdV1(ref) === machineId
+    && (checkoutIds === undefined || checkoutIds.includes(ref.id)));
+  const workspaceRefs = here.map(({ lastOpenedAtMs: _recency, label: _label, ...ref }) => ProjectAccountWorkspaceRefV1Schema.parse(ref));
+  if (checkoutIds !== undefined) return { workspaceRefs };
   const setups = rows.organizations.flatMap(({ key, value: { setupSelection, setupContent, environmentBindings } }) =>
     (setupSelection || setupContent || environmentBindings) && here.map(projectWorkspaceRefV1).some(project =>
       project.serverId === key.serverId && project.projectKey === key.projectKey) ? [{ key, value: {
         ...(setupSelection ? { setupSelection } : {}), ...(setupContent ? { setupContent } : {}),
         ...(environmentBindings ? { environmentBindings } : {}) } }] : []);
-  return { workspaceRefs: here.map(({ lastOpenedAtMs: _recency, label: _label, ...ref }) => ProjectAccountWorkspaceRefV1Schema.parse(ref)),
+  return { workspaceRefs,
     ...(setups.length ? { setups } : {}) };
 }
 

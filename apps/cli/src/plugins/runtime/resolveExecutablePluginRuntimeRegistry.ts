@@ -5521,7 +5521,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 if (!context) return undefined;
                 const requesterAccountId = context.machineAdmission?.actorAccountId ?? authorization?.binding.accountId ?? context.runtimeAccountId;
                 if (authorization && requesterAccountId !== authorization.binding.accountId) return undefined;
-                const carried = readRequesterAccountActionTransportContext(authorization);
+                // The credential carrier cannot open encrypted Project rows when the person retained their key.
+                // The signed request has the exact rows their device opened, under the same admitted Account.
+                const carried = authorization?.requesterAccountProjection?.projectRequestRows
+                    ? undefined : readRequesterAccountActionTransportContext(authorization);
                 const bootstrap = context.requesterSessionBootstrap;
                 const held = carried ?? (authorization ? undefined : bootstrap ?? seed.requesterAccount);
                 if (held) {

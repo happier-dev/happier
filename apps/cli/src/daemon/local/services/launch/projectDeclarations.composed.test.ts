@@ -83,7 +83,7 @@ import { createLocalServicesDaemonFeatureGate } from '../featureGate';
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema, LocalServiceManagedServiceActionTargetV1Schema, createLocalServiceActionConfirmationNonceV1, createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowV1, type ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { addProjectExecutionSettingsV1, createSentWorkspaceExecutionConfigClientV1, readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, createSentWorkspaceExecutionConfigClientV1, readProjectRequestRowsScopeV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { ApiClient } from '@/api/api';
 import { createMachineFinitePolicyClient } from '@/api/machine/machineFinitePolicy';
 import { createProjectDefinitionAction, registerProjectDefinitionHandlers } from '@/rpc/handlers/projectDefinitions';
@@ -2974,7 +2974,7 @@ describe('accepted Project Service declaration starter', () => {
         const admitted = await admitRequesterAccountActionContext({ authorization, credentials: { token: 'bob', encryption: null },
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true,
             invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user', requesterPolicy: {
-                actionId, requestId: 'service-request', approvalRequired: false, ...(readsProjectRequestRowsV1(actionId, {}) ? { projectRows } : {}) } } });
+                actionId, requestId: 'service-request', approvalRequired: false, ...(readProjectRequestRowsScopeV1(actionId, {}, 'machine')?.kind === 'projects' ? { projectRows } : {}) } } });
         if (!admitted) throw new Error('Requester custody not admitted');
         cleanups.push(() => admitted.dispose());
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,

@@ -26,7 +26,7 @@ import { GITHUB_SCM_HOSTING_PROVIDER_ID, PLUGIN_MANIFEST as COLD_GITHUB_MANIFEST
   githubPullRequestAdapter, githubRepositoryProvisioningAdapter } from '@happier-dev/plugins-scm-github';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { readProjectRequestRowsScopeV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import type { ProjectAccountWorkspaceRefV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -212,7 +212,7 @@ async function open(input: Readonly<{ requester: 'owner' | 'guest'; guestAccount
       context: { actionCaller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
       requesterPolicy: { requestId: 'open-guest-git', input: {}, settings: normalizeActionsSettingsV1({}), settingsVersion: 1,
         settingsWithheld: true,
-        ...(encryptedGuest && readsProjectRequestRowsV1(actionId, {}) ? { projectRows: { workspaceRefs: guestFolders } } : {}) } });
+        ...(encryptedGuest && readProjectRequestRowsScopeV1(actionId, {}, 'machine')?.kind === 'projects' ? { projectRows: { workspaceRefs: guestFolders } } : {}) } });
     if (!projected || 'ok' in projected) throw new Error(`The guest's App refused: ${JSON.stringify(projected)}`);
     return projected;
   };

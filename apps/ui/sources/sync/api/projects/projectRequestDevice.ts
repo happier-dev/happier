@@ -27,10 +27,13 @@ const readExecutionSettings = (account: WorkspaceExecutionConfigAccount, signal?
 };
 
 /** This device holds the person's keys, so it opens their rows for work on another person's computer. */
-export async function readProjectRequestRowsOnDevice(account: ReadingAccount & WorkspaceExecutionConfigAccount, machineId: string, request: ProjectRequestV1, signal?: AbortSignal) {
+export async function readProjectRequestRowsOnDevice(account: ReadingAccount & WorkspaceExecutionConfigAccount, machineId: string,
+    request: ProjectRequestV1, signal?: AbortSignal, checkoutIds?: readonly string[]) {
+    const selected = selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId, checkoutIds);
+    if (checkoutIds) return selected;
     const trust = createProjectTrustClientForAccount(account);
     const rows = await addWorkflowFileConsentV1(request, await addProjectSetupConsentsV1(request.actionId,
-        selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId), () => trust.list(undefined, signal)),
+        selected, () => trust.list(undefined, signal)),
         async project => (await trust.readWorkflowFiles(project, signal)).digestsByPath);
     const placed = await addProjectExecutionSettingsV1(request, rows, readExecutionSettings(account, signal));
     return await openProjectRequestSetupsV1(request.actionId, placed, readArtifactOf(account, signal), signal);
