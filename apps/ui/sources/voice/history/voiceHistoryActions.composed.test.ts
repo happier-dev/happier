@@ -36,6 +36,55 @@ function message(id: string, text: string, createdAt: number): Message {
 }
 
 describe('History through the default Action composition', () => {
+  it('hydrates Home history after Voice projects a continuation row before the page opens', async () => {
+    const account = await createVoiceSettingsAccountTestHarness(settingsParse({}));
+    onTestFinished(account.dispose);
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { sync } = await import('@/sync/sync');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+    await sync.refreshSessions();
+    const serverId = account.scope.serverId;
+    const session = createSessionFixture({ id: 'continued-voice-home-history', serverId, active: false,
+      metadata: { ...createSessionFixture().metadata!, ...buildVoiceTranscriptHistorySessionMetadata() } });
+    const row = await createVoiceHistoryListRowFixture(session, { credentials: account.credentials });
+    const request = account.request.getMockImplementation()!;
+    let bodyReads = 0;
+    account.request.mockImplementation(createSessionReadBatchFetchBoundary(async (input, init) => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path === '/v2/sessions') return Response.json({ sessions: [row], nextCursor: null, hasNext: false });
+      if (path === '/v2/sessions/archived') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+      if (path === `/v2/sessions/${session.id}` && (init?.method ?? 'GET') === 'GET') {
+        const detail = createPlainSessionByIdResponseFixture(session);
+        return Response.json({ ...detail, session: { ...detail.session, displayProjectionV1: row.displayProjectionV1 } });
+      }
+      if (path.endsWith('/messages')) {
+        bodyReads += 1;
+        return Response.json({ messages: [{ id: 'home-earlier', seq: 1, localId: null, sidechainId: null,
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'earlier Home message' } } },
+          createdAt: 1, updatedAt: 1 }], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+      }
+      return request(input, init);
+    }));
+    const executor = createDefaultActionExecutor({ openRoute: async () => undefined });
+    const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+      serverId, expectedAccountId: account.scope.accountId };
+    await executor.execute('ui.voice_global.conversations.list', {}, context);
+    const { createVoiceTranscriptProjector } = await import('@/voice/transcript/VoiceTranscriptProjector');
+    createVoiceTranscriptProjector({ getState: storage.getState, nowMs: () => 2 }).projectUserText({
+      conversationSessionId: session.id, text: 'new Voice continuation row',
+      turn: { epoch: 1, role: 'user', voiceAgentId: 'voice', ts: 2 },
+    });
+    expect(storage.getState().sessionMessages[session.id]?.isLoaded).not.toBe(true);
+    expect(sync.getSessionOlderMessagesAvailability(session.id)).toBeNull();
+    const result = await sync.ensureSessionVisibleForMessageRoute(session.id, {
+      serverId, awaitMessageHydration: true,
+    });
+    expect(result.kind).toBe('available');
+    expect(bodyReads).toBe(1);
+    expect(Object.values(storage.getState().sessionMessages[session.id]?.messagesById ?? {}).some(message => message.realID === 'home-earlier')).toBe(true);
+    expect(sync.getSessionOlderMessagesAvailability(session.id)).toBe(false);
+  });
   it.each(['active', 'archived'] as const)('discovers and reopens the %s realtime transcript-history carrier after a cold refresh without a Voice attempt', async page => {
     const account = await createVoiceSettingsAccountTestHarness(settingsParse({}));
     onTestFinished(account.dispose);

@@ -40,7 +40,6 @@ export { deriveCanonicalVoiceTranscriptEntryId } from './canonicalProjector';
 
 type VoiceTranscriptStateLike = Readonly<{
     sessionMessages?: Record<string, SessionMessagesStateLike<unknown>>;
-    applyMessagesLoaded?: (sessionId: string) => void;
     applyMessages?: (sessionId: string, messages: NormalizedMessage[]) => void;
 }>;
 
@@ -368,7 +367,6 @@ function upsertProjectedMessage(
         }
         return message;
     }
-    state.applyMessagesLoaded?.(conversationSessionId);
     state.applyMessages?.(conversationSessionId, [message]);
     return message;
 }

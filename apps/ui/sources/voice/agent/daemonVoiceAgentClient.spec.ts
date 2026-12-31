@@ -898,7 +898,7 @@ describe('DaemonVoiceAgentClient', () => {
         initialContext: 'ctx',
       }),
     ).rejects.toMatchObject({ code: 'VOICE_AGENT_START_OUTCOME_UNKNOWN',
-      cause: { message: 'execution_run_invalid_response' } });
+      cause: { message: 'invalid_action_output' } });
     expect(daemonAction).toHaveBeenCalledTimes(1);
   });
 
