@@ -179,6 +179,76 @@ describe('WebMicSession', () => {
         expect(onLevel).not.toHaveBeenCalled();
     });
 
+    it('pauses level-metering frames while muted and resumes cleanly on unmute', async () => {
+        let sample = 0.08;
+        const analyser = {
+            fftSize: 0,
+            disconnect: vi.fn(),
+            getFloatTimeDomainData: (buffer: Float32Array) => { buffer.fill(sample); },
+        };
+        const source = { connect: vi.fn(), disconnect: vi.fn() };
+        const audioContext = {
+            state: 'running' as AudioContextState,
+            resume: vi.fn(async () => {}),
+            close: vi.fn(async () => {}),
+            createAnalyser: vi.fn(() => analyser),
+            createMediaStreamSource: vi.fn(() => source),
+        };
+
+        const frameCallbacks = new Map<number, () => void>();
+        let nextFrameId = 1;
+        const requestLevelFrame = vi.fn((cb: () => void) => {
+            const id = nextFrameId++;
+            frameCallbacks.set(id, cb);
+            return id;
+        });
+        const cancelLevelFrame = vi.fn((id: number) => {
+            frameCallbacks.delete(id);
+        });
+        const onLevel = vi.fn();
+        const session = createWebMicSession({
+            getUserMedia,
+            mediaDevices: mediaDevices as unknown as MediaDevices,
+            document: documentLike as unknown as Document,
+            createAudioContext: () => audioContext as unknown as AudioContext,
+            requestLevelFrame,
+            cancelLevelFrame,
+            onLevel,
+        });
+
+        await session.ensureActive();
+        expect(requestLevelFrame).toHaveBeenCalledTimes(1);
+        const firstId = [...frameCallbacks.keys()][0]!;
+        const firstCb = frameCallbacks.get(firstId)!;
+        frameCallbacks.delete(firstId);
+        firstCb();
+        expect(onLevel.mock.lastCall?.[0]).toBeCloseTo(0.08, 6);
+        expect(requestLevelFrame).toHaveBeenCalledTimes(2);
+        const pendingId = [...frameCallbacks.keys()][0]!;
+
+        // Muting cancels the pending animation frame, settles level to 0, and schedules no more frames.
+        session.setMuted(true);
+        expect(cancelLevelFrame).toHaveBeenCalledWith(pendingId);
+        expect(frameCallbacks.size).toBe(0);
+        expect(onLevel).toHaveBeenLastCalledWith(0);
+        const requestsWhileMuted = requestLevelFrame.mock.calls.length;
+
+        // Repeated setMuted(true) is a no-op; unmuting resumes metering once.
+        session.setMuted(true);
+        expect(requestLevelFrame).toHaveBeenCalledTimes(requestsWhileMuted);
+
+        session.setMuted(false);
+        expect(requestLevelFrame).toHaveBeenCalledTimes(requestsWhileMuted + 1);
+        const resumedId = [...frameCallbacks.keys()][0]!;
+        const resumedCb = frameCallbacks.get(resumedId)!;
+        frameCallbacks.delete(resumedId);
+        sample = 0.12;
+        resumedCb();
+        expect(onLevel.mock.lastCall?.[0]).toBeCloseTo(0.12, 6);
+
+        await session.teardown();
+    });
+
     it('reacquires the stream after the active track ends', async () => {
         const session = createWebMicSession({
             getUserMedia,
