@@ -13,14 +13,16 @@ import { storedComposeDocumentText } from './storedComposeDocumentText';
 
 type StoredDefinition = Extract<DeploymentEnvironmentContentV1['definition'], { kind: 'stored' }>;
 export type StoredDefinitionDocument = Readonly<{ document: string; changed: boolean; change: (document: string) => void;
-  readDraft: (definition: StoredDefinition) => Readonly<{ document: string; base: StoredDefinition }> | null }>;
+  readDraft: (definition: StoredDefinition) => Readonly<{ document: string; base: StoredDefinition;
+    /** Another save changed the text under this edit. Saving is refused until `review` says the person has seen it. */
+    savedMeanwhile: boolean; review: () => void }> | null }>;
 
 /** The page owns typing across tab changes. Typed text stays until it is saved or cancelled, also when another save arrives. */
 export function useStoredDefinitionDocument(environmentId: string, definition: DeploymentEnvironmentContentV1['definition'] | undefined): StoredDefinitionDocument {
   // People edit the file as they read it: a document stored as JSON opens as YAML (the receipt shows the same text).
   const stored = definition?.kind === 'stored' ? definition.document : null;
   const base = React.useMemo(() => (stored === null ? '' : storedComposeDocumentText(stored)), [stored]);
-  const [kept, setDraft] = React.useState<Readonly<{ environmentId: string; base: StoredDefinition; document: string }> | null>(null);
+  const [kept, setDraft] = React.useState<Readonly<{ environmentId: string; base: StoredDefinition; document: string; reviewedRevision?: number }> | null>(null);
   const draft = kept?.environmentId === environmentId && kept.document !== base ? kept : null;
   // Once the saved text is the typed text, the edit is over: a later save by somebody else must not bring it back.
   if (kept?.environmentId === environmentId && stored !== null && draft === null) setDraft(null);
@@ -28,10 +30,13 @@ export function useStoredDefinitionDocument(environmentId: string, definition: D
     readDraft: current => {
       const text = current.document === stored ? base : storedComposeDocumentText(current.document);
       if (draft === null || draft.document === text) return null;
-      return { document: draft.document, base: storedComposeDocumentText(draft.base.document) === text ? current : draft.base };
+      const savedMeanwhile = storedComposeDocumentText(draft.base.document) !== text;
+      return { document: draft.document, savedMeanwhile,
+        base: !savedMeanwhile || draft.reviewedRevision === current.contentRevision ? current : draft.base,
+        review: () => setDraft(latest => latest && { ...latest, reviewedRevision: current.contentRevision }) };
     },
     change: document => {
-      if (definition?.kind === 'stored') setDraft({ environmentId, base: draft?.base ?? definition, document });
+      if (definition?.kind === 'stored') setDraft({ ...(draft ?? { environmentId, base: definition }), document });
     } };
 }
 
@@ -111,8 +116,7 @@ export function StoredDefinitionEditor(props: Readonly<{
   const { definition, save, change } = props;
   const { document, changed } = props.document;
   const readable = React.useMemo(() => storedComposeDocumentText(definition.document), [definition.document]);
-  const draft = props.document.readDraft(definition);
-  const savedMeanwhile = draft !== null && draft.base !== definition;
+  const savedMeanwhile = props.document.readDraft(definition)?.savedMeanwhile === true;
   return <ItemGroup testID="project-deployments.definition"
     // Section names the concept; the row names the file, so "Compose file" is said once (lab stored/overview).
     title={t('projects.deployments.overviewStatus.definitionTitle')}

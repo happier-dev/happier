@@ -5521,7 +5521,7 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
-  it.each(['saved', 'conflicted', 'saved elsewhere while editing', 'after release settlement', 'Deploy while Save is still writing'] as const)('reviews the current stored Compose on a serving fleet (%s)', async scenario => {
+  it.each(['saved', 'conflicted', 'saved elsewhere while editing', 'saved elsewhere just before Save', 'after release settlement', 'Deploy while Save is still writing'] as const)('reviews the current stored Compose on a serving fleet (%s)', async scenario => {
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -5630,22 +5630,34 @@ describe('Project deployments page', () => {
       } else {
         advance(compose(3));
         const reviewAgain = 'project-deployments.outcome.refused.other.action';
-        if (scenario === 'saved elsewhere while editing') {
+        if (scenario !== 'conflicted') {
+          if (scenario === 'saved elsewhere just before Save') {
+            // The other text reaches the page a moment before the press: nobody has read it yet.
+            const lease = controller.acquireEnvironment(detail.environment.id, shown);
+            try { await act(async () => { await lease.refresh(); }); } finally { lease.release(); }
+          }
           // The refused Save has loaded the other text; the typed one stays beside it until the person decides.
           await screen.pressByTestIdAsync('project-deployments.definition.save');
           await waitForContent(screen, reviewAgain);
+          expect(updates).toEqual([]);
           expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(2));
           expect(screen.findByTestId('project-deployments.definition.savedMeanwhile.document')?.props.value).toBe(compose(3));
           await screen.pressByTestIdAsync(reviewAgain);
           expect(screen.findByTestId(reviewAgain)).toBeNull();
           expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(2));
+          expect(screen.findByTestId('project-deployments.definition.savedMeanwhile.document')?.props.value).toBe(compose(3));
+          // Having seen the other text, the person keeps their own: Save writes it, and Deploy takes it along.
+          if (scenario === 'saved elsewhere just before Save') await screen.pressByTestIdAsync('project-deployments.definition.save');
         }
         await screen.pressByTestIdAsync('project-deployments.environment.deploy');
-        await waitForContent(screen, reviewAgain);
-        await screen.pressByTestIdAsync(reviewAgain);
+        if (scenario === 'conflicted') {
+          await waitForContent(screen, reviewAgain);
+          await screen.pressByTestIdAsync(reviewAgain);
+        }
       }
-      const settledRevision = detail.environment.revision + (scenario === 'after release settlement' ? 1 : 0);
-      const fromElsewhere = scenario === 'conflicted' || scenario === 'saved elsewhere while editing';
+      const fromElsewhere = scenario === 'conflicted';
+      const settledRevision = detail.environment.revision
+        + (scenario === 'after release settlement' || scenario.startsWith('saved elsewhere') ? 1 : 0);
       await waitForHomeGovernance(() => {
         expect(updates, screen.getTextContent()).toEqual(
           fromElsewhere ? [] : [{ revision: settledRevision, document: compose(2) }]);

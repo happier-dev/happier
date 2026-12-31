@@ -261,7 +261,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
       `project-deployments.environment.settings.${id}`;
     const definition = detail.content?.definition;
     const saveDefinition = editing && readEnvironmentForSave && definition?.kind === 'stored'
-      ? () => saveStoredDefinitionDocument(editing.actions, readEnvironmentForSave, definition, props.definitionDocument.document)
+      ? () => saveStoredDefinitionDocument(editing.actions, readEnvironmentForSave,
+        props.definitionDocument.readDraft(definition)?.base ?? definition, props.definitionDocument.document)
       : null;
     const folderWorkspaceId = editing && definition?.kind === 'folder' ? definition.workspaceId : null;
     const folderSourcePresented = folderWorkspaceId !== null && props.demand.mounted && props.demand.visible;
@@ -284,7 +285,10 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
       <DeployOutcomeBanner
         // The press that was refused holds the old revision: reviewing reads the saved settings, a typed Compose text stays.
         controller={at === null && change.outcome.kind === 'refused' && change.outcome.code === 'deployment_conflict'
-          ? { ...change.banner, retry: async () => { change.dismissOutcome(); editing.onChanged(); } } : change.banner}
+          ? { ...change.banner, retry: async () => {
+            if (definition?.kind === 'stored') props.definitionDocument.readDraft(definition)?.review();
+            change.dismissOutcome(); editing.onChanged();
+          } } : change.banner}
         machine={controllerMachineName}
         copy="setting"
       />

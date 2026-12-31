@@ -1052,15 +1052,14 @@ export const DeploymentEnvironmentDetail = React.memo(
         return press(async () => {
           let current = await readEnvironmentForDeploy(reviewAgain);
           // A fresh review uses the Environment as saved. The original Deploy also takes open edits with it.
-          if (!reviewAgain) {
-            const definition = current.content?.definition;
-            if (environmentEditing && definition?.kind === 'stored') {
-              const draft = definitionDocument.readDraft(definition);
-              if (draft !== null) {
-                const update = await saveStoredDefinitionDocument(environmentEditing.actions, refreshEnvironmentForSave, draft.base, draft.document);
-                if (!update.ok) return update;
-                current = await readEnvironmentForDeploy(true);
-              }
+          const definition = current.content?.definition;
+          const draft = environmentEditing && definition?.kind === 'stored' ? definitionDocument.readDraft(definition) : null;
+          if (reviewAgain) draft?.review();
+          else {
+            if (environmentEditing && draft !== null) {
+              const update = await saveStoredDefinitionDocument(environmentEditing.actions, refreshEnvironmentForSave, draft.base, draft.document);
+              if (!update.ok) return update;
+              current = await readEnvironmentForDeploy(true);
             }
             const saved = await bindings.save();
             if (saved && !saved.ok) return saved;
