@@ -481,6 +481,9 @@ describe('createSessionTurnLifecycle', () => {
         ['function update { gh pr merge 42; }', 'done', undefined],
         ['(gh pr merge 42)', 'done', undefined],
         ['gh pr create --fill & echo ok', 'https://github.com/team/repo/pull/42', undefined],
+        ['gh.exe pr merge 42', 'done', 'merged'],
+        ['glab.exe mr merge 42', 'done', 'merged'],
+        ['gh.exe pr merge 42 --auto', 'done', undefined],
         ['gh pr merge 42 --auto', 'done', undefined],
         ['echo done # && gh pr merge 42', 'done', undefined],
         ['git push && gh pr create | tail -5', 'remote: https://github.com/team/repo/pull/42', undefined],
@@ -676,7 +679,13 @@ describe('createSessionTurnLifecycle', () => {
         )).map(mutation => mutation.turnId)).toEqual(expected);
     });
 
-    it.each(['/folder-a', '/folder-b'])('matches a Tests fail trigger after a Codex retry in %s', async (retryDirectory) => {
+    it.each([
+        { retryDirectory: '/folder-a', joined: false, suffix: '', failed: false },
+        { retryDirectory: '/folder-b', joined: false, suffix: '', failed: true },
+        { retryDirectory: '/folder-a', joined: true, suffix: '', failed: false },
+        { retryDirectory: '/folder-a', joined: true, suffix: '; git status', failed: false },
+        { retryDirectory: '/folder-b', joined: true, suffix: '; git status', failed: true },
+    ])('matches a Tests fail trigger after a Codex retry ($retryDirectory, joined=$joined, suffix=$suffix)', async ({ retryDirectory, joined, suffix, failed }) => {
         const sessionId = 'tests-session';
         const turnId = 'test-turn';
         const mutations: SessionTurnMutationV1[] = [];
@@ -688,12 +697,14 @@ describe('createSessionTurnLifecycle', () => {
             canonicalRuntimeEvent({ sessionId, turnId, emittedAtMs: ++at, ...event }));
         observe({ kind: 'turn-start' });
         for (const [id, cwd, exitCode, aggregatedOutput] of [
-            ['first', '/folder-a', 1, 'Tests  1 failed (1)'],
+            ['first', '/folder-a', 1, joined ? 'Tests  1 failed (1)\nTests  1 passed (1)' : 'Tests  1 failed (1)'],
             ['retry', retryDirectory, 0, 'Tests  1 passed (1)'],
         ] as const) {
             for (const event of projectCodexAppServerToolEventsFromNotification({
                 method: 'item/completed',
-                notificationParams: { item: { id, type: 'commandExecution', command: 'vitest run example.test.ts', cwd, exitCode, aggregatedOutput } },
+                notificationParams: { item: { id, type: 'commandExecution',
+                    command: joined && id === 'first' ? 'vitest run example.test.ts; vitest run other.test.ts' + suffix : 'vitest run example.test.ts',
+                    cwd, exitCode, aggregatedOutput } },
             })) {
                 if (event.type === 'tool-call') {
                     observe({ kind: event.type, toolCallId: event.callId, toolName: event.name, input: event.input });
@@ -711,7 +722,7 @@ describe('createSessionTurnLifecycle', () => {
         expect(matchesAutomationSessionLifecycleFilter(
             { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
             terminal?.automationLifecycleFacts,
-        )).toBe(retryDirectory !== '/folder-a');
+        )).toBe(failed);
     });
 
     it.each([
@@ -926,6 +937,10 @@ describe('createSessionTurnLifecycle', () => {
         { name: 'a different passing test after a failure', calls: [
             ['pytest a_test.py', '1 failed in 0.10s', 1],
             ['pytest b_test.py', '1 passed in 0.10s', 0],
+        ], failed: true },
+        { name: 'a passing prefix of a failed test command', calls: [
+            ['pytest a_test.py b_test.py', '1 failed, 1 passed in 0.10s', 1],
+            ['pytest a_test.py', '1 passed in 0.10s', 0],
         ], failed: true },
         { name: 'one of two failing test commands passes on retry', calls: [
             ['pytest a_test.py', '1 failed in 0.10s', 1],

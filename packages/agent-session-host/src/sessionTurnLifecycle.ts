@@ -138,8 +138,9 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     const pendingTestRunCalls = new Map<string, NonNullable<ReturnType<typeof readTestRunCallEvidence>>>();
     const readCoveredTestFailures = (invocationKey: string) => {
         const goPackagePrefix = invocationKey.endsWith('\u0000go test ./...') ? invocationKey.slice(0, -3) : undefined;
+        const wholeSuite = /\u0000(?:vitest run|jest|pytest|(?:npm|pnpm|yarn|bun) (?:run )?test)$/.test(invocationKey);
         return [...failedTestCommands].filter(key =>
-            key === invocationKey || key.startsWith(`${invocationKey} `)
+            key === invocationKey || (wholeSuite && key.startsWith(`${invocationKey} `))
             || (goPackagePrefix !== undefined && key.startsWith(goPackagePrefix)
                 && /^[\w-]+(?:\/[\w-]+)*(?: |$)/.test(key.slice(goPackagePrefix.length))));
     };

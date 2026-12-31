@@ -100,13 +100,20 @@ function readPullRequestAddress(address: string | undefined): string | undefined
     return match ? match[1]!.toLowerCase() + match[2] : undefined;
 }
 
+function readShellExecutable(word: string | undefined): string | undefined {
+    if (!word) return undefined;
+    const executable = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1);
+    return /\.(?:exe|cmd)$/i.test(executable) ? executable.slice(0, -4).toLowerCase() : word;
+}
+
 function readPullRequestCommand(words: readonly string[]): PullRequestObservation | null {
-    if ((words[0] !== 'gh' && words[0] !== 'glab') || isHelp(words)) return null;
+    const executable = readShellExecutable(words[0]);
+    if ((executable !== 'gh' && executable !== 'glab') || isHelp(words)) return null;
     let noun = 1;
     while (words[noun]?.startsWith('-')) {
         noun += words[noun] === '-R' || words[noun] === '--repo' ? 2 : 1;
     }
-    if (words[noun] !== (words[0] === 'gh' ? 'pr' : 'mr')) return null;
+    if (words[noun] !== (executable === 'gh' ? 'pr' : 'mr')) return null;
     const flags = words.slice(noun + 2).map(word => word.split('=', 1)[0]);
     const identity = readPullRequestAddress(words[noun + 2]);
     switch (words[noun + 1]) {
@@ -139,7 +146,7 @@ export function readToolCallPullRequestEvidence(toolName: string, input: unknown
     const tool = /(?:^|_)(create|merge|update)_pull_request$/.exec(toolName)?.[1];
     if (tool) return { onSuccess: [{ action: tool === 'create' ? 'opened' : tool === 'merge' ? 'merged' : 'updated' }] };
     const command = extractShellCommand(input);
-    if (!command || !/\b(?:gh|glab)\b/.test(command)) return null;
+    if (!command || !/\b(?:gh|glab)\b/i.test(command)) return null;
     const parts = readShellCommandParts(command);
     const candidates = parts.map(({ words }) => readPullRequestCommand(words));
     const onSuccess = candidates.slice(firstCommandWithOwnSuccess(parts)).filter(candidate => candidate !== null);
@@ -233,8 +240,7 @@ function readTestRunner(words: readonly string[]): string | undefined {
     while (index < words.length) {
         const word = words[index]!;
         const executable = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1);
-        const windowsLauncher = /\.(?:exe|cmd)$/i.test(executable);
-        const command = windowsLauncher ? executable.slice(0, -4).toLowerCase() : word;
+        const command = readShellExecutable(word);
         switch (command) {
             case 'env': case 'cross-env':
                 index = command === 'env' ? afterOptions(words, index + 1, envOptionsWithValue) : index + 1;
@@ -284,7 +290,7 @@ function readTestRunner(words: readonly string[]): string | undefined {
             }
         }
 
-        const runner = windowsLauncher ? command : executable;
+        const runner = command !== word ? command : executable;
         switch (runner) {
             case 'node': {
                 const flag = afterOptions(words, index + 1, nodeOptionsWithValue, '--test');
@@ -323,10 +329,13 @@ type TestRunCallEvidence = Readonly<{
 
 type TestRunOutcome = Readonly<{ invocationKey: string; failed: boolean }>;
 
+function isTestRunFollowUp(line: string): boolean {
+    return /^git (?:status\b|diff --stat(?:\s|$))/.test(line);
+}
+
 function canShareTestOutput(line: string): boolean {
     // Limit mixed output to routine setup and follow-up. Arbitrary commands can replay old runner summaries.
-    return isPlainShellMessage(line)
-        || /^cd\s|^git (?:status\b|diff --stat(?:\s|$))/.test(line)
+    return isPlainShellMessage(line) || /^cd\s/.test(line) || isTestRunFollowUp(line)
         || /^(?:npm|pnpm|yarn|bun) (?:run )?(?:build|install|lint|typecheck)(?:\s|$)/.test(line);
 }
 
@@ -379,11 +388,13 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
             || (index > firstRunner && /^git commit(?:\s|$)/.test(words.join(' ')));
     });
     if (!ownsOutput && !sharesOutput) return null;
+    const lastRunner = candidates.findLastIndex(candidate => candidate !== undefined);
     const order = firstWithSuccess === 0 && parts.every(({ words }, index) => candidates[index] || words[0] === 'cd')
         ? 'conditional'
         : parts.every(({ words, followedBy }, index) => index < firstRunner
             ? words[0] === 'cd' && followedBy === '&&'
-            : candidates[index] !== undefined && (followedBy === undefined || /^[;\n]+$/.test(followedBy)))
+            : (candidates[index] !== undefined || (index > lastRunner && isTestRunFollowUp(words.join(' '))))
+                && (followedBy === undefined || /^[;\n]+$/.test(followedBy)))
             ? 'sequential' : undefined;
     return { command, workingDirectory, runners: candidates.filter(candidate => candidate !== undefined), ownsOutput, order };
 }
@@ -397,6 +408,11 @@ function readTestReporter(runner: string): TestRunnerEvidence['reporter'] {
 }
 
 function readTestOutput(command: string, output: unknown): string {
+    if (typeof output === 'object' && output !== null && 'aggregatedOutput' in output && 'stdout' in output
+        && typeof output.aggregatedOutput === 'string' && output.aggregatedOutput === output.stdout) {
+        const { aggregatedOutput: _duplicate, ...commandOutput } = output;
+        output = commandOutput;
+    }
     return (typeof output === 'string' ? output : (JSON.stringify(output) ?? '')
         .replace(/\\[nr]|":"/g, '\n').replace(/\\t/g, '\t').replace(/\\u001b/gi, '\u001b'))
         .replace(/\u001b\[[\d;]*m/g, '')
