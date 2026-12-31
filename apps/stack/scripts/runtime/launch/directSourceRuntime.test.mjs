@@ -567,6 +567,43 @@ test('only an edit to a file the running process loaded, or to a file no loader 
   assert.equal(await directSourceEditsReach(launch, async () => null), true, 'unknown changes restart');
 });
 
+// Observed three times on 2026-12-31 on main-live: an open edit lost an import, and saving failed for everybody.
+test('a serving direct Home is not replaced by source that uses a name nobody defines', async t => {
+  const fixture = await createCheckout(t, 'hstack-direct-undefined-');
+  const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
+  await fs.symlink(join(checkout, 'node_modules'), fixture.path('node_modules'));
+  await fs.copyFile(join(checkout, 'apps/server/undefinedNames.oxlintrc.json'), fixture.path('apps/server/undefinedNames.oxlintrc.json'));
+  await mkdir(fixture.path('apps/server/sources/app/api/routes/share'), { recursive: true });
+  await writeFile(fixture.path('apps/server/sources/app/api/routes/share/publicShareViewer.ts'), 'export const here = () => location.href;\n');
+  await writeFile(fixture.path('apps/server/sources/app/page.test.ts'), 'document.title;\n');
+  const edited = fixture.path('apps/server/sources/app/save.ts');
+  const note = fixture.path('NOTE.md');
+  await writeFile(note, '# Note\n- a line of somebody else\n');
+  const serverProcRef = { current: { pid: process.pid, exitCode: null } };
+  let preflights = 0;
+  const home = createDevServerReloadExecutor({ enabled: true, stackMode: true, serverComponentName: 'happier-server-light',
+    serverDir: fixture.path('apps/server'), serverPort: 4101, stackName: 'shared', children: [], serverProcRef,
+    serverEnv: { HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_STACK_NOTE: 'NOTE.md' }, isShuttingDown: () => false,
+    sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir: fixture.path('stack') } }, {
+    preflightDevServerRestartImpl: async () => { preflights += 1; return {}; }, logger: { log() {}, warn() {}, error() {} } });
+  const build = () => home.build({ generation: 1, forced: true, changedDescriptors: [] });
+
+  await writeFile(edited, 'export const save = () => encodeRow(1);\n');
+  await assert.rejects(build(), error => error.code === 'direct_source_undefined_names'
+    && /apps\/server\/sources\/app\/save\.ts:1:\d+: 'encodeRow' is not defined/u.test(error.message));
+  assert.equal(preflights, 0, 'the running Home stays');
+  assert.match(await readFile(note, 'utf8'), /shared \(writes this line itself\):.*save\.ts:1:\d+: 'encodeRow' is not defined/u);
+
+  serverProcRef.current = { pid: process.pid, exitCode: 1 };
+  assert.equal((await build()).ok, true, 'a stopped Home starts all the same');
+  serverProcRef.current = { pid: process.pid, exitCode: null };
+
+  await writeFile(edited, "import { encodeRow } from './rows';\nexport const save = () => encodeRow(1);\n");
+  assert.equal((await build()).ok, true);
+  assert.equal(preflights, 2);
+  assert.equal(await readFile(note, 'utf8'), '# Note\n- a line of somebody else\n');
+});
+
 test('a direct reload leaves the Home and the daemon alone when neither runs the edited file', async t => {
   const fixture = await createCheckout(t, 'hstack-direct-skip-');
   const sourceRuntimeOptions = { repoDir: fixture.root, stackBaseDir: fixture.path('stack'), logger: { log() {} } };

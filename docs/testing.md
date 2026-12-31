@@ -61,7 +61,7 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
 The development Stack `main-live` shows open edits. Try your change there like a person would.
 Reload the page before you judge: a tab that was open can stop taking changes, and says so only in the browser's console.
 In Playwright, reach a plugin's page through `page.frames()`, not `frameLocator` or `contentFrame`: those read the whole page's source again at every look (measured on a large one: 3 seconds and up to 700 MB).
-Its Home gathers everybody's edits for up to 20 minutes before it restarts. If you are waiting for yours: `touch ~/.happier/stacks/main-live/reload-now`. The file goes when that reload is over; what failed stands in `reload-failed` beside it.
+Its Home gathers everybody's edits for up to 20 minutes before it restarts. If you are waiting for yours: `touch ~/.happier/stacks/main-live/reload-now`. The file goes when that reload is over; what failed stands in `reload-failed` beside it. While the Server's source uses a name nobody defines, such as after a lost import, the running Home stays: the log and `NOW.md` name the file and the name.
 
 For a longer try that nobody interrupts, start a Home of your own on a worker. It shows landed code only, and `refresh` restarts just what your landing changed, in about half a minute:
 

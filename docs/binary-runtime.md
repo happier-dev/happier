@@ -2217,7 +2217,8 @@ that the previous one comes back, isn't tried again by itself. The next move of
 the ref or a restart does that. `stack info` shows it with the reason in
 `runtime.committedHead`, and `HAPPIER_STACK_BOARD` gets one entry. The note named
 by `HAPPIER_STACK_NOTE`, relative to the primary checkout like the board, has a
-line about it until the Server runs what the ref names.
+line about it until the Server runs what the ref names. A direct Home keeps its line
+there while its source has undefined names (`apps/server/undefinedNames.oxlintrc.json`).
 
 ```sh
 git update-ref --create-reflog refs/happier/repo-dev-serving <chosen-commit>

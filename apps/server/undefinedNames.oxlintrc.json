@@ -1,0 +1,10 @@
+{
+  "$schema": "../../node_modules/oxlint/configuration_schema.json",
+  "env": { "node": true, "es2024": true },
+  "globals": { "NodeJS": "readonly", "Bun": "readonly", "RequestInit": "readonly", "BodyInit": "readonly" },
+  "plugins": [],
+  "categories": { "correctness": "off" },
+  "rules": { "no-undef": "error" },
+  "ignorePatterns": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/testkit/**"],
+  "overrides": [{ "files": ["**/api/routes/share/publicShare*.ts", "**/api/routes/share/markdownReviewAnchors.ts"], "env": { "browser": true } }]
+}

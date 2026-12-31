@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { cp, mkdtemp, readFile, rename, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
@@ -188,6 +188,35 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
   }
   const prepared = resolveDirectSourceRuntimeLaunch({ repoDir, stackBaseDir, component: 'daemon' });
   return { ...prepared, launch: { ...prepared.launch, env: { ...prepared.launch.env, ...manifests } } };
+}
+
+/** An edit made meanwhile can use a name it lost the import of. The Server starts with it and fails at the
+ * first request that needs it, so a serving Home is not replaced by one. The note `HAPPIER_STACK_NOTE`
+ * keeps a line about it until the names are back. A check that cannot run holds nothing up. */
+export async function refuseUndefinedServerNames({ repoDir, stackName, env, signal, logger = console }) {
+  const config = join(repoDir, 'apps/server/undefinedNames.oxlintrc.json');
+  const oxlint = join(repoDir, 'node_modules/oxlint/bin/oxlint');
+  if (!existsSync(config) || !existsSync(oxlint)) return;
+  const { runCaptureResult } = await import('../../utils/proc/proc.mjs');
+  const result = await runCaptureResult(process.execPath,
+    [oxlint, '--threads=4', '--format=unix', '-c', config, 'apps/server/sources'], { cwd: repoDir, env, signal });
+  signal?.throwIfAborted();
+  const found = result.out.split('\n').filter(line => /^\S+:\d+:\d+: /u.test(line));
+  if (!result.ok && !found.length) logger.warn(`[local] watch: could not look for undefined names: ${result.err || result.out}`);
+  const text = found.length ? `${found.slice(0, 5).map(line => line.replace(/ \[[^\]]*\]$/u, '')).join('\n')}${
+    found.length > 5 ? `\n(${found.length - 5} more)` : ''}` : null;
+  const note = String(env.HAPPIER_STACK_NOTE ?? '').trim();
+  try {
+    // Loaded here: the published package does not have the repository's own scripts.
+    if (note) (await import('../../../../../scripts/landed/ownLine.mjs')).writeOwnLine(resolve(repoDir, note),
+      `${stackName} (writes this line itself):`, text && `keeps its running Home; the next change tries again: ${text}`);
+  } catch (error) {
+    logger.error(`[local] watch: could not write the note: ${error.message}`);
+  }
+  if (text) {
+    throw Object.assign(new Error(`the running Home stays, the source has names nobody defines:\n${text}`),
+      { code: 'direct_source_undefined_names' });
+  }
 }
 
 const SQLITE_MIGRATIONS = 'apps/server/prisma/sqlite/migrations/';
