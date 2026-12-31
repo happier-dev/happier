@@ -729,6 +729,7 @@ import {
   hasConnectedServiceAuthGroupGenerationScope,
   matchesMaterializedPoolGeneration,
   readRegisteredMaterializationAdoption,
+  isConnectedServiceGenerationReconciliationNotAcknowledgeableError,
   reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget,
   reconcileConnectedServiceDirectCredentialRevisions,
   throwConnectedServiceProjectionFailures,
@@ -772,6 +773,7 @@ import {
 } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveConnectedAccountRequestAuthCapabilityPath } from '@happier-dev/agents/request-auth';
+import { ProviderInputGroupUnavailableError } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 
 
@@ -6823,6 +6825,7 @@ export async function startDaemonSessionControlRuntime(
       signal?: AbortSignal;
       acknowledgeTurnBoundary?: () => void;
       selectedProjectionBoundary?: () => void;
+      onSignaled?: () => void;
       heldRunnerAdmission?: SessionRunnerRestartAdmissionRelease;
       restartSignalDelayMs: number;
       beforeReplacementLaunch?: SpawnSessionOptions['beforeSessionRunnerLaunch'];
@@ -6847,6 +6850,7 @@ export async function startDaemonSessionControlRuntime(
       await requestPlannedRunnerRestart({
         reason: input.restartDiagnostic.reason ?? input.restartDiagnostic.trigger,
         selectedProjectionBoundary: input.selectedProjectionBoundary,
+        onSignaled: input.onSignaled,
         hasKnownRuntimeAuthRecovery: input.hasKnownRuntimeAuthRecovery,
         heldRunnerAdmission: input.heldRunnerAdmission,
         prepareSignal: (signal, acknowledgeForegroundWait) => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
@@ -7281,6 +7285,8 @@ export async function startDaemonSessionControlRuntime(
               policy: 'defer_until_turn_boundary',
               signal: builderInput.projectionBoundary?.signal,
               selectedProjectionBoundary: builderInput.projectionBoundary?.acknowledge,
+              onSignaled: builderInput.projectionBoundary?.onSignaled,
+              heldRunnerAdmission: builderInput.projectionBoundary?.heldRunnerAdmission,
               target: normalizeSwitchTarget({
                 serviceId: restartInput.serviceId,
                 profileId: restartInput.activeProfileId,
@@ -12446,7 +12452,12 @@ export async function startDaemonSessionControlRuntime(
     }
     return { status: 'ready', admissionsBySessionId };
   };
-  type ProjectionSwitchBoundary = Readonly<{ signal: AbortSignal; acknowledge: () => void }>;
+  type ProjectionSwitchBoundary = Readonly<{
+    signal: AbortSignal;
+    acknowledge?: () => void;
+    onSignaled?: () => void;
+    heldRunnerAdmission?: SessionRunnerRestartAdmissionRelease;
+  }>;
   type HoldProjectedGeneration = NonNullable<Parameters<
     typeof reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget
   >[0]['holdCommittedGeneration']>;
@@ -13237,6 +13248,7 @@ export async function startDaemonSessionControlRuntime(
     holdReattachedInput = false,
     holdCommittedGeneration?: HoldProjectedGeneration,
     selectedProjectionBoundary?: ProjectionSwitchBoundary,
+    activatingModelPool?: ConnectedAccountServiceKey,
   ): Promise<RuntimeTargetPoolProjection | undefined> => {
     // Execution runs have no proven in-place generation-apply capability. Their exact run-key
     // pre-effect admission fence owns current-generation enforcement, so a retained parent
@@ -13349,8 +13361,9 @@ export async function startDaemonSessionControlRuntime(
             ).map((entry) => entry.providerAdoptedTarget)
           : [];
         const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, sessionId);
-        const appliesToModel = tracked
-          ? await readSessionModelPoolScope(tracked, target.connectedServicesBindingsRaw, () => effectiveSessionMetadata)
+        const appliesToModel = activatingModelPool
+          ? (serviceId: ConnectedAccountServiceKey) => serviceId === activatingModelPool
+          : tracked ? await readSessionModelPoolScope(tracked, target.connectedServicesBindingsRaw, () => effectiveSessionMetadata)
           : undefined;
         const projectsService = (serviceId: ConnectedAccountServiceKey) =>
           hasProjection(serviceId) && appliesToModel?.(serviceId) !== false;
@@ -13414,6 +13427,9 @@ export async function startDaemonSessionControlRuntime(
                 : { status: 'present', credentialRevision };
           },
           executionAuthority,
+          ...(activatingModelPool ? {
+            onGroupUnavailable: reason => { throw new ProviderInputGroupUnavailableError(reason); },
+          } : {}),
         });
         for (const result of reattachedAdmissions) {
           const admission = result.status === 'fulfilled' && result.value.status === 'ready'
@@ -13489,10 +13505,13 @@ export async function startDaemonSessionControlRuntime(
       reconcileDirectCredentialProjection?: boolean | Promise<void>;
       onDeferredFailure?: (error: unknown) => void;
       projectionBoundary?: ProjectionSwitchBoundary;
+      activatingModelPool?: ConnectedAccountServiceKey;
+      runtimeRegistry?: ConnectedServiceRuntimeRegistry;
     }> = {},
   ): Promise<void> => {
     const { sessionId } = target;
-    if (!sessionId || !ownedConnectedServiceRuntimeRegistry.isSessionTarget(target)) {
+    const runtimeRegistry = options.runtimeRegistry ?? ownedConnectedServiceRuntimeRegistry;
+    if (!sessionId || !runtimeRegistry.isSessionTarget(target)) {
       await scheduleRuntimeTargetGenerationReconciliation(target, undefined, false, options.reconcileDirectCredentialProjection);
       return;
     }
@@ -13502,7 +13521,7 @@ export async function startDaemonSessionControlRuntime(
       execute: async () => {
         signal.throwIfAborted();
         // The notice may arrive while the predecessor is retiring.
-        const current = ownedConnectedServiceRuntimeRegistry.getBySessionId(sessionId);
+        const current = runtimeRegistry.getBySessionId(sessionId);
         if (!current) return;
         const qualifiedPoolChanges = (options.catchUp || options.changedServiceIds)
           && params.resolveQualifiedConnectedAccountV4Support?.() === 'advertised'
@@ -13606,6 +13625,7 @@ export async function startDaemonSessionControlRuntime(
           holdReattachedInput,
           holdCommittedGeneration,
           options.projectionBoundary,
+          options.activatingModelPool,
         );
         return result ? { target: current, result } : undefined;
       },
@@ -14253,6 +14273,39 @@ export async function startDaemonSessionControlRuntime(
           const selection = 'source' in operation.selection
             ? { v: 2 as const, updatedAt: Date.now(), ref: operation.selection }
             : { v: 1 as const, updatedAt: Date.now(), ref: operation.selection };
+          const nativeModel = !isSessionModelRefSourceBound(selection.ref);
+          if (nativeModel && !startedOnManagedModel(tracked)) {
+            const runtimeRegistry = requester?.connectedServiceRuntimeRegistry ?? ownedConnectedServiceRuntimeRegistry;
+            const runtimeTarget = runtimeRegistry.getBySessionId(sessionId);
+            const bindings = parseConnectedServiceBindingSelections(
+              runtimeTarget?.connectedServicesBindingsRaw ?? resolveTrackedConnectedServiceBindingsRaw(tracked),
+            );
+            const serviceId = readNativeModelConnectedAccountServiceId({
+              modelId: selection.ref.modelId,
+              configuredServiceIds: bindings.map(binding => binding.serviceId),
+              authorizedPurposes: resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+                agentId, contributions: lease.registry.contributes,
+              })?.authorizedPurposes,
+            });
+            if (serviceId && bindings.some(binding => binding.serviceId === serviceId && binding.kind === 'group')) {
+              if (!runtimeTarget) return reply.resolve(refused('provider_authorization_changed'));
+              const reconciliationSignal = signal ?? shutdownCancellationDomains.daemonWorkSignal;
+              await reconcileObservedSessionGenerations(runtimeTarget, reconciliationSignal, {
+                changedServiceIds: new Set([serviceId]),
+                activatingModelPool: serviceId,
+                runtimeRegistry,
+                live: true,
+                reconcileDirectCredentialProjection: false,
+                projectionBoundary: {
+                  signal: reconciliationSignal,
+                  acknowledge: acknowledgeForegroundWait,
+                  heldRunnerAdmission,
+                  onSignaled: () => answer('accepted'),
+                },
+              });
+              return answer('unchanged');
+            }
+          }
           const prepared = await withProviderTransitionLaunch({
             sessionId, tracked, requester, agentId, lease, selection, launchResourceScope: resources,
             signal: shutdownCancellationDomains.daemonWorkSignal,
@@ -14347,6 +14400,19 @@ export async function startDaemonSessionControlRuntime(
     }).catch(error => {
       if (error instanceof ConnectedServiceSwitchDeferralConflictError) {
         reply.resolve(refused(error.code));
+        return;
+      }
+      if (error instanceof ProviderInputGroupUnavailableError) {
+        reply.resolve(refused(error.code, {
+          phase: 'model_transition.pool_reconciliation',
+          errorClass: 'Error',
+          errorCode: error.failureCause.code,
+          httpStatus: null,
+        }));
+        return;
+      }
+      if (isConnectedServiceGenerationReconciliationNotAcknowledgeableError(error) && error.errorCode) {
+        reply.resolve(refused(error.errorCode));
         return;
       }
       const provider = ProviderErrorV1Schema.safeParse(error);

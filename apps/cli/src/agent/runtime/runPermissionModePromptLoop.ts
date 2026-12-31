@@ -1513,7 +1513,7 @@ export async function runPermissionModePromptLoop(opts: {
       };
       const transitionAndDispatchProviderInput = async (
         dispatch: () => Promise<void>,
-      ): Promise<'dispatched' | 'cancelled'> => {
+      ): Promise<'dispatched' | 'cancelled' | 'runner_restarting'> => {
         const failure = readCallerInputFailure();
         if (failure) throw new PreTurnPromptFailure(failure);
         const dispatchGrantedInput = async (
@@ -1543,6 +1543,7 @@ export async function runPermissionModePromptLoop(opts: {
 
         let dispatchStatus: 'dispatched' | 'cancelled' | null = null;
         let refusedReopen: unknown;
+        let retiringRunner = false;
         const transition = await opts.transitionModelSelectionBeforePrompt(
           requestedSelection,
           async (transferPromptAdmission, routeModelChange) => {
@@ -1554,6 +1555,9 @@ export async function runPermissionModePromptLoop(opts: {
             ).status;
           },
           { required: runtimeRestartRequired || successorSelection !== null,
+            handOverUnsentInput: wait => inputConsumer.waitForPreparationRetry(localIds, async () => {
+              retiringRunner = await wait();
+            }),
             run: async () => {
             const intent = readReopenIntent(!runtimeRestartRequired || !sessionIsFresh);
             opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (model settings changed)…`, 'status');
@@ -1596,6 +1600,7 @@ export async function runPermissionModePromptLoop(opts: {
           throw createModelTransitionPreTurnFailure(transition);
         }
         if (dispatchStatus === null) {
+          if (retiringRunner) return 'runner_restarting';
           throw new Error(
             'Structured model transition owner did not enter canonical prompt custody',
           );
@@ -1616,10 +1621,9 @@ export async function runPermissionModePromptLoop(opts: {
             await publishPromptLoopAgentMessage(opts, { type: 'message', message: opts.formatPromptErrorMessage(error) });
           }
         };
-        if (
-          await transitionAndDispatchProviderInput(dispatchCompactContext)
-          === 'cancelled'
-        ) {
+        const dispatchStatus = await transitionAndDispatchProviderInput(dispatchCompactContext);
+        if (dispatchStatus === 'runner_restarting') break;
+        if (dispatchStatus === 'cancelled') {
           shouldSendReady = false;
           continue;
         }
@@ -2303,10 +2307,9 @@ export async function runPermissionModePromptLoop(opts: {
         // mandatory localId-correlated delivery outcome port owns that exact decision.
         await drainReplaySeedSettlement();
       };
-      if (
-        await transitionAndDispatchProviderInput(dispatchProviderPrompt)
-        === 'cancelled'
-      ) {
+      const dispatchStatus = await transitionAndDispatchProviderInput(dispatchProviderPrompt);
+      if (dispatchStatus === 'runner_restarting') break;
+      if (dispatchStatus === 'cancelled') {
         shouldSendReady = false;
         await settleInputStoppedBeforeTurn(message);
         continue;

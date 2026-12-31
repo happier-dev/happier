@@ -222,6 +222,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     profileId: string,
   ) => ConnectedServiceProjectedCredentialPresence;
   executionAuthority: ConnectedServiceGenerationExecutionAuthority;
+  onGroupUnavailable?: (reason: 'group_missing' | 'group_unavailable') => never;
 }>) {
   const sessionId = readNonEmptyString(params.target.sessionId);
   if (!sessionId) {
@@ -289,15 +290,17 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       if (group?.activeTeamCredentialMemberKey) continue;
       const activeProfileId = readNonEmptyString(group?.activeProfileId);
       if (!group || !activeProfileId) {
+        const reason = group ? 'group_unavailable' : 'group_missing';
         const result = await params.consumer.consumeUnavailable({
           serviceId: scope.serviceId,
           groupId: scope.groupId,
-          reason: group ? 'group_unavailable' : 'group_missing',
+          reason,
           sessions: [{ sessionId, activity: 'live' }],
           ...(params.signal ? { signal: params.signal } : {}),
         });
         if (!result.acknowledgeable) throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('group_unavailable_admission_failed');
         sessionDispositionCount += result.recordedSessionCount;
+        params.onGroupUnavailable?.(reason);
         continue;
       }
       const credentialRevision = params.resolveCredentialRevision(group.serviceId, activeProfileId);

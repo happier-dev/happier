@@ -271,7 +271,7 @@ export async function startPiPoolVendor(input: Readonly<{
       };
       const content = (body.messages ?? body.input)?.filter(item => item.role === 'user').at(-1)?.content;
       const prompt = typeof content === 'string' ? content : content?.map(item => item.text ?? '').join('') ?? '';
-      requests.push({ prompt, authorization: request.headers.get('authorization'), accountId: request.headers.get('chatgpt-account-id') });
+      requests.push({ prompt, authorization: request.headers.get('authorization') ?? request.headers.get('x-api-key'), accountId: request.headers.get('chatgpt-account-id') });
       return providerId === 'anthropic' ? anthropicSuccess(models.get('anthropic')!.id) : codexSuccess();
     });
     const modelRuntime = input.lookup ? undefined : await pi.ModelRuntime.create({

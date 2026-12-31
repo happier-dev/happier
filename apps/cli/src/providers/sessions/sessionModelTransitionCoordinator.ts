@@ -75,6 +75,7 @@ export type SessionModelTransitionApplyResult =
 export type SessionModelTransitionRestart = Readonly<{
   required: boolean;
   run: () => Promise<void>;
+  handOverUnsentInput?: (wait: () => Promise<boolean>) => Promise<void>;
 }>;
 
 /**
@@ -416,6 +417,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   isCurrentRun: () => boolean;
   checkCurrentPublisherAuthority: () => Promise<boolean>;
   requestProviderRefresh?: import('./authorizeSessionModelTransitionTarget').SessionModelTransitionProviderTargetAuthorizer['refresh'];
+  prepareNativeModelPoolReconciliation?: (
+    target: AuthorizedSessionModelTransitionTarget,
+    previous: AuthorizedSessionModelTransitionTarget,
+  ) => (() => Promise<'accepted' | 'unchanged'>) | undefined;
   authorize: (
     selection: ProviderBoundModelRef,
     callerInputConstraints?: CallerInputConstraintsV1,
@@ -1869,6 +1874,22 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       proposal.effectStarted = true;
       forwardEffectObservationRevision = runtimeObservationRevision;
       expectedRuntimeEffect = target.selection;
+      const reconcileModelPool = params.prepareNativeModelPoolReconciliation?.(target, previousTarget);
+      if (reconcileModelPool) {
+        let retiringRunner = false;
+        const wait = async () => {
+          retiringRunner = await reconcileModelPool() === 'accepted';
+          return retiringRunner;
+        };
+        try {
+          if (restart?.handOverUnsentInput) await restart.handOverUnsentInput(wait);
+          else await wait();
+        } catch (error) {
+          const { reason, failureCause } = projectSessionModelTransitionException(error, 'model_transition_authorization_failed');
+          return { status: 'failed' as const, reason, failureCause };
+        }
+        if (retiringRunner) return { status: 'runner_restarting' as const };
+      }
       let applied: SessionModelTransitionApplyResult = target.policy === 'restart_session' || runtimeClosed || restart?.required === true
         ? { status: 'requires_restart' as const }
         : await safelyApply(target);
@@ -1937,6 +1958,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
     const applied = permittedApply.value;
+    if (applied.status === 'runner_restarting') {
+      proposal.resolve({ ok: true, status: 'armed', activeSelection: activeTarget.selection, requestedSelection: proposal.selection });
+      return;
+    }
     const appliedAdmittedLiveTarget = target === admittedLiveTarget;
     if (applied.status === 'applied' || applied.status === 'deferred') target = withOpenedSignIn(target);
     if (!isCurrent()) {
