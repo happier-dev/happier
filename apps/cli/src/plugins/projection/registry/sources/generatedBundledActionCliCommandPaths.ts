@@ -243,6 +243,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"artifact.revisions.list","path":["artifact","revisions","list"],"visibility":"canonical","pattern":["artifact","revisions","list"]},
   {"actionId":"artifact.revisions.restore","path":["artifact","revisions","restore"],"visibility":"canonical","pattern":["artifact","revisions","restore"]},
   {"actionId":"artifact.revisions.trim","path":["artifact","revisions","trim"],"visibility":"canonical","pattern":["artifact","revisions","trim"]},
+  {"actionId":"artifact.revisions.accept","path":["artifact","revisions","accept"],"visibility":"canonical","pattern":["artifact","revisions","accept"]},
   {"actionId":"storage.inventory.read","path":["storage","inventory","read"],"visibility":"canonical","pattern":["storage","inventory","read"]},
   {"actionId":"artifact.public_link.create","path":["artifact","public-link","create"],"visibility":"canonical","pattern":["artifact","public-link","create"]},
   {"actionId":"artifact.public_link.update","path":["artifact","public-link","update"],"visibility":"canonical","pattern":["artifact","public-link","update"]},

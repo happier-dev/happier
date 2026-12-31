@@ -9,6 +9,7 @@ import * as privateFiles from "@/storage/blob/files";
 import * as inTxModule from "@/storage/inTx";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { acceptArtifactBodyRevision } from "./artifactRevisionService";
 import { createArtifact, deleteArtifact } from "./artifactWriteService";
 
 describe("Artifact delete blob cleanup (W4-LOCAL-3, real SQLite)", () => {
@@ -97,6 +98,10 @@ describe("Artifact delete blob cleanup (W4-LOCAL-3, real SQLite)", () => {
         });
         expect(created.ok).toBe(true);
 
+        expect(await acceptArtifactBodyRevision({ actorAccountId: owner.id, artifactId, bodyVersion: 1 }))
+            .toMatchObject({ ok: true });
+        expect(await db.artifactRevisionAcceptance.count({ where: { artifactId } })).toBe(1);
+
         const payload = new Uint8Array([9, 8, 7]);
         const keys: string[] = [];
         for (let i = 0; i < 4; i += 1) {
@@ -132,5 +137,6 @@ describe("Artifact delete blob cleanup (W4-LOCAL-3, real SQLite)", () => {
         expect(remainingBlobs[0]?.storageKey).toBe(failingKey);
         const retiredArtifact = await db.artifact.findUnique({ where: { id: artifactId } });
         expect(retiredArtifact?.deletedAt).toBeInstanceOf(Date);
+        expect(await db.artifactRevisionAcceptance.count({ where: { artifactId } })).toBe(0);
     });
 });

@@ -5,7 +5,9 @@ import { projectConfirmedActionHttpRefusal } from '../actions/executor/actionFai
 import { z } from '../zodRuntimePolicy.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
 import { ARTIFACT_LIST_SORTS_V1 } from './artifactListPageV1.js';
-import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { bindHomeDomainHttpRequestV1 } from '../actions/homeDomainHttpBinding.js';
+import { NonPersonAcceptanceActorV1ProtocolSchema, type NonPersonAcceptanceActorV1 } from '../todos/todoSessionLinkV1.js';
+import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { ArtifactBinaryBodyPresenceV1Schema, ArtifactCallerAccessV1Schema, ArtifactHttpReadV1Schema, ArtifactLockedAvailabilityV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactStoredSizeBytesV1Schema } from './artifactAccessV1.js';
@@ -18,9 +20,9 @@ import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResp
   PublicShareReviewOwnerOpenedCommentsV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactBlobReferenceV1Schema, ArtifactBodyV1Schema, ArtifactRevisionProvenanceV1Schema } from './artifactBinaryV1.js';
 import { ReturnedCheckV1Schema } from './artifactReturnedV1.js';
-import { ArtifactHistoryWritersV1Schema, ArtifactBodySavedByV1Schema, type ArtifactBodySavedByV1 } from './artifactSavedByV1.js';
-import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
-export { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
+import { ArtifactHistoryWritersV1Schema, ArtifactHistoryWriterV1Schema, ArtifactBodySavedByV1Schema, type ArtifactBodySavedByV1 } from './artifactSavedByV1.js';
+import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
+export { ARTIFACT_ACTION_IDS_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 import { ArtifactSharedFolderV1Schema } from './artifactSharedFolderV1.js';
 import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
 import { ArtifactWorkspacePublicationSourceV1Schema } from './artifactHtmlV1.js';
@@ -360,10 +362,50 @@ export function readStorageInventoryHttpRefusalV1(status: number, payload: unkno
   return parsed.success ? parsed.data.error : null;
 }
 
+export const ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 = 'application/vnd.happier.artifact-revision-acceptance.v1+json';
+export const ArtifactRevisionAcceptInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...subject.shape, bodyVersion: ArtifactRevisionV1Schema.shape.bodyVersion,
+}));
+/** The signed request: the public input and the host's initiating actor. */
+const ArtifactRevisionAcceptHttpInputV1Schema = lazyZodSchema(() => z.extend(ArtifactRevisionAcceptInputV1Schema, {
+  actor: z.optional(asProtocolZod(NonPersonAcceptanceActorV1ProtocolSchema)),
+}));
+export const ArtifactRevisionAcceptBodyV1Schema = lazyZodSchema(() => z.partial(ArtifactRevisionAcceptHttpInputV1Schema));
+export const ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1 = {
+  method: 'POST',
+  path: '/v1/artifacts/:artifactId/revisions/:bodyVersion/accept',
+  preservePathFieldsInBody: true,
+  inputSchema: ArtifactRevisionAcceptHttpInputV1Schema,
+} as const;
+
+export function bindArtifactRevisionAcceptHttpRequestV1(input: unknown, actor: NonPersonAcceptanceActorV1 | undefined) {
+  return bindHomeDomainHttpRequestV1({
+    transport: ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1, inputSchema: ArtifactRevisionAcceptHttpInputV1Schema,
+    input: { ...ArtifactRevisionAcceptInputV1Schema.parse(input), ...(actor ? { actor } : {}) },
+  });
+}
+
+export const ArtifactRevisionAcceptanceV1Schema = lazyZodSchema(() => z.strictObject({
+  acceptedBy: z.optional(ArtifactHistoryWriterV1Schema),
+  actor: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('person') }),
+    z.strictObject({ kind: z.literal('session'), sessionId: z.optional(z.string().check(z.minLength(1))) }),
+    z.strictObject({ kind: z.literal('workflowRun'), runId: z.optional(z.string().check(z.minLength(1))) }),
+  ])),
+  acceptedAt: z.number().check(z.int(), z.nonnegative()),
+}));
+export type ArtifactRevisionAcceptanceV1 = z.infer<typeof ArtifactRevisionAcceptanceV1Schema>;
+export const ArtifactAcceptedVersionsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  bodyVersion: ArtifactRevisionV1Schema.shape.bodyVersion,
+  ...ArtifactRevisionAcceptanceV1Schema.shape,
+})));
+export type ArtifactAcceptedVersionsV1 = z.infer<typeof ArtifactAcceptedVersionsV1Schema>;
+
 export const ArtifactStoredBodyRevisionV1Schema = lazyZodSchema(() => z.strictObject({
   bodyVersion: z.number().check(z.int(), z.positive()), body: z.string(), createdAt: z.number().check(z.int(), z.nonnegative()),
   sizeBytes: z.number().check(z.int(), z.nonnegative()),
   provenance: z.optional(z.nullable(z.string())),
+  acceptance: z.optional(z.nullable(ArtifactRevisionAcceptanceV1Schema)),
 }));
 export const ArtifactRevisionListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   historyWriters: z.optional(ArtifactHistoryWritersV1Schema),
@@ -401,6 +443,7 @@ export const ArtifactActionInputSchemasV1 = {
   'artifact.revisions.list': z.strictObject({ ...subject.shape, projection: z.optional(z.literal('headers')) }),
   'artifact.revisions.restore': ArtifactRestoreInputV1Schema,
   'artifact.revisions.trim': subject,
+  [ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1]: ArtifactRevisionAcceptInputV1Schema,
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: StorageInventoryInputV1Schema,
   'artifact.public_link.create': ArtifactPublicLinkCreateInputV1Schema,
   'artifact.public_link.update': lazyZodSchema(() => z.union([
@@ -480,6 +523,7 @@ export const ArtifactActionOutputSchemasV1 = {
   })),
   'artifact.public_link.join': ArtifactSignedInLinkJoinResultV1Schema,
   'artifact.revisions.trim': ArtifactRevisionTrimResultV1Schema,
+  [ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1]: ArtifactRevisionAcceptanceV1Schema,
   'artifact.public_link.revoke': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { shareId: z.string().check(z.minLength(1)), revoked: z.literal(true) })),
   'artifact.public_link.comments.list': lazyZodSchema(() => PublicShareReviewOwnerOpenedCommentsV1Schema),
   'artifact.public_link.comments.set_hidden': lazyZodSchema(() => PublicShareReviewMutationResultV1Schema),

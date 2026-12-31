@@ -1,3 +1,4 @@
+import type { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -67,12 +68,28 @@ const taskPullRequest = defineProtocolObject({ url: taskIdentity, headSha: taskC
 const taskVersion: ProtocolComposableSchema<number> = projectZodProtocolSchema(TaskResourceVersionV1Schema);
 const taskResults = defineProtocolArray(WorkerKeptArtifactAddressV1ProtocolSchema);
 const deploymentOutcome = defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]);
+const sessionAcceptanceActor = defineProtocolObject({
+  kind: defineProtocolLiteral('session'), sessionId: taskIdentity,
+}, { policy: 'closed' });
+const workflowRunAcceptanceActor = defineProtocolObject({
+  kind: defineProtocolLiteral('workflowRun'), runId: taskIdentity,
+}, { policy: 'closed' });
+export const NonPersonAcceptanceActorV1ProtocolSchema = defineProtocolUnion([sessionAcceptanceActor, workflowRunAcceptanceActor]);
+export type NonPersonAcceptanceActorV1 = ReturnType<typeof NonPersonAcceptanceActorV1ProtocolSchema.parse>;
 export const TodoAcceptanceActorV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: taskIdentity }, { policy: 'closed' }),
-  defineProtocolObject({ kind: defineProtocolLiteral('workflowRun'), runId: taskIdentity }, { policy: 'closed' }),
+  sessionAcceptanceActor,
+  workflowRunAcceptanceActor,
 ]);
 export type TodoAcceptanceActorV1 = ReturnType<typeof TodoAcceptanceActorV1ProtocolSchema.parse>;
+
+export function readNonPersonAcceptanceActorV1(
+  caller: ReturnType<typeof readInitiatingActionCallerV1>,
+): NonPersonAcceptanceActorV1 | undefined {
+  if (caller?.kind === 'session') return { kind: 'session', sessionId: caller.sessionId };
+  if (caller?.kind === 'workflowRun') return { kind: 'workflowRun', runId: caller.runId };
+  return undefined;
+}
 const taskReturnAcceptance = defineProtocolObject({
   returnVersion: taskVersion,
   attempt: TodoClaimAttemptBindingV1ProtocolSchema,

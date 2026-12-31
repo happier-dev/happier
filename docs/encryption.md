@@ -101,6 +101,17 @@ App's Artifact sync retry once the Home answers again. Running the CLI read
 again also retries the affected rows. Accounts that have kept their original
 key do not request predecessor keys for this check.
 
+The Home stores an Artifact edition's acceptance as server-readable metadata,
+including the actor kind and the Session or Run ID when applicable, separately
+from the plain or encrypted body and provenance. The negotiated exact revision
+read and Artifact list expose it only after authenticated content
+admission, with the same author and actor projection as the Action result.
+Session and Run IDs are stored without foreign keys so the receipt survives
+their deletion. Account erasure clears the Account attribution and actor fields.
+Public links carry no acceptance metadata. An Account encryption mode change
+preserves the saved body version and its acceptance. An ordinary save
+starts a new unaccepted edition while retained history keeps its acceptance.
+
 A saved Trigger keeps the chosen Machine Preset and its owner in its encrypted
 context. Before a scheduled or event start acquires a computer, the controller
 opens that context and requires the same Preset from the same owner. If an

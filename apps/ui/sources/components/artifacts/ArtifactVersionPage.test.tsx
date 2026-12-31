@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform, Pressable, Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1, type ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
@@ -37,6 +38,7 @@ import { t } from '@/text';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 
 import { ArtifactDetailsTabView } from './ArtifactDetailsTabView';
+import { createArtifactActionsClient } from './artifactActionsClient';
 import { createArtifactDetailsTab } from './artifactDetailsTab';
 import { artifactViewRoute } from './artifactViewRoute';
 
@@ -88,6 +90,10 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     blobs?: Readonly<Record<string, Uint8Array>>; keeps?: boolean; bodyVersion?: number; lost?: boolean; held?: boolean;
     /** The page draws its own title row, without a navigation bar above it. */ ownTitle?: boolean;
     returns?: Readonly<{ earlier: string; later: string }>;
+    acceptance?: Readonly<Record<number, ArtifactRevisionAcceptanceV1 | null>>;
+    legacyExact?: 'missing' | 'present';
+    removedAtExactRead?: number;
+    canAccept?: boolean;
     render?: (serverId: string) => React.ReactElement;
     page?: boolean;
     mime?: string;
@@ -110,6 +116,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     store.replaceStoredRow(head);
     const paths: string[] = [];
+    const acceptance = { ...input.acceptance };
     const connection = { lost: input.lost === true };
     const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://kept-version.test', accountId: input.otherHome ? 'shared-reader' : 'owner', currentAccount: !input.otherHome },
         ...(input.otherHome ? [{ key: 'other', serverUrl: 'https://refusing-version.test', accountId: 'guest', currentAccount: true }] : [])],
@@ -123,12 +130,28 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
             if (request.path === '/v1/artifacts/report') return Response.json(head);
             if (request.path === '/v1/artifacts/report/revisions') return Response.json({ retentionCount: 10, revisions: [[2, input.v2]].map(([bodyVersion, body]) => (
                 { bodyVersion, body: encodePlainArtifactStoredContent({ body }), createdAt: 2_000, sizeBytes: 10 })) });
-            if (request.path === '/v1/artifacts/report/revisions/2' && input.keeps !== false) return Response.json({
-                bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: input.v2 }),
-                ...(retainedSource ? { provenance: retainedSource } : {}), createdAt: 2_000, sizeBytes: 10 });
-            if (request.path === '/v1/artifacts/report/revisions/1' && input.returns) return Response.json({
-                bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: 'A version with no source Session.' }), createdAt: 1_000, sizeBytes: 10 });
-            if (request.path.startsWith('/v1/artifacts/report/revisions/')) return Response.json({ error: 'Artifact not found' }, { status: 404 });
+            if (request.method === 'POST' && request.path === '/v1/artifacts/report/revisions/2/accept') {
+                if (!input.canAccept || request.accountId !== 'owner') return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+                acceptance[2] ??= { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 };
+                return Response.json(acceptance[2]);
+            }
+            const revision = /^\/v1\/artifacts\/report\/revisions\/(\d+)$/.exec(request.path);
+            if (revision) {
+                if (input.legacyExact === 'missing') return Response.json({ error: 'Not found', method: 'GET', path: request.path }, { status: 404 });
+                const bodyVersion = Number(revision[1]);
+                if (input.removedAtExactRead !== undefined && bodyVersion === input.removedAtExactRead) {
+                    return Response.json({ error: 'Artifact not found' }, { status: 404 });
+                }
+                const body = bodyVersion === 3 ? input.v3 : bodyVersion === 2 && input.keeps !== false ? input.v2
+                    : bodyVersion === 1 && input.returns ? 'A version with no source Session.' : undefined;
+                if (body === undefined) return Response.json({ error: 'Artifact not found' }, { status: 404 });
+                const negotiated = request.headers.get('accept') === ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1;
+                return Response.json({ bodyVersion, body: encodePlainArtifactStoredContent({ body }),
+                    ...(bodyVersion === 2 && retainedSource ? { provenance: retainedSource } : {}),
+                    ...(bodyVersion === 3 && head.provenance ? { provenance: head.provenance } : {}),
+                    ...(negotiated && bodyVersion in acceptance ? { acceptance: acceptance[bodyVersion] } : {}),
+                    createdAt: bodyVersion * 1_000, sizeBytes: 10 });
+            }
             const blobId = request.path.split('/blobs/')[1];
             const bytes = blobId ? input.blobs?.[blobId] : undefined;
             if (bytes) return Response.json({ blobId, content: { t: 'plain', v: encodeBase64(bytes) } });
@@ -314,6 +337,57 @@ describe('An Artifact opened at the version its link names', () => {
         expect(screen.findByTestId('artifact:earlierVersion')).toBeNull();
         await screen.pressByTestIdAsync('artifact:more.trigger');
         await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:edit')).not.toBeNull());
+        await screen.unmount();
+    });
+});
+
+describe('Acceptance on the opened Artifact version', () => {
+    function Opened({ bodyVersion }: { bodyVersion: number }) {
+        const { result, unavailable } = useArtifactVersion('report', bodyVersion);
+        return <Text>{unavailable ? 'version unavailable' : result
+            ? JSON.stringify({ body: result.artifact.body, acceptance: result.acceptance }) : 'loading'}</Text>;
+    }
+
+    it('reads an accepted retained version and the unaccepted head through the exact routes', async () => {
+        const { screen, paths } = await openVersion({ v2: 'Earlier', v3: 'Current',
+            acceptance: { 2: { acceptedAt: 12_345 }, 3: null }, render: () => <Opened bodyVersion={2} /> });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+            JSON.stringify({ body: 'Earlier', acceptance: { acceptedAt: 12_345 } })));
+        await screen.update(<Opened bodyVersion={3} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(JSON.stringify({ body: 'Current', acceptance: null })));
+        expect(paths).toContain('GET /v1/artifacts/report/revisions/2');
+        expect(paths).toContain('GET /v1/artifacts/report/revisions/3');
+        expect(paths).not.toContain('GET /v1/artifacts/report/revisions');
+        await screen.unmount();
+    });
+
+    it('sends the selected version through the scoped Action and shows acceptance after reopening', async () => {
+        const { screen, serverId, paths } = await openVersion({ v2: 'Earlier', v3: 'Current', canAccept: true,
+            acceptance: { 2: null, 3: null }, render: () => <Opened bodyVersion={2} /> });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(JSON.stringify({ body: 'Earlier', acceptance: null })));
+        const client = createArtifactActionsClient({ serverId, accountId: 'owner' });
+        await expect(client.acceptRevision({ artifactId: 'report', bodyVersion: 2 })).resolves.toEqual({
+            ok: true, value: { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 },
+        });
+        expect(paths.filter(path => path.startsWith('POST /v1/artifacts/report/revisions/')))
+            .toEqual(['POST /v1/artifacts/report/revisions/2/accept']);
+        await screen.update(<Opened bodyVersion={3} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(JSON.stringify({ body: 'Current', acceptance: null })));
+        await screen.update(<Opened bodyVersion={2} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+            JSON.stringify({ body: 'Earlier', acceptance: { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 } })));
+        await screen.unmount();
+    });
+
+    it.each(['missing', 'present'] as const)('opens the exact head without acceptance on an older Home with a %s route', async legacyExact => {
+        const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', legacyExact, render: () => <Opened bodyVersion={3} /> });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(JSON.stringify({ body: 'Current' })));
+        await screen.unmount();
+    });
+
+    it('does not use a cached head when the Home explicitly says that exact version was removed', async () => {
+        const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', removedAtExactRead: 3, render: () => <Opened bodyVersion={3} /> });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('version unavailable'));
         await screen.unmount();
     });
 });

@@ -1,11 +1,12 @@
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import { artifactRestoreRequiresContentOwnerV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { artifactRestoreRequiresContentOwnerV1, type ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
-import { acquireArtifactPublicationLocksInTx, projectArtifactHistoryWritersInTx, projectArtifactRevisionMetadata, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
+import { acquireArtifactPublicationLocksInTx, projectArtifactHistoryWritersInTx, projectArtifactRevisionAcceptancesInTx, revisionAcceptanceSelect, projectArtifactRevisionMetadata, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx, resolveArtifactAudienceInTx, type ArtifactHistoryWriterBasis } from "./artifactAccessService";
 import { deleteArtifactRevisionsOutsideKeepSetInTx, readArtifactStorageUsageInTx, readProjectPinnedArtifactBodyVersionsInTx, storageSize, storageSql, storedDateTimestamp } from "./artifactStorageService";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -20,18 +21,86 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as privacyKit from 'privacy-kit';
 
-type HistoryWriterBasis = Parameters<typeof projectArtifactHistoryWritersInTx>[2];
+async function readRevisionAcceptanceInTx(tx: Tx, artifactId: string, bodyVersion: number) {
+    return tx.artifactRevisionAcceptance.findUnique({
+        where: { artifactId_bodyVersion: { artifactId, bodyVersion } },
+        select: revisionAcceptanceSelect,
+    });
+}
+
+async function projectArtifactRevisionAcceptanceInTx(tx: Tx,
+    input: Readonly<{ artifactId: string; actorAccountId: string; authentication?: SessionAccessAuthentication }>,
+    basis: ArtifactHistoryWriterBasis, row: NonNullable<Awaited<ReturnType<typeof readRevisionAcceptanceInTx>>>,
+): Promise<ArtifactRevisionAcceptanceV1> {
+    const receipts = await projectArtifactRevisionAcceptancesInTx(tx, input, [{ artifactId: input.artifactId, basis, rows: [row] }]);
+    const { bodyVersion: _bodyVersion, ...receipt } = receipts.get(input.artifactId)![0]!;
+    return receipt;
+}
+
+async function projectNegotiatedAcceptanceInTx(tx: Tx,
+    input: Parameters<typeof projectArtifactRevisionAcceptanceInTx>[1],
+    bodyVersion: number, basis: ArtifactHistoryWriterBasis | undefined,
+) {
+    if (!basis) return {};
+    const row = await readRevisionAcceptanceInTx(tx, input.artifactId, bodyVersion);
+    return { acceptance: row ? await projectArtifactRevisionAcceptanceInTx(tx, input, basis, row) : null };
+}
+
+export async function acceptArtifactBodyRevision(input: Readonly<{
+    actorAccountId: string;
+    actor?: NonPersonAcceptanceActorV1 | undefined;
+    artifactId: string;
+    bodyVersion: number;
+    authentication?: SessionAccessAuthentication;
+}>) {
+    const { artifactId, actorAccountId, bodyVersion } = input;
+    return inTx(async tx => {
+        await acquireArtifactPublicationLocksInTx(tx, artifactId, [actorAccountId]);
+        let basis: ArtifactHistoryWriterBasis | undefined;
+        const read = await readArtifactForCallerInTx(tx, { actorAccountId, artifactId, authentication: input.authentication,
+            projection: "headers", historyWriterPurpose: 'acceptance', captureHistoryWriterBasis: value => { basis = value; } });
+        if (!read.ok) return read;
+        const artifact = read.artifact;
+        if (!hasResourceAccessLevelV1(artifact.access, 'edit')) {
+            return { ok: false as const, error: 'artifact_access_forbidden' as const };
+        }
+
+        if (bodyVersion !== artifact.bodyVersion && !await tx.artifactRevision.findUnique({
+            where: { artifactId_bodyVersion: { artifactId, bodyVersion } },
+            select: { bodyVersion: true },
+        })) {
+            return { ok: false as const, error: 'artifact_not_found' as const };
+        }
+        const original = await readRevisionAcceptanceInTx(tx, artifactId, bodyVersion);
+        if (original) return { ok: true as const, acceptance: await projectArtifactRevisionAcceptanceInTx(tx, input, basis!, original) };
+
+        const actor = input.actor;
+        const accepted = await tx.artifactRevisionAcceptance.create({
+            data: {
+                artifactId, bodyVersion, acceptedBy: actorAccountId,
+                actorKind: actor?.kind ?? 'person',
+                actorId: actor?.kind === 'session' ? actor.sessionId : actor?.runId,
+            },
+            select: revisionAcceptanceSelect,
+        });
+        await markAccountsChanged(tx, { accountIds: await resolveArtifactAudienceInTx(tx, artifactId),
+            kind: 'artifact', entityId: artifactId });
+        return { ok: true as const, acceptance: await projectArtifactRevisionAcceptanceInTx(tx, input, basis!, accepted) };
+    }, { transactionClass: 'artifact-restore' });
+}
 
 /** Reads history under the same current access, mode and recipient envelope admission as the head. */
 async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     artifactId: string;
     bodyVersion?: number;
+    includeAcceptance?: boolean;
     authentication?: SessionAccessAuthentication;
 }>) {
-    let basis: HistoryWriterBasis = undefined;
+    let basis: ArtifactHistoryWriterBasis | undefined;
     const read = await readArtifactForCallerInTx(tx, { ...input, projection: "headers",
-        captureHistoryWriterBasis: input.bodyVersion === undefined ? value => { basis = value; } : undefined });
+        historyWriterPurpose: input.bodyVersion === undefined ? undefined : 'acceptance',
+        captureHistoryWriterBasis: input.bodyVersion === undefined || input.includeAcceptance ? value => { basis = value; } : undefined });
     if (!read.ok) return read;
     if (input.bodyVersion === read.artifact.bodyVersion) {
         // The current body and the admitted version are read in the same snapshot.
@@ -40,12 +109,15 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
         return { ok: true as const, revisions: [{
             bodyVersion: current.bodyVersion, body: current.body, provenance: current.provenance, createdAt: current.updatedAt,
             sizeBytes: current.body.byteLength + (current.provenance?.byteLength ?? 0),
+            ...await projectNegotiatedAcceptanceInTx(tx, input, current.bodyVersion, basis),
         }], retentionCount: readArtifactStorageEnv(await readHomeEffectiveEnv({ tx })).revisionRetentionCount };
     }
     const revisions = await tx.artifactRevision.findMany({
         where: { artifactId: input.artifactId, bodyVersion: input.bodyVersion },
         orderBy: { bodyVersion: "desc" },
     });
+    const acceptance = revisions.length > 0 && input.bodyVersion !== undefined
+        ? await projectNegotiatedAcceptanceInTx(tx, input, input.bodyVersion, basis) : {};
     const projected = [];
     for (const revision of revisions) {
         const body = openArtifactStoredContentBytes({ owner: read.artifact.owner, artifactId: input.artifactId,
@@ -56,10 +128,12 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
             dataEncryptionKey: read.artifact.dataEncryptionKey, provenance: revision.provenance });
         if (!metadata.ok) return { ok: false as const, error: 'artifact_content_unavailable' as const };
         projected.push({ bodyVersion: revision.bodyVersion, body, provenance: metadata.artifact.provenance, createdAt: revision.createdAt,
-            sizeBytes: revision.body.byteLength + (revision.provenance?.byteLength ?? 0) });
+            sizeBytes: revision.body.byteLength + (revision.provenance?.byteLength ?? 0), ...acceptance });
     }
-    const historyWriters = await projectArtifactHistoryWritersInTx(tx, input, basis, revisions);
-    return { ok: true as const, revisions: projected, ...(historyWriters ? { historyWriters } : {}),
+    const historyWriters = input.bodyVersion === undefined && basis
+        ? (await projectArtifactHistoryWritersInTx(tx, input, [{ artifactId: input.artifactId, basis, rows: [basis.head, ...revisions] }])).get(input.artifactId)
+        : undefined;
+    return { ok: true as const, revisions: projected, ...(historyWriters?.length ? { historyWriters } : {}),
         retentionCount: readArtifactStorageEnv(await readHomeEffectiveEnv({ tx })).revisionRetentionCount };
 }
 
@@ -76,7 +150,7 @@ export async function listArtifactRevisionHeaders(input: Readonly<{
     actorAccountId: string; artifactId: string; authentication?: SessionAccessAuthentication;
 }>) {
     return captureReadSnapshot(async tx => {
-        let basis: HistoryWriterBasis = undefined;
+        let basis: ArtifactHistoryWriterBasis | undefined;
         const access = await readArtifactHeaderForCallerInTx(tx, { ...input,
             captureHistoryWriterBasis: value => { basis = value; } });
         if (!access.ok) return access;
@@ -92,11 +166,13 @@ export async function listArtifactRevisionHeaders(input: Readonly<{
                 ON b.${name('id')} = r.${name('blobId')} AND b.${name('artifactId')} = r.${name('artifactId')}
             WHERE r.${name('artifactId')} = ${input.artifactId}
             ORDER BY r.${name('bodyVersion')} DESC`);
-        const historyWriters = await projectArtifactHistoryWritersInTx(tx, input, basis,
-            rows.map(row => ({ bodyVersion: storageSize(row.bodyVersion), bodyWrittenBy: row.bodyWrittenBy })));
+        const historyWriters = basis
+            ? (await projectArtifactHistoryWritersInTx(tx, input, [{ artifactId: input.artifactId, basis,
+                rows: [basis.head, ...rows.map(row => ({ bodyVersion: storageSize(row.bodyVersion), bodyWrittenBy: row.bodyWrittenBy }))],
+            }])).get(input.artifactId) : undefined;
         return { ok: true as const, revisions: rows.map(row => ({ bodyVersion: storageSize(row.bodyVersion),
             createdAt: storedDateTimestamp(row.createdAt), sizeBytes: storageSize(row.sizeBytes) })),
-            ...(historyWriters ? { historyWriters } : {}),
+            ...(historyWriters?.length ? { historyWriters } : {}),
             retentionCount: readArtifactStorageEnv(await readHomeEffectiveEnv({ tx })).revisionRetentionCount };
     });
 }
@@ -114,13 +190,14 @@ export async function trimArtifactRevisions(input: Readonly<{
         const pinnedBodyVersions = await readProjectPinnedArtifactBodyVersionsInTx(tx, artifactId, access.artifact.kindHint);
         let freedBytes: number;
         let removed: { count: number };
-        if (pinnedBodyVersions.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 2 })) {
+        if (pinnedBodyVersions.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 3 })) {
             const [total] = await tx.$queryRaw<Array<{ freedBytes: number | bigint | string }>>(sql.sql`
                 SELECT COALESCE(SUM(${bytes('body')} + COALESCE(${bytes('provenance')}, 0)), 0) AS ${name('freedBytes')}
                 FROM ${name('ArtifactRevision')} WHERE ${name('artifactId')} = ${artifactId}
                     ${pinnedBodyVersions.length > 0 ? sql.sql`AND ${name('bodyVersion')} NOT IN (${sql.join(pinnedBodyVersions)})` : sql.empty}`);
             freedBytes = storageSize(total?.freedBytes ?? 0);
-            removed = await deleteArtifactRevisionsOutsideKeepSetInTx(tx, artifactId, pinnedBodyVersions);
+            const { bodyVersion } = await tx.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { bodyVersion: true } });
+            removed = await deleteArtifactRevisionsOutsideKeepSetInTx(tx, artifactId, bodyVersion, pinnedBodyVersions);
         } else {
             const pinnedSet = new Set(pinnedBodyVersions);
             const existing = await tx.artifactRevision.findMany({
@@ -138,9 +215,9 @@ export async function trimArtifactRevisions(input: Readonly<{
                     FROM ${name('ArtifactRevision')} WHERE ${name('artifactId')} = ${artifactId}
                         AND ${name('bodyVersion')} IN (${sql.join([...chunk])})`);
                 freedTotal = storageSize(freedTotal + storageSize(chunkTotal?.freedBytes ?? 0));
-                const deleted = await tx.artifactRevision.deleteMany({
-                    where: { artifactId, bodyVersion: { in: [...chunk] } },
-                });
+                const where = { artifactId, bodyVersion: { in: [...chunk] } };
+                await tx.artifactRevisionAcceptance.deleteMany({ where });
+                const deleted = await tx.artifactRevision.deleteMany({ where });
                 removedCount += deleted.count;
             }
             freedBytes = freedTotal;

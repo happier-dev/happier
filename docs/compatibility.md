@@ -9400,6 +9400,25 @@ page's summary across continuations.
 
 ## Artifact query hints (0.3 development)
 
+The unreleased Artifact list supports `includeAcceptedVersions=true`. The Home
+returns `acceptedVersions` only for authenticated readers who requested it and
+can open the Artifact. An empty array says that no version is accepted. An
+earlier Home may omit the field. Earlier Apps do not request it and receive the
+existing shape. The list ETag covers each reader's projected acceptance metadata.
+The app matches the returned body version from its opened header against this
+list. It does not substitute the current body version.
+
+The exact revision read negotiates the optional `acceptance` through
+`Accept: application/vnd.happier.artifact-revision-acceptance.v1+json`. A null
+value says that the version is unaccepted. An absent value from an earlier Home
+leaves acceptance unknown. The exact read varies by Accept. For both reads and
+the `artifact.revisions.accept` Action, `acceptedBy` is optional and uses the
+existing saved-version author projection. When the accepter is visible, the
+receipt also carries `actor.kind`. Session and Run IDs are visible only to the
+accepting Account. The Home derives that Account from the authenticated request.
+The new Action requires a Home that implements it. Saving through an earlier App keeps the earlier edition's
+acceptance attached to its original version.
+
 The existing `artifact.list` Action accepts optional `kinds` and
 `approvalStates` selectors and admits explicitly selected approval headers.
 Its input remains closed and uses the canonical approval-state schema; its

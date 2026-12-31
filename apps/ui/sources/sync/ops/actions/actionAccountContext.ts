@@ -1,3 +1,5 @@
+import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
@@ -74,7 +76,7 @@ import { prepareArtifactHeaderForRevisionV1 } from '@happier-dev/protocol/artifa
 import { allocateLibraryArtifactId, collectArtifactRelinkRefusals, createArtifactWithHeaderResultViaApi, decryptArtifactListItems, fetchArtifactDetailFromApi, openArtifactForCarriedAskFromApi, fetchArtifactDetailsFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, resolveArtifactDataKey, updateArtifactWithHeaderViaApi,
     fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, lacksArtifactName, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, selectOpenedArtifactBodyRevision, type ArtifactBinaryReadContinuation, type ArtifactDataKeyCache, type ArtifactViewRead, type ArtifactViewRevision, type OpenedArtifactDetail } from '@/sync/engine/artifacts/syncArtifacts';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
-import { createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor, type ArtifactApiOptions } from '@/sync/api/artifacts/apiArtifacts';
+import { acceptArtifactRevision, createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor, type ArtifactApiOptions } from '@/sync/api/artifacts/apiArtifacts';
 import { HappyError } from '@/utils/errors/errors';
 import { projectArtifactOwnerFacts, readArtifactOwnerKey } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import { isArtifactWaitingForAccess, type Artifact, type ArtifactBodyInput, type ArtifactHeader, type ArtifactLockedListItem, type DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -183,7 +185,7 @@ export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinit
 type ArtifactPublicLinkReadOptions = Readonly<{ prepareRecipientKeys?: boolean; projection?: ArtifactPublicLinkReadProjectionV1 }>;
 type ArtifactHtmlBundleRead = Readonly<{ bundle: ArtifactHtmlBundleV1; revision: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
 type ArtifactReadOptions = ProjectSourceArtifactReadOptionsV1 & Readonly<{ versionEnvironmentId?: string; prepareRecipientKeys?: boolean; fresh?: boolean; ownerOnly?: boolean; readShareAdmissions?: ReadArtifactShareAdmissions;
-    revision?: ArtifactActionInputV1<'artifact.get'>['revision']; captureRevision?: (revision: ArtifactViewRevision) => void }>;
+    revision?: ArtifactActionInputV1<'artifact.get'>['revision']; readAcceptance?: true; captureRevision?: (revision: ArtifactViewRevision) => void }>;
 type ActionEffectClass = ReturnType<typeof getActionSpec>['sideEffectClass'];
 
 function requireArtifactAccessProjection(artifact: DecryptedArtifact) {
@@ -344,6 +346,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             readOpenedArtifactListPage: async (_options: ArtifactListPageOptionsV1) => artifactUnavailable(),
             listArtifacts: async (_options: Parameters<WorkflowDefinitionArtifactOperations['list']>[0]) => artifactUnavailable(),
             listArtifactRevisions: async (_input: ArtifactActionInputV1<'artifact.revisions.list'>, _signal?: AbortSignal) => artifactUnavailable(),
+            acceptArtifactRevision: async (_input: ArtifactActionInputV1<typeof ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1>, _actor: NonPersonAcceptanceActorV1 | undefined, _signal?: AbortSignal) => artifactUnavailable(),
             trimArtifactRevisions: async (_artifactId: string, _signal?: AbortSignal) => artifactUnavailable(),
             restoreArtifactRevision: async (_input: ArtifactActionInputV1<'artifact.revisions.restore'>, _signal?: AbortSignal, _savedBy?: ArtifactSavedByV1) => artifactUnavailable(),
             readStorageInventory: async (_input: StorageInventoryInputV1,
@@ -897,8 +900,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 }
                 const detail = await reading;
                 if (!detail || !options?.revision) return detail;
-                const { artifact, savedAt } = await selectOpenedArtifactBodyRevision(params, detail.artifact, options.revision);
-                options.captureRevision?.({ latest: detail.artifact, savedAt });
+                const { artifact, ...selected } = await selectOpenedArtifactBodyRevision(params, detail.artifact, options.revision, options.readAcceptance);
+                options.captureRevision?.({ latest: detail.artifact, ...selected });
                 return { ...detail, artifact };
             });
         };
@@ -1660,6 +1663,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     return { artifactId, ...result };
                 }
                 const result = await fetchArtifactBodyRevisionsFromApi({ ...await artifactParams(), artifactId, signal: operationSignal ?? signal, retained, deliverHead });
+                assertCurrent();
+                return result;
+            },
+            acceptArtifactRevision: async (input: ArtifactActionInputV1<typeof ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1>, actor: NonPersonAcceptanceActorV1 | undefined, operationSignal?: AbortSignal) => {
+                assertCurrent();
+                const result = await acceptArtifactRevision(credentials, input, actor, { request, readTransport, serverId, signal: operationSignal ?? signal });
                 assertCurrent();
                 return result;
             },

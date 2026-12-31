@@ -912,6 +912,9 @@ export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
     if (!evictions.has(revision.bodyVersion)) {
         await tx.artifactRevision.create({ data: { ...revision, body: Buffer.from(input.body), provenance: input.provenance ? Buffer.from(input.provenance) : null }, select: { artifactId: true } });
     }
+    for (const chunk of portableQueryChunks({ values: [...evictions], bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.artifactRevisionAcceptance.deleteMany({ where: { artifactId: revision.artifactId, bodyVersion: { in: [...chunk] } } });
+    }
     const staleVersions = [...evictions].filter(version => version !== revision.bodyVersion);
     for (const chunk of portableQueryChunks({ values: staleVersions, bindingsPerValue: 1, fixedBindings: 2 })) {
         await tx.artifactRevision.deleteMany({ where: { artifactId: revision.artifactId, bodyVersion: { in: [...chunk] } } });
@@ -937,25 +940,37 @@ async function readArtifactRevisionEvictionsInTx(
 export async function deleteArtifactRevisionsOutsideKeepSetInTx(
     tx: Tx,
     artifactId: string,
+    currentBodyVersion: number,
     keepBodyVersions: readonly number[],
 ): Promise<{ count: number }> {
-    const uniqueKeep = [...new Set(keepBodyVersions)];
-    if (uniqueKeep.length === 0) {
-        return await tx.artifactRevision.deleteMany({ where: { artifactId } });
-    }
-    if (uniqueKeep.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 2 })) {
+    const keepSet = new Set(keepBodyVersions);
+    if (keepSet.size <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 3 })) {
+        const keptVersions = [...keepSet];
+        await tx.artifactRevisionAcceptance.deleteMany({
+            where: { artifactId, bodyVersion: { notIn: [...keptVersions, currentBodyVersion] } },
+        });
         return await tx.artifactRevision.deleteMany({
-            where: { artifactId, bodyVersion: { notIn: uniqueKeep } },
+            where: { artifactId, ...(keptVersions.length > 0 ? { bodyVersion: { notIn: keptVersions } } : {}) },
         });
     }
-    const keepSet = new Set(uniqueKeep);
+
+    // Only the complement can be deleted in independent chunks.
+    const acceptances = await tx.artifactRevisionAcceptance.findMany({
+        where: { artifactId, bodyVersion: { not: currentBodyVersion } },
+        select: { bodyVersion: true },
+    });
+    const staleAcceptances = acceptances.map(row => row.bodyVersion).filter(version => !keepSet.has(version));
+    for (const chunk of portableQueryChunks({ values: staleAcceptances, bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.artifactRevisionAcceptance.deleteMany({
+            where: { artifactId, bodyVersion: { in: [...chunk] } },
+        });
+    }
+
     const existing = await tx.artifactRevision.findMany({
         where: { artifactId },
         select: { bodyVersion: true },
     });
-    const staleVersions = existing
-        .map((row) => row.bodyVersion)
-        .filter((version) => !keepSet.has(version));
+    const staleVersions = existing.map(row => row.bodyVersion).filter(version => !keepSet.has(version));
     let count = 0;
     for (const chunk of portableQueryChunks({ values: staleVersions, bindingsPerValue: 1, fixedBindings: 2 })) {
         const deleted = await tx.artifactRevision.deleteMany({

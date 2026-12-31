@@ -1,5 +1,5 @@
 import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
@@ -87,11 +87,12 @@ export function createCliArtifactsActionDeps(
       && authorization.binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && authorization.binding.contributedActionId !== undefined
       && (actionId === 'artifact.get' || actionId === 'artifact.create' || actionId === 'artifact.update');
     const signedJoin = actionId === 'artifact.public_link.join' && authorization !== undefined;
-    const requesterStore = setupAccess || foreignRequester || signedJoin || signedPluginArtifact || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
+    const needsForeignContent = foreignRequester && actionId !== ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1;
+    const requesterStore = setupAccess || needsForeignContent || signedJoin || signedPluginArtifact || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
       ? readRequesterDeploymentArtifactStore(authorization) : null;
     if (setupAccess && !requesterStore) return { ok: false as const, errorCode: 'project_requester_authority_unavailable', error: 'project_requester_authority_unavailable' };
-    // A plain requester's signed reads need no Account material.
-    if (!requesterStore && (signedPluginArtifact || foreignRequester && authorization?.binding.accountEncryptionMode !== 'plain'))
+    // Signed acceptance changes revision attribution at Home without opening Artifact content.
+    if (!requesterStore && (signedPluginArtifact || needsForeignContent && authorization?.binding.accountEncryptionMode !== 'plain'))
       return { ok: false as const, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
     if (isReturnedFile && foreignRequester && !requesterStore)
       return { ok: false as const, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };

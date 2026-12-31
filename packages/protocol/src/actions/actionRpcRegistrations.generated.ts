@@ -101,6 +101,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["artifact.revisions.list",{"rpcMethod":"artifact.revisions.list","mcpToolName":"artifact_revisions_list","voiceClientToolName":"artifact_revisions_list"}],
     ["artifact.revisions.restore",{"rpcMethod":"artifact.revisions.restore","mcpToolName":"artifact_revisions_restore","voiceClientToolName":"artifact_revisions_restore"}],
     ["artifact.revisions.trim",{"rpcMethod":"artifact.revisions.trim","mcpToolName":"artifact_revisions_trim","voiceClientToolName":"artifact_revisions_trim"}],
+    ["artifact.revisions.accept",{"rpcMethod":"artifact.revisions.accept","mcpToolName":"artifact_revisions_accept","voiceClientToolName":"artifact_revisions_accept"}],
     ["storage.inventory.read",{"rpcMethod":"storage.inventory.read","mcpToolName":"storage_inventory_read","voiceClientToolName":"storage_inventory_read"}],
     ["artifact.public_link.create",{"rpcMethod":"artifact.public_link.create","mcpToolName":"artifact_public_link_create","voiceClientToolName":"artifact_public_link_create"}],
     ["artifact.public_link.update",{"rpcMethod":"artifact.public_link.update","mcpToolName":"artifact_public_link_update","voiceClientToolName":"artifact_public_link_update"}],

@@ -517,7 +517,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             where: { artifactId: id, blobId: null }, orderBy: { bodyVersion: 'desc' },
             select: { bodyVersion: true, body: true, provenance: true },
         }) : null;
-        await eraseArtifactBlobRevisionsForTeamTransferInTx(tx, id, inlineHead?.bodyVersion ?? bodyVersion);
+        await eraseArtifactBlobRevisionsForTeamTransferInTx(tx, id, bodyVersion, inlineHead?.bodyVersion ?? bodyVersion);
         await tx.artifact.update({ where: { id, accountId }, data: {
             accountId: null, ownerTeamId: teamId, teamEncryptionMode: 'e2ee',
             dataEncryptionKey: new Uint8Array(), provenanceDataEncryptionKey: provenanceKey,

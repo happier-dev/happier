@@ -4,6 +4,7 @@ import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory 
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1, type OwnAccountSealActorV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
@@ -35,6 +36,7 @@ import { digest } from '@/platform/digest';
 import { fetchChanges, fetchCurrentChangesCursor } from '@/sync/api/session/apiChanges';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { loadArtifactInventoryWarmCache, saveArtifactInventoryWarmCache, type ArtifactInventoryWarmCache } from '@/sync/domains/state/warmCachePersistence';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { encodeBase64 } from '@/encryption/base64';
 import { log } from '@/log';
@@ -77,6 +79,7 @@ import type {
     ArtifactCreateRequest,
     ArtifactListItem,
     ArtifactLockedReason,
+    ArtifactReadableListItem,
     ArtifactHtmlPreview,
     ArtifactUpdateRequest,
     ArtifactUpdateResponse,
@@ -728,7 +731,7 @@ function retainArtifactListProjection(previous: DecryptedArtifact | undefined, n
 }
 
 async function buildDecryptedArtifactListItem(params: {
-    artifact: Artifact;
+    artifact: ArtifactReadableListItem;
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     dataKey: Uint8Array | null;
@@ -738,13 +741,17 @@ async function buildDecryptedArtifactListItem(params: {
 }): Promise<DecryptedArtifact> {
     const { artifact, encryption, dataKey, resolvedProvenanceDataKey } = params;
     const previous = params.previousArtifacts?.[artifact.id];
+    const acceptedVersions = artifact.acceptedVersions === undefined ? undefined
+        : retainDeep(previous?.isDecrypted ? previous.acceptedVersions : undefined, artifact.acceptedVersions);
 
     if (isPlainArtifactDataKeyMarker(artifact.dataEncryptionKey)) {
         try {
             const retainedHeader = readReusableArtifactHeader({ ...params, previous, storageMode: 'plain' });
-            return retainArtifactListProjection(previous, normalizePlainArtifactRow(artifact, {
+            const opened = normalizePlainArtifactRow(artifact, {
                 previous, retainedHeader, includeBody: false, includeProvenance: params.includeProvenance,
-            }));
+            });
+            return retainArtifactListProjection(previous,
+                acceptedVersions === undefined || !opened.isDecrypted ? opened : { ...opened, acceptedVersions });
         } catch {
             return createLockedArtifactView({
                 artifact,
@@ -791,6 +798,7 @@ async function buildDecryptedArtifactListItem(params: {
             sessions: previous?.header === header ? previous.sessions : header.sessions,
             draft: header.draft,
             body: undefined, // Body not loaded in list
+            ...(acceptedVersions === undefined ? {} : { acceptedVersions }),
             ...(params.includeProvenance === false ? {} : { provenance: await openArtifactProvenance({ ...params,
                 resolvedProvenanceDataKey, mode: 'e2ee' }) }),
             headerVersion: artifact.headerVersion,
@@ -1164,6 +1172,7 @@ export async function fetchAndApplyArtifactsList(params: {
                     const limit = firstPageLimit ?? options?.limit;
                     const page = await fetchArtifactListPage(credentials, { ...options, limit, request: params.request,
                         includeStoredSize: params.browserListed,
+                        includeAcceptedVersions: params.browserListed,
                         readTransport: params.readTransport, signal: params.signal, retry: 'none' });
                     if (!shouldContinue()) return { items: [] };
                     if (page.skippedRows) skippedRows = true;
@@ -1842,8 +1851,10 @@ export type ArtifactViewRead = Readonly<{
     openedReviewContent?: OpenedArtifactViewContent;
     binaryBytes?: Uint8Array;
     htmlPreview?: ArtifactHtmlPreview;
+    /** Absent on a Home that does not report acceptance. A null value means this version is unaccepted. */
+    acceptance?: ArtifactRevisionAcceptanceV1 | null;
 }>;
-export type ArtifactViewRevision = Readonly<{ latest: DecryptedArtifact; savedAt: number }>;
+export type ArtifactViewRevision = Readonly<{ latest: DecryptedArtifact; savedAt: number }> & Pick<ArtifactViewRead, 'acceptance'>;
 
 function assertArtifactDocumentReadAllowed(artifact: DecryptedArtifact | null): void {
     if (artifact?.isDecrypted && getArtifactUseTargetV1({ artifactId: artifact.id,
@@ -1918,11 +1929,14 @@ async function openRetainedArtifactBody(params: Readonly<{
 
 /** Select a retained body using the header, access and key envelope of the same captured Artifact read. */
 export async function selectOpenedArtifactBodyRevision(params: ArtifactRevisionReadParams, current: DecryptedArtifact,
-    revision: Readonly<{ bodyVersion: number; headerVersion?: number }>): Promise<Readonly<{ artifact: DecryptedArtifact; savedAt: number }>> {
+    revision: Readonly<{ bodyVersion: number; headerVersion?: number }>, readAcceptance?: true):
+    Promise<Pick<ArtifactViewRead, 'artifact' | 'acceptance'> & Pick<ArtifactViewRevision, 'savedAt'>> {
     const unavailable = () => Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
     if (!isArtifactReadHeaderVersionAvailableV1(current.headerVersion, revision.headerVersion)) throw unavailable();
-    if (current.bodyVersion === revision.bodyVersion) return { artifact: current, savedAt: current.updatedAt };
-    assertArtifactDocumentReadAllowed(current);
+    const isCurrent = current.bodyVersion === revision.bodyVersion;
+    const openedHead = { artifact: current, savedAt: current.updatedAt };
+    if (isCurrent && (!readAcceptance || !current.isDecrypted)) return openedHead;
+    if (!isCurrent) assertArtifactDocumentReadAllowed(current);
     const mode = current.storageMode;
     if (!current.isDecrypted || !mode) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
     const key = params.artifactDataKeys.get(current.id);
@@ -1930,14 +1944,18 @@ export async function selectOpenedArtifactBodyRevision(params: ArtifactRevisionR
         || (key.provenanceEnvelope ?? null) !== current.storageIdentity?.provenanceKeyEnvelope)) {
         throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
     }
-    const retained = await fetchArtifactBodyRevision(params.credentials, current.id, revision.bodyVersion, params);
+    const retained = await fetchArtifactBodyRevision(params.credentials, current.id, revision.bodyVersion, {
+        ...params, acceptance: readAcceptance ? (isCurrent ? 'current' : 'retained') : undefined,
+    });
+    if (retained === undefined && isCurrent) return openedHead;
     if (!retained) throw unavailable();
     const selected = await openRetainedArtifactBody({ artifactId: current.id, owner: current.owner, mode,
         codec: mode === 'e2ee' && key ? new ArtifactEncryption(key.dataKey) : null,
         provenanceDataKey: key?.provenanceDataKey ?? null }, retained);
     throwIfAborted(params.signal);
     return { artifact: { ...current, body: selected.body, bodyVersion: selected.bodyVersion,
-        provenance: selected.provenance, bodySavedBy: selected.bodySavedBy }, savedAt: selected.createdAt };
+        provenance: selected.provenance, bodySavedBy: selected.bodySavedBy }, savedAt: selected.createdAt,
+        ...(retained.acceptance === undefined ? {} : { acceptance: retained.acceptance }) };
 }
 
 async function openRetainedArtifactBodies(params: ArtifactRevisionReadParams, artifact: Artifact) {

@@ -1496,6 +1496,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await deleteErasedAccountRunsInTx(publicationTx, deletedAccountId);
             const teamIds = (await publicationTx.teamMembership.findMany({ where: { accountId: deletedAccountId }, select: { teamId: true } }))
                 .map(({ teamId }) => teamId);
+            await publicationTx.artifactRevisionAcceptance.updateMany({
+                where: { acceptedBy: deletedAccountId }, data: { acceptedBy: null, actorKind: null, actorId: null },
+            });
             if (pending) {
                 await eraseRetainedAccountContentInTx(publicationTx, deletedAccountId, retainedMachines);
                 await publicationTx.teamMembership.deleteMany({ where: { accountId: deletedAccountId } });

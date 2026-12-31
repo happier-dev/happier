@@ -526,7 +526,8 @@ import { readActionWorkflowInvocationContextV1 } from './executor/workflowSessio
 import { readWorkflowInvocationMembersV1 } from '../workflows/workflowInvocationMembersV1.js';
 import { executeWorkflowDiscussionRoundProjectV1 } from './executor/workflowDiscussionRound.js';
 import { ArtifactAccessActionIdV1Schema, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1, canDeleteArtifactV1 } from '../artifacts/artifactAccessV1.js';
-import { ArtifactActionIdV1Schema, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDeleteInputV1Schema } from '../artifacts/artifactActionsV1.js';
+import { readNonPersonAcceptanceActorV1 } from '../todos/todoSessionLinkV1.js';
+import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ArtifactActionIdV1Schema, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDeleteInputV1Schema } from '../artifacts/artifactActionsV1.js';
 import { SocialScheduledPostActionIdV1Schema, SocialScheduledPostActionOutputSchemasV1 } from '../growth/socialScheduledPostActionsV1.js';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '../growth/actionIdsSocialPostsV1.js';
 import { BotTemplateActionIdV1Schema, BotTemplateActionOutputSchemasV1,
@@ -8018,12 +8019,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: true, result: { artifactId, deleted: result.data.deleted } };
           }
         }
+        const invocation = { input: artifactInput, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) };
         const result = continueOpenedArtifact
           ? await continueOpenedArtifact(artifactInput)
-          : await deps.artifactAction({ actionId: artifactActionId, input: artifactInput, context: ctx,
+          : await deps.artifactAction(artifactActionId === ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 ? {
+            ...invocation, actionId: artifactActionId,
+            acceptanceActor: readNonPersonAcceptanceActorV1(readInitiatingActionCallerV1(ctx.approvedActionReplay?.origin?.caller ?? ctx.actionCaller)),
+          } : {
+            ...invocation, actionId: artifactActionId,
             ...(admittedDeleteKind !== undefined ? { admittedDeleteKind } : {}),
             ...(artifactActionId === 'artifact.get' && hostInternal && ctx.artifactReadOnly ? { readOnly: true as const } : {}),
-            ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          });
         const refusal = readActionFailureEnvelope(result);
         if (refusal) return refusal;
         const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
@@ -10064,8 +10070,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const sessionId = caller?.kind === 'session' ? caller.sessionId
             : caller?.kind === 'workflowRun' && actionId !== INTERNAL_TASK_EDIT_ACTION_ID_V1 ? (origin ? origin.sessionId : ctx.defaultSessionId) : undefined;
           const runId = caller?.kind === 'workflowRun' ? caller.runId : (origin ? origin.runId : ctx.runtimeRunId);
-          const acceptanceAuthor = caller?.kind === 'session' ? { kind: 'session' as const, sessionId: caller.sessionId }
-            : caller?.kind === 'workflowRun' ? { kind: 'workflowRun' as const, runId: caller.runId } : undefined;
+          const acceptanceAuthor = readNonPersonAcceptanceActorV1(caller);
           const { internalTaskAction } = deps;
           const result = await executeItemShareActionV1({ actionId, input: admittedInput,
             openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),

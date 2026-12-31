@@ -101,6 +101,7 @@ import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccou
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
+import { bindArtifactRevisionAcceptHttpRequestV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
@@ -1466,7 +1467,7 @@ describe('signed Account Action transport purpose', () => {
     registerAccountSessionsSignOutEverywhereRoute(app);
     artifactsRoutes(app);
     const signedRequest = async (actionId: string, method: 'GET' | 'POST', path: string, body?: Record<string, unknown>,
-      caller: Readonly<{ account: typeof guest; session: typeof session; sender?: string }> = { account: guest, session }) => {
+      caller: Readonly<{ account: typeof guest; session: typeof session; sender?: string }> = { account: guest, session }, signedBody = body) => {
       const requestId = crypto.randomUUID();
       const installationId = machine.installationId!;
       const target = { kind: 'machine', machineId: machine.id } as const;
@@ -1485,7 +1486,7 @@ describe('signed Account Action transport purpose', () => {
         [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
         [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
         [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
-          effectActionId: actionId, target, installationId, requestId, method, path, body, privateKey: keys.secretKey }),
+          effectActionId: actionId, target, installationId, requestId, method, path, body: signedBody, privateKey: keys.secretKey }),
       } });
     };
     const signedPost = (actionId: string, path: string, body: Record<string, unknown>) => signedRequest(actionId, 'POST', path, body);
@@ -1568,6 +1569,34 @@ describe('signed Account Action transport purpose', () => {
       expect((await signedRequest('artifact.get', 'GET', `/v1/artifacts/${ownerNote.id}`)).statusCode).toBe(404);
       expect((await signedRequest('artifact.update', 'POST', `/v1/artifacts/${ownerNote.id}`, change)).statusCode).toBe(404);
       expect((await signedRequest('artifact.get', 'POST', '/v1/artifacts', record())).statusCode).toBe(401);
+    } finally { await app.close(); }
+  });
+
+  it.each(['person', 'session', 'workflowRun'] as const)('accepts a document version for a signed %s caller on another person\'s Machine', async kind => {
+    const { app, guest, signedRequest } = await createForeignMachineSecurityMutationFixture();
+    const artifactId = crypto.randomUUID();
+    const callerId = crypto.randomUUID();
+    const actor = kind === 'session' ? { kind, sessionId: callerId } as const : kind === 'workflowRun' ? { kind, runId: callerId } as const : undefined;
+    try {
+      const created = await signedRequest('artifact.create', 'POST', '/v1/artifacts', { id: artifactId, kind: deriveArtifactStoredKindV1({ kind: 'doc' }),
+        header: encodePlainArtifactStoredContent({ kind: 'doc', title: 'Note' }), body: encodePlainArtifactStoredContent({ body: 'hello' }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+      expect(created.statusCode, created.body).toBe(200);
+      const input = { artifactId, bodyVersion: 1 };
+      const { path, body: bound } = bindArtifactRevisionAcceptHttpRequestV1(input, actor);
+      const body = bound as Record<string, unknown>;
+      const accept = (sent: Record<string, unknown>, signed = sent) =>
+        signedRequest('artifact.revisions.accept', 'POST', path, sent, undefined, signed);
+      const refusedBodies = [
+        await accept({ ...input, actor: { kind: 'session', sessionId: 'unsigned' } }, body),
+        await accept({ ...body, extra: true }),
+      ];
+      expect(refusedBodies.map(response => response.statusCode)).toEqual([401, 400]);
+      expect(await db.artifactRevisionAcceptance.count({ where: { artifactId } })).toBe(0);
+      const accepted = await accept(body);
+      expect(accepted.statusCode, accepted.body).toBe(200);
+      expect(await db.artifactRevisionAcceptance.findFirstOrThrow({ where: { artifactId } }))
+        .toMatchObject({ bodyVersion: 1, acceptedBy: guest.id, actorKind: kind, actorId: actor ? callerId : null });
     } finally { await app.close(); }
   });
 

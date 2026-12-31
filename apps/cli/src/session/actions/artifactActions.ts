@@ -1,4 +1,4 @@
-import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createHash } from 'node:crypto';
 import { readArtifactExportContentV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
@@ -332,6 +332,8 @@ export function createCliArtifactActions(params: Readonly<{
           const result = await params.store.revisions.restore({ ...input, savedBy }, signal);
           return result.ok ? { artifactId: input.artifactId, revision: result.revision } : result;
         }
+        case ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1:
+          return await params.store.acceptRevision(args.input, args.acceptanceActor, signal, resolveAuthorization?.(args.context, args.actionId));
         case 'artifact.revisions.trim': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
           return await params.store.trimRevisions(input.artifactId, signal);

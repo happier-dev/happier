@@ -85,6 +85,7 @@ export async function eraseRetainedAccountContentInTx(
     }
     await tx.deploymentVersion.updateMany({ where: { createdByAccountId: accountId }, data: { createdByAccountId: null } });
     await tx.deploymentVersionHistory.updateMany({ where: { actorAccountId: accountId }, data: { actorAccountId: null } });
+    await tx.artifactRevisionAcceptance.deleteMany({ where: { artifact: owned } });
     await tx.artifactRevision.deleteMany({ where: { artifact: owned } });
     await tx.artifactDesignBuild.deleteMany({ where: { artifact: owned } });
     // These are now only the required FK parents of locators that remain.

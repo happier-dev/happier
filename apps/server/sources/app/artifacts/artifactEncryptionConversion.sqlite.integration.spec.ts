@@ -28,7 +28,8 @@ import { readAccountPqModeConversionBindingInTx, readCurrentAccountResourceRecip
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { prepareArtifactBlobWrite, completeArtifactBlobCandidateCustodyInTx, readArtifactBlob, cleanupRejectedArtifactBlobUploads, cleanupArtifactOrphanBlobs } from './artifactBlobService';
 import { artifactConversionBlobKey, stageArtifactBlobAccountEncryptionConversion, prepareArtifactAccountEncryptionConversionBlobs, cancelArtifactBlobAccountEncryptionConversion } from './artifactEncryptionConversionBlobService';
-import { migrateArtifactAccountEncryptionInTx, matchArtifactAccountEncryptionMigrationPostStateInTx, deleteArtifact, updateArtifact } from './artifactWriteService';
+import { acceptArtifactBodyRevision, listArtifactBodyRevisions } from './artifactRevisionService';
+import { createArtifact, migrateArtifactAccountEncryptionInTx, matchArtifactAccountEncryptionMigrationPostStateInTx, deleteArtifact, updateArtifact } from './artifactWriteService';
 import { deleteArtifactDesignBuild } from './artifactDesignBuildDelete';
 import { readArtifactStoredSizesInTx } from './artifactStorageService';
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from './artifactAccountEncryptionMigrationInventory';
@@ -43,6 +44,69 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
     /** The Artifact key envelope today's App and CLI write: sealed to the Account's current recipient. */
     const sealArtifactKey = async (recipient: VerifiedOtherResourceRecipientV1) => (await sealAccountRecipientDataKey({
         recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: randomBytes(32), randomBytes })).encryptedDataKey;
+
+    it.each([
+        { fromMode: 'plain', toMode: 'e2ee', marker: 81 },
+        { fromMode: 'e2ee', toMode: 'plain', marker: 82 },
+    ] as const)('preserves acceptance on the newest version across $fromMode to $toMode conversion', async ({ fromMode, toMode, marker }) => {
+        const owner = await createAccountPqMigrationRecipient(fromMode, marker);
+        const binding = await inTx(tx => readAccountPqModeConversionBindingInTx(tx, owner.id, owner.enrollment));
+        if (!binding) throw new Error('Missing conversion recipient');
+        const targetRecipient = projectVerifiedOtherResourceRecipientV1(binding.binding);
+        const artifactId = randomUUID();
+        const header = { title: 'Returned document' };
+        const firstBody = { body: 'First draft' };
+        const headBody = { body: 'Final draft' };
+        const dataKey = randomBytes(32);
+        const wrapped = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: targetRecipient },
+            purpose: 'artifact', dataKey, randomBytes });
+        const plainBytes = (content: object) => Buffer.from(encodePlainArtifactStoredContent(content), 'base64');
+        const encryptedBytes = async (content: object) => Buffer.from(await sealSessionDataKeyBundleV0(content, dataKey));
+        const encodeSource = fromMode === 'plain' ? plainBytes : encryptedBytes;
+        const encodeTarget = toMode === 'plain' ? plainBytes : encryptedBytes;
+        const sourceKey = fromMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : wrapped.encryptedDataKey;
+        const targetKey = toMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : wrapped.encryptedDataKey;
+        const sourceFirstBody = await encodeSource(firstBody);
+        const sourceHeadBody = await encodeSource(headBody);
+        const artifact = { actorUserId: owner.id, artifactId };
+        expect(await createArtifact({ ...artifact, header: await encodeSource(header), body: sourceFirstBody,
+            dataEncryptionKey: Buffer.from(sourceKey, 'base64'),
+            ...(fromMode === 'e2ee' ? { expectedOwnerContentPublicKeyFingerprint: targetRecipient.bindingFingerprint } : {}),
+        })).toMatchObject({ ok: true });
+
+        const actor = { kind: 'workflowRun', runId: randomUUID() } as const;
+        const accept = (bodyVersion: number) => acceptArtifactBodyRevision({ actorAccountId: owner.id, artifactId, bodyVersion, actor });
+        const open = (bodyVersion: number) => listArtifactBodyRevisions({ actorAccountId: owner.id, artifactId, bodyVersion, includeAcceptance: true });
+        const first = await accept(1);
+        expect(first).toMatchObject({ ok: true });
+        expect(await updateArtifact({ ...artifact, expectedHeaderVersion: 1, body: { expectedVersion: 1, bytes: sourceHeadBody } }))
+            .toMatchObject({ ok: true, body: { version: 2 } });
+        expect(await open(2)).toMatchObject({ ok: true, revisions: [{ bodyVersion: 2, acceptance: null }] });
+        const head = await accept(2);
+        if (!first.ok || !head.ok) throw new Error('Could not record acceptance for the retained revision and the head');
+        const storedAcceptances = () => db.artifactRevisionAcceptance.findMany({ where: { artifactId }, orderBy: { bodyVersion: 'asc' } });
+        const before = await storedAcceptances();
+        expect(before).toMatchObject([1, 2].map(bodyVersion => ({
+            bodyVersion, acceptedBy: owner.id, actorKind: actor.kind, actorId: actor.runId,
+        })));
+
+        const directive: AccountEncryptionMigrateArtifactsDirective = { action: 'migrate', items: [{
+            artifactId, expectedHeaderVersion: 1, expectedBodyVersion: 2, expectedDataEncryptionKey: sourceKey,
+            header: (await encodeTarget(header)).toString('base64'), body: (await encodeTarget(headBody)).toString('base64'),
+            dataEncryptionKey: targetKey, recipientKeyEnvelopes: [], blobs: [], revisions: [{ bodyVersion: 1,
+                expectedBody: sourceFirstBody.toString('base64'), body: (await encodeTarget(firstBody)).toString('base64') }],
+        }] };
+        await inTx(async tx => {
+            expect(await migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode, toMode, directive, targetRecipient }))
+                .toEqual({ status: 'applied' });
+            await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: toMode } });
+        });
+        expect(await inTx(tx => matchArtifactAccountEncryptionMigrationPostStateInTx({ tx, accountId: owner.id, toMode, directive })))
+            .toEqual({ status: 'matched' });
+        expect(await storedAcceptances()).toEqual(before);
+        expect(await open(1)).toMatchObject({ ok: true, revisions: [{ bodyVersion: 1, acceptance: first.acceptance }] });
+        expect(await open(2)).toMatchObject({ ok: true, revisions: [{ bodyVersion: 2, acceptance: head.acceptance }] });
+    });
 
     it('saves a Version under its author’s Account and retains the other Project’s reference after losing access', async () => {
         const author = await createAccountPqMigrationRecipient('e2ee', 71);

@@ -435,7 +435,7 @@ export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: s
             const [head, ...history] = revisions;
             if (!head) return refuse('invalid_stored_content');
             writes.push(async () => {
-                await eraseArtifactBlobRevisionsForTeamTransferInTx(tx, artifactId, head.bodyVersion);
+                await eraseArtifactBlobRevisionsForTeamTransferInTx(tx, artifactId, row.bodyVersion, head.bodyVersion);
                 await tx.artifact.update({ where: { id: artifactId, accountId }, data: {
                     accountId: null, ownerTeamId: teamId, teamEncryptionMode: 'plain',
                     header, body: head.body, provenance: head.provenance, updatedAt,
@@ -451,6 +451,17 @@ export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: s
 }
 
 /** The chosen head is stored on the parent. Blob files and their inventory rows are erased by the Account owner. */
-export async function eraseArtifactBlobRevisionsForTeamTransferInTx(tx: Tx, artifactId: string, headBodyVersion: number): Promise<void> {
+export async function eraseArtifactBlobRevisionsForTeamTransferInTx(
+    tx: Tx, artifactId: string, previousHeadBodyVersion: number, headBodyVersion: number,
+): Promise<void> {
+    const erased = await tx.artifactRevision.findMany({
+        where: { artifactId, blobId: { not: null }, bodyVersion: { not: headBodyVersion } },
+        select: { bodyVersion: true },
+    });
+    const versions = erased.map(row => row.bodyVersion);
+    if (previousHeadBodyVersion !== headBodyVersion) versions.push(previousHeadBodyVersion);
+    for (const chunk of portableQueryChunks({ values: versions, bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.artifactRevisionAcceptance.deleteMany({ where: { artifactId, bodyVersion: { in: [...chunk] } } });
+    }
     await tx.artifactRevision.deleteMany({ where: { artifactId, OR: [{ blobId: { not: null } }, { bodyVersion: headBodyVersion }] } });
 }

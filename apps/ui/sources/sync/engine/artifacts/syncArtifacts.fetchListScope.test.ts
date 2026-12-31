@@ -463,6 +463,56 @@ describe('fetchAndApplyArtifactsList', () => {
         expect(admitted.map(row => row.id).sort()).toEqual(listed.map(row => row.id).sort());
     });
 
+    it.each(['plain', 'e2ee'] as const)('publishes acceptance-only changes from the %s browser list page', async mode => {
+        const { fetchAndApplyArtifactsList } = await import('./syncArtifacts');
+        const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(21)) : null;
+        const key = new Uint8Array(32).fill(22);
+        const codec = new ArtifactEncryption(key);
+        const dataEncryptionKey = encryption ? encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }))
+            : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+        const makeDocument = async (index: number) => {
+            const header = { kind: 'markdown', title: `Document ${index}` };
+            return { ...plainHead(index), kindHint: header.kind, bodyVersion: 3, encryptionMode: mode, dataEncryptionKey,
+                header: encryption ? await codec.encryptHeader(header) : encodePlainArtifactStoredContent(header) };
+        };
+        const document = await makeDocument(1);
+        const neighbour = await makeDocument(2);
+        const accepted = {
+            bodyVersion: 2, acceptedAt: 12_345, acceptedBy: { bodyVersion: 2, displayName: null },
+            actor: { kind: 'workflowRun', runId: 'accepting-run' },
+        };
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        const artifactDataKeys = new Map();
+        const requests: URL[] = [];
+        const read = async (acceptedVersions?: readonly typeof accepted[]) => {
+            const baseline = store.getState().artifacts;
+            const inventory = [{ ...document, ...(acceptedVersions === undefined ? {} : { acceptedVersions }) }, neighbour];
+            await fetchAndApplyArtifactsList({ browserListed: true, credentials: { token: 'browser-acceptance' }, encryption, artifactDataKeys,
+                inventoryReadStartedWith: baseline, request: async path => {
+                    const url = new URL(path, 'https://browser-acceptance.test');
+                    requests.push(url);
+                    expect(url.pathname).toBe('/v1/artifacts');
+                    return createArtifactListHttpResponse(url, inventory);
+                }, applyArtifacts: (rows, source) => store.getState().applyArtifacts(rows, baseline, 'browserListed', source) });
+            return store.getState().artifactBrowserArtifacts;
+        };
+
+        const olderHome = await read();
+        expect(olderHome[document.id]).toMatchObject({ title: 'Document 1', bodyVersion: 3 });
+        expect(olderHome[document.id]).not.toHaveProperty('acceptedVersions');
+        const unaccepted = await read([]);
+        const marked = await read([accepted]);
+        const repeated = await read([accepted]);
+        const noLongerProjected = await read();
+        expect(unaccepted[document.id]).toHaveProperty('acceptedVersions', []);
+        expect(marked[document.id]).toHaveProperty('acceptedVersions', [accepted]);
+        expect(marked[document.id]?.rawHeader).toBe(unaccepted[document.id]?.rawHeader);
+        expect(marked[neighbour.id]).toBe(olderHome[neighbour.id]);
+        expect(repeated).toBe(marked);
+        expect(noLongerProjected[document.id]).not.toHaveProperty('acceptedVersions');
+        expect(requests.map(url => url.searchParams.get('includeAcceptedVersions'))).toEqual(Array(5).fill('true'));
+    });
+
     it('withdraws Inbox completeness for an opaque unknown arrival but not a proven unrelated opaque kind', async () => {
         const { decryptArtifactListItems } = await import('./syncArtifacts');
         const { INBOX_ARTIFACT_KINDS, isInboxArtifactBodyAdmissionComplete } = await import('@/sync/domains/artifacts/inboxArtifacts');

@@ -57,6 +57,7 @@ model Account {
     machineGrants MachineGrant[] @relation("MachineGrantRecipient")
     createdMachineGrants MachineGrant[] @relation("MachineGrantCreator")
     machineKeyEnvelopes MachineKeyEnvelope[] @relation("MachineKeyEnvelopeRecipient")
+    acceptedArtifactRevisions ArtifactRevisionAcceptance[]
     artifactGrants ArtifactGrant[] @relation("ArtifactGrantRecipient")
     createdArtifactGrants ArtifactGrant[] @relation("ArtifactGrantCreator")
     artifactSharedFolders ArtifactSharedFolder[]
@@ -4720,6 +4721,7 @@ model Artifact {
     signedInLink ArtifactSignedInLink?
     templateAcceptedVersions ArtifactTemplateAcceptedVersion[]
     revisions ArtifactRevision[]
+    revisionAcceptances ArtifactRevisionAcceptance[]
     designBuilds ArtifactDesignBuild[]
     blobs ArtifactBlob[]
     grants ArtifactGrant[]
@@ -5094,6 +5096,21 @@ model ArtifactRevision {
 
     @@id([artifactId, bodyVersion])
     @@index([bodyWrittenBy])
+}
+
+/// Acceptance of an exact current or retained body. Retention removes its fact with the body.
+model ArtifactRevisionAcceptance {
+    artifactId String
+    bodyVersion Int
+    acceptedBy String?
+    actorKind String?
+    actorId String?
+    acceptedAt DateTime @default(now())
+    artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+    acceptor Account? @relation(fields: [acceptedBy], references: [id], onDelete: SetNull)
+
+    @@id([artifactId, bodyVersion])
+    @@index([acceptedBy])
 }
 
 /// Retained comparison evidence belongs to the Design Artifact and outlives its revisions.

@@ -8582,22 +8582,22 @@ export function readArtifactViewThroughAction(
   artifactId: string,
   scope: Readonly<{ serverId: string; accountId: string }>,
   signal: AbortSignal,
-  revision: Readonly<{ bodyVersion: number }>,
+  revision: NonNullable<ArtifactViewCapture['revision']>,
 ): Promise<(ArtifactViewRead & ArtifactViewRevision) | null>;
 export function readArtifactViewThroughAction(
   artifactId: string,
   scope: Readonly<{ serverId: string; accountId: string }>,
   signal: AbortSignal,
-  revision?: Readonly<{ bodyVersion: number }>,
+  revision?: ArtifactViewCapture['revision'],
 ): Promise<(ArtifactViewRead & Partial<ArtifactViewRevision>) | null>;
 export async function readArtifactViewThroughAction(
   artifactId: string,
   scope: Readonly<{ serverId: string; accountId: string }>,
   signal: AbortSignal,
-  revision?: Readonly<{ bodyVersion: number }>,
+  revision?: ArtifactViewCapture['revision'],
 ): Promise<(ArtifactViewRead & Partial<ArtifactViewRevision>) | null> {
   const { serverId, accountId } = scope;
-  const input = { artifactId, ...(revision ? { revision } : {}) };
+  const input = { artifactId, ...(revision ? { revision: { bodyVersion: revision.bodyVersion } } : {}) };
   const context = { surface: 'ui' as const, serverId, runtimeAccountId: accountId, signal };
   const opened: { artifact?: ArtifactViewRead['artifact'] | null; revision?: ArtifactViewRevision } = {};
   const options: DefaultActionExecutorOptions = {

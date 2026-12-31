@@ -29,6 +29,12 @@ import { openArtifactStoredContentBytes, preparePlainArtifactTeamTransfersInTx, 
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { createCliArtifactActions } from '../../../../cli/src/session/actions/artifactActions';
+import { createCliApprovalsArtifactStore } from '../../../../cli/src/session/actions/approvals/artifactStore';
+import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
 import { createAccountArtifactStore } from '../../../../cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createTargetActionApprovalLifecycle } from '../../../../cli/src/session/actions/approvals/targetActionLifecycle';
@@ -155,6 +161,129 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                 }
             }
         });
+    });
+
+    it.each(['person', 'session', 'approved session', 'workflowRun'] as const)('records the %s initiating actor through the CLI Action and Home', async (kind) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const artifactId = crypto.randomUUID();
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const runId = crypto.randomUUID();
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => { Object.assign(request.headers, headers(owner.id)); });
+        artifactsRoutes(app);
+        const input = { artifactId, bodyVersion: 1 };
+        const acceptAction = ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1;
+        const person: ActionExecutorContext = {
+            surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: serverIdentityId, serverIdentityId, runtimeAccountId: owner.id,
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [acceptAction]: ['cli'] } }),
+        };
+        const automation = {
+            ...person, surface: 'agent' as const, authority: 'account_automation' as const, defaultSessionId: session.id,
+            actionsSettings: ActionsSettingsV1Schema.parse(kind === 'approved session'
+                ? { v: 1, actions: { [acceptAction]: { approvalRequiredSurfaces: ['agent'] } } }
+                : { v: 1, approvalWaivedSurfaces: { [acceptAction]: ['agent'] } }),
+        };
+        const caller: ActionExecutorContext = kind === 'person' ? person : kind === 'workflowRun'
+            ? { ...automation, actionCaller: { kind: 'workflowRun', runId, stepSavedByOwner: true, startApprovedByOwner: true, authorization: {
+                principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
+            } } }
+            : { ...automation, actionCaller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } };
+        const actor = kind === 'person' ? { kind: 'person' } : kind === 'workflowRun'
+            ? { kind: 'workflowRun', runId } : { kind: 'session', sessionId: session.id };
+        try {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                id: artifactId, header: encodePlainArtifactStoredContent({ title: 'Returned edition' }),
+                body: body('Corrected edition'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+            await runWithServerHttpBaseUrl(origin, async () => {
+                const token = `fixture.${Buffer.from(JSON.stringify({ sub: owner.id })).toString('base64url')}.signature`;
+                const credentials = { token, encryption: null };
+                const getAccountEncryptionMode = async () => 'plain' as const;
+                const store = createAccountArtifactStore({ credentials, serverIdentityId, getAccountEncryptionMode });
+                const approvals = createCliApprovalsArtifactStore({ credentials, serverId: serverIdentityId,
+                    serverHttpBaseUrl: origin, getAccountEncryptionMode });
+                const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...approvals,
+                    artifactAction: createCliArtifactActions({ store, beforeDelete: async () => {}, resolvePublishCaller: async () => null }),
+                    isApprovalExecutionOriginCurrent: async () => true,
+                });
+                const claimed = await executor.execute(acceptAction, { ...input, actor: { kind: 'session', sessionId: session.id } }, {
+                    ...caller, actionRequestId: crypto.randomUUID(),
+                });
+                expect(claimed).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+                expect(await db.artifactRevisionAcceptance.count({ where: { artifactId } })).toBe(0);
+                const accepted = await executor.execute(acceptAction, input, {
+                    ...caller, actionRequestId: crypto.randomUUID(),
+                });
+                let result = accepted;
+                if (kind === 'approved session') {
+                    expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                    if (!accepted.ok || !accepted.result || typeof accepted.result !== 'object'
+                        || !('artifactId' in accepted.result) || typeof accepted.result.artifactId !== 'string') {
+                        throw new Error('Expected the initiating Session to create a deferred approval');
+                    }
+                    expect(await db.artifactRevisionAcceptance.count({ where: { artifactId } })).toBe(0);
+                    result = await executor.execute('approval.request.decide', { artifactId: accepted.result.artifactId, decision: 'approve' },
+                        { ...person, actionRequestId: crypto.randomUUID() });
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+                } else {
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { acceptedAt: expect.any(Number) } });
+                }
+                const row = await db.artifactRevisionAcceptance.findFirstOrThrow({ where: { artifactId } });
+                expect(row).toMatchObject({ acceptedBy: owner.id, actorKind: actor.kind,
+                    actorId: kind === 'person' ? null : kind === 'workflowRun' ? runId : session.id });
+                const receipt = { acceptedBy: { bodyVersion: 1, displayName: null }, acceptedAt: row.acceptedAt.getTime(), actor };
+                expect(result).toMatchObject({ result: kind === 'approved session' ? { execution: { result: receipt } } : receipt });
+                const read = await app.inject({ url: `/v1/artifacts/${artifactId}/revisions/1`,
+                    headers: { ...headers(owner.id), accept: 'application/vnd.happier.artifact-revision-acceptance.v1+json' } });
+                expect(read.statusCode, read.body).toBe(200);
+                expect(read.json().acceptance).toEqual(receipt);
+            });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("accepts one exact version and changes only its negotiated ETag", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const artifactId = crypto.randomUUID();
+        const bytes = (value: string) => privacyKit.decodeBase64(body(value));
+        await db.artifact.create({ data: {
+            id: artifactId, accountId: owner.id, bodyVersion: 3,
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            header: bytes("returned"), body: bytes("corrected"),
+            revisions: { create: { bodyVersion: 2, body: bytes("reviewed") } },
+        } });
+        const app = createAuthenticatedTestApp();
+        artifactsRoutes(app);
+        try {
+            const url = `/v1/artifacts/${artifactId}/revisions`;
+            const accept = (version: number) => app.inject({ method: "POST", url: `${url}/${version}/accept`, headers: headers(owner.id) });
+            const read = (version: number, ifNoneMatch?: string) => app.inject({
+                method: "GET", url: `${url}/${version}`, headers: { ...headers(owner.id),
+                    accept: "application/vnd.happier.artifact-revision-acceptance.v1+json",
+                    ...(ifNoneMatch ? { "if-none-match": ifNoneMatch } : {}) },
+            });
+            const before = await read(3);
+            expect(before.json().acceptance).toBeNull();
+            const accepted = await accept(3);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json()).toEqual({
+                acceptedBy: { bodyVersion: 3, displayName: null }, acceptedAt: expect.any(Number), actor: { kind: 'person' },
+            });
+            expect((await accept(3)).json()).toEqual(accepted.json());
+            const after = await read(3, String(before.headers.etag));
+            expect(after.statusCode).toBe(200);
+            expect(after.json().acceptance).toEqual(accepted.json());
+            expect((await read(3, String(after.headers.etag))).statusCode).toBe(304);
+            expect((await read(2)).json().acceptance).toBeNull();
+            expect((await accept(4)).statusCode).toBe(404);
+        } finally {
+            await app.close();
+        }
     });
 
     it.each(['plain', 'e2ee'] as const)('keeps durable approval history but settles live-only input out of the %s head and revisions (DBW R17)', async mode => {

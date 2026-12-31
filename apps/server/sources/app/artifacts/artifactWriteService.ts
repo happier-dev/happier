@@ -2644,6 +2644,7 @@ async function retireArtifactInTx(tx: Tx, params: RetireArtifactParams) {
             ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
         }, data: { deletedAt } });
         if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
+        await tx.artifactRevisionAcceptance.deleteMany({ where: { artifactId } });
         await tx.artifactDesignBuild.deleteMany({ where: { artifactId } });
         if (owner.kind === 'account') {
             if (decodeArtifactKindV1(artifact.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {

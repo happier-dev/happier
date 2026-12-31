@@ -3,8 +3,8 @@ import type { PreNormalizedActionSpec } from './definition.js';
 import type { ActionExecutionPlacement, ActionSurfaces } from '../metadata.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { ARTIFACT_ACCESS_ACTION_IDS_V1, ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../../artifacts/artifactAccessV1.js';
-import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
-import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
+import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
+import { ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../../artifacts/artifactActionsV1.js';
 import { ARTIFACT_LIST_SORTS_V1, type ArtifactListSortV1 } from '../../artifacts/artifactListPageV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { PublicShareCommentModeV1Schema } from '../../sharing/storedContentPublicShareV1.js';
@@ -87,6 +87,7 @@ export const ARTIFACT_ACTION_COPY = {
   'artifact.publish_from_file': ['Save a file as a document', 'Turn a file on a machine into a document in your account.'],
   'artifact.revisions.list': ['List document versions', 'See the earlier versions of a document.', { titleKey: 'workflows.actionTitles.artifactRevisions' }],
   'artifact.revisions.restore': ['Restore document version', 'Make an earlier version of a document the current one.', { titleKey: 'workflows.actionTitles.artifactRestore' }],
+  [ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1]: ['Accept document version', 'Record acceptance for this saved version of a returned document.'],
   'artifact.revisions.trim': ['Clear old document versions', 'Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.'],
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: ['Read storage inventory', 'See scoped storage totals and one page of the largest stored items.', { titleKey: 'workflows.actionTitles.artifactUsage' }],
   'artifact.public_link.create': ['Create document link', 'Create an anonymous or signed-in link to a document.', { titleKey: 'workflows.actionTitles.artifactShare' }],
@@ -173,6 +174,10 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     } : {}),
     ...(id === ARTIFACT_CREATE_ACTION_ID_V1 || id === ARTIFACT_UPDATE_ACTION_ID_V1
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
+    ...(id === ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 ? {
+      approvalPolicy: { uiConfirmation: 'direct' as const },
+      serverTransport: ARTIFACT_REVISION_ACCEPT_TRANSPORT_V1,
+    } : {}),
     // Publishing from a file creates a private Account document.
     // Public-link creation carries its own in-page network choice (owner ruling
     // 2026-10-16); revocation keeps its destructive confirmation.

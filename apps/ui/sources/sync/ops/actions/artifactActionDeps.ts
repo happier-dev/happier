@@ -4,7 +4,7 @@ import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccount
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { readArtifactReturnedV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -66,7 +66,7 @@ import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability
 /** Native view custody stays local to the caller of this exact Artifact Action. */
 export type ArtifactViewCapture = Readonly<{
     artifactId: string;
-    revision?: Readonly<{ bodyVersion: number }>;
+    revision?: Readonly<{ bodyVersion: number; readAcceptance?: true }>;
     capture: (artifact: DecryptedArtifact | null, revision?: ArtifactViewRevision) => void;
 }>;
 
@@ -584,7 +584,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     let viewRevision: ArtifactViewRevision | undefined;
                     const artifact = await (args.revision || readOnly || view || capture || opened ? account.readArtifact : account.fetchArtifact)(args.artifactId, { signal,
                         projectSourceId: args.projectSourceId, revision: args.revision,
-                        ...(view?.revision ? { captureRevision: (revision: ArtifactViewRevision) => { viewRevision = revision; } } : {}),
+                        ...(view?.revision ? {
+                            readAcceptance: view.revision.readAcceptance,
+                            captureRevision: (revision: ArtifactViewRevision) => { viewRevision = revision; },
+                        } : {}),
                         ...(readOnly || args.revision ? { prepareRecipientKeys: false } : {}) });
                     view?.capture(artifact, viewRevision);
                     if (!artifact) {
@@ -750,6 +753,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.revisions.restore':
                     return await account.restoreArtifactRevision(ArtifactActionInputSchemasV1[actionId].parse(input), signal, artifactSavedByFromActionContextV1(attributionContext));
+                case ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1:
+                    return await account.acceptArtifactRevision(ArtifactActionInputSchemasV1[actionId].parse(input), invocation.acceptanceActor, signal);
                 case 'artifact.revisions.trim':
                     return await account.trimArtifactRevisions(ArtifactActionInputSchemasV1[actionId].parse(input).artifactId, signal);
                 case STORAGE_INVENTORY_READ_ACTION_ID_V1:

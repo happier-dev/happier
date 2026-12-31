@@ -50,7 +50,7 @@ export function useArtifactVersion(artifactId: string, bodyVersion: number, addr
         void (async () => {
             const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
             controller.signal.throwIfAborted();
-            return readArtifactViewThroughAction(artifactId, lifetime.scope, controller.signal, { bodyVersion });
+            return readArtifactViewThroughAction(artifactId, lifetime.scope, controller.signal, { bodyVersion, readAcceptance: true });
         })().then(opened => {
             if (controller.signal.aborted) return;
             setRead({ key, state: opened ? 'ready' : 'missing', latest: opened?.latest ?? null,

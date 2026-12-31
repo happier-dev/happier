@@ -5,7 +5,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { v5 as uuidv5 } from 'uuid';
 import type { z } from 'zod/mini';
 import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, type ArtifactActionInputV1, type StorageInventoryInputV1, type StorageInventoryItemV1, type StorageInventoryContinuationV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, type ArtifactActionInputV1, type StorageInventoryInputV1, type StorageInventoryItemV1, type StorageInventoryContinuationV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { DocCollaborationActionInputSchemasV1, DocCollaborationActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { ArtifactAccessActionOutputSchemasV1, type ArtifactAccessGrantSetInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
@@ -41,7 +41,7 @@ export type ArtifactActionFailure = Readonly<{
 export type ArtifactActionOutcome<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: ArtifactActionFailure }>;
 
 type SurfaceMutationActionId = 'artifact.create' | 'artifact.publish_from_file' | 'artifact.access.grants.set'
-    | 'artifact.update' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.delete' | 'widgets.area.layout.delete' | 'doc.comment.reply' | 'doc.edit.propose' | 'doc.edit.accept' | 'doc.edit.decline';
+    | typeof ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 | 'artifact.update' | 'artifact.revisions.restore' | 'artifact.revisions.trim' | 'artifact.delete' | 'widgets.area.layout.delete' | 'doc.comment.reply' | 'doc.edit.propose' | 'doc.edit.accept' | 'doc.edit.decline';
 type SurfaceActionId = 'artifact.get' | 'artifact.export' | 'artifact.revisions.list' | typeof STORAGE_INVENTORY_READ_ACTION_ID_V1 | 'doc.read' | 'artifact.access.grants.list' | SurfaceMutationActionId;
 const SURFACE_OUTPUT_SCHEMAS = { ...ArtifactActionOutputSchemasV1, ...DocCollaborationActionOutputSchemasV1,
     ...ArtifactAccessActionOutputSchemasV1, 'widgets.area.layout.delete': WidgetInstanceActionOutputSchemasV1['widgets.area.layout.delete'] };
@@ -177,6 +177,8 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
         setAccessGrant: (input: ArtifactAccessGrantSetInputV1, operation?: ArtifactActionOperation) => runMutation('artifact.access.grants.set', input, operation),
         updateArtifact: (input: ArtifactActionInputV1<'artifact.update'>, operation?: ArtifactActionOperation) => runMutation('artifact.update', input, operation),
         storageUsage: (input: StorageInventoryInputV1 = {}) => run(STORAGE_INVENTORY_READ_ACTION_ID_V1, input),
+        acceptRevision: (input: ArtifactActionInputV1<typeof ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1>, operation?: ArtifactActionOperation) =>
+            runMutation(ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, input, operation),
         /** Clear a document's retained versions (the current version and its file stay). */
         trimRevisions: (input: ArtifactActionInputV1<'artifact.revisions.trim'>, operation?: ArtifactActionOperation) =>
             runMutation('artifact.revisions.trim', input, operation),

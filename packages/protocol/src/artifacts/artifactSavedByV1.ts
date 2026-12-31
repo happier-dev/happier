@@ -32,12 +32,13 @@ export function readArtifactRevisionDisplayAuthorV1(revision: Readonly<{
   return revision.provenance?.savedBy ?? revision.bodySavedBy;
 }
 
-export const ArtifactHistoryWritersV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+export const ArtifactHistoryWriterV1Schema = lazyZodSchema(() => z.strictObject({
   bodyVersion: z.int(),
-  /** A null display name identifies the reader's own save. An undisclosed writer has no entry. */
+  /** A null display name identifies the reader. An undisclosed actor has no entry. */
   displayName: z.nullable(z.string()),
-})));
-export type ArtifactHistoryWriterV1 = z.infer<typeof ArtifactHistoryWritersV1Schema>[number];
+}));
+export type ArtifactHistoryWriterV1 = z.infer<typeof ArtifactHistoryWriterV1Schema>;
+export const ArtifactHistoryWritersV1Schema = lazyZodSchema(() => z.array(ArtifactHistoryWriterV1Schema));
 
 /** The private note can describe an agent session. Only the Home projection can identify the writer. */
 export function readArtifactHistoryAuthorV1(

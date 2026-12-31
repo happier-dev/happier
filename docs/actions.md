@@ -865,6 +865,19 @@ server has no earlier record of who wrote it. The surface's own layout read
 carries the fact (`othersCanWrite` beside `isShared`); a saved definition reads
 it once per revision through the same reader and mounts once it is known.
 
+The `artifact.revisions.accept` Action records the first acceptance of an exact
+standalone Artifact edition. It requires Edit and the same content-key admission
+as Restore. The Action, the exact-edition read, and the Artifact list all project
+`acceptedBy` through the saved-version author reader. A visible author has a
+display name. A null display name means you, and an absent `acceptedBy` means
+the author is undisclosed. The reader can learn names through the current Team
+roster and, where allowed, through the owner's visible name or the grant list.
+An outside reader with only View receives the time without a name or actor.
+Where the accepter is visible, `actor.kind` distinguishes a person, a Session,
+or a Workflow Run. Only the accepting Account sees the Session or Run ID.
+An approval preserves the original initiating caller. Public links carry no
+acceptance metadata.
+
 An exact Artifact read also returns `bodyWrittenBy`: the reader's own Account, when
 that Account wrote the current body. If somebody else did, or nobody recorded it, the
 field is absent and doesn't say who. This holds for personal and Team items. The server

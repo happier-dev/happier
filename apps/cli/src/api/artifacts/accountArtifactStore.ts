@@ -92,6 +92,7 @@ import { ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1, type ApprovalProfileRu
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
   ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, readArtifactRevisionTrimHttpFailureV1, createStorageInventoryQueryV1, parseStorageInventoryResultV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
+  bindArtifactRevisionAcceptHttpRequestV1, ArtifactRevisionAcceptanceV1Schema,
   projectArtifactDocumentV1, readArtifactUpdateRestoreSourceV1, type StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
@@ -156,8 +157,10 @@ import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions
 import { MemoryDecisionSourceErrorCodeV1Schema, type MemoryDecisionSourceErrorCodeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { requesterAccountEncryptionMode, type RequesterAccountAuthorizationHeaders } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, NOT_AUTHENTICATED_MESSAGE, readHttpStatus } from '@/api/client/httpStatusError';
-import { projectUnsignedHomeAuthorizationHttpFailure } from '@/api/client/homeAuthorizationHttpFailure';
+import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, NOT_AUTHENTICATED_MESSAGE, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { projectUnsignedHomeAuthorizationHttpFailure, readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { createActionExecuteFailureError, projectActionFailureCauseV1, readActionErrorCodeV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { createBackoff } from '@/utils/time';
@@ -3277,6 +3280,37 @@ export function createAccountArtifactStore(params: Readonly<{
       }
       signal?.throwIfAborted();
       return { artifactId, ...ArtifactRevisionHeadersResponseV1Schema.parse(response.data) };
+    },
+    acceptRevision: async (input: unknown, actor: NonPersonAcceptanceActorV1 | undefined, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
+      const { path, body } = bindArtifactRevisionAcceptHttpRequestV1(input, actor);
+      const url = `${resolveServerHttpBaseUrl()}${path}`;
+      const config = await authorizedArtifactRequestConfig(url, 'POST', signal, authorizationHeaders, body, path);
+      signal?.throwIfAborted();
+      const response = await axios.post<unknown>(url, body, config).catch(error => {
+        signal?.throwIfAborted();
+        const failure = classifyHomeDomainHttpMutationFailureV1({ error, issued: true, aborted: false });
+        const errorCode = failure === 'not_dispatched' ? 'server_unreachable' : failure;
+        throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
+      });
+      signal?.throwIfAborted();
+      if (response.status < 200 || response.status >= 300) {
+        const { status, data } = response;
+        const refusal = readServerRefusalCode(data);
+        if (status === 401 || status === 403) {
+          const signedRefusal = authorizationHeaders ? readSignedHomeAuthorizationHttpError(status, data, path) : undefined;
+          if (signedRefusal) return projectConfirmedActionHttpRefusal(signedRefusal.failure, status, data);
+          if (!refusal) return projectUnsignedHomeAuthorizationHttpFailure(status);
+        }
+        const missingArtifact = status === 404 && data !== null && typeof data === 'object'
+          && Reflect.get(data, 'error') === 'Artifact not found';
+        const unavailableRoute = [404, 405, 501].includes(status) && !refusal;
+        const errorCode = missingArtifact ? 'not_found' : unavailableRoute ? 'unsupported'
+          : status < 500 || refusal === 'artifact_content_unavailable' ? refusal ?? 'outcome_unknown' : 'outcome_unknown';
+        return projectConfirmedActionHttpRefusal<ActionExecuteFailure>(
+          { ok: false, errorCode, error: errorCode }, status, data);
+      }
+      const accepted = ArtifactRevisionAcceptanceV1Schema.safeParse(response.data);
+      return accepted.success ? accepted.data : { ok: false as const, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
     },
     trimRevisions: async (artifactId: string, signal?: AbortSignal) => {
       signal?.throwIfAborted();
