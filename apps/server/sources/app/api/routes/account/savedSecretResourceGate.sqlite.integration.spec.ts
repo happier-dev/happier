@@ -98,4 +98,39 @@ describe("Saved Secret personal availability with Teams disabled (SQLite integra
             await app.close();
         }
     });
+
+    it("returns the Cloud encryption reason for plain Saved Secret create and update", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const headers = { "x-test-user-id": owner.id };
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        await app.ready();
+        try {
+            const createPath = homeDomainActionPathForMethod("secrets.shared.create", "POST");
+            const updatePath = homeDomainActionPathForMethod("secrets.shared.update", "POST");
+            const resource = { resourceId: "cloud-plain-token", displayName: "Cloud token", kind: "token",
+                encryptionMode: "plain", storedContent: { t: "plain", v: { v: 1, name: "Cloud token", kind: "token", value: "private" } } };
+            const local = await app.inject({ method: "POST", url: createPath, headers, payload: resource });
+            expect(local.statusCode).toBe(200);
+            harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev" });
+            const cloudCreate = await app.inject({ method: "POST", url: createPath, headers,
+                payload: { ...resource, resourceId: "cloud-plain-token-2" } });
+            expect(cloudCreate.statusCode).toBe(503);
+            expect(cloudCreate.json()).toEqual({
+                error: "broker_operation_unavailable", details: { reason: "saved_secret_requires_encryption" },
+            });
+            const cloudUpdate = await app.inject({ method: "POST", url: updatePath, headers, payload: {
+                resourceId: resource.resourceId, expectedRevision: 1, displayName: "Cloud token changed", kind: "token",
+                storedContent: { t: "plain", v: { v: 1, name: "Cloud token changed", kind: "token", value: "changed" } },
+            } });
+            expect(cloudUpdate.statusCode).toBe(503);
+            expect(cloudUpdate.json()).toEqual({
+                error: "broker_operation_unavailable", details: { reason: "saved_secret_requires_encryption" },
+            });
+            expect(await db.savedSecretResource.count()).toBe(1);
+            expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resource.resourceId } })).revision).toBe(1);
+        } finally {
+            await app.close();
+        }
+    });
 });

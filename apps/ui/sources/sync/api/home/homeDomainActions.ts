@@ -175,7 +175,9 @@ export function homeDomainFailureFromActionFailure(
         const { httpStatus: _httpStatus, ...domain } = rawDetails;
         return domain;
     })();
-    const parsedDetails = readHomeDomainActionErrorV1(domainDetails);
+    const parsedDetails = readHomeDomainActionErrorV1(domainDetails)
+        ?? (code === 'broker_operation_unavailable'
+            ? readHomeDomainActionErrorV1({ error: code, details: domainDetails }) : null);
     const externalDetails = ExternalActionHttpErrorSchema.safeParse(domainDetails);
     const controllerDetails = ManagedControllerRequestFailureDetailsV1Schema.safeParse(domainDetails);
     const availability = code === 'target_unavailable' ? MachineAvailabilityDiagnosticV1Schema.safeParse(domainDetails) : null;

@@ -26259,6 +26259,7 @@ const zhHans: WorkflowTriggersCopy = {
             brokerUnavailable: "启动这台云电脑的服务没有确认此工作流，因此未保存任何内容。请重试。如果再次发生，此 Home 的运营者可能需要更新该服务。",
             brokerNotSetUp: "此 Home 未设置为可为此工作流启动云电脑，因此未保存任何内容。请选择您自己的电脑，或联系此 Home 的运营者。",
             scheduleNeedsEncryption: "在 Happier Cloud 上，计划需要端到端加密才能保存其提示词、登录和设置。请在账户设置中开启加密，然后再次保存。",
+            savedSecretNeedsEncryption: "在 Happier Cloud 上，保存的密钥需要端到端加密。请在账户设置中开启加密，然后再次保存。",
             savedKeyUnusable: "Happier 无法使用此工作流所需的密钥或已连接账号。请重新连接，然后再次运行工作流。",
             presetManagedByOtherMember: "此预设的电脑由另一位成员的电脑创建，因此无法为你启动工作流。请在“位置”中创建你自己的，或选择另一台电脑。",
             presetManagedByOtherMemberNamed: ({ preset }: { preset: string }) => `“${preset}”的电脑由另一位成员的电脑创建，因此无法为你启动工作流。请在“位置”中创建你自己的，或选择另一台电脑。`,

@@ -621,6 +621,9 @@ export const SavedSecretResourceActionErrorCodeV1Schema = lazyZodSchema(() => z.
 export const SavedSecretResourceActionErrorV1Schema = lazyZodSchema(() => z.union([SavedSecretBackupRekeyRequiredV1Schema, z.strictObject({
   error: SavedSecretResourceActionErrorCodeV1Schema,
 }), z.strictObject({
+  error: z.literal('broker_operation_unavailable'),
+  details: z.strictObject({ reason: z.literal('saved_secret_requires_encryption') }),
+}), z.strictObject({
   error: z.literal('managed_resources_review_required'),
   resources: z.array(ManagedResourceDependencyV1Schema),
 })]));

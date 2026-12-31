@@ -498,6 +498,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === REASONING_EFFORT_NOT_ALLOWED) return t('teams.credentials.share.reasoningEffortNotAllowed');
     if (code === 'community_index_publication_changed') return t('homeGovernance.communityReports.changedElsewhere');
     if (code === 'session_config_option_choice_not_offered') return t('errors.thinkingLevelNotOffered');
+    if (code === 'broker_operation_unavailable' && reason === 'saved_secret_requires_encryption') {
+        return t('workflows.triggers.custody.refusals.savedSecretNeedsEncryption');
+    }
     const savedSecret = presentStartSavedSecretUnavailable(code, record.details);
     if (savedSecret) return savedSecret;
     if (code === 'content_unavailable' && reason === 'key_not_held') {

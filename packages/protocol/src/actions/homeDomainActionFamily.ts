@@ -361,7 +361,8 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
     const parsed = schema.safeParse(value);
     if (parsed.success) return {
       code: parsed.data.error,
-      details: parsed.data.error === 'deployment_conflict' && 'details' in parsed.data ? parsed.data.details : parsed.data,
+      details: (parsed.data.error === 'deployment_conflict' || parsed.data.error === 'broker_operation_unavailable')
+        && 'details' in parsed.data ? parsed.data.details : parsed.data,
       ...(parsed.data.error === 'account_erasure_deployment_cleanup_required' && 'blocker' in parsed.data
         ? { actionDetails: projectAccountErasureDeploymentActionDetailsV1(parsed.data.blocker) }
         : {}),

@@ -803,9 +803,12 @@ export type SavedSecretResourceServiceError =
     | "team_authentication_required"
     | "team_authentication_unavailable";
 
+export type SavedSecretResourceFailureDetails = Readonly<{ reason: 'saved_secret_requires_encryption' }>;
+
 export type SavedSecretResourceServiceResult<T, Error extends SavedSecretResourceServiceError = SavedSecretResourceServiceError> =
     | Readonly<{ ok: true; value: T }>
-    | Readonly<{ ok: false; error: Error }>;
+    | Readonly<{ ok: false; error: Error; details?: Error extends 'broker_operation_unavailable'
+        ? SavedSecretResourceFailureDetails : never }>;
 
 export type SavedSecretResourceDeleteResult =
     | SavedSecretResourceServiceResult<{ resourceId: string; brokerWithdrawalReceipt?: BrokerWithdrawalReceiptV1 }>
@@ -2492,11 +2495,21 @@ function hostedWorkerConsents(content: SavedSecretResourceStoredContentV1) {
         ? content.v.hostedWorkerConsents ?? [] : [];
 }
 
-function refusesHomeReadableSavedSecret(content: SavedSecretResourceStoredContentV1, env?: NodeJS.ProcessEnv): boolean {
+function savedSecretRequiresEncryptionRefusal(content: SavedSecretResourceStoredContentV1, env?: NodeJS.ProcessEnv):
+    SavedSecretResourceFailureDetails | undefined {
     const homeReadable = content.t === 'encrypted' ? Boolean(content.homeCopy)
         : content.v.v === 1 || (content.v.v === 3 && Boolean(content.v.cloudSessionCredential));
-    return homeReadable && isHappierCloudCredentialDeployment(env);
+    return homeReadable && isHappierCloudCredentialDeployment(env)
+        ? { reason: 'saved_secret_requires_encryption' } : undefined;
 }
+
+function refusesHomeReadableSavedSecret(content: SavedSecretResourceStoredContentV1, env?: NodeJS.ProcessEnv): boolean {
+    return savedSecretRequiresEncryptionRefusal(content, env) !== undefined;
+}
+
+type SavedSecretWriteRefusal = SavedSecretResourceServiceError | Readonly<{
+    error: 'broker_operation_unavailable'; details: SavedSecretResourceFailureDetails;
+}>;
 
 async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -2507,7 +2520,7 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     hasOtherAudience: boolean;
     termsAcceptance?: HostedTermsAcceptance;
     env?: NodeJS.ProcessEnv;
-}>, previous?: SavedSecretResourceStoredContentV1 | null, validateOnly?: true): Promise<SavedSecretResourceServiceError | null> {
+}>, previous?: SavedSecretResourceStoredContentV1 | null, validateOnly?: true): Promise<SavedSecretWriteRefusal | null> {
     const next = input.storedContent;
     if (next.broker && previous?.broker && next.broker.entryDigest === previous.broker.entryDigest
         && next.broker.purpose !== previous.broker.purpose) return 'invalid_resource';
@@ -2562,7 +2575,10 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         const revision = await readHomeCloudCredentialCopyBasisInTx(tx, { ownerAccountId: input.accountId, ref });
         if (copy.credentialRevision !== revision) return 'resource_changed';
     }
-    if (previous !== undefined && refusesHomeReadableSavedSecret(next, input.env)) return 'broker_operation_unavailable';
+    if (previous !== undefined) {
+        const refusal = savedSecretRequiresEncryptionRefusal(next, input.env);
+        if (refusal) return { error: 'broker_operation_unavailable', details: refusal };
+    }
     if (ref && !sameCloudRef) {
         const { selections } = await readOwnedHomeCloudCredentialOptionsInTx(tx, { ownerAccountId: input.accountId, ref });
         if (selections.some(selection => selection.resourceId !== input.resourceId)) return 'resource_changed';
@@ -2633,9 +2649,8 @@ function savedSecretResourceDisplayName(content: SavedSecretResourceStoredConten
 }
 
 function savedSecretResourceCreateData(input: CreateSavedSecretResourceInput) {
-    if (refusesHomeReadableSavedSecret(input.storedContent, input.env)) {
-        return { ok: false, error: 'broker_operation_unavailable' } as const;
-    }
+    const refusal = savedSecretRequiresEncryptionRefusal(input.storedContent, input.env);
+    if (refusal) return { ok: false, error: 'broker_operation_unavailable', details: refusal } as const;
     return {
         ok: true,
         value: {
@@ -2748,7 +2763,9 @@ async function writeSavedSecretResourceInTx(
     const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, {
         ...input, ownerMode: owner.encryptionMode, hasOtherAudience: Boolean(recipients.length || teams.length || groups.length),
     });
-    if (consentRefusal) return { ok: false, error: consentRefusal };
+    if (consentRefusal) return typeof consentRefusal === 'string'
+        ? { ok: false, error: consentRefusal }
+        : { ok: false, ...consentRefusal };
     const envelopeRecipients = [...new Set(
         requestedEnvelopes.map((envelope) => envelope.recipientAccountId),
     )];
@@ -3290,7 +3307,9 @@ async function readSavedSecretUpdateInTx(
         const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, {
             ...input, storedContent, ownerMode: accountMode, hasOtherAudience: authorizedAccountIds.some(id => id !== input.accountId),
         }, previousContent, validateOnly);
-        if (consentRefusal) return { ok: false as const, error: consentRefusal };
+        if (consentRefusal) return typeof consentRefusal === 'string'
+            ? { ok: false as const, error: consentRefusal }
+            : { ok: false as const, ...consentRefusal };
     }
     return { ok: true as const, value: { nextMode, converting, pureCloudWithdrawal, previousCopy, accountMode,
         storedContent, envelopes, authorizedAccountIds, endingBrokerDigest } };

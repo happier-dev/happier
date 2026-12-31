@@ -26368,6 +26368,7 @@ const pt: WorkflowTriggersCopy = {
             brokerUnavailable: "O serviço que inicia este computador na nuvem não confirmou o fluxo de trabalho, por isso nada foi guardado. Tente novamente. Se voltar a acontecer, a pessoa que gere este Home poderá ter de atualizar esse serviço.",
             brokerNotSetUp: "Este Home não está configurado para iniciar um computador na nuvem para este fluxo de trabalho, por isso nada foi guardado. Escolha um dos seus computadores ou pergunte à pessoa que gere este Home.",
             scheduleNeedsEncryption: "No Happier Cloud, um agendamento precisa de criptografia de ponta a ponta para guardar os prompts, logins e configurações. Ative-a nas configurações da sua conta e salve novamente.",
+            savedSecretNeedsEncryption: "No Happier Cloud, os segredos salvos precisam de criptografia de ponta a ponta. Ative-a nas configurações da sua conta e salve novamente.",
             savedKeyUnusable: "O Happier não conseguiu usar uma chave ou conta ligada de que este fluxo de trabalho precisa. Ligue-a novamente e volte a executar o fluxo.",
             presetManagedByOtherMember: "O computador de outro membro cria os computadores desta predefinição, então ela não pode iniciar workflows para você. Crie a sua em Onde ou escolha outro computador.",
             presetManagedByOtherMemberNamed: ({ preset }: { preset: string }) => `O computador de outro membro cria os computadores de “${preset}”, então essa predefinição não pode iniciar workflows para você. Crie a sua em Onde ou escolha outro computador.`,

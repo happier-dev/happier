@@ -354,7 +354,8 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             keyEnvelopes,
         }), { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" });
         if (!result.ok) {
-            return reply.code(savedSecretResourceErrorHttpStatus(result.error, 400)).send({ error: result.error });
+            return reply.code(savedSecretResourceErrorHttpStatus(result.error, 400)).send({ error: result.error,
+                ...(result.details ? { details: result.details } : {}) });
         }
         return reply.send(result.value);
     });
@@ -510,7 +511,8 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             if (result.error === 'backup_rekey_required') return reply.code(409).send({
                 error: result.error, backups: result.backups, hasOtherBackups: result.hasOtherBackups,
             });
-            return reply.code(savedSecretResourceErrorHttpStatus(result.error, 404)).send({ error: result.error });
+            return reply.code(savedSecretResourceErrorHttpStatus(result.error, 404)).send({ error: result.error,
+                ...(result.details ? { details: result.details } : {}) });
         }
         return reply.send(result.value);
     });

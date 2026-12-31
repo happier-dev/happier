@@ -113,6 +113,7 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                     accountGrants: [], teamGrants: [], groupGrants: [], executeAdmittedMutation });
                 if (!result.ok) {
                     const failure = result.failure?.actionFailure;
+                    if (failure?.errorCode === 'broker_operation_unavailable') throw createActionExecuteFailureError(failure);
                     if (failure?.errorCode === 'recipient_key_unavailable') {
                         throw createActionExecuteFailureError({
                             ...failure,
@@ -137,7 +138,8 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                         ok: false, errorCode: result.reason, error: result.reason, details: result.details,
                     } }), { code: result.reason });
                     if (result.failure) {
-                        const { code, context } = result.failure;
+                        const { code, context, actionFailure } = result.failure;
+                        if (code === 'broker_operation_unavailable' && actionFailure) throw createActionExecuteFailureError(actionFailure);
                         if (code === 'resource_not_found') refusal('not_found', context);
                         if (code === 'resource_changed') refusal('revision_conflict', context);
                         refusal(code, context);
