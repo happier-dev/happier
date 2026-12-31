@@ -1034,6 +1034,8 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"review.prepare_round","path":["review","prepare-round"],"visibility":"canonical","pattern":["review","prepare-round"]},
   {"actionId":"review.new_round","path":["review","new-round"],"visibility":"canonical","pattern":["review","new-round"]},
   {"actionId":"reviews.list","path":["reviews","list"],"visibility":"canonical","pattern":["reviews","list"]},
+  {"actionId":"review.tryIt.compare.start","path":["review","try-it","compare","start"],"visibility":"canonical","pattern":["review","try-it","compare","start"]},
+  {"actionId":"review.tryIt.compare.get","path":["review","try-it","compare","get"],"visibility":"canonical","pattern":["review","try-it","compare","get"]},
   {"actionId":"review.get","path":["review","get"],"visibility":"canonical","pattern":["review","get"]},
   {"actionId":"review.publication.preview","path":["review","publication","preview"],"visibility":"canonical","pattern":["review","publication","preview"]},
   {"actionId":"review.history.list","path":["review","history","list"],"visibility":"canonical","pattern":["review","history","list"]},

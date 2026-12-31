@@ -148,6 +148,9 @@ export type MessagingActionResultById = {
             bodyVersion: number;
             title?: string | undefined;
             sourcePath?: string | undefined;
+            notKept?: undefined | {
+                code: string;
+            };
         }[];
         filesNotKept?: undefined | {
             path: string;
