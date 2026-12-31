@@ -91,6 +91,7 @@ export const experiments: ExperimentsCopy = {
   brokeName: ({ name }) => `Сломано: ${name}`,
   notGoodEnough: ({ target }) => `Пока нет: ${target}`,
   notHeld: ({ first, again }) => `${first}, затем ${again}`,
+  measurementChanged: "Способ измерения изменился, поэтому результат не засчитывается.",
   notHeldBody: ({ first, again }) => `${first} во время попытки, потом ${again}. Поэтому она не считается.`,
   mustStay: "Что должно остаться",
   notChecked: "Не проверено",

@@ -10,7 +10,7 @@ import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture }
 import { projectExperimentRun, type ExperimentInvocation } from '@/sync/domains/workflows/experimentRun';
 import { t } from '@/text';
 
-import { describeExperimentEnd, describeExperimentHeadline, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
+import { describeExperimentEnd, describeExperimentHeadline, describeExperimentMeasurementChanged, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { readExperimentTryBase } from './experimentView';
 import { readExperimentView, type ExperimentViewLabels } from './experimentViewFromRun';
@@ -36,6 +36,7 @@ const revisions = ['a', 'b', 'c', 'd', 'e', 'f'].map((char) => char.repeat(40));
 const labels: ExperimentViewLabels = {
     title: 'Checkout experiment', maxTries: 6, paused: false, tryName: (order) => `Try ${order}`,
     versionName: (order) => `Version ${order}`, brokeName: (name) => `Broke: ${name}`, notGoodEnough: (target) => `Not yet: ${target}`, unresolvedName: (name) => `Nobody knows: ${name}`, unanswered: 'No answer',
+    measurementChanged: describeExperimentMeasurementChanged(),
     target: (comparator, value) => `${comparator} ${value}`,
     describeUsage: () => null, describeUnmeasured: ({ reason }) => reason?.code,
     describeReadingProblem: (problem) => JSON.stringify(problem), nothingToCompare: 'Nothing to compare with',
@@ -53,7 +54,7 @@ function recipe(primary: Measure, guards: readonly Measure[], repeats: number) {
 
 // These are retained invocation rows, with the exact addressed readings the evaluator received.
 // The experiment operation supplies every rule, evaluation and confirmation result.
-function occurrence() {
+function occurrence(readChangedPaths?: Parameters<typeof executeWorkflowExperimentV1>[3]) {
     const run = createWorkflowRunSummaryFixture();
     const rows: WorkflowInvocationBindingRowV1[] = [];
     const held = new Map<string, WorkflowInvocationBindingRowV1>();
@@ -69,6 +70,7 @@ function occurrence() {
             const row = [...rows].reverse().find(({ progress }) => progress.invocationPath.blockId === blockId);
             return row && opened(row);
         },
+        readChangedPaths,
     );
 
     function retainedRow(index: WorkflowInvocationBindingRowV1['index'], blockId: string, scope: Scope,
@@ -148,12 +150,12 @@ type Observation = { metric: Measure; value: number };
 const samples = (metric: Measure, ...values: number[]): Observation[] => values.map((value) => ({ metric, value }));
 
 function improve({
-    primary = speed, goodEnough = primary, guards = [], repeats = 1, before = samples(primary, 3.4), retained,
-}: { retained?: { revision: string; observations: Observation[] }; primary?: Measure; goodEnough?: Measure | null; guards?: Measure[]; repeats?: number; before?: Observation[] } = {}) {
-    const run = occurrence();
+    primary = speed, goodEnough = primary, guards = [], repeats = 1, before = samples(primary, 3.4), retained, readChangedPaths,
+}: { retained?: { revision: string; observations: Observation[] }; primary?: Measure; goodEnough?: Measure | null; guards?: Measure[]; repeats?: number; before?: Observation[]; readChangedPaths?: Parameters<typeof executeWorkflowExperimentV1>[3] } = {}) {
+    const run = occurrence(readChangedPaths);
     run.skipOtherWay('compare');
     const baseline = run.measurements('baseline', [], revisions[0]!, before, 'baseline-repeats');
-    const config = { ...recipe(primary, guards, repeats), goodEnough };
+    const config = { ...recipe(primary, guards, repeats), goodEnough, ...(readChangedPaths ? { measurementFiles: ['fixture.json'] } : {}) };
     /** On another computer the round measures there what the round before kept, and starts from it. */
     const starting = retained && baseline.then(async (today) => {
         const there = await run.measurements('retained', [], retained.revision, retained.observations, 'retained-repeats');
@@ -321,6 +323,14 @@ describe('experiment Run page evidence', () => {
                 { name: 'A receipt arrives', state: 'held' },
             ] },
         ]);
+    });
+
+    it('shows the reading and the reason a try that edited its measurement cannot win', async () => {
+        const run = improve({ readChangedPaths: async () => ['fixture.json'] });
+        await run.trial(samples(speed, 1.8));
+        const view = run.view();
+        expect(view).toMatchObject({ bestId: null, tries: [{ outcome: 'broke', value: 1.8 }] });
+        expect(describeExperimentReason(view.tries[0]!, view)).toBe(t('experiments.measurementChanged'));
     });
 
     it('keeps a version that made a file as the best one, as it does without a file', async () => {

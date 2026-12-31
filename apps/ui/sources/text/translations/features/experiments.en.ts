@@ -96,6 +96,7 @@ export const experiments = {
   brokeName: ({ name }: Named) => `Broke: ${name}`,
   notGoodEnough: ({ target }: Readonly<{ target: string }>) => `It isn’t ${target} yet`,
   notHeld: ({ first, again }: Readonly<{ first: string; again: string }>) => `${first}, then ${again}`,
+  measurementChanged: "It changed how it is measured, so its number doesn't count.",
   notHeldBody: ({ first, again }: Readonly<{ first: string; again: string }>) => `${first} while trying, ${again} afterwards. So it doesn’t count.`,
   mustStay: "What must stay",
   notChecked: "Not checked",

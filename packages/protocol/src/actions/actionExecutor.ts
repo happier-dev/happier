@@ -235,7 +235,7 @@ import { TargetActionApprovalRequestV1Schema, projectTargetActionApprovalInvocat
 import { deriveDeploymentEnvironmentApprovalSubjectKeyV1, deriveManagedDeleteApprovalSubjectKeyV1 } from '../approvals/approvalArtifactHeaderV1.js';
 import { executeApprovalObservationAction } from './executor/approvalObservation.js';
 import { isApprovalArtifactKindV1 } from '../approvals/approvalArtifactKindV1.js';
-import { ScmDiffSummaryModelSelectorSchema } from '../scm/diffSummary.js';
+import { ScmComparisonChangedPathsOutputSchema, ScmDiffSummaryModelSelectorSchema } from '../scm/diffSummary.js';
 import * as z from '../zodRuntimePolicy.js';
 import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 import { ActionOptionsResolveInputSchema, ActionOptionsResolveResultSchema } from './specs/catalog.js';
@@ -7697,6 +7697,18 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           });
           const row = members.get(parent)?.find(row => row.progress.invocationPath.blockId === blockId);
           if (row) return { row, readRun: async () => binding.opened };
+        }, async (baseOid, headOid, paths) => {
+          const project = ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget.project : undefined;
+          const cwd = project?.directory ?? ctx.agentStartContext?.baseline?.directory;
+          if (!cwd) throw createActionExecuteFailureError({
+            ok: false, errorCode: 'DIFF_UNAVAILABLE', error: 'The experiment workspace is unavailable.',
+          });
+          const compared = await executeHostChild('scm.diffSummary.capture', { cwd,
+            source: { kind: 'revisionRange', baseOid, headOid }, projection: { kind: 'changedPaths', paths } }, ctx);
+          if (!compared.ok) throw createActionExecuteFailureError(compared);
+          const failure = readActionFailureEnvelope(compared.result, { treatReturnedErrorEnvelopeAsFailure: true });
+          if (failure) throw createActionExecuteFailureError(failure);
+          return ScmComparisonChangedPathsOutputSchema.parse(compared.result).changedPaths;
         });
         return { ok: true, result: projectNativeJsonValueForTransport(result) };
       }

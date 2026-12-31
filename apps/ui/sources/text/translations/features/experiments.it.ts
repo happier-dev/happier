@@ -89,6 +89,7 @@ export const experiments: ExperimentsCopy = {
   brokeName: ({ name }) => `Rotto: ${name}`,
   notGoodEnough: ({ target }) => `Non ancora: ${target}`,
   notHeld: ({ first, again }) => `${first}, poi ${again}`,
+  measurementChanged: "Ha cambiato il metodo di misurazione, quindi il valore ottenuto non conta.",
   notHeldBody: ({ first, again }) => `${first} durante il tentativo, ${again} dopo. Quindi non conta.`,
   mustStay: "Cosa deve restare",
   notChecked: "Non controllato",

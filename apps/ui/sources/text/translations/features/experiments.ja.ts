@@ -86,6 +86,7 @@ export const experiments: ExperimentsCopy = {
   brokeName: ({ name }) => `壊れたもの：${name}`,
   notGoodEnough: ({ target }) => `まだ届いていません：${target}`,
   notHeld: ({ first, again }) => `${first}、次は${again}`,
+  measurementChanged: "測定方法が変わったため、この測定値は採用されません。",
   notHeldBody: ({ first, again }) => `試したときは${first}、その後は${again}。そのため数に入りません。`,
   mustStay: "守るべきこと",
   notChecked: "未確認",

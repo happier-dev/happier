@@ -86,6 +86,7 @@ export const experiments: ExperimentsCopy = {
   brokeName: ({ name }) => `已損壞：${name}`,
   notGoodEnough: ({ target }) => `還沒到：${target}`,
   notHeld: ({ first, again }) => `先 ${first}，後 ${again}`,
+  measurementChanged: "這次變更改變了測量方式，因此測量結果不計入比較。",
   notHeldBody: ({ first, again }) => `嘗試時 ${first}，之後 ${again}。所以不算數。`,
   mustStay: "必須保留的",
   notChecked: "未檢查",

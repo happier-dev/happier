@@ -185,7 +185,7 @@ async function readReviewCapture(inv: Pick<RoundActionInvocation, 'executeHostCh
 async function readReviewComparisonPage(inv: Pick<RoundActionInvocation, 'executeHostChild'>, request: ScmComparisonCaptureInput,
   context: ActionExecutorContext) {
   const captured = await readReviewCapture(inv, request, context);
-  if ('observation' in captured) throw new RpcError('invalid_action_output', 'invalid_action_output');
+  if (!('comparison' in captured)) throw new RpcError('invalid_action_output', 'invalid_action_output');
   return captured;
 }
 
@@ -248,7 +248,7 @@ async function includeReviewChanges(inv: RoundActionInvocation, comparison: ScmC
   const response = await inv.executeHostChild('scm.diffSummary.capture', { cwd: placement?.input.cwd ?? comparison.repository.rootPath,
     source: comparison.source, comparisonId: comparison.id, ...(sessionId ? { sessionId } : {}) }, inv.ctx);
   const captured = response.ok ? ScmComparisonCaptureActionOutputSchema.safeParse(response.result) : null;
-  if (!captured?.success || !captured.data.success || 'observation' in captured.data
+  if (!captured?.success || !captured.data.success || !('comparison' in captured.data)
     || captured.data.comparison.id !== comparison.id) return comparison;
   const selected = new Set(selectedPaths);
   const evidence = new Map(captured.data.comparison.inventory.files.map(file => [file.path, file.evidence]));

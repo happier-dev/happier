@@ -9,6 +9,10 @@ import type { ExperimentVisitorWords } from './experimentVisitorRun';
 
 type Kind = Pick<ExperimentView, 'compared' | 'chosen' | 'measure'>;
 
+export function describeExperimentMeasurementChanged(): string {
+    return t('experiments.measurementChanged');
+}
+
 export function describeExperimentReason(item: ExperimentTry, view: Kind): string {
     return item.reason ?? describeExperimentNotHeld(item, view) ?? describeExperimentOutcome(item, view);
 }

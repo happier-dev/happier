@@ -145,6 +145,7 @@ const ScmComparisonIndexProjectionSchema = lazyZodSchema(() => z.strictObject({ 
 }));
 const ScmComparisonActionProjectionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   ScmComparisonIndexProjectionSchema, z.strictObject({ kind: z.literal('pullRequestHead') }),
+  z.strictObject({ kind: z.literal('changedPaths'), paths: z.array(ScmSelectedMutationPathSchema) }),
 ]));
 
 function createScmComparisonRequestShape<TSessionId extends z.ZodMiniType,
@@ -173,6 +174,9 @@ function refineScmComparisonRequest(value: ScmComparisonRequest, ctx: z.core.$Re
   }
   if (value.projection?.kind === 'pullRequestHead' && (value.comparisonId || value.source?.kind !== 'pullRequest')) {
     ctx.addIssue({ code: 'custom', message: 'A current PR head requires a live pull-request source.', path: ['projection'] });
+  }
+  if (value.projection?.kind === 'changedPaths' && (value.comparisonId || value.source?.kind !== 'revisionRange')) {
+    ctx.addIssue({ code: 'custom', message: 'Changed paths require two committed revisions.', path: ['projection'] });
   }
   if (value.projection?.kind === 'index' && value.projection.openEndpoints
     && (!value.comparisonId || value.source?.kind !== 'workingTree')) {
@@ -534,8 +538,12 @@ export const ScmComparisonCaptureOutputSchema = lazyZodSchema(() => z.discrimina
 ]));
 export type ScmComparisonCaptureOutput = z.infer<typeof ScmComparisonCaptureOutputSchema>;
 
+export const ScmComparisonChangedPathsOutputSchema = lazyZodSchema(() => z.strictObject({
+  success: z.literal(true), changedPaths: z.array(z.string()),
+}));
+
 export const ScmComparisonCaptureActionOutputSchema = lazyZodSchema(() => z.union([
-  ScmComparisonCaptureOutputSchema,
+  ScmComparisonCaptureOutputSchema, ScmComparisonChangedPathsOutputSchema,
   z.strictObject({ success: z.literal(true), observation: z.nullable(ScmPullRequestHeadEvidenceV1Schema) }),
 ]));
 

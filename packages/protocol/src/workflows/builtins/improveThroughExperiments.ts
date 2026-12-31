@@ -91,7 +91,8 @@ const check = (id: string, request: WorkflowValueReference, revision: ReturnType
 });
 const recipe = {
   objective: input('objective'), conditions: input('conditions'), measurement: input('measurement'),
-  confirmation: input('confirmation'), confirmationReset: input('confirmationReset'), goodEnough: input('goodEnough'), aimFor: input('aimFor'),
+  confirmation: input('confirmation'), confirmationReset: input('confirmationReset'), measurementFiles: input('measurementFiles'),
+  goodEnough: input('goodEnough'), aimFor: input('aimFor'),
   boldness: input('boldness'), repeats: input('repeats'), strikes: input('strikes'), note: input('note'),
 };
 const comparing = equals(input('mode'), 'compare');
@@ -104,8 +105,11 @@ const canCompare: WorkflowCondition = { kind: 'all', conditions: [comparing,
 const keepVersion = input('keepVersion');
 const comparedInputs = { conditions: result('compare-rule', ['conditions']), repeats: result('compare-rule', ['repeats']),
   versions: result('compare-rule', ['versions']), measured: optional(result('compare-trials')), keepVersion };
+const comparedMeasurement = { measurementBase: optional(result('compare-rule', ['measurementBase'])),
+  measurementFiles: recipe.measurementFiles };
 const candidateInputs = { rule: result('what-counts-now'), round: { kind: 'iteration', field: 'index' } as const,
-  baseline: result('baseline-repeats', [], outer(1)), measurements: optional(result('repeat-measure')),
+  baseline: result('baseline-repeats', [], outer(1)), retained: optional(result('retained-repeats', [], outer(1))),
+  measurements: optional(result('repeat-measure')),
   build: optional(result('build')) };
 const stopTrying: Extract<WorkflowCondition, { kind: 'any' }> = { kind: 'any', conditions: [
   equals(result('evaluate', ['goodEnough']), true),
@@ -135,6 +139,8 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { name: 'objective', valueType: 'string', required: true },
     { name: 'conditions', valueType: 'json', required: true },
     { name: 'measurement', valueType: 'string', required: false, default: '' },
+    { name: 'measurementFiles', valueType: 'json', required: false, default: [],
+      description: 'List the repository-relative files that define how the experiment is measured, confirmed, or reset, including scripts, imports, and fixtures.' },
     { name: 'answer', valueType: 'json', required: false },
     { name: 'winner', valueType: 'string', enum: ['person', 'results'], required: false, default: 'person' },
     { name: 'nextRound', valueType: 'string', enum: ['ask', 'continue'], required: false, default: 'ask' },
@@ -208,7 +214,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
         input: { phase: literal('collect_compared_check'), index: item('index') } },
     ]), onlyWhen: exists(result('plan-compared-checks', ['checks', 0])) },
     { kind: 'action', id: 'evaluate-compared', name: 'Compare the existing versions', actionId,
-      onlyWhen: canCompare, input: { phase: literal('evaluate_compared'), ...comparedInputs,
+      onlyWhen: canCompare, input: { phase: literal('evaluate_compared'), ...comparedInputs, ...comparedMeasurement,
         checked: optional(result('compare-checks')) } },
     {
       kind: 'loop', id: 'trials', name: 'Try changes', runWhen: 'always',
@@ -230,12 +236,14 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
         },
         {
           kind: 'step', id: 'build', name: 'Build the candidate',
-          document: document('Build one isolated candidate. Use the admitted rule, the retained best and the lessons. For a different beginning, leave the best aside and take another approach from the original base. Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite.'),
+          document: document('Build one isolated candidate. Use the admitted rule, the retained best and the lessons. For a different beginning, leave the best aside and take another approach from the original base. Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite. When you change the product, preserve the measuring, confirming and reset commands and every file listed in measurementFiles.'),
           execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'])) },
             conversation: { kind: 'fresh' } },
           input: [
             admittedRound(['objective']), admittedRound(['conditions']), admittedRound(['aimFor']),
             admittedRound(['goodEnough']), admittedRound(['note']), admittedRound(['beginning']),
+            optional(admittedRound(['measurement'])), optional(admittedRound(['confirmation'])),
+            optional(admittedRound(['confirmationReset'])), optional(admittedRound(['measurementFiles'])),
             optional(admittedRound(['previous', 'incumbent', 'readings', 0, 'source', 'revision'])),
             optional(admittedRound(['previous', 'recentLessons'])), optional(admittedRound(['previous', 'olderLessons'])),
           ],

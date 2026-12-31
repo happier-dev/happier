@@ -14,7 +14,7 @@ import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflo
 import { selectWorkflowInvocationCurrentOpened, selectWorkflowRunWindowInvocations, workflowRunStoreKey, type WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 
-import { EXPERIMENT_VISITOR_WORDS, describeExperimentReadingProblem } from './experimentCopy';
+import { EXPERIMENT_VISITOR_WORDS, describeExperimentMeasurementChanged, describeExperimentReadingProblem } from './experimentCopy';
 import type { ExperimentView } from './experimentView';
 import { readExperimentView } from './experimentViewFromRun';
 import { readExperimentVisitorView } from './experimentVisitorRun';
@@ -53,6 +53,7 @@ export function useExperimentRunView(input: Readonly<{
         title, maxTries, paused, ...(spending ? { spending } : {}),
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),
         unanswered: t('experiments.endNotKnown'), brokeName: (name) => t('experiments.brokeName', { name }), notGoodEnough: (target) => t('experiments.notGoodEnough', { target }), unresolvedName: (name) => t('experiments.rounds.unresolvedName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
+        measurementChanged: describeExperimentMeasurementChanged(),
         describeUsage, describeUnmeasured: ({ reason }, blockId) => reason === undefined ? undefined : describeWorkflowStepStop(reason, definition && blockId !== undefined ? workflowProducerReferenceLabel(definition, blockId) : null), describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
     }, originalCommittedRevision), [definition, experiment, maxTries, originalCommittedRevision, paused, spending, title]);
     const recorded = experiment?.visitors;

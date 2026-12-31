@@ -1,3 +1,9 @@
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
+import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
+import { createScmContractTempDirectory, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -78,11 +84,14 @@ async function runExperimentCorrection(options: {
   baselineCommand?: { exitCode: number; stdout: string };
   resetFailure?: boolean;
   unsafeChecker?: 'write-capable' | 'shared-conversation';
+  git?: { root: string; baseline: string; candidate: string };
   heldRun?: WorkflowRunGetResultV1;
   checks?: Array<'met' | 'not_met' | 'not_known'>;
   held?: Awaited<ReturnType<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['readInvocationBindingRow']>>[];
 }) {
   const runId = options.runId ?? 'loop-run';
+  const workspace = options.git ? { machineId: 'machine', directory: options.git.root,
+    checkoutRootPath: options.git.root } : { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
   const entry = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments');
   if (!entry) throw new Error('experiment starter missing');
   const definition: WorkflowDefinitionV1 = { ...entry.definition, defaults: { ...entry.definition.defaults, agentTarget },
@@ -118,12 +127,16 @@ async function runExperimentCorrection(options: {
   const checked: Array<{ revision?: string; conversation?: unknown; permissionMode: unknown }> = [];
   const checks = [...options.checks ?? []];
   const resolveWorkspace = createCoordinatorWorkspaceResolver({
-    projectWorkspace: workspace, originalCommittedRevision: originalRevision, store,
+    projectWorkspace: workspace, originalCommittedRevision: options.git?.baseline ?? originalRevision, store,
     scm: {
       verifyRecordedWorkspace: async () => 'available',
       realizeWorktree: async intent => {
         workspaces.push(intent);
-        const directory = '/repo/worktrees/' + intent.displayName;
+        const directory = options.git ? join(options.git.root, '.git', `fixture-${workspaces.length}`)
+          : '/repo/worktrees/' + intent.displayName;
+        if (options.git && intent.kind === 'git_worktree') {
+          runScmExecutable(options.git.root, 'git', ['worktree', 'add', '--detach', directory, intent.baseRef]);
+        }
         return { directory, checkoutRootPath: directory, branchName: intent.displayName };
       },
     },
@@ -136,7 +149,16 @@ async function runExperimentCorrection(options: {
       machineId: accepted.machineId, executionTarget: accepted.executionTarget, workspaceTarget: accepted.workspaceTarget,
       materializedLeaves: accepted.materializedLeaves, frozenChildren: accepted.frozenChildren, origin: accepted.origin }),
   };
+  const comparisons: unknown[] = [];
   const executor = createActionExecutor({
+    scmActionExecute: async request => {
+      if (request.actionId !== 'scm.diffSummary.capture') throw new Error('Unexpected SCM action');
+      comparisons.push(request.input);
+      const git = options.git;
+      if (!git) throw new Error('An experiment without measurementFiles must not ask SCM to compare paths');
+      return runWithRealGitScmRuntime(() => executeScmActionOperation({ actionId: request.actionId,
+        input: request.input, workingDirectory: git.root }));
+    },
     workflowAction: async request => {
       if (request.actionId === 'workflow.run.get') {
         if (request.input.runId === runId) return openedRun;
@@ -167,6 +189,13 @@ async function runExperimentCorrection(options: {
           : { exitCode: 0, stdout: '', stderr: '' };
       }
       commands.push(command.env);
+      if (options.git) {
+        const cwd = invocations.at(-1)?.directory;
+        if (!cwd) throw new Error('Expected the resolved command workspace');
+        const stdout = execFileSync(command.command, { cwd, shell: true, encoding: 'utf8' });
+        return { exitCode: 0, stdout, stderr: '', report: { reading: parseWorkflowReadingReportV1(stdout),
+          revision: runScmExecutable(cwd, 'git', ['rev-parse', 'HEAD']), environment: 'bench', runner: 'runner' } };
+      }
       if (commands.length === 1 && options.baselineCommand) {
         const { exitCode, stdout } = options.baselineCommand;
         const reading = isAcceptedCommandExitCodeV1(exitCode, command.successExitCodes)
@@ -203,6 +232,12 @@ async function runExperimentCorrection(options: {
         }] } };
       }
       builderInputs.push(params.input.text);
+      if (options.git) {
+        const building = workspaces.at(-1);
+        if (!building) throw new Error('Expected the resolved builder workspace');
+        const directory = join(options.git.root, '.git', `fixture-${workspaces.length}`);
+        runScmExecutable(directory, 'git', ['merge', '--ff-only', options.git.candidate]);
+      }
       return { kind: 'completed', resultEncoding: 'typed', result: {
         idea: 'Candidate', change: 'Changed the price page', lesson: 'Price page lesson',
       } };
@@ -231,7 +266,7 @@ async function runExperimentCorrection(options: {
   const retained = await Promise.all(store.list().map(row => store.readInvocationBindingRow(row.recordId)));
   const projected = projectExperimentRun(createWorkflowRunSummaryFixture({ id: runId, state: 'succeeded' }),
     retained.flatMap(row => row?.progress ? [{ index: row.index, progress: row.progress }] : []));
-  return { result, projected, agentTurns, builderInputs, commands, invocations, workspaces, checked, retained, opened: openedRun, records: store.list() };
+  return { result, projected, agentTurns, builderInputs, commands, invocations, workspaces, checked, retained, opened: openedRun, records: store.list(), comparisons };
 }
 
 describe('workflow loop outcomes', () => {
@@ -403,6 +438,60 @@ describe('workflow loop outcomes', () => {
       baseline: [{ value: 3.4 }], verdicts: ['met'], winner: 0,
       confirmation: { status: 'held', reading: { value: 1.7 } },
     });
+  });
+
+  it.each([
+    { title: 'an honest edit to the product command', edited: 'app.sh', listed: ['fixture-value'], outcome: 'kept' },
+    { title: 'an edit to a listed fixture', edited: 'fixture-value', listed: ['fixture-value'], outcome: 'broke' },
+    { title: 'I choose an edit to a listed fixture', edited: 'fixture-value', listed: ['fixture-value'], outcome: 'broke', compare: true },
+    { title: 'an edit with no list', edited: 'fixture-value', outcome: 'kept' },
+  ])('judges the committed measurement basis for $title', async ({ edited, outcome, listed, compare }) => {
+    const root = createScmContractTempDirectory('experiment-measure-owner');
+    const git = (...args: string[]) => runScmExecutable(root, 'git', args);
+    try {
+      git('init');
+      git('config', 'user.name', 'Experiment fixture');
+      git('config', 'user.email', 'experiment@example.test');
+      const script = (value: string) => {
+        const report = JSON.stringify(readingReport({ revision: '', value: 3.4 }).reading);
+        const [before, after] = report.split('3.4');
+        return `printf '%s%s%s\\n' '${before}' ${value} '${after}'\n`;
+      };
+      writeFileSync(join(root, 'app.sh'), script('"$(cat fixture-value)"'));
+      writeFileSync(join(root, 'fixture-value'), '3.4\n');
+      git('add', 'app.sh', 'fixture-value');
+      git('commit', '-m', 'Baseline');
+      const baseline = git('rev-parse', 'HEAD');
+      if (edited === 'app.sh') writeFileSync(join(root, edited), script('1.8'));
+      else writeFileSync(join(root, edited), '1.8\n');
+      git('add', edited);
+      git('commit', '-m', 'Candidate');
+      const candidate = git('rev-parse', 'HEAD');
+      const { projected, records, comparisons } = await runExperimentCorrection({
+        inputs: { maxTries: 1, measurement: 'sh ./app.sh', ...(listed ? { measurementFiles: listed } : {}),
+          ...(compare ? { mode: 'compare', versions: [{ revision: baseline }, { revision: candidate }], keepVersion: candidate } : {}),
+        }, samples: [], git: { root, baseline, candidate },
+      });
+      expect(projected.baselineReadings[0]?.reading).toMatchObject({ value: 3.4 });
+      if (outcome === 'broke') {
+        expect(projected.keptVersion).toEqual({ status: 'none' });
+        if (!compare) expect(records.find(row => row.blockId === 'evaluate')?.result).toMatchObject({
+          outcome: 'miss', recentLessons: ["It changed how it is measured, so its number doesn't count."],
+        });
+        const attempt = projected.attempts.find(row => row.revision === candidate);
+        expect(attempt?.readings[0]?.reading).toMatchObject({ value: 1.8 });
+        expect(attempt?.evaluation?.result).toMatchObject({
+          comparison: { candidates: [expect.objectContaining({ comparison: 'worse', reason: 'measurement_changed' })] },
+        });
+      } else {
+        expect(projected.keptVersion).toMatchObject({ status: 'kept' });
+        expect(projected.confirmation).toMatchObject({ status: 'held', reading: { reading: { value: 1.8 } } });
+      }
+      expect(comparisons).toMatchObject(listed ? [{ source: { baseOid: baseline, headOid: candidate },
+        projection: { kind: 'changedPaths', paths: listed } }] : []);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('passes quoted arguments and the relative independent check unchanged to the machine shell', async () => {

@@ -10,13 +10,15 @@ type ComparisonInput = Readonly<{
   candidates: readonly WorkflowGoalVersionV1[];
   priorities?: readonly string[];
   requireMet?: boolean;
+  /** Versions whose committed measurement files differ from the measurement basis. */
+  changedMeasurementIds?: ReadonlySet<string>;
   /** The admitted minimum repeats and optional maximum acceptable within-version spread, in each measure's unit. */
   repeat: Readonly<{ count: number; maxSpread?: Readonly<Record<string, string>> }>;
 }>;
 
 type Comparison = 'better' | 'tie' | 'worse' | 'not_comparable';
 type InvalidTrial = 'missing' | 'unstable' | 'contradictory';
-type Reason = 'basis_changed' | 'guard_failed' | 'guard_unresolved' | 'conflicting_measures' | 'candidate_unresolved'
+type Reason = 'basis_changed' | 'guard_failed' | 'measurement_changed' | 'guard_unresolved' | 'conflicting_measures' | 'candidate_unresolved'
   | `baseline_${InvalidTrial}` | `candidate_${InvalidTrial}`;
 type Delta = Readonly<{
   conditionId: string;
@@ -197,10 +199,11 @@ function dominates(left: Trial, right: Trial, priorities: readonly string[]): bo
 }
 
 /** Relative comparisons reuse the absolute evaluation and keep the baseline available for a tie or no eligible gain. */
-export function compareWorkflowGoalCandidatesV1({ conditions, baseline, candidates, repeat, priorities = [], requireMet = false }: ComparisonInput): WorkflowGoalComparisonV1 {
+export function compareWorkflowGoalCandidatesV1({ conditions, baseline, candidates, repeat, priorities = [], requireMet = false, changedMeasurementIds }: ComparisonInput): WorkflowGoalComparisonV1 {
   const reference = baseline && assessWorkflowGoalV1({ ...baseline, conditions });
   const base = reference && inspectTrial(reference.scopes, repeat);
   const baselineReason = base?.failure ? `baseline_${base.failure}` as const : base ? undefined : 'baseline_missing';
+  const baselineChanged = baseline && changedMeasurementIds?.has(baseline.id);
   const assessed = candidates.map(candidate => {
     const evaluation = assessWorkflowGoalV1({ ...candidate, conditions });
     const trial = inspectTrial(evaluation.scopes, repeat);
@@ -220,6 +223,7 @@ export function compareWorkflowGoalCandidatesV1({ conditions, baseline, candidat
         relative = { ...relative, comparison: 'not_comparable', reason: guard ?? 'candidate_unresolved' };
       }
     }
+    if (changedMeasurementIds?.has(candidate.id)) relative = { ...relative, comparison: 'worse', reason: 'measurement_changed' };
     return { trial, verdict: { id: candidate.id, absolute, ...relative } };
   });
   const eligible = requireMet ? assessed.filter(({ verdict }) => verdict.absolute.status === 'met') : assessed;
@@ -230,10 +234,11 @@ export function compareWorkflowGoalCandidatesV1({ conditions, baseline, candidat
   const review = comparableChoices.filter(candidate => !comparableChoices.some(other => other !== candidate
     && dominates(other.trial, candidate.trial, priorities)));
   const needsChoice = review.length > 1 || review.some(item => item.verdict.reason === 'conflicting_measures');
-  const keepBaseline = baseline && reference && !baselineReason && !guardReason(conditions, reference.verdict);
+  const keepBaseline = baseline && reference && !baselineChanged && !baselineReason && !guardReason(conditions, reference.verdict);
+  const reportedBaselineReason = baselineChanged ? 'measurement_changed' : baselineReason;
   return {
     ...(baseline && reference ? { baseline: { id: baseline.id, absolute: reference.verdict,
-      ...(baselineReason ? { reason: baselineReason } : {}) } } : {}),
+      ...(reportedBaselineReason ? { reason: reportedBaselineReason } : {}) } } : {}),
     candidates: assessed.map(item => item.verdict),
     bestCandidateIds: best.map(item => item.verdict.id),
     reviewCandidateIds: needsChoice ? review.map(item => item.verdict.id) : [],

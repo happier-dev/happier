@@ -30,11 +30,14 @@ const buildSchema = z.object({ idea: z.string(), change: z.string(), lesson: z.s
 const comparedRuleSchema = z.object({ conditions: z.array(conditionSchema) });
 /** What should get better, in the person's words: every step that reads the rule was given it. */
 const objectiveSchema = z.object({ objective: z.string().check(z.minLength(1)) });
+const versionVerdictSchema = z.object({
+    id: z.string(), comparison: z.optional(z.string()), reason: z.optional(z.string()),
+    measurements: z.optional(z.array(z.object({ conditionId: z.string(), baseline: z.string(), candidate: z.string() }))),
+    absolute: z.optional(z.object({ conditions: z.array(z.object({ conditionId: z.string(), status: z.string(), detail: z.optional(z.string()) })) })),
+});
 const evaluationSchema = z.object({
     outcome: z.optional(z.string()), goodEnough: z.optional(z.boolean()),
-    comparison: z.object({ candidates: z.array(z.object({ id: z.string(), comparison: z.string(), reason: z.optional(z.string()),
-        measurements: z.optional(z.array(z.object({ conditionId: z.string(), baseline: z.string(), candidate: z.string() }))),
-        absolute: z.optional(z.object({ conditions: z.array(z.object({ conditionId: z.string(), status: z.string(), detail: z.optional(z.string()) })) })) })) }),
+    comparison: z.object({ baseline: z.optional(versionVerdictSchema), candidates: z.array(versionVerdictSchema) }),
     /** Which compared version is measured again, and whether the person named it. */
     selectedIndex: z.optional(z.number()), keepVersion: z.optional(z.string()),
 });
@@ -60,6 +63,7 @@ export type ExperimentViewLabels = Readonly<{
     versionName: (order: number, revision: string | undefined) => string;
     /** Says that this no longer works, by the name the person gave it. */
     brokeName: (name: string) => string;
+    measurementChanged: string;
     notGoodEnough: (target: string) => string;
     /** Says that nobody could tell whether this still works, by the name the person gave it. */
     unresolvedName: (name: string) => string;
@@ -146,6 +150,7 @@ type Candidate = Evaluation['comparison']['candidates'][number];
 /** The verdict on this try: one evaluation answers for one try, or for all versions at once. */
 function readCandidate(evaluation: Evaluation | undefined, attempt: ExperimentAttempt, compared: boolean): Candidate | undefined {
     if (!compared) return evaluation?.comparison.candidates[0];
+    if (attempt.scope.index === 0) return evaluation?.comparison.baseline;
     const ids = new Set(attempt.readings.map(({ source }) => source.invocation.invocationRecordId));
     return evaluation?.comparison.candidates.find((candidate) => ids.has(candidate.id));
 }
@@ -154,7 +159,7 @@ function readOutcome(candidate: Candidate | undefined, kept: boolean, value: num
     if (kept) return 'kept';
     // It has its number, and what should have judged it broke off.
     if (!candidate && value !== null && baseValue !== null) return 'unresolved';
-    if (candidate?.reason === 'guard_failed') return 'broke';
+    if (candidate?.reason === 'guard_failed' || candidate?.reason === 'measurement_changed') return 'broke';
     if (value !== null && candidate?.reason === 'guard_unresolved') return 'unresolved';
     if (value !== null && candidate?.comparison === 'worse') return 'worse';
     if (value !== null && candidate?.comparison === 'tie') return 'tie';
@@ -298,7 +303,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
 
     // Today is a reference unless it also has a kept decision or a new reading of its own.
     const attempts = compared ? run.attempts.filter((attempt) => attempt !== today
-        || attempt === best || (attempt.revision !== undefined && confirmationReadings.has(attempt.revision))) : run.attempts;
+        || attempt === best || comparison?.comparison.baseline?.reason === 'measurement_changed'
+        || (attempt.revision !== undefined && confirmationReadings.has(attempt.revision))) : run.attempts;
     let hadGain = false;
     // Nothing of a Run that is over still runs, also where its computer has yet to confirm the stop.
     const goesOn = !isTerminalAutomationRunStateV3(run.state) && (run.state !== 'interrupted' || labels.paused);
@@ -375,7 +381,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         // The number that counts breaks nothing by falling short: it isn't there yet. Where it didn't hold, its two numbers say so.
         const missed = unmet !== undefined && unmet.id === primary?.id && !unmet.mustStay ? toNumber(primary.target) : null;
         const cost = labels.describeUsage(attempt);
-        const reason = outcome === 'unmeasured' ? problem(measured.length ? undefined : readReadingProblem(attempt.readings, attempt.measurement, primary, conditions), attempt.measurement) ?? labels.describeUnmeasured(attempt)
+        const reason = candidate?.reason === 'measurement_changed' ? labels.measurementChanged
+            : outcome === 'unmeasured' ? problem(measured.length ? undefined : readReadingProblem(attempt.readings, attempt.measurement, primary, conditions), attempt.measurement) ?? labels.describeUnmeasured(attempt)
             ?? (beforeProblem && measured.length ? labels.nothingToCompare : undefined)
             : outcome === 'broke' && firstBroke ? labels.brokeName(firstBroke.name)
                 : outcome === 'unresolved' ? (candidate ? undefined : labels.describeUnmeasured(attempt)) ?? (firstUnknown ? labels.unresolvedName(firstUnknown.name) : undefined)

@@ -1,3 +1,4 @@
+import { ScmSelectedMutationPathSchema } from '../scm/selectedMutationPath.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import {
@@ -26,6 +27,7 @@ type ExperimentCondition = z.infer<typeof WorkflowGoalConditionWithoutSourceV1Sc
 
 const count = z.number().check(z.int(), z.nonnegative());
 const positive = z.number().check(z.int(), z.positive());
+const measurementFiles = z.optional(z.array(ScmSelectedMutationPathSchema));
 const recipe = () => ({
   objective: z.string(),
   conditions: z.array(WorkflowGoalConditionWithoutSourceV1Schema),
@@ -34,6 +36,7 @@ const recipe = () => ({
   measurement: z.string(),
   confirmation: z.string(),
   confirmationReset: z.string(),
+  measurementFiles,
   repeats: positive,
 });
 
@@ -206,12 +209,12 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
   }),
   z.strictObject({
     phase: z.literal('plan_candidate_check'), rule: admittedRuleSchema, round: count,
-    baseline: rows, measurements: z.optional(rows),
+    baseline: rows, retained: z.optional(rows), measurements: z.optional(rows),
     build: z.optional(build),
   }),
   z.strictObject({
     phase: z.literal('evaluate'), rule: admittedRuleSchema, round: count,
-    baseline: rows, measurements: z.optional(rows),
+    baseline: rows, retained: z.optional(rows), measurements: z.optional(rows),
     build: z.optional(build),
   }),
   z.strictObject({ phase: z.literal('replacement_basis'), revision: z.optional(WorkflowCommittedRevisionV1Schema) }),
@@ -225,6 +228,7 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
     repeats: positive, versions: z.array(comparedVersion), measured: z.optional(rows), checked: z.optional(rows),
     keepVersion: z.union([z.literal(''), WorkflowCommittedRevisionV1Schema]) }),
   z.strictObject({ phase: z.literal('evaluate_compared'), conditions: z.array(WorkflowGoalConditionWithoutSourceV1Schema),
+    measurementFiles, measurementBase: z.optional(WorkflowCommittedRevisionV1Schema),
     repeats: positive, versions: z.array(comparedVersion), measured: z.optional(rows), checked: z.optional(rows),
     keepVersion: z.union([z.literal(''), WorkflowCommittedRevisionV1Schema]) }),
   z.strictObject({ phase: z.literal('collect_compared_check'), index: count }),
@@ -360,10 +364,22 @@ function checkPlan(
   return missing.length ? { request: { revision, conditions: missing } } : {};
 }
 
+const changedMeasurementLesson = "It changed how it is measured, so its number doesn't count.";
+
+type ReadChangedPaths = (before: string, after: string, paths: readonly string[]) => Promise<readonly string[]>;
+
+async function measurementChanged(
+  paths: readonly string[] | undefined, before: string | undefined, after: string, read: ReadChangedPaths,
+): Promise<boolean> {
+  if (!paths?.length || !before || before === after) return false;
+  return (await read(before, after, paths)).length > 0;
+}
+
 export async function executeWorkflowExperimentV1(
   input: z.infer<typeof WorkflowExperimentInputV1Schema>,
   readHeld: (address: z.infer<typeof WorkflowAcceptedInvocationAddressV1Schema>) => Promise<ExperimentInvocation | undefined>,
   readSibling: (id: string, kind: 'step' | 'action') => Promise<ExperimentInvocation | undefined>,
+  readChangedPaths: ReadChangedPaths = async () => { throw new Error('Measurement paths cannot be compared'); },
 ) {
   const readCheck = async (id: string) => readWorkflowExperimentCheckV1(await readSibling(id, 'step'));
   if (isWorkflowVisitorPhaseV1(input)) throw new Error('visitor_phase_requires_workflow_context');
@@ -405,7 +421,8 @@ export async function executeWorkflowExperimentV1(
   if (input.phase === 'prepare_compare') {
     if (input.versions.length < 2) throw new RangeError('Compare requires at least two existing versions');
     const fresh = new Map<string, WorkflowRevisionAddressedReadingV1[]>();
-    for (const reading of [...readings(input.baseline ?? [], 'baseline'), ...readings(input.retained ?? [], 'retained')]) {
+    const retained = readings(input.retained ?? [], 'retained');
+    for (const reading of [...readings(input.baseline ?? [], 'baseline'), ...retained]) {
       const revision = reading.source.revision;
       if (!revision) continue;
       const group = fresh.get(revision);
@@ -457,7 +474,9 @@ export async function executeWorkflowExperimentV1(
       return { revision, index, ...(name === undefined ? {} : { name }), readings: comparable, checks,
         ...(source ? { reportInvocation: invocationAddress(source.index) } : {}) };
     });
+    const measurementBase = primaryReading(input.conditions, retained)?.source.revision ?? versions[0]?.revision;
     return { versions, repeats: input.repeats, conditions: input.conditions, measurement: input.measurement,
+      ...(measurementBase ? { measurementBase } : {}),
       confirmation: input.confirmation, confirmationReset: input.confirmationReset,
       gaps: versions.flatMap(({ revision, index, readings }) => {
         const samples = measurementSamples(input.conditions, input.repeats, readings);
@@ -494,21 +513,31 @@ export async function executeWorkflowExperimentV1(
       if (row && check?.request.revision === row.revision) row.checks = [check, ...row.checks];
     }
     const versions = candidates.map(row => version(input.conditions, row.readings, row.checks));
-    const comparison = compareWorkflowGoalCandidatesV1({ conditions: input.conditions, baseline: versions[0],
+    const measurementBase = input.measurementBase ?? candidates[0]?.revision;
+    const changed = await Promise.all(candidates.map(async (row, index) => {
+      const candidate = versions[index];
+      return candidate && await measurementChanged(input.measurementFiles, measurementBase, row.revision, readChangedPaths)
+        ? candidate.id : undefined;
+    }));
+    const changedMeasurementIds = new Set(changed.filter(id => id !== undefined));
+    const comparison = compareWorkflowGoalCandidatesV1({ conditions: input.conditions, baseline: versions[0], changedMeasurementIds,
       candidates: versions.slice(1).flatMap(candidate => candidate ? [candidate] : []),
       repeat: { count: input.repeats }, requireMet: true });
     const selected = comparison.bestCandidateIds.length === 1 && comparison.reviewCandidateIds.length === 0;
     const winningId = selected ? comparison.bestCandidateIds[0]
       : comparison.baseline?.absolute.status === 'met' ? comparison.retainId : undefined;
+    const candidateVerdict = (index: number) => index === 0 ? comparison.baseline
+      : comparison.candidates.find(candidate => candidate.id === versions[index]?.id);
     const explicitlyChosen = input.keepVersion ? candidates.find(row => row.revision === input.keepVersion) : undefined;
     const winner = input.keepVersion ? undefined : candidates[versions.findIndex(candidate => candidate?.id === winningId && winningId !== undefined)];
     const best = winner && primaryReading(input.conditions, winner.readings)?.source.invocation;
     return { mode: 'compare', comparison,
       candidates: candidates.map((row, index) => {
-        const verdict = index === 0 ? comparison.baseline : comparison.candidates.find(candidate => candidate.id === versions[index]?.id);
+        const verdict = candidateVerdict(index);
         return verdict ? { ...row, verdict } : row;
       }),
-      ...(explicitlyChosen ? { selectedIndex: explicitlyChosen.index, keepVersion: explicitlyChosen.revision } : {}),
+      ...(explicitlyChosen ? { keepVersion: explicitlyChosen.revision,
+        ...(candidateVerdict(explicitlyChosen.index)?.reason === 'measurement_changed' ? {} : { selectedIndex: explicitlyChosen.index }) } : {}),
       ...(winner && best ? { best, bestRound: winner.index,
         ...(selected ? { selectedIndex: winner.index } : {}) } : {}),
     };
@@ -633,8 +662,13 @@ export async function executeWorkflowExperimentV1(
   if (input.phase === 'plan_candidate_check') return plan ? { plan } : {};
   const verified = plan ? await readCheck(checkBlocks.candidate) : undefined;
   const candidate = version(rule.conditions, observed, verified ? [verified] : []);
+  const measurementBase = primaryReading(rule.conditions, readings(input.retained ?? [], 'retained'))?.source.revision
+    ?? primaryReading(rule.conditions, readings(input.baseline, 'baseline'))?.source.revision;
+  const edited = candidate && await measurementChanged(rule.measurementFiles,
+    measurementBase, candidate.expected.basis.revision, readChangedPaths);
   const comparison = compareWorkflowGoalCandidatesV1({
     conditions: rule.conditions, baseline: version(rule.conditions, reference),
+    ...(edited && candidate ? { changedMeasurementIds: new Set([candidate.id]) } : {}),
     candidates: candidate ? [candidate] : [], repeat: { count: rule.repeats },
   });
   const winner = comparison.candidates.find(item => comparison.bestCandidateIds.includes(item.id));
@@ -647,7 +681,7 @@ export async function executeWorkflowExperimentV1(
   const outcome = winner ? 'gain' : 'miss';
   // This marker resets the trailing count of the previous sequence even when this round misses.
   const strike = winner ? 'gain' : rule.differentBeginning ? 'different_beginning' : 'miss';
-  const recent = [...(rule.previous?.recentLessons ?? []), input.build?.lesson ?? 'The build produced no candidate.'];
+  const recent = [...(rule.previous?.recentLessons ?? []), edited ? changedMeasurementLesson : input.build?.lesson ?? 'The build produced no candidate.'];
   const olderPart = recent.length > 2 ? recent.shift()!.split(/[.!?](?:\s|$)/u)[0]?.trim() : undefined;
   const olderLessons = [rule.previous?.olderLessons, olderPart].filter(Boolean).join(', ');
   return {

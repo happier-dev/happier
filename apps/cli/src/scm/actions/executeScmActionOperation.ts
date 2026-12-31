@@ -41,6 +41,7 @@ import { createNonRepositoryScmSnapshotResponse, notRepositoryResponse, runScmRo
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { captureScmComparison, readCapturedScmComparison, readCapturedScmComparisonFile, readCapturedScmComparisonPage, readCurrentWholeWorkingTreeComparison } from '@/scm/comparisons/captureScmComparison';
 import { findCapturedComparisonFile, projectCapturedComparison, projectCapturedScmOutput } from '@/scm/comparisons/projectCapturedComparison';
+import { readGitComparisonChangedPaths } from '@/scm/comparisons/readGitComparisonFiles';
 import type { ReadRepositoryCheckpointTranscriptPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
 import { readPullRequestComparisonHead, type ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmDiffSummaryResultAction } from './executeScmDiffSummaryResultAction';
@@ -403,6 +404,12 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 && sameStrictJsonValue(admittedSourceRead.sourceAction, request.source.locator.sourceAction)
                 ? admittedSourceRead.readPage : params.readPullRequestComparisonPage;
             try {
+                if (request.projection?.kind === 'changedPaths') {
+                    if (request.comparisonId || request.source?.kind !== 'revisionRange') return unavailable;
+                    const changedPaths = await readGitComparisonChangedPaths({ cwd: authorized.cwd, range: request.source,
+                        paths: request.projection.paths, signal: params.signal });
+                    return { success: true, changedPaths };
+                }
                 if (request.projection?.kind === 'pullRequestHead') {
                     if (request.comparisonId || request.source?.kind !== 'pullRequest') return unavailable;
                     const observation = await readPullRequestComparisonHead({ source: request.source, readPage: readPullRequestComparisonPage });
