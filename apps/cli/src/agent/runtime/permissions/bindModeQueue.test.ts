@@ -440,6 +440,35 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(isNextTurnContextQueuedPrompt(queued!.message)).toBe(true);
     expect(onPromptQueuedDuringTurn).not.toHaveBeenCalled();
   });
+  it.each([
+    { senderSessionId: 'reviewer' as const, expectedSource: 'reviewer' },
+    { senderSessionId: undefined, expectedSource: 'answer-input' },
+  ])('counts a held woken returned answer by $expectedSource when the sender is $senderSessionId', ({ senderSessionId, expectedSource }) => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    const heldReturnedAnswers: string[] = [];
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
+      holdReturnedAnswer: () => true,
+      onReturnedAnswerHeld: source => heldReturnedAnswers.push(source) });
+    const trusted = buildTrustedHostSessionInputAdmissionV1('agent');
+    const returnedAnswer = {
+      requestSessionId: 'reviewer', requestLocalId: 'review-input', outcome: 'answer' as const, delivery: 'wake' as const,
+      ...(senderSessionId ? { senderSessionId } : {}),
+    };
+    const request = SessionInputRequestV1Schema.parse({ ...trusted.request, returnedAnswer });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedMachine',
+      admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 'receiver', machineId: 'machine', installationId: 'installation' } });
+    const authority = settleSessionInputRequestV1({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt });
+    harness.emit({ role: 'user', localId: 'answer-input', pendingRequestedAction: { v: 1, kind: 'enqueue' },
+      content: { type: 'text', text: 'Use the smaller change.' }, inputAdmissionReceipt,
+      meta: withSessionInputAuthority({}, authority) });
+    const [queued] = queue.queue;
+    expect(queued?.message).toMatchObject({ localId: 'answer-input', returnedAnswer: { delivery: 'next_turn' } });
+    expect(heldReturnedAnswers).toEqual([expectedSource]);
+  });
   it.each(['wait', 'return'] as const)('frames an admitted Session %s with its exact reply custody', async mode => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
       batcher: combinePermissionModeQueuedPrompts,

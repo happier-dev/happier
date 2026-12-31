@@ -207,6 +207,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   inFlightSteer?: InFlightSteerController | null;
   turnRequester?: Pick<TurnRequester, 'observe'>;
   holdReturnedAnswer?: () => boolean;
+  /** Receives the helper the answer comes from, so its answer and its report count once. */
+  onReturnedAnswerHeld?: (source: string) => void;
   holdFollowDelivery?: (delivery: NonNullable<PermissionModeQueuedPrompt['followDeliveries']>[number], signal: AbortSignal) => boolean;
   manualCompaction?: ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   /** Session-scoped hold for an accepted seed whose metadata retirement has not succeeded. */
@@ -338,6 +340,10 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       && authority?.producer === 'sessionAction' && authority.caller?.kind === 'host' && opts.holdReturnedAnswer?.()
       ? { ...admittedAnswer, delivery: 'next_turn' as const }
       : admittedAnswer;
+    if (admittedAnswer && returnedAnswer !== admittedAnswer) {
+      const source = admittedAnswer.senderSessionId ?? message.localId;
+      if (source) opts.onReturnedAnswerHeld?.(source);
+    }
     const followsSessionPolicy = message[nativePendingVerifiedPresentWriter] === 'owner'
       && receipt.success && authority?.v === 1 && isTypedByPerson(authority, receipt.data)
       && !nobodyTyped && !authority.sourceSession && !authority.followDeliveryV1 && !authority.returnedAnswer

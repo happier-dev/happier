@@ -16,6 +16,8 @@ const storedToolInput = z.catch(z.any(), undefined);
 const AgentStateObjectSchema = z.looseObject({
     nativeCatalogChangesV1: z.optional(SessionNativeCatalogChangesV1Schema),
     workStatus: z.catch(z.nullish(SessionRuntimeWorkStatusV1Schema), null),
+    /** Finished helper results that wait for the person's next message after a Stop. */
+    heldContextCount: z.catch(z.optional(z.number().check(z.int(), z.nonnegative())), undefined),
     sessionAgentStatusV1: z.catch(z.optional(SessionAgentStatusV1Schema), undefined),
     // Protocol-owned schemas use Zod Mini, whose composition helpers live on the namespace.
     [CURRENT_SESSION_PRESENTATION_AGENT_STATE_KEY]: zMini.optional(CurrentSessionPresentationStateV1Schema),

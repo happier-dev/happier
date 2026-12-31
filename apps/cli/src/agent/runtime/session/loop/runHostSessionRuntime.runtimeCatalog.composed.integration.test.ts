@@ -20615,20 +20615,21 @@ describe('runHostSessionRuntime', () => {
       sourceClient.setExecutionRunWorkerUpdateSource(bridge);
       harness.session.hasPendingProviderInput = vi.fn(() => false);
       harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+      let agentState: import('@happier-dev/session-core/state').AgentState = {};
+      harness.session.getAgentState = vi.fn(() => agentState);
+      harness.session.updateAgentState = vi.fn(async (
+        updater: (state: import('@happier-dev/session-core/state').AgentState) => import('@happier-dev/session-core/state').AgentState,
+      ) => { agentState = updater(agentState); });
+      harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
       const turnId = 'lead-turn';
       harness.runtime.cancelTurn = vi.fn(async () => {
         harness.runtime.emitRuntimeMessage({ kind: 'turn-cancelled', sequence: 2, sessionId, emittedAtMs: 2, turnId, cause: 'unknown' });
         return 'runtime_reports_outcome';
       });
-      const result = 'The helper checked the report.';
-      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      const finishHelper = async (runId: string, result: string) => {
         const signal = new AbortController().signal;
-        harness.runtime.emitRuntimeMessage({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId, startedBy: 'provider' });
-        const abort = harness.handlers.get('abort');
-        if (!abort) throw new Error('Expected the Session to register its Stop handler');
-        await abort(undefined, { ...ownerRealtimeNetworkContext(sessionId, signal), callerAuthority: authority });
         const run: import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState = {
-          runId: 'helper-after-stop', callId: 'child-call', sidechainId: 'child-side', sessionId,
+          runId, callId: `${runId}-call`, sidechainId: `${runId}-side`, sessionId,
           depth: 0, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
           instructions: 'Check the report.', permissionMode: 'read_only', retentionPolicy: 'resumable',
           runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true, status: 'running', startedAtMs: 1,
@@ -20640,9 +20641,67 @@ describe('runHostSessionRuntime', () => {
           parentProvider: 'acme.parent', sendAcp: async () => undefined,
           enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: new Map(),
         });
+      };
+      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+        const signal = new AbortController().signal;
+        harness.runtime.emitRuntimeMessage({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId, startedBy: 'provider' });
+        const abort = harness.handlers.get('abort');
+        if (!abort) throw new Error('Expected the Session to register its Stop handler');
+        await abort(undefined, { ...ownerRealtimeNetworkContext(sessionId, signal), callerAuthority: authority });
+        await finishHelper('helper-after-stop-one', 'The first helper checked the report.');
         expect(await bridge.prepareWorkerUpdates(sessionId, { signal })).toEqual([
-          expect.objectContaining({ update: expect.objectContaining({ workerId: run.runId, ownerState: 'succeeded' }) }),
+          expect.objectContaining({ update: expect.objectContaining({ workerId: 'helper-after-stop-one', ownerState: 'succeeded' }) }),
         ]);
+        await params.prepareHostContext?.({ signal, requiredPrompt: 'Please continue.' });
+        if (authority === 'account_automation') {
+          expect(agentState.heldContextCount).toBeUndefined();
+          const waiting = new AbortController();
+          const takeWorker = harness.session.takeExecutionRunWorkerUpdate;
+          harness.session.takeExecutionRunWorkerUpdate = async (...args) => {
+            const report = await takeWorker(...args);
+            if (!report) waiting.abort();
+            return report;
+          };
+          const wake = await params.inputConsumer!.waitForNextInput({ abortSignal: waiting.signal });
+          expect(harness.session.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
+            expect.any(String), expect.objectContaining({ type: 'turn_cancelled', cause: 'unknown' }), expect.anything(),
+          );
+          expect(wake?.message.hostContextOnly?.kind).toBe('worker_update');
+          return;
+        }
+        await vi.waitFor(() => expect(agentState.heldContextCount).toBe(1));
+        await finishHelper('helper-after-stop-two', 'The second helper checked the report.');
+        await params.prepareHostContext?.({ signal, requiredPrompt: 'Please continue.' });
+        await vi.waitFor(() => expect(agentState.heldContextCount).toBe(2));
+        const [{ SessionFollowInputV1Schema }, admission] = await Promise.all([
+          import('@happier-dev/protocol/sessions/follow/sessionFollowInputV1'),
+          import('@happier-dev/protocol/sessions/messages/sessionInputAdmission'),
+        ]);
+        const followDelivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+          original: { sourceSessionId: 'managed-source', sourceTurn: { id: 'managed-turn', status: 'completed' } },
+          event: { kind: 'finished' } });
+        const trusted = admission.buildTrustedHostSessionInputAdmissionV1('agent');
+        const followRequest = admission.SessionInputRequestV1Schema.parse({ ...trusted.request, followDeliveryV1: followDelivery });
+        const followReceipt = admission.SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedMachine',
+          admittedTarget: { homeId: 'home', accountId: 'runtime-catalog-account', sessionId, machineId: 'machine-1', installationId: 'installation-1' },
+          followDeliveryV1: followDelivery, followRelations: [{ relation: 'manager', attachedAt: 1 }] });
+        const followAuthority = admission.settleSessionInputRequestV1({ request: followRequest,
+          currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: followReceipt });
+        const receive = harness.session.onUserMessage.mock.calls.at(-1)?.[0] as ((message: import('@/api/types').UserMessage) => boolean | void) | undefined;
+        if (!receive) throw new Error('Expected the real permission queue binding');
+        const returnedRequest = admission.SessionInputRequestV1Schema.parse({ ...trusted.request,
+          returnedAnswer: { requestSessionId: 'managed-source', requestLocalId: 'managed-answer-request', outcome: 'answer',
+            delivery: 'wake', senderSessionId: 'managed-source' } });
+        const returnedReceipt = admission.SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedMachine',
+          admittedTarget: { homeId: 'home', accountId: 'runtime-catalog-account', sessionId, machineId: 'machine-1', installationId: 'installation-1' } });
+        const returnedAuthority = admission.settleSessionInputRequestV1({ request: returnedRequest,
+          currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: returnedReceipt });
+        receive({ role: 'user', content: { type: 'text', text: 'The managed helper answer is ready.' }, localId: 'managed-return',
+          pendingRequestedAction: { v: 1, kind: 'enqueue' }, inputAdmissionReceipt: returnedReceipt,
+          meta: admission.withSessionInputAuthorityV1({}, returnedAuthority) });
+        receive({ role: 'user', content: { type: 'text', text: 'The managed helper report is ready.' }, localId: 'managed-follow',
+          inputAdmissionReceipt: followReceipt, meta: admission.withSessionInputAuthorityV1({}, followAuthority) });
+        await vi.waitFor(() => expect(agentState.heldContextCount).toBe(3));
         const waiting = new AbortController();
         const takeWorker = harness.session.takeExecutionRunWorkerUpdate;
         harness.session.takeExecutionRunWorkerUpdate = async (...args) => {
@@ -20650,24 +20709,30 @@ describe('runHostSessionRuntime', () => {
           if (!report) waiting.abort();
           return report;
         };
-        const wake = await params.inputConsumer!.waitForNextInput({ abortSignal: waiting.signal });
-        if (authority === 'account_automation') {
-          expect(harness.session.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
-            expect.any(String), expect.objectContaining({ type: 'turn_cancelled', cause: 'unknown' }), expect.anything(),
-          );
-          expect(wake?.message.hostContextOnly?.kind).toBe('worker_update');
-          return;
-        }
-        expect(wake).toBeNull();
+        const noWake = await params.inputConsumer!.waitForNextInput({ abortSignal: waiting.signal });
+        expect(noWake).toBeNull();
+        receive({ role: 'user', content: { type: 'text', text: 'Continue the Session.' }, localId: 'person-after-stop', meta: {} });
+        await params.inputConsumer!.waitForNextInput({ abortSignal: new AbortController().signal });
+        await vi.waitFor(() => expect(agentState.heldContextCount).toBeUndefined());
         expect(harness.session.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
           expect.any(String), expect.objectContaining({ data: expect.objectContaining({ type: 'worker-update' }) }), expect.anything(),
         );
         const prepared = await params.prepareHostContext?.({ signal, requiredPrompt: 'Please continue.' });
         expect(prepared?.workerUpdateEvents).toEqual([
-          expect.objectContaining({ update: expect.objectContaining({ workerId: run.runId, ownerState: 'succeeded' }) }),
+          expect.objectContaining({ update: expect.objectContaining({ workerId: 'helper-after-stop-one', ownerState: 'succeeded' }) }),
+          expect.objectContaining({ update: expect.objectContaining({ workerId: 'helper-after-stop-two', ownerState: 'succeeded' }) }),
         ]);
       };
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      const restarted = createHarness('session-1', { accountId: 'runtime-catalog-account' });
+      let restartedState: import('@happier-dev/session-core/state').AgentState = { heldContextCount: 9 };
+      restarted.session.getAgentState = vi.fn(() => restartedState);
+      restarted.session.updateAgentState = vi.fn(async (
+        updater: (state: import('@happier-dev/session-core/state').AgentState) => import('@happier-dev/session-core/state').AgentState,
+      ) => { restartedState = updater(restartedState); });
+      restarted.deps.runPermissionModePromptLoopFn = async params => { await params.onAfterStart?.(); };
+      await runHostSessionRuntime(restarted.opts, restarted.config, restarted.deps);
+      expect(restartedState.heldContextCount).toBeUndefined();
     } finally {
       envScope.restore();
       reloadConfiguration();

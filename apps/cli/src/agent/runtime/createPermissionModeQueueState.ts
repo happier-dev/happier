@@ -30,6 +30,7 @@ export function createPermissionModeQueueState(opts: {
   readManualCompactionAvailable?: () => boolean;
   onPersonInput?: (localId?: string | null) => void;
   holdReturnedAnswer?: () => boolean;
+  onReturnedAnswerHeld?: Parameters<typeof registerPermissionModeMessageQueueBinding>[0]['onReturnedAnswerHeld'];
   holdFollowDelivery?: Parameters<typeof registerPermissionModeMessageQueueBinding>[0]['holdFollowDelivery'];
   /**
    * Optional: provide a stable key used to batch messages and detect "effective" mode changes.
@@ -118,6 +119,7 @@ export function createPermissionModeQueueState(opts: {
     inFlightSteer: opts.inFlightSteer ?? null,
     turnRequester,
     holdReturnedAnswer: opts.holdReturnedAnswer,
+    onReturnedAnswerHeld: opts.onReturnedAnswerHeld,
     holdFollowDelivery: opts.holdFollowDelivery,
     replaySeedRetirement,
   });

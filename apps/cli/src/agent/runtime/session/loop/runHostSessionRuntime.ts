@@ -20,6 +20,7 @@ import { resolveWorkerReportHold } from '@/session/services/transcript/typedSend
 import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process/runnerAgentSessionBootstrap';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
+import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
 import { serveFailedStartupInputs, type FailedStartupInputDiagnostic, type FailedStartupInputs } from './serveFailedStartupInputs';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
@@ -1394,6 +1395,39 @@ async function runHostedSessionRuntime(
   let holdHelperResults: boolean | undefined;
   let stopSessionId: string | undefined;
   let inputResumingReports: string | undefined;
+  const heldWorkerContextKeys = new Set<string>();
+  const heldQueuedContextKeys = new Set<string>();
+  let lastPublishedHeldContextCount: number | undefined;
+  const publishHeldContextCount = (count: number): void => {
+    if (lastPublishedHeldContextCount === count) return;
+    const nothingPublished = !lastPublishedHeldContextCount && session.getAgentState?.()?.heldContextCount === undefined;
+    lastPublishedHeldContextCount = count;
+    if (count === 0 && nothingPublished) return;
+    updateAgentStateBestEffort(session, state => {
+      if (count === 0) {
+        const { heldContextCount: _heldContextCount, ...withoutHeldContextCount } = state;
+        return withoutHeldContextCount;
+      }
+      return { ...state, heldContextCount: count };
+    }, config.uiLogPrefix, 'held_context_count');
+  };
+  const publishTrackedHeldContextCount = (): void => {
+    publishHeldContextCount(new Set([...heldWorkerContextKeys, ...heldQueuedContextKeys]).size);
+  };
+  const trackHeldWorkerUpdate = (localId: string, held: boolean): void => {
+    if (held) heldWorkerContextKeys.add(localId);
+    else heldWorkerContextKeys.delete(localId);
+    publishTrackedHeldContextCount();
+  };
+  const trackHeldQueuedContext = (source: string): void => {
+    heldQueuedContextKeys.add(source);
+    publishTrackedHeldContextCount();
+  };
+  const clearTrackedHeldContext = (): void => {
+    heldWorkerContextKeys.clear();
+    heldQueuedContextKeys.clear();
+    publishHeldContextCount(0);
+  };
   const observePersonInput = (localId?: string | null) => {
     if (stopSessionId === session.sessionId && holdHelperResults) inputResumingReports = localId ?? undefined;
     setHoldHelperResults(false);
@@ -1402,6 +1436,7 @@ async function runHostedSessionRuntime(
     if (held || stopSessionId !== session.sessionId) inputResumingReports = undefined;
     stopSessionId = session.sessionId;
     holdHelperResults = held;
+    if (!held) clearTrackedHeldContext();
   };
   const allowWorkerEventWake = (event: ReturnType<typeof classifyWorkerUpdateEventV1>) =>
     stopSessionId !== session.sessionId || !holdHelperResults || (event !== 'finished' && event !== 'failed_or_stopped');
@@ -1413,6 +1448,8 @@ async function runHostedSessionRuntime(
     );
     if (!signal.aborted && target === session && (stopSessionId !== target.sessionId || holdHelperResults === undefined)) {
       setHoldHelperResults(held);
+    } else if (!signal.aborted && target === session && !held) {
+      clearTrackedHeldContext();
     }
   };
   let currentControlRpcRegistrar: ReturnType<typeof createSwapAwareRpcHandlerRegistrar> | null = null;
@@ -2506,6 +2543,13 @@ async function runHostedSessionRuntime(
       readWorkflowInputPort()?.prepareWorkerUpdates?.({ signal, maxUtf8Bytes: remainingBytes }) ?? [],
     ]);
     const executionRunWorkerUpdates = pendingExecutionRunWorkerUpdates.filter(item => signal.aborted || !acknowledgeRunAnswerAlreadyReturned(item));
+    if (includeExecutionRunWorkerUpdates && stopSessionId === session.sessionId && holdHelperResults) {
+      heldWorkerContextKeys.clear();
+      for (const item of [...executionRunWorkerUpdates, ...workflowWorkerUpdates]) {
+        if (!allowWorkerWake(item.update)) heldWorkerContextKeys.add(item.localId);
+      }
+      publishTrackedHeldContextCount();
+    }
     const resumingReports = localId !== undefined && localId === inputResumingReports && stopSessionId === session.sessionId;
     const workerCandidates = [
       ...executionRunWorkerUpdates,
@@ -2975,18 +3019,24 @@ async function runHostedSessionRuntime(
   };
 
   await restoreHelperReportHold(session, startupRegistrationLifetime.signal);
-  workerUpdatePublication = createHostWorkerUpdatePublication({ getSession: () => session, agentId: config.agentMessageType });
+  workerUpdatePublication = createHostWorkerUpdatePublication({
+    getSession: () => session,
+    agentId: config.agentMessageType,
+    onWorkerUpdate: event => trackHeldWorkerUpdate(event.localId, holdHelperResults === true && !allowWorkerWake(event.update)),
+  });
   workerUpdatePublication.bind(session);
   const { commitHostEvent: commitContextOnlyHostEvent, commitContextOnlyWorkerEvents, commitWorkerUpdateEvents } = workerUpdatePublication;
   const permissionModeState = createPermissionModeQueueStateFn({
     session,
     onPersonInput: observePersonInput,
     holdReturnedAnswer: () => !allowWorkerEventWake('finished'),
+    onReturnedAnswerHeld: trackHeldQueuedContext,
     holdFollowDelivery: (queued, signal) => {
       const delivery = queued.delivery;
       if (!('sourceTurn' in delivery.original) || !('event' in delivery)
         || !queued.followMatches?.some(match => match.kind === 'relation' && match.relation === 'manager')
         || allowWorkerEventWake(delivery.event.kind)) return false;
+      trackHeldQueuedContext(delivery.original.sourceSessionId);
       const target = session;
       void defaultSessionFollowContextReconciler({
         signal, followDeliveries: [queued], maxFollowContextUtf8Bytes: Number.POSITIVE_INFINITY,
