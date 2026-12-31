@@ -533,7 +533,7 @@ it.each([
                     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
                     expect(vendor.permissionRequests('turn/start').at(-1)).toMatchObject(target === 'read-only'
                         ? { approvalPolicy: 'never', permissions: ':read-only' }
-                        : { approvalPolicy: 'untrusted', approvalsReviewer: 'user' });
+                        : { approvalPolicy: 'on-request', approvalsReviewer: 'user' });
                     await vendor.finishTurn();
                 } finally {
                     hold.release();
