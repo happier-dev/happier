@@ -151,8 +151,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let pendingHistoryStart = 0; // First queued history item charged to pendingContextBytes.
   let turnMedia: TurnMedia = new Map();
   let latestPersonQuestion: Message | undefined;
-  const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
-  const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
+  const admitMessage = createIngressBudget(limits.maxMessagesPerSecond, limits);
+  const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond, limits);
 
   function trimHistory(fits: () => boolean, discard: (index: number) => void, firstProtectedIndex = Infinity): boolean {
     let start = 0;
@@ -720,7 +720,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           }
           // Automatic turns can stream silence indefinitely. Only an open turn
           // retains an uncommitted budget after the STT transport drains.
-          if (!detectTurns || input?.speaking || input?.partial || input?.committed) uncommittedAudioBytes += pcm.length;
+          // A dictation is one long turn: its lease ends it, not its length.
+          if (!dictation && (!detectTurns || input?.speaking || input?.partial || input?.committed)) uncommittedAudioBytes += pcm.length;
           usage.sttAudioBytes += pcm.length;
           const refusal = providerBudgetRefusal(usage, budget);
           if (refusal) {

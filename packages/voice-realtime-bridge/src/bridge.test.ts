@@ -710,6 +710,19 @@ it.each([false, true])('finalizes dictation without starting a conversation, inc
   await vi.waitFor(() => expect(f.closedLeases).toHaveLength(1));
 });
 
+it('keeps a dictation that is longer than the audio buffer while its sound is passed on', async () => {
+  const f = await fixture(10_000, false, { maxBufferedAudioBytes: 9600 });
+  const socket = f.connect('dictation-token');
+  await socket.event('session.created');
+  for (let frame = 1; frame <= 6; frame++) {
+    socket.send({ ...append, audio: Buffer.alloc(4800, 1).toString('base64') });
+    await vi.waitFor(() => expect(f.audioFrames() === frame || socket.events.some(event => event.type === 'error')).toBe(true));
+  }
+  expect(socket.events.find(event => event.type === 'error')).toBeUndefined();
+  socket.send(commit);
+  await socket.event('conversation.item.input_audio_transcription.completed');
+});
+
 it.each([false, true])('reuses Cartesia across clauses and turns, reconnecting only after a provider drop (%s)', async (drop) => {
   const f = await fixture(10_000, true);
   const client = f.connect();
@@ -1241,9 +1254,9 @@ it('passes a large user message and tool result within the aggregate context bud
 });
 
 it.each([
-  [{ maxAudioBytesPerSecond: 100 }, append, 1, 'voice_audio_rate_limit'],
+  [{ maxAudioBytesPerSecond: 100, maxBufferedAudioBytes: 96_000 }, append, 1, 'voice_audio_rate_limit'],
   [{ maxBufferedAudioBytes: 100 }, append, 1, 'voice_audio_buffer_limit'],
-  [{ maxMessagesPerSecond: 1 }, { type: 'output_audio_buffer.clear' }, 3, 'voice_message_rate_limit'],
+  [{ maxMessagesPerSecond: 1, maxBufferedAudioBytes: 96_000 }, { type: 'output_audio_buffer.clear' }, 3, 'voice_message_rate_limit'],
 ] as const)('stops clients exceeding an ingress limit', async (limits, event, count, code) => {
   const f = await fixture(10_000, false, limits);
   const client = f.connect();
@@ -1251,6 +1264,19 @@ it.each([
   for (let i = 0; i < count; i++) client.send(event);
   expect((await client.event('error')).error.code).toBe(code);
   expect(await client.closed).toBe(1008);
+});
+
+it('keeps the call when a line that stood still delivers the held sound at once', async () => {
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { streamTurns: true });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { turn_detection: { create_response: false } } });
+  await client.event('session.updated');
+  // Twenty seconds of PCM16 at 24 kHz in frames of 20 ms.
+  const frame = { ...append, audio: Buffer.alloc(960).toString('base64') };
+  for (let i = 0; i < 1000; i++) client.send(frame);
+  await vi.waitFor(() => expect(f.audioFrames() === 1000 || client.events.some(event => event.type === 'error')).toBe(true));
+  expect(client.events.find(event => event.type === 'error')).toBeUndefined();
 });
 
 it('keeps processing multiple speech turns across a silent stretch longer than the audio-buffer budget', async () => {
@@ -2023,7 +2049,7 @@ it('trims complete replayed exchanges and still limits ordinary control messages
   const now = performance.now();
   const clock = vi.spyOn(performance, 'now').mockReturnValue(now);
   cleanup.push(() => clock.mockRestore());
-  const f = await fixture(10_000, false, { maxContextBytes: 220, maxMessagesPerSecond: 2 });
+  const f = await fixture(10_000, false, { maxContextBytes: 220, maxMessagesPerSecond: 2, maxBufferedAudioBytes: 96_000 });
   const client = f.connect();
   await client.event('session.created');
   const latest = [
