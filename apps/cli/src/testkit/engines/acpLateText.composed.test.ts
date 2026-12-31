@@ -113,6 +113,47 @@ for (const { agent, engine, stop } of lateCloseRecordings) {
   );
 }
 
+it.each([{ surface: 'Session', open: openSession }, { surface: 'kept Run', open: startRun }])(
+  'keeps the start of a Gemini answer that streams across the old cancelled reply in a $surface',
+  async ({ open }) => {
+    const stoppedReply = Promise.withResolvers<() => Promise<void>>();
+    await withGeminiEngine(async fixture => {
+      const { vendor } = fixture;
+      const conversation = await open(fixture, 'First question');
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+        await vendor.replay!([
+          lateCloseUpdate('agent_message_chunk', 'Checking first'),
+          { method: 'session/update', params: { sessionId: '$conversation', update: {
+            sessionUpdate: 'tool_call', toolCallId: 'late-close-tool', title: 'Run command', kind: 'execute', status: 'pending',
+          } } },
+        ]);
+        await vi.waitFor(() => expect(conversation.shown()).toContain('late-close-tool'));
+        await vendor.replay!([
+          lateCloseUpdate('tool_call_update', 'completed'),
+          lateCloseReply('cancelled'),
+        ], true);
+        const replacement = conversation.sendWhileBusy('Next question', 'stop and send');
+        void replacement.catch(() => undefined);
+        const releaseStoppedReply = await stoppedReply.promise;
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 7_000 });
+        // Extend the recorded successor answer past the stopped prompt's reply.
+        await vendor.replay!([lateCloseUpdate('agent_message_chunk', 'The answer starts here')]);
+        await releaseStoppedReply();
+        await vendor.replay!([
+          lateCloseUpdate('agent_message_chunk', ' and keeps going.'),
+          lateCloseReply('end_turn'),
+        ]);
+        await replacement;
+        await vi.waitFor(() => expect(conversation.shown()).toContain('and keeps going.'));
+        expect(conversation.shown()).toContain('The answer starts here and keeps going.');
+      } finally {
+        await conversation.dispose();
+      }
+    }, stoppedReply.resolve);
+  },
+);
+
 it('shows Grok background replies independently of foreground answers in the Session', () => withGrokEngine(async engine => {
   const conversation = await openSession(engine, 'Start background work');
   try {

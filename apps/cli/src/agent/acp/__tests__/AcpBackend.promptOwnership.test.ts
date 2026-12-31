@@ -125,7 +125,7 @@ describe('AcpBackend raw prompt ownership', () => {
     expect(shown.join('')).toBe('the whole answer');
   });
 
-  it('shows the held answer and tools in order when the successor closes first', async () => {
+  it.each(['successor', 'cancelled reply'] as const)('shows the held answer and tools in order when the %s closes first', async (firstClose) => {
     const { backend, prompt, firstReply, secondReply } = createPendingPromptBackend();
     const shown: string[] = [];
     backend.onMessage(message => {
@@ -148,20 +148,29 @@ describe('AcpBackend raw prompt ownership', () => {
     await emitNotification(backend, { sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed', rawOutput: { text: 'Ready' } });
     await emitUpdate(backend, 'agent_message_chunk', 'Ready');
     expect(shown).toEqual(['first words']);
+    const expected = ['first words', 'Checking', 'tool-call read', 'tool-result read', 'Ready'];
+    if (firstClose === 'cancelled reply') {
+      firstReply.resolve({ stopReason: 'cancelled' });
+      await Promise.resolve();
+      await emitUpdate(backend, 'agent_message_chunk', 'Still streaming');
+      expected.push('Still streaming');
+      expect(shown).toEqual(expected);
+    }
     secondReply.resolve({ stopReason: 'end_turn' });
     await vi.advanceTimersByTimeAsync(0);
-    const expected = ['first words', 'Checking', 'tool-call read', 'tool-result read', 'Ready'];
     expect(shown).toEqual(expected);
 
-    await emitUpdate(backend, 'agent_message_chunk', 'late stopped words');
-    firstReply.resolve({ stopReason: 'cancelled' });
+    if (firstClose === 'successor') {
+      await emitUpdate(backend, 'agent_message_chunk', 'late stopped words');
+      firstReply.resolve({ stopReason: 'cancelled' });
+    }
     await vi.advanceTimersByTimeAsync(0);
     await cancellation;
     await successor;
     expect(shown).toEqual(expected);
   });
 
-  it('drops old words when the stopped reply closes before the successor answer streams', async () => {
+  it.each(['end_turn', 'error'] as const)('drops old words when the stopped reply ends with %s before the successor answer streams', async (result) => {
     const { backend, prompt, firstReply, secondReply } = createPendingPromptBackend();
     const shown: string[] = [];
     backend.onMessage(message => { if (message.type === 'model-output' && message.textDelta) shown.push(message.textDelta); });
@@ -176,7 +185,8 @@ describe('AcpBackend raw prompt ownership', () => {
     expect(prompt).toHaveBeenCalledTimes(2);
     await emitUpdate(backend, 'agent_message_chunk', 'late stopped words');
     expect(shown).toEqual(['first words']);
-    firstReply.resolve({ stopReason: 'cancelled' });
+    if (result === 'end_turn') firstReply.resolve({ stopReason: result });
+    else firstReply.reject(new Error('Stopped prompt failed'));
     await vi.advanceTimersByTimeAsync(0);
     await emitUpdate(backend, 'agent_message_chunk', 'successor ');
     expect(shown).toEqual(['first words', 'successor ']);

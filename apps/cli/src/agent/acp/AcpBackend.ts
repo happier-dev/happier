@@ -793,6 +793,7 @@ export class AcpBackend implements CatalogAcpBackend {
     source: 'live' | 'provider' | 'released';
     finishHold?: () => void;
   }>[] = [];
+  private publishingHeldPromptTurnUpdates: Promise<void> | null = null;
 
   /** Transport handler for agent-specific behavior */
   private readonly transport: TransportHandler;
@@ -2429,6 +2430,7 @@ export class AcpBackend implements CatalogAcpBackend {
     source: 'live' | 'provider' | 'released' = 'live',
     heldForTurn?: number,
   ): Promise<void> {
+    if (heldForTurn === undefined && this.publishingHeldPromptTurnUpdates) await this.publishingHeldPromptTurnUpdates;
     if (heldForTurn !== undefined && !this.isTurnGenerationAwaitingAnswer(heldForTurn)) return;
     const replayCapture = this.replayCapture;
     if (replayCapture && notification.sessionId !== replayCapture.sessionId) return;
@@ -3188,6 +3190,7 @@ export class AcpBackend implements CatalogAcpBackend {
     projectedOutcome?: AcpTurnOutcome,
   ): Promise<boolean> {
     const telemetry = readPromptUsage ? await readPromptUsage(promptResponse) : null;
+    if (source === 'primary' && this.publishingHeldPromptTurnUpdates) await this.publishingHeldPromptTurnUpdates;
     if (this.disposed) return true;
     // Completion evidence settles lifecycle before some Agents return prompt usage.
     if (telemetry) this.emit(telemetry);
@@ -3196,13 +3199,7 @@ export class AcpBackend implements CatalogAcpBackend {
 
     const stopReason = readPromptStopReason(promptResponse);
     if (source === 'primary' && stopReason !== null && this.heldPromptTurnUpdates.length > 0) {
-      const held = this.heldPromptTurnUpdates;
-      this.heldPromptTurnUpdates = [];
-      try {
-        for (const { notification, source } of held) await this.handleSessionUpdate(notification, source, turnGeneration);
-      } finally {
-        for (const update of held) update.finishHold?.();
-      }
+      await this.publishHeldPromptTurnUpdates(turnGeneration);
       if (!this.isTurnGenerationAwaitingAnswer(turnGeneration)) return true;
     }
     if (source === 'primary' && this.pendingPromptResponseTurnGeneration === turnGeneration) {
@@ -3464,21 +3461,41 @@ export class AcpBackend implements CatalogAcpBackend {
     if (request !== null && this.rawPromptRequest === request) {
       // The deadline releases dispatch. The first reply to close resolves the held updates.
       this.latePrecedingPromptReply = request;
-      void request.then(() => this.settleLatePrecedingPromptReply(request), () => this.settleLatePrecedingPromptReply(request));
+      void request.then(response => this.settleLatePrecedingPromptReply(request, response), () => this.settleLatePrecedingPromptReply(request));
       this.rawPromptRequest = null;
       this.rawPromptRequestTurnGeneration = null;
     }
   }
 
-  private settleLatePrecedingPromptReply(request: Promise<unknown>): void {
+  private settleLatePrecedingPromptReply(request: Promise<unknown>, response?: unknown): void {
     if (this.latePrecedingPromptReply !== request) return;
     this.latePrecedingPromptReply = null;
     // The successor already closed first. Its response handler owns the held updates.
     if (this.endedPromptTurnGeneration === this.turnGeneration) return;
-    this.discardHeldPromptTurnUpdates();
+    if (readPromptStopReason(response) === 'cancelled' && this.heldPromptTurnUpdates.length > 0) {
+      // Keep later live updates and the successor's reply behind the held updates.
+      const publishing = this.publishHeldPromptTurnUpdates(this.turnGeneration)
+        .catch(() => logger.debug('[AcpBackend] Failed to publish held prompt updates'));
+      this.publishingHeldPromptTurnUpdates = publishing;
+      void publishing.then(() => {
+        if (this.publishingHeldPromptTurnUpdates === publishing) this.publishingHeldPromptTurnUpdates = null;
+      });
+    } else {
+      this.discardHeldPromptTurnUpdates();
+    }
     if (this.prePromptResponseUpdateGuard === 'terminal') {
       this.prePromptResponseUpdateGuard = 'none';
       this.dropPromptTurnUpdatesUntilPromptResponse = false;
+    }
+  }
+
+  private async publishHeldPromptTurnUpdates(turnGeneration: number): Promise<void> {
+    const held = this.heldPromptTurnUpdates;
+    this.heldPromptTurnUpdates = [];
+    try {
+      for (const { notification, source } of held) await this.handleSessionUpdate(notification, source, turnGeneration);
+    } finally {
+      for (const update of held) update.finishHold?.();
     }
   }
 
