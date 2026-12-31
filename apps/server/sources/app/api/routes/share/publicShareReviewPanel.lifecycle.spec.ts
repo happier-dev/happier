@@ -11,6 +11,7 @@ import { sealPublicShareDataKeyV1 } from "@happier-dev/protocol/crypto/publicSha
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from "@happier-dev/protocol/runtime/input/composerAttachmentV1";
 import { createPublicShareReviewClient, type PublicShareGuestComment, type PublicShareReviewClient } from "./publicShareReviewClient";
 import { mountPublicShareReviewPanel } from "./publicShareReviewPanel";
+import { renderPublicShareViewerLandingHtml } from "./publicShareViewerLanding";
 import { encodeMarkdownTextQuoteAnchor } from "@happier-dev/protocol/artifacts/markdownTextQuoteAnchorV1";
 import { disposePublicShareViewerContent, renderPublicShareViewer } from "./publicShareViewerClient";
 
@@ -1227,6 +1228,19 @@ it("keeps a withdrawn reply draft without offering another send to its parent", 
     const recovered = panel.querySelector<HTMLTextAreaElement>('[data-comment-draft="withdrawn-reply"]')!;
     expect(recovered.value).toBe("Reply to keep");
     expect(recovered.readOnly).toBe(true);
+    // On a phone only the kept text stands under the list until it is closed, so the comments stay readable.
+    const phoneRules = [...renderPublicShareViewerLandingHtml({ entryUrl: "/viewer.js", delivery: "stored" })
+      .matchAll(/@media \(max-width:639px\) \{\n([\s\S]*?)\n\}/g)].map(match => match[1]).join("\n");
+    const phone = document.createElement("style");
+    phone.textContent = phoneRules;
+    panel.setAttribute("data-public-share-comments", "");
+    document.body.append(phone, panel);
+    onTestFinished(() => { phone.remove(); panel.remove(); });
+    const shown = (node: Element | null): boolean => node === null || (getComputedStyle(node).display !== "none" && shown(node.parentElement));
+    expect(shown(recovered)).toBe(true);
+    expect(shown(rootDraft)).toBe(false);
+    clickButton(recovered.parentElement!, "Cancel");
+    expect(shown(rootDraft)).toBe(true);
     expect(rootDraft.value).toBe("Unsent comment");
     clickButton(replyTo("Second topic"), "Reply");
     expect(replyTo("Second topic").querySelector("textarea")?.value).toBe("Other reply");

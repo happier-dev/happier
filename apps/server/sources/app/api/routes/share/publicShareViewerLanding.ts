@@ -6,6 +6,7 @@ const style = "/* The public reader: Happier's calm reading column (704px), its 
 const mobileReviewDraftStyle = `
 @media (max-width:639px) {
   [data-public-share-comments]:has([data-comment-draft="edit"]):not(:has([data-comment-draft="reply"])) [data-comments-footer] { display: none; }
+  [data-public-share-comments]:has([data-comment-draft^="withdrawn"]):not(:has([data-comment-draft="reply"])) [data-comments-footer] > div:last-child { display: none; }
   [data-public-share-comments]:has([data-comment-draft="reply"]) [data-comments-context],
   [data-public-share-comments]:has([data-comment-draft="reply"]) [data-comments-composer] > textarea,
   [data-public-share-comments]:has([data-comment-draft="reply"]) [data-comments-meta],
