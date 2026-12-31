@@ -8936,6 +8936,37 @@ describe("external Action execution authorization", () => {
                     readsOther: await read(otherReviewId, step, 'review.prepare_round'), changesOther: await change(otherReviewId, review, 1, step, 'review.prepare_round'),
                 }).toEqual({ reads: 200, settles: 200, readsOwn: 200, readsEarlier: 200, readsOther: 401, changesOther: 401 });
 
+                // A schedule the guest saved makes its Run itself, with an id of its own. Its steps start here too.
+                const automation = await db.automation.create({ data: { accountId: guest.id, name: 'Saved schedule', enabled: true,
+                    targetType: null, templateVersion: 1, templateCiphertext: '{}' } });
+                const trigger = await db.automationTrigger.create({ data: { automationId: automation.id, kind: 'schedule', scheduleKind: 'interval', everyMs: 60_000 } });
+                const { AutomationRunCauseSchema } = await import('@happier-dev/protocol');
+                const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+                const { encodeAutomationRunCause } = await import('@/app/automations/automationRunCauseCodec');
+                const scheduledFor = Date.now();
+                const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: trigger.id, triggerKind: 'schedule', triggerRevision: trigger.revision,
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+                    occurredAt: scheduledFor, evidence: { scheduledFor } });
+                const { id: dueRunId } = await db.automationRun.create({ data: { accountId: guest.id, automationId: automation.id, originKind: 'automation', ...encodeAutomationRunCause(cause),
+                    workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: 'accepted', workflowCheckpointEnvelope: 'begun', state: 'running',
+                    claimedByMachineId: machineId, scheduledAt: new Date(), dueAt: new Date(), leaseExpiresAt: new Date(Date.now() + 60_000),
+                    assignments: { create: { machineId, admittedMachineInstallationId: installationId, restrictedRunGrant: { keptStart: { v: 1, homeId,
+                        automationId: automation.id, actorAccountId: guest.id, custodianAccountId: shared.fixture.account.id, machineId, installationId,
+                        role: 'use', encryptionMode: 'plain', tokenEpoch: guest.tokenEpoch, frozen: { templateVersion: 1, armingGrantId: crypto.randomUUID(),
+                            stepActionIds: ['session.spawn_new'], keptMaterial: { mode: 'plain', partA: 'sealed', partB: null } } } } } } } });
+                const dueRecordId = crypto.randomUUID();
+                await db.workflowRunInvocation.create({ data: { id: dueRecordId, runId: dueRunId, sequence: 1n, memberOrdinal: 0n, lifecycle: 'running', contentEnvelope: 'step' } });
+                const dueKey = `workflow:${dueRunId}:${dueRecordId}`;
+                const duePath = bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new');
+                const dueBody = { v: 1, machineId, enrolledWorkflowRunStep: { runId: dueRunId, creationKey: dueKey }, envelope: { v: 1, requestId: dueKey,
+                    target: { kind: 'machine', machineId }, input: { creationKey: dueKey } } };
+                const dueMint = await app.inject({ method: 'POST', url: duePath, payload: dueBody, headers: { authorization: `Bearer ${computerBearer}`,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair: shared.fixture.keyPair, machineId, installationId, path: duePath, body: dueBody, nonce: crypto.randomUUID() }) } });
+                expect(dueMint.statusCode, dueMint.statusCode === 200 ? undefined : dueMint.body).toBe(200);
+                expect(dueMint.json()).toMatchObject({ binding: { accountId: guest.id, enrolledWorkflowRunStep: { runId: dueRunId, pressed: true },
+                    workflowStartRuns: { runId: dueRunId } } });
+
                 // This is the proof Home stores in a pressed Run's assignment. The installed executor
                 // can prepare the first Review step with it before that step is individually admitted.
                 const { prepareEnrolledRunAction } = await import('../../../../../../cli/src/daemon/workflows/heldWorkflowAction');

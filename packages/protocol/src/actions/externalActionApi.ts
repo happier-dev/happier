@@ -2039,7 +2039,8 @@ const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject
 }));
 
 const WorkflowStartRunsV1Schema = lazyZodSchema(() => z.strictObject({
-  runId: WorkflowDirectRunAdmissionIdV1Schema,
+  /** A step's Run may be one a schedule made, whose stored id isn't a UUID. */
+  runId: WorkflowRunIdV1Schema,
   sourceRunId: z.optional(WorkflowRunIdV1Schema),
   /** The Review this Run belongs to. Its record names the Run only after the start was accepted. */
   reviewId: z.optional(z.string().check(z.minLength(1))),
