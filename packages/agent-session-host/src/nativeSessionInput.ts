@@ -1,6 +1,6 @@
 import type { AgentStartSessionCallerV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { materializeActionRequestAttributionV1, sameActionRequestPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { DiscussionAddressingV1Schema, type DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/participants';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -46,13 +46,8 @@ export function resolveNativeSteerAuthority(
     steer: Pick<NativeInputCorrelation, 'inputId' | 'causalPermissionAuthority' | 'actionRequestAttributionV1'>,
     admittedAuthorityInputId?: string,
 ): Readonly<{ permissionAuthority: SessionInputCausalPermissionAuthorityV1 | undefined; inputId: string }> | null {
-    if (steer.actionRequestAttributionV1) {
-        const previous = admitted?.actionRequestAttributionV1?.requester;
-        const requested = steer.actionRequestAttributionV1.requester;
-        if (previous?.serverId !== requested?.serverId || previous?.accountId !== requested?.accountId
-            || admitted?.actionRequestAttributionV1?.fromAnotherPerson !== steer.actionRequestAttributionV1.fromAnotherPerson) return null;
-        if (!admitted) return null;
-    }
+    if (steer.actionRequestAttributionV1
+        && (!admitted || !sameActionRequestPersonV1(admitted.actionRequestAttributionV1, steer.actionRequestAttributionV1))) return null;
     const turnAuthority = admitted?.causalPermissionAuthority;
     const requested = steer.causalPermissionAuthority;
     const inheritedInputId = admittedAuthorityInputId ?? admitted?.inputId ?? steer.inputId;

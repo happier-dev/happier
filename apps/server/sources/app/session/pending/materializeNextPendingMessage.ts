@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
-
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { teamReachAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
@@ -15,7 +13,7 @@ import { pendingPublicationResult, type PendingPublicationFields } from "./pendi
 import { activePendingMessageWhere, ordinaryPendingMessageWhere, readPendingCustodyDeliveryStatusesInTx, readPendingQueueCountsInTx } from "./pendingQueueVisibility";
 import { isSessionCredentialRefusal } from '@/app/session/turns/decideSessionTurnMutation';
 import { parseStoredSessionRuntimeIssue } from '@/app/session/turns/parseSessionTurnState';
-import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import type { PendingClaimCustody, PendingTogetherClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import type { CurrentSessionPublisherAuthority } from "@/app/presence/sessionPublisherPresence";
 import {
@@ -61,7 +59,7 @@ import {
 } from "@/app/session/pending/selectPendingProviderInvocation";
 import { reconcilePendingActivationAuthorizationForRemovedRequestInTx } from "@/app/session/pending/pendingActivationAuthorization";
 import { isSessionFollowReport } from '@/app/session/follow/sessionFollowRuleProgress';
-import { readStoredSessionInputAdmissionReceipt, readVerifiedSessionInputActorAccountId, isSessionInputTargetCurrentForPublisherInTx } from '@/app/session/messages/sessionInputAdmission';
+import { readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx } from '@/app/session/messages/sessionInputAdmission';
 import { settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
@@ -70,7 +68,7 @@ import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sess
 import type { PendingClaimRetainedContext } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import type { PendingClaimCollectionDeferred } from '@happier-dev/protocol/sessions/pending/pendingClaimCollectionV1';
 import { isRetainedPendingContextForPublisherInTx, readPendingFollowWakeCoalescingSource, readRetainedPendingCollectionRights } from './retainedPendingContext';
-import { readPendingCollectionCandidatesInTx, samePendingCollectionRights, type PendingCollectionRights } from './pendingSessionMessageCollection';
+import { readPendingCollectionCandidatesInTx, readPendingTogetherCandidatePredicate, samePendingCollectionRights, type PendingCollectionRights } from './pendingSessionMessageCollection';
 
 type RecipientCursor = SessionRecipientCursor;
 class PublisherAuthorityLostError extends Error {}
@@ -80,6 +78,7 @@ const pendingMessageEligibleForMaterializationWhere = {
 };
 const pendingClaimCandidateSelect = {
     localId: true, messageRole: true, requestedAction: true, providerAction: true, inputAdmissionReceipt: true,
+    replySourceSessionId: true, replySourceTurnId: true,
     predecessorLocalId: true, autonomousExchangeCause: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true, position: true, createdAt: true, updatedAt: true,
 } as const;
 export type PendingMaterializationDeliveryStateMode = "provider";
@@ -481,8 +480,7 @@ type MaterializeNextPendingMessageParams = Readonly<{
     retainedContext?: PendingClaimRetainedContext;
     collectAfterMinutes?: number | null;
     waitingSendNowLocalIds?: readonly string[];
-    togetherWithLocalId?: string;
-}> & PendingClaimCustody;
+}> & PendingClaimCustody & PendingTogetherClaim;
 
 export async function materializeNextPendingMessage(
     params: MaterializeNextPendingMessageParams,
@@ -838,13 +836,11 @@ async function materializePendingTargetInTx(
                         ],
                     }, select: { inputAdmissionReceipt: true } })
                 : null;
-            const openingReceipt = readStoredSessionInputAdmissionReceipt(openingInput?.inputAdmissionReceipt);
-            const readTogetherActor = (receipt: SessionInputAdmissionReceiptV1 | null | undefined) => {
-                if (!receipt || receipt.sentByEmbedVisitor || receipt.followDeliveryV1 || receipt.nextTurnNote
-                    || (receipt.issuer === 'authenticatedAccount' ? receipt.eventKind : receipt.discussionAddressing)) return null;
-                return readVerifiedSessionInputActorAccountId(receipt);
-            };
-            const openingActor = readTogetherActor(openingReceipt);
+            const canSteerWaitingInput = readPendingTogetherCandidatePredicate(
+                openingInput?.inputAdmissionReceipt,
+                ordinarySessionClaim ? sessionId : undefined,
+                ordinarySessionClaim && params.togetherSessionPeersOnly === true,
+            );
 
             const visibleCandidates = (rows: NonNullable<typeof targetCandidates>) => rows.filter(row => {
                 // C7-held Discussion originals already have protected Pending
@@ -975,7 +971,7 @@ async function materializePendingTargetInTx(
                         select: pendingClaimCandidateSelect,
                     }));
                 }
-                if (openingActor) {
+                if (canSteerWaitingInput) {
                     // A FIFO head with a non-delivering row already supplies all ties for steering.
                     let tied = headCandidates;
                     if (earliestExact || explicitActionsOnly
@@ -1005,12 +1001,7 @@ async function materializePendingTargetInTx(
                 allowConditionalSteerPriority: params.targetExecutionRunId !== null,
                 allowBackgroundSteering: ordinarySessionClaim,
                 waitingSendNowLocalIds: params.waitingSendNowLocalIds?.length ? new Set(params.waitingSendNowLocalIds) : undefined,
-                ...(openingActor ? { canSteerWaitingInput: (candidate) => {
-                    const receipt = readStoredSessionInputAdmissionReceipt(candidate.inputAdmissionReceipt);
-                    return readTogetherActor(receipt) === openingActor
-                        && isDeepStrictEqual(receipt?.admittedTarget, openingReceipt?.admittedTarget)
-                        && isDeepStrictEqual(receipt?.callerInputConstraints, openingReceipt?.callerInputConstraints);
-                } } : {}),
+                canSteerWaitingInput,
                 readRuntimeActivity,
             });
             let invocationSelection = selectInvocation(pendingCandidates);

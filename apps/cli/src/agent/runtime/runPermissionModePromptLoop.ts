@@ -92,7 +92,7 @@ import { projectProviderFailureSourceLocations } from '@/providers/diagnostics';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import type { AgentCompositionToolSelection } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import type { HostPreparedContext } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
-import type { TurnRequester } from '@/agent/runtime/session/turn/turnRequester';
+import { readTogetherOpeningLocalId, type TurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createPromptCompositionScope, type PromptPlanComposition } from '@/agent/prompting/promptComposition';
 import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import type { ReadyNotificationTurnContext } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
@@ -2152,7 +2152,7 @@ export async function runPermissionModePromptLoop(opts: {
         if (typeof readyTurnContext === 'function') readReadyTurnContext = readyTurnContext;
         opts.runtime.beginTurnLifecycle();
         beganTurn = true;
-        const togetherOpeningLocalId = message.message.opensPendingDrain ? localId ?? undefined : undefined;
+        const togetherOpeningLocalId = readTogetherOpeningLocalId(message.message, localId, requestedBy, opts.session);
         startActiveTurnPendingPump(togetherOpeningLocalId);
         const acknowledgeHostContextAccepted = (pendingSettlement?: Promise<void>): void => {
           if (!localId) return;

@@ -1,5 +1,7 @@
+import { resolveNativeSteerAuthority } from '@happier-dev/agent-session-host/nativeSessionInput';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,8 +12,12 @@ import { Server, type Socket } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import {
   AccountSettingsSchema,
+  FeaturesResponseSchema,
+  PendingMessageRequestedActionV1Schema,
   decodeBase64,
   encodeBase64,
   SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
@@ -23,14 +29,14 @@ import {
 } from '@happier-dev/protocol';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { deriveSessionInputActionRequestAttributionV1, OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import type { MachineReachV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import { readSessionInputRequestV1, settleSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { projectSettledSessionInputMeta, readSessionInputAuthority, readSessionInputRequest, readSessionInputRequestV1, settleSessionInputRequest, settleSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import {
   createLightSqliteHarness,
   type LightSqliteHarness,
@@ -53,7 +59,8 @@ import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { materializeNextPendingMessage } from '@/app/session/pending/materializeNextPendingMessage';
-import { resolveAcceptedPendingDelivery, updatePendingRequestedAction } from '@/app/session/pending/pendingMessageService';
+import { readPendingCollectionRights, samePendingCollectionRights } from '@/app/session/pending/pendingSessionMessageCollection';
+import { blockPendingDelivery, resolveAcceptedPendingDelivery, updatePendingRequestedAction } from '@/app/session/pending/pendingMessageService';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import {
@@ -76,6 +83,16 @@ import { machinesRoutes } from '../machines/machinesRoutes';
 import { sessionRoutes } from '../session/sessionRoutes';
 import { sessionPendingRoutes } from '../session/pendingRoutes';
 import { ApiMachineClient } from '../../../../../../cli/src/api/apiMachine';
+import { ApiSessionClient } from '../../../../../../cli/src/api/session/sessionClient';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
+import { bootstrapAccountSettingsContext } from '../../../../../../cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '../../../../../../cli/src/testkit/backends/apiSessionSocketHarness';
+import { createPlainSessionFixture } from '../../../../../../cli/src/testkit/backends/sessionFixtures';
+import { registerPermissionModeMessageQueueBinding } from '../../../../../../cli/src/agent/runtime/permissions/bindModeQueue';
+import { MessageQueue2 } from '../../../../../../cli/src/agent/runtime/modeMessageQueue';
+import type { PermissionModeQueuedPrompt, PermissionModeQueuedPromptMode } from '../../../../../../cli/src/agent/runtime/permissions/queuedPrompt';
+import { UserMessageSchema, type UserMessage } from '../../../../../../cli/src/api/types';
+import { createTurnRequester, readTogetherOpeningLocalId } from '../../../../../../cli/src/agent/runtime/session/turn/turnRequester';
 import { buildAcpAgentMessageEnvelope } from '../../../../../../cli/src/api/session/acpMessageEnvelope';
 import { resolveAcpSessionMessageRole } from '../../../../../../cli/src/api/session/messageRole';
 import { encryptWithDataKey } from '../../../../../../cli/src/api/encryption';
@@ -92,6 +109,7 @@ import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/
 import { readMachineSelectorIds } from '../../../../../../cli/src/daemon/externalActions/reconcileExternalActionTarget';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { sendSessionMessage } from '../../../../../../cli/src/session/services/sendSessionMessage';
 import { createCliApprovalsArtifactStore } from '../../../../../../cli/src/session/actions/approvals/artifactStore';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '../../../../../../cli/src/settings/actionsSettingsProvider';
@@ -128,7 +146,14 @@ describe('Agent Session message to a Session on another Machine', () => {
     await harness?.close();
   });
 
-  async function journey(mode: 'plain' | 'e2ee' = 'plain') {
+  const sourceTurnId = 'turn-1';
+  const sourceInputId = 'input-1';
+
+  async function journey(mode: 'plain' | 'e2ee' = 'plain', options?: {
+    sameMachine: boolean;
+    allowAgentSend: boolean;
+    borrowedSource?: boolean;
+  }) {
     const accountKeys = mode === 'e2ee' ? nacl.box.keyPair() : null;
     const account = await db.account.create({
       data: { publicKey: null, encryptionMode: mode, ...(accountKeys ? createSignedAccountContentBinding(accountKeys.publicKey) : {}) },
@@ -246,9 +271,14 @@ describe('Agent Session message to a Session on another Machine', () => {
       return session;
     };
     const m1 = await createMachine(account.id, 'm1');
-    const m2 = await createMachine(account.id, 'm2');
+    const m2 = options?.sameMachine ? m1 : await createMachine(account.id, 'm2');
     const foreignMachine = await createMachine(otherAccount.id, 'foreign');
-    const s1 = await createSession(account.id, m1, accountKeys ? nacl.randomBytes(32) : null);
+    const s1 = await createSession(options?.borrowedSource ? otherAccount.id : account.id, m1,
+      accountKeys ? nacl.randomBytes(32) : null);
+    if (options?.borrowedSource) {
+      await db.machineGrant.create({ data: { principalKind: 'account', machineId: m1.id,
+        accountId: otherAccount.id, accessLevel: 'view', createdByAccountId: account.id } });
+    }
     const s2 = await createSession(account.id, m2, sessionKey);
     const foreign = await createSession(otherAccount.id, foreignMachine);
     const hosts = new Map([
@@ -401,12 +431,17 @@ describe('Agent Session message to a Session on another Machine', () => {
     let lastAdmission:
       | Parameters<ApiMachineClient['enqueueSessionPendingByMachine']>
       | undefined;
+    const senderToken = options?.borrowedSource
+      ? await auth.createToken(s1.accountId, undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' })
+      : token;
+    const senderCredentials = { token: senderToken, encryption: null };
     const execute = createDaemonSessionAccountActionExecutor({
       serverId,
       serverHttpBaseUrl,
-      token,
-      credentials,
+      token: senderToken,
+      credentials: senderCredentials,
       machineId: m1.id,
+      ...(options?.borrowedSource ? { anotherAccountSession: true } : {}),
       // As the daemon preparer does: a root is minted for the Machine the executor
       // routed it to, else for the one its input names, else for the caller's own
       // Machine, always with m1 as its source.
@@ -424,10 +459,10 @@ describe('Agent Session message to a Session on another Machine', () => {
             target,
             machineId,
             sourceMachineId: m1.id,
-            accountId: account.id,
+            accountId: s1.accountId,
             accountEncryptionMode: 'plain',
-            tokenEpochHint: account.tokenEpoch,
-            token,
+            tokenEpochHint: options?.borrowedSource ? otherAccount.tokenEpoch : account.tokenEpoch,
+            token: senderToken,
             serverId,
             serverIdentityId: homeId,
             serverHttpBaseUrl,
@@ -442,7 +477,7 @@ describe('Agent Session message to a Session on another Machine', () => {
       },
       createExecutor: (getCurrentTurnWorkDepth) =>
         createCliActionExecutorFromCredentials({
-          credentials,
+          credentials: senderCredentials,
           machineId: m1.id,
           serverId,
           serverApiUrl: serverHttpBaseUrl,
@@ -456,7 +491,10 @@ describe('Agent Session message to a Session on another Machine', () => {
               actionsSettingsV1: { v: 1, actions: { 'session.stop': {
                 enabledPlacements: [], disabledSurfaces: [], disabledPlacements: [],
                 approvalRequiredSurfaces: [], toolExposureModes: {},
-              } }, approvalWaivedSurfaces: { 'machines.terminal.write': ['agent'] } },
+              } }, approvalWaivedSurfaces: {
+                'machines.terminal.write': ['agent'],
+                ...(options?.allowAgentSend ? { 'session.message.send': ['agent'] } : {}),
+              } },
             }),
           }),
           pluginActionExecutionOwner: 'current_process',
@@ -479,8 +517,8 @@ describe('Agent Session message to a Session on another Machine', () => {
         }),
     });
     const witness: Operation['witness'] = {
-      turnId: 'turn-1',
-      inputId: 'input-1',
+      turnId: sourceTurnId,
+      inputId: sourceInputId,
       userMessageSeq: 1,
       userMessageSeqs: [1],
       workDepth: 0,
@@ -525,6 +563,15 @@ describe('Agent Session message to a Session on another Machine', () => {
     const callForPerson = (accountId: string, actionId: string, input: Record<string, unknown>) => callIn({ ...witness,
       actionRequestAttributionV1: { requestRef: 'input-1', requester: { serverId: homeId, accountId },
         persona: { serverId: homeId, sessionId: s1.id }, origin: null } }, actionId, input);
+    const sendOwnerMessage = async (message: string) => {
+      const ownerCredentials = { token: await auth.createToken(account.id, undefined, {
+        signIn: 'new', kind: 'account', authority: 'present_user',
+      }), encryption: null, credentialProvenance: 'stored_session' as const };
+      return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => sendSessionMessage({
+        credentials: ownerCredentials, idOrPrefix: s2.id, serverId, serverIdentityId: homeId,
+        message, wait: false, timeoutMs: 5_000,
+      }));
+    };
     const pending = (sessionId: string) =>
       db.sessionPendingMessage.findMany({
         where: { sessionId },
@@ -538,6 +585,7 @@ describe('Agent Session message to a Session on another Machine', () => {
       s2,
       foreign,
       app,
+      serverHttpBaseUrl,
       enqueueCollectionMachineInput,
       async enqueueEncryptedCollectionOriginal(options?: { reply?: SessionPendingEnqueueByMachineRequestV1['reply'] }) {
         if (!sessionKey) throw new Error('A ciphertext original needs the receiving Session data key');
@@ -553,19 +601,23 @@ describe('Agent Session message to a Session on another Machine', () => {
       },
       async enqueueCollectionHttpInput(source: typeof s1 | null, text: string, options?: {
         admission?: Parameters<typeof buildProtectedSessionInputTextRecordV1>[0]['admission'];
+        personAccountId?: string;
         reply?: SessionPendingEnqueueByMachineRequestV1['reply'];
+        reverse?: true;
+        localId?: string;
       }) {
-        const callerToken = await auth.createToken(source?.accountId ?? account.id, undefined, {
+        const callerToken = await auth.createToken(source?.accountId ?? options?.personAccountId ?? account.id, undefined, {
           signIn: { none: 'readiness' },
           ...(source ? { kind: 'terminal', authority: 'account_automation' } : { kind: 'account', authority: 'present_user' }),
         });
-        const localId = crypto.randomUUID();
+        const localId = options?.localId ?? crypto.randomUUID();
+        const [targetSession, targetMachine] = options?.reverse ? [s1, m1] : [s2, m2];
         const admission = options?.admission ?? (source ? buildTrustedHostSessionInputAdmissionV1('agent') : undefined);
         const response = await app.inject({
-          method: 'POST', url: `/v2/sessions/${s2.id}/pending`,
+          method: 'POST', url: `/v2/sessions/${targetSession.id}/pending`,
           headers: { authorization: `Bearer ${callerToken}`, 'x-happier-account-stored-content-protocol': '4',
             ...(source ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation', 'x-test-verified-session-origin': source.id } : {}) },
-          payload: { localId, messageRole: 'user', usageTimingV1: null, targetMachineId: m2.id,
+          payload: { localId, messageRole: 'user', usageTimingV1: null, targetMachineId: targetMachine.id,
             requestedAction: { v: 1, kind: 'enqueue' },
             ...(source ? { mayWait: true } : {}),
             ...(options?.reply ? { reply: options.reply } : {}),
@@ -575,7 +627,7 @@ describe('Agent Session message to a Session on another Machine', () => {
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({ didWrite: true });
         if (source) {
-          const original = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: s2.id, localId } } });
+          const original = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: targetSession.id, localId } } });
           expect(original.inputAdmissionReceipt).toMatchObject({ mayWait: true, collectionAccountId: source.accountId });
         }
         return localId;
@@ -612,6 +664,9 @@ describe('Agent Session message to a Session on another Machine', () => {
       }; },
       call,
       callForPerson,
+      sendOwnerMessage,
+      sendForTurn: (turn: Partial<Operation['witness']>, input: Record<string, unknown>) =>
+        callIn({ ...witness, ...turn }, 'session.message.send', input),
       pending,
       requests,
       admissions,
@@ -771,19 +826,20 @@ describe('Agent Session message to a Session on another Machine', () => {
           }));
       },
       /** The Asks this Home holds, and the owner's own signed-in decision about one, as their App sends it. */
-      connectOwnerApprovals: async () => {
+      connectOwnerApprovals: async (surface: 'ui' | 'rpc' = 'ui') => {
         const signedIn = { token: await auth.createToken(account.id, undefined, {
           signIn: 'new', kind: 'account', authority: 'present_user' }), encryption: null };
         const store = createCliApprovalsArtifactStore({ credentials: signedIn, credentialsServerId: serverId, serverHttpBaseUrl });
         const executor = createCliActionExecutorFromCredentials({ credentials: signedIn, machineId: m1.id, serverId,
           serverApiUrl: serverHttpBaseUrl, serverIdentityId: homeId, pluginActionExecutionOwner: 'current_process',
           externalActionMachineRequestPrivateKey: m1.keys.secretKey, externalActionMachineInstallationId: m1.installationId,
-          actionsSettingsProvider: createActionSettingsProvider({ accountSettings: AccountSettingsSchema.parse({}) }) });
+          actionsSettingsProvider: createActionSettingsProvider({ accountSettings: AccountSettingsSchema.parse({}) }),
+          machineAdmissionTransport: (request, options) => machineClient.enqueueSessionPendingByMachine(request, options) });
         return {
           list: async () => (await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.approvalsList({ serverId }))).items,
           read: (artifactId: string) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.approvalsGet({ artifactId, serverId })),
           approve: (artifactId: string) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => executor.execute('approval.request.decide',
-            { artifactId, decision: 'approve' }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            { artifactId, decision: 'approve' }, { surface, authority: 'present_user', actionCaller: { kind: 'host' },
               serverId, serverIdentityId: homeId, runtimeAccountId: account.id })),
         };
       },
@@ -812,16 +868,115 @@ describe('Agent Session message to a Session on another Machine', () => {
     const connection = { connectionType: 'session-scoped' as const, socket, userId: f.account.id,
       sessionId: binding.sessionId, machineId: binding.machineId } as unknown as Parameters<typeof sessionUpdateHandler>[2];
     sessionUpdateHandler(f.account.id, socket as unknown as Socket, connection, { presence, binding });
+    async function requestThroughSocket(event: string, input: unknown) {
+      let response: unknown;
+      await getSocketHandler(socket, event)(input, (value: unknown) => { response = value; });
+      return response;
+    }
     return { actorUserId: f.account.id, sessionId: binding.sessionId,
       publisherAuthority: { ...binding, committedFence: publisher.committedFence },
+      requestThroughSocket,
       async claimThroughSocket(options: Readonly<Record<string, unknown>>) {
-        let response: unknown;
-        await getSocketHandler(socket, 'pending-materialize-next')({
-          sid: binding.sessionId, ...options,
-        }, (value: unknown) => { response = value; });
-        return response;
+        return await requestThroughSocket('pending-materialize-next', { sid: binding.sessionId, ...options });
       },
     };
+  }
+
+  type QueueDrainMode = 'one_at_a_time' | 'drain_all';
+  const queueDrainModes = ['one_at_a_time', 'drain_all'] as const;
+
+  async function connectActivePendingReceiver(
+    f: Awaited<ReturnType<typeof journey>>,
+    receiver: Awaited<ReturnType<typeof registerCollectionPublisher>>,
+    mode: QueueDrainMode,
+    turnId: string,
+  ) {
+    const opening = await db.sessionTurn.findFirstOrThrow({ where: { sessionId: receiver.sessionId, turnId } });
+    const credentials = { token: await auth.createToken(f.account.id, undefined, {
+      signIn: 'new', kind: 'account', authority: 'present_user',
+    }), encryption: null, credentialProvenance: 'stored_session' as const };
+    const settingsWrite = await f.app.inject({
+      method: 'POST', url: '/v2/account/settings',
+      headers: { authorization: `Bearer ${credentials.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+      payload: { expectedVersion: 0, content: { t: 'plain', v: mode === 'drain_all' ? { sessionPendingQueueDrainMode: mode } : {} } },
+    });
+    expect(settingsWrite.statusCode, settingsWrite.body).toBe(200);
+    expect(settingsWrite.json()).toMatchObject({ success: true });
+    const account = await runWithServerHttpBaseUrl(f.serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
+      credentials, mode: 'blocking', refresh: 'force', allowCacheFallback: false,
+      publication: 'invocation', expectedAccountEncryptionMode: 'plain',
+    }));
+    expect(account.source).toBe('network');
+    expect(account.settings.sessionPendingQueueDrainMode).toBe(mode);
+    const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse(
+      (await f.app.inject({ method: 'GET', url: '/v1/features' })).json(),
+    ) };
+    const machineId = receiver.publisherAuthority.machineId;
+    const agentState = { capabilities: { inFlightSteerAvailable: true } };
+    const { agentStateVersion } = await db.session.update({
+      where: { id: receiver.sessionId },
+      data: { agentState: JSON.stringify(agentState), agentStateVersion: { increment: 1 } },
+      select: { agentStateVersion: true },
+    });
+    let claim: unknown;
+    let claimInput: unknown;
+    const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, input) => {
+      if (event === 'pending-materialize-next') {
+        claimInput = input;
+        claim = await receiver.requestThroughSocket(event, input);
+        return claim;
+      }
+      if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+        return await receiver.requestThroughSocket(event, input);
+      }
+      return resolveApiSessionSocketDefaultAck(event, input);
+    } });
+    const client = new ApiSessionClient(credentials.token, createPlainSessionFixture({
+      id: receiver.sessionId, metadata: createTestMetadata({ machineId }),
+      latestTurnStatus: opening.status === 'in_progress' ? opening.status : null,
+      latestTurnStatusObservedAt: Number(opening.updatedAt),
+      agentState, agentStateVersion,
+    }), {
+      localMachineId: machineId, metadataAuthority: { kind: 'owner', credentials },
+      durableMutationDeliveryInitiallyActive: false,
+      actionsSettingsProvider: createActionSettingsProvider({ credentials, getAccountSettings: () => account.settings }),
+      getServerFeaturesSnapshot: () => features,
+      transport: {
+        serverId: await getOrCreateServerIdentityId(), serverUrl: f.serverHttpBaseUrl,
+        createAccountUpdatesSocket: () => createApiSessionSocketStub({ connected: true }),
+        createSessionSocketTransport: () => ({ socket, transport: createSocketTransportAdapter(socket) }),
+      },
+    });
+    try {
+      await new Promise<void>(resolve => client.once('session-sync-server-contract', resolve));
+      return {
+        onUserMessage: (deliver: (message: UserMessage) => void) => client.onUserMessage(deliver),
+        async claim(marker: string | undefined, signal: AbortSignal) {
+          claim = undefined;
+          claimInput = undefined;
+          const result = await client.materializeNextPendingMessageSafely({
+            deliveryTiming: 'after_foreground_ready', collectAfterMinutes: 0,
+            ...(marker ? { togetherTurn: { localId: marker, signal } } : {}),
+          });
+          expect(claim, JSON.stringify(result)).toBeDefined();
+          expect(claimInput).toMatchObject({ sid: receiver.sessionId, foregroundState: 'active_steerable' });
+          return claim;
+        },
+        close: () => client.close(),
+      };
+    } catch (error) {
+      await client.close();
+      throw error;
+    }
+  }
+
+  async function enqueueTogetherQuestion(f: Awaited<ReturnType<typeof journey>>) {
+    const sourceSession = { sourceSessionId: f.s1.id, sourceTurnId, sourceInputId, via: 'action' } as const;
+    const mode = 'return';
+    const host = buildTrustedHostSessionInputAdmissionV1('agent');
+    return await f.enqueueCollectionMachineInput({ t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+      text: 'Can you check this?', admission: { ...host, request: { ...host.request, sourceSession, replyIntent: { mode } } },
+    }) }, { reply: { mode, sourceSession } });
   }
 
   async function grantSharedCollectionAccess(f: Awaited<ReturnType<typeof journey>>) {
@@ -830,6 +985,403 @@ describe('Agent Session message to a Session on another Machine', () => {
         accountId: f.foreign.accountId, accessLevel: 'edit', canApprovePermissions: true },
     });
   }
+
+  const readyForPending = { deliveryState: 'provider', deliveryTiming: 'after_foreground_ready',
+    foregroundState: 'ready', collectAfterMinutes: 0 } as const;
+
+  async function acceptTogetherOpening(
+    receiver: Awaited<ReturnType<typeof registerCollectionPublisher>>, localId: string, turnId: string = randomUUID(),
+  ) {
+    const now = BigInt(Date.now());
+    await db.sessionTurn.create({ data: { sessionId: receiver.sessionId, turnId,
+      status: 'in_progress', startedAt: now, updatedAt: now } });
+    expect(await resolveAcceptedPendingDelivery({ ...receiver, localId, acceptedTurn: { kind: 'newTurn', turnId } }))
+      .toMatchObject({ ok: true, didResolve: true });
+    return turnId;
+  }
+
+  async function startSendingTurn(f: Awaited<ReturnType<typeof journey>>) {
+    const sender = await registerCollectionPublisher(f, true);
+    const localId = await f.enqueueCollectionHttpInput(null, 'Check the schedule', { reverse: true, localId: sourceInputId });
+    const claim = await sender.claimThroughSocket(readyForPending);
+    expect(claim).toMatchObject({ ok: true, didMaterialize: true, message: { localId, providerAction: 'send' } });
+    await acceptTogetherOpening(sender, localId, sourceTurnId);
+    expect(await db.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId: f.s1.id, localId } } }))
+      .toMatchObject({ acceptedTurnId: sourceTurnId, seq: 1 });
+  }
+
+  it.each(['ordinary', 'question', 'other Account', 'no mid-turn input', 'turn ending'] as const)(
+    'delivers a waiting input in the right turn (%s)', async kind => {
+      const f = await journey();
+      try {
+        const receiver = await registerCollectionPublisher(f);
+        const openingLocalId = await f.enqueueCollectionHttpInput(null, 'Start working');
+        const opening = await db.sessionPendingMessage.findUniqueOrThrow({ where: {
+          sessionId_localId: { sessionId: f.s2.id, localId: openingLocalId },
+        } });
+        expect(await receiver.claimThroughSocket(readyForPending)).toMatchObject({
+          ok: true, didMaterialize: true, message: { localId: openingLocalId, providerAction: 'send' },
+        });
+        const openedTurnId = await acceptTogetherOpening(receiver, openingLocalId);
+
+        if (kind === 'other Account') {
+          await grantSharedCollectionAccess(f);
+          await f.enqueueCollectionHttpInput(f.foreign, 'Another person writes');
+        } else if (kind === 'question') {
+          await startSendingTurn(f);
+          await enqueueTogetherQuestion(f);
+        } else {
+          const sent = await f.call('session.message.send', { sessionId: f.s2.id, message: 'A peer writes' });
+          expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        }
+        const rows = await f.pending(f.s2.id);
+        const waiting = rows.find(row => row.localId !== openingLocalId);
+        if (!waiting) throw new Error('Missing admitted input');
+        expect(waiting.requestedAction).toEqual({ v: 1, kind: 'enqueue' });
+        if (kind !== 'other Account') {
+          expect(samePendingCollectionRights(readPendingCollectionRights(opening.inputAdmissionReceipt),
+            readPendingCollectionRights(waiting.inputAdmissionReceipt))).toBe(true);
+        }
+        const claimActive = () => receiver.claimThroughSocket({
+          ...readyForPending, foregroundState: kind === 'no mid-turn input' ? 'active_unsteerable' : 'active_steerable',
+          togetherWithLocalId: openingLocalId,
+        });
+        const steer = kind === 'ordinary' || kind === 'question';
+        const expected = (providerAction: 'steer' | 'send') => ({
+          ok: true, didMaterialize: true, message: { localId: waiting.localId, providerAction },
+        });
+        if (kind === 'turn ending') {
+          const claims = await Promise.all([receiver.claimThroughSocket(readyForPending), claimActive()]);
+          const deliveries = claims.flatMap(claim => {
+            const result = claim as { didMaterialize?: boolean; message?: { localId: string; updatedAt: number } };
+            return result.didMaterialize && result.message ? [result.message] : [];
+          });
+          expect(deliveries.map(message => message.localId)).toEqual(deliveries.map(() => waiting.localId));
+          expect([...new Set(deliveries.map(message => message.updatedAt))]).toEqual([expect.any(Number)]);
+        } else {
+          expect(await claimActive()).toMatchObject(steer ? expected('steer') : {
+            ok: true, didMaterialize: false, deferredReason: 'waiting_for_foreground_turn',
+          });
+          if (!steer) expect(await receiver.claimThroughSocket(readyForPending)).toMatchObject(expected('send'));
+        }
+        expect(await resolveAcceptedPendingDelivery({ ...receiver, localId: waiting.localId,
+          ...(steer ? { acceptedTurn: { kind: 'steer', turnId: openedTurnId } } : {}) }))
+          .toMatchObject({ ok: true, didResolve: true });
+        expect(await receiver.claimThroughSocket(readyForPending)).toMatchObject({ ok: true, didMaterialize: false });
+        expect(await db.sessionMessage.count({ where: { sessionId: f.s2.id, localId: waiting.localId } })).toBe(1);
+      } finally { await f.close(); }
+    },
+  );
+
+  const activeQueueCases = [
+    { sender: 'visitor', title: 'starts a separate turn for a second visitor' },
+    { sender: 'chat to agent turn', title: 'starts a separate turn for chat text during an unnamed Agent turn' },
+    { sender: 'chat', title: 'starts a separate turn for a connected chat message' },
+    { sender: 'approved chat', title: 'starts a separate turn for a connected chat message after the owner approves sending it' },
+    { sender: 'guest', title: 'keeps a borrowed-computer guest and the person they forward for out of the running shared turn' },
+    { sender: 'cli peer', title: 'delivers a peer message during a turn started by the default CLI send' },
+    { sender: 'app peer', title: 'delivers a peer message during a turn started by an App message' },
+    { sender: 'cli question', title: 'delivers a peer question during a turn started by the default CLI send' },
+    { sender: 'app question', title: 'delivers a peer question during a turn started by an App message' },
+    { sender: 'typed head', title: 'respects the drain preference for a typed message ahead of a peer' },
+    { sender: 'other account', title: 'keeps a peer from another Account out of the running turn' },
+  ] as const;
+  it.each(queueDrainModes.flatMap(mode => activeQueueCases.map(({ title, sender }) =>
+    [`${title} (${mode})`, sender, mode] as const,
+  )))('%s', async (_title, sender, mode) => {
+    const f = await journey('plain', {
+      sameMachine: sender !== 'guest', allowAgentSend: sender !== 'approved chat', borrowedSource: sender === 'guest',
+    });
+    let activeReceiver: Awaited<ReturnType<typeof connectActivePendingReceiver>> | undefined;
+    try {
+      if (sender !== 'guest' && sender !== 'visitor' && sender !== 'other account') await startSendingTurn(f);
+      const receiver = await registerCollectionPublisher(f);
+      const serverId = await getOrCreateServerIdentityId();
+      const session = { sessionId: f.s2.id, ownAccountId: f.account.id, createdHere: true,
+        readLastTypedSender: async () => null, didOthersWrite: async () => false, getServerIdentityId: () => serverId };
+      const persona = { serverId, sessionId: f.s1.id };
+      const visitorCause = (requestRef: string) => ({ requestRef, requester: null, fromAnotherPerson: true as const, persona, origin: null });
+      if (sender !== 'guest') expect(await setSessionManager({ accountId: f.account.id, sessionId: f.s2.id, managerSessionId: f.s1.id,
+        expectedManagerSessionId: null, authentication: createPresentUserSessionAccessAuthentication() })).toMatchObject({ ok: true });
+
+      const readInput = async (localId: string): Promise<UserMessage> => {
+        const { content, inputAdmissionReceipt, messageRole } = await db.sessionPendingMessage.findUniqueOrThrow({
+          where: { sessionId_localId: { sessionId: f.s2.id, localId } },
+        });
+        if (content.t !== 'plain') throw new Error('Expected plain test fixture');
+        const body = UserMessageSchema.parse(content.v);
+        const request = readSessionInputRequest(body.meta, 'stored');
+        const meta = request ? projectSettledSessionInputMeta({
+          meta: body.meta, request, inputAdmissionReceipt,
+          authority: settleSessionInputRequest({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' }),
+        }) : body.meta;
+        return UserMessageSchema.parse({
+          ...body, meta, localId, inputAdmissionReceipt,
+          actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({
+            requestRef: localId, persona: { serverId, sessionId: f.s2.id }, messageRole, inputAdmissionReceipt,
+            inputAuthority: readSessionInputAuthority(meta, 'stored'), origin: null,
+          }),
+        });
+      };
+
+      const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+        mode => JSON.stringify(mode), { batcher: messages => messages[0]! },
+      );
+      const turnRequester = createTurnRequester(session);
+      let admitted: Parameters<typeof resolveNativeSteerAuthority>[0] = null;
+      const handlers: Array<(message: UserMessage) => void> = [];
+      const steerText = vi.fn(async () => {});
+      const rejectPromptBeforeProvider = vi.fn();
+      registerPermissionModeMessageQueueBinding({
+        session: { sessionId: f.s2.id, onUserMessage: handler => { handlers.push(handler); } },
+        queue, turnRequester, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+        inFlightSteer: {
+          isTurnInFlight: () => admitted !== null, supportsInFlightSteer: () => true,
+          canSteerPrompt: message => resolveNativeSteerAuthority(admitted, { ...message, inputId: message?.localId ?? '' }) !== null,
+          steerText, registerProviderAcceptedEffect: () => undefined,
+          readStructuredInputDispatchServices: () => ({
+            sessionId: f.s2.id, reconcileSessionInputForProviderDispatch: async () => 'admitted',
+          }),
+          rejectPromptBeforeProvider,
+        },
+      });
+      const [deliver] = handlers;
+      if (!deliver) throw new Error('Missing user message handler');
+      const deliverClaim = async (claim: unknown, localId: string, providerAction: 'send' | 'steer') => {
+        expect(claim).toMatchObject({ ok: true, didMaterialize: true, message: { localId, providerAction } });
+        const { message } = claim as { message: { providerAction: 'send' | 'steer'; requestedAction: unknown } };
+        deliver({ ...await readInput(localId), pendingProviderAction: message.providerAction,
+          pendingRequestedAction: PendingMessageRequestedActionV1Schema.parse(message.requestedAction),
+          ...(providerAction === 'steer' ? { pendingTogetherTurnSignal: new AbortController().signal } : {}),
+        });
+      };
+      let opening: string;
+      if (sender === 'visitor') {
+        const sent = await f.sendForTurn({ actionRequestAttributionV1: visitorCause('first-visitor') },
+          { sessionId: f.s2.id, message: 'First visitor writes' });
+        expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        const [row] = await f.pending(f.s2.id);
+        if (!row) throw new Error('Missing opening input');
+        opening = row.localId;
+      } else if (sender === 'chat to agent turn') {
+        const sent = await f.call('session.message.send', { sessionId: f.s2.id, message: 'Agent opens the turn' });
+        expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        const [row] = await f.pending(f.s2.id);
+        if (!row) throw new Error('Missing opening Agent input');
+        opening = row.localId;
+      } else if (sender === 'cli peer' || sender === 'cli question') {
+        const sent = await f.sendOwnerMessage('Owner writes');
+        expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+        if (!sent.ok) throw new Error('The CLI send was refused');
+        opening = sent.localId;
+      } else {
+        opening = await f.enqueueCollectionHttpInput(null, 'Owner writes');
+      }
+      await deliverClaim(await receiver.claimThroughSocket(readyForPending), opening, 'send');
+      const prompt = (await queue.waitForMessagesAndGetAsString(AbortSignal.abort()))?.message;
+      if (!prompt) throw new Error('The opening did not reach the Agent queue');
+      const requestedBy = await turnRequester.resolve(prompt);
+      expect(requestedBy).toMatchObject(sender === 'visitor'
+        ? { requester: null, fromAnotherPerson: true }
+        : sender === 'chat to agent turn' ? { requester: null } : { requester: { accountId: f.account.id } });
+      const marker = readTogetherOpeningLocalId(prompt, opening, requestedBy, session);
+      const turnId = await acceptTogetherOpening(receiver, opening);
+      admitted = { turnId, inputId: opening, userMessageSeq: 1, userMessageSeqs: [1],
+        actionRequestAttributionV1: requestedBy,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } };
+      const live = activeReceiver = await connectActivePendingReceiver(f, receiver, mode, turnId);
+      live.onUserMessage(deliver);
+      const foreground = new AbortController();
+      const claimActive = () => live.claim(marker, foreground.signal);
+
+      if (sender === 'typed head' || sender === 'other account') {
+        if (sender === 'other account') await grantSharedCollectionAccess(f);
+        const first = await f.enqueueCollectionHttpInput(sender === 'typed head' ? null : f.foreign, 'First waiting message');
+        if (sender === 'typed head') {
+          const sent = await f.call('session.message.send', { sessionId: f.s2.id, message: 'A peer writes behind it' });
+          expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        }
+        if (sender === 'typed head' && mode === 'drain_all') {
+          expect(await claimActive()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: first, providerAction: 'steer' } });
+        } else {
+          expect(await claimActive()).toMatchObject({
+            ok: true, didMaterialize: false, deferredReason: 'waiting_for_foreground_turn',
+          });
+          expect(steerText).not.toHaveBeenCalled();
+          expect(await receiver.claimThroughSocket(readyForPending)).toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: first, providerAction: 'send' },
+          });
+        }
+        return;
+      }
+
+      if (sender === 'guest') {
+        await grantSharedCollectionAccess(f);
+        const guest = f.s1.accountId;
+        expect(guest).not.toBe(f.m1.accountId);
+        const third = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const written = await f.enqueueCollectionHttpInput(f.s1, 'Guest writes');
+        const forwarded = await f.callForPerson(third.id, 'session.message.send', {
+          sessionId: f.s2.id, message: 'A third person asks',
+        });
+        expect(forwarded, JSON.stringify(forwarded)).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+        await checkWaitingInput(written);
+        expect(await f.pending(f.s2.id)).toMatchObject([{ localId: written }]);
+        expect(steerText).not.toHaveBeenCalled();
+        return;
+      }
+
+      async function checkWaitingInput(localId: string) {
+        const claim = await claimActive();
+        if (typeof claim === 'object' && claim !== null && 'didMaterialize' in claim && claim.didMaterialize) {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(steerText).not.toHaveBeenCalled();
+          expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
+            localIds: [localId], reason: 'conditional_steer_unavailable',
+          }));
+          expect(await blockPendingDelivery({ ...receiver, localId, reason: 'conditional_steer_unavailable' }))
+            .toMatchObject({ ok: true, didUpdate: true });
+        } else {
+          expect(claim).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_foreground_turn' });
+        }
+      }
+
+      const isChat = sender === 'chat to agent turn' || sender === 'chat' || sender === 'approved chat';
+      const chatSource = {
+        kind: 'mediatedExternal', mediatorPluginId: 'happier.channels', sourceRef: 'chat', sourceRevisionOrEpoch: '1:1',
+        admittedPermissionCeiling: 'default', remoteApprovalMaxScope: 'off',
+      } as const;
+      const cause = sender === 'visitor' ? visitorCause('second-visitor') : {
+        requestRef: 'request', requester: isChat ? null : { serverId, accountId: f.account.id }, persona, origin: null,
+      };
+      const input = { sessionId: f.s2.id, message: 'Please check the schedule' };
+      const isPeer = sender === 'cli peer' || sender === 'app peer';
+      const isQuestion = sender === 'cli question' || sender === 'app question';
+      const text = isQuestion ? 'Can you check this?' : input.message;
+      if (isQuestion) await enqueueTogetherQuestion(f);
+      const sent = isQuestion ? undefined : isPeer ? await f.call('session.message.send', input)
+        : await f.sendForTurn({ actionRequestAttributionV1: cause,
+        ...(isChat ? { causalPermissionAuthority: {
+          kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default', sourceAuthority: chatSource,
+        } } : {}),
+      }, input);
+      if (sender === 'approved chat') {
+        const owner = await f.connectOwnerApprovals('rpc');
+        expect(await f.pending(f.s2.id)).toHaveLength(0);
+        const [ask] = await owner.list();
+        expect(ask, JSON.stringify(sent)).toMatchObject({ actionId: 'session.message.send', status: 'open' });
+        if (!ask) throw new Error('Missing approval request');
+        const decided = await owner.approve(ask.artifactId);
+        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+      } else if (!isQuestion) {
+        expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      }
+      const [waiting] = await f.pending(f.s2.id);
+      if (!waiting) throw new Error('Missing waiting input');
+      if (isPeer || isQuestion) {
+        expect(await claimActive()).toMatchObject({
+          ok: true, didMaterialize: true, message: { localId: waiting.localId, providerAction: 'steer' },
+        });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(steerText).toHaveBeenCalledOnce();
+        expect(steerText).toHaveBeenCalledWith(expect.stringContaining(text),
+          expect.objectContaining({ localId: waiting.localId }));
+        expect(await resolveAcceptedPendingDelivery({ ...receiver, localId: waiting.localId,
+          acceptedTurn: { kind: 'steer', turnId } })).toMatchObject({ ok: true, didResolve: true });
+        expect(await db.sessionTurn.findMany({ where: { sessionId: f.s2.id }, select: { turnId: true, status: true } }))
+          .toEqual([{ turnId, status: 'in_progress' }]);
+        return;
+      }
+      if (isChat) {
+        const candidate = await readInput(waiting.localId);
+        expect(readSessionInputAuthority(candidate.meta, 'stored')?.sourceAuthority).toMatchObject({
+          mediatorPluginId: chatSource.mediatorPluginId, sourceRef: chatSource.sourceRef,
+        });
+      }
+      await checkWaitingInput(waiting.localId);
+      expect(await receiver.claimThroughSocket(readyForPending)).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: waiting.localId, providerAction: 'send' },
+      });
+    } finally {
+      try { await activeReceiver?.close(); } finally { await f.close(); }
+    }
+  });
+
+  it('keeps a second owner Agent input queued while the first runs for the guest', async () => {
+    const f = await journey();
+    try {
+      await grantSharedCollectionAccess(f);
+      const receiver = await registerCollectionPublisher(f);
+      const ready = { deliveryState: 'provider', deliveryTiming: 'after_foreground_ready',
+        foregroundState: 'ready', collectAfterMinutes: 0 };
+      const serverId = await getOrCreateServerIdentityId();
+      const persona = { serverId, sessionId: f.s2.id };
+      const requesterForSession = () => createTurnRequester({
+        sessionId: f.s2.id, ownAccountId: f.account.id, createdHere: true,
+        readLastTypedSender: async () => null, didOthersWrite: async () => true, getServerIdentityId: () => serverId,
+      });
+      const readOriginal = (localId: string) => db.sessionPendingMessage.findUniqueOrThrow({
+        where: { sessionId_localId: { sessionId: f.s2.id, localId } },
+      });
+      const asInput = (row: Awaited<ReturnType<typeof readOriginal>>) => {
+        const content = row.content;
+        if (content.t !== 'plain') throw new Error('Expected plain test fixture');
+        const body = UserMessageSchema.parse(content.v);
+        return UserMessageSchema.parse({
+          ...body, localId: row.localId, inputAdmissionReceipt: row.inputAdmissionReceipt,
+          actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({
+            requestRef: row.localId, persona, messageRole: row.messageRole, inputAdmissionReceipt: row.inputAdmissionReceipt,
+            inputAuthority: readSessionInputAuthority(body.meta, 'stored'), origin: null,
+          }),
+        });
+      };
+      const guestLocalId = await f.enqueueCollectionHttpInput(null, 'Guest input', { personAccountId: f.foreign.accountId });
+      expect(await receiver.claimThroughSocket(ready)).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: guestLocalId },
+      });
+      const afterGuest = requesterForSession();
+      expect(afterGuest.observe(asInput(await readOriginal(guestLocalId)))).toBe(true);
+      expect(await resolveAcceptedPendingDelivery({ ...receiver, localId: guestLocalId })).toMatchObject({ ok: true, didResolve: true });
+
+      const sent = await f.call('session.message.send', { sessionId: f.s2.id, message: 'Owner Agent opens the turn' });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      const opening = (await f.pending(f.s2.id)).find(row => row.localId !== guestLocalId);
+      if (!opening) throw new Error('Missing opening Agent input');
+      expect(await receiver.claimThroughSocket(ready)).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: opening.localId, providerAction: 'send' },
+      });
+      const opener = asInput(opening);
+      expect(opener.actionRequestAttributionV1?.requester).toBeFalsy();
+      expect(afterGuest.observe(opener)).toBe(false);
+      const prompt = { localId: opening.localId, text: opener.content.text, nobodyTyped: true as const,
+        opensPendingDrain: true as const, actionRequestAttributionV1: opener.actionRequestAttributionV1 };
+      const turnSession = { ownAccountId: f.account.id, getServerIdentityId: () => serverId };
+      const requestedBy = await afterGuest.resolve(prompt);
+      expect(requestedBy).toMatchObject({ requester: { serverId, accountId: f.foreign.accountId } });
+      const togetherWithLocalId = readTogetherOpeningLocalId(prompt, opening.localId, requestedBy, turnSession);
+      expect(togetherWithLocalId).toBeUndefined();
+      const ownerHistory = requesterForSession();
+      expect(ownerHistory.observe(opener)).toBe(false);
+      const requestedByOwner = await ownerHistory.resolve(prompt);
+      expect(requestedByOwner).toMatchObject({ requester: null });
+      expect(readTogetherOpeningLocalId(prompt, opening.localId, requestedByOwner, turnSession)).toBe(opening.localId);
+      await acceptTogetherOpening(receiver, opening.localId);
+
+      const arriving = await f.call('session.message.send', { sessionId: f.s2.id, message: 'Another input from the owner Agent' });
+      expect(arriving, JSON.stringify(arriving)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      const candidate = (await f.pending(f.s2.id)).find(row => row.localId !== guestLocalId && row.localId !== opening.localId);
+      if (!candidate) throw new Error('Missing second Agent input');
+      expect(candidate.requestedAction).toEqual({ v: 1, kind: 'enqueue' });
+      expect(samePendingCollectionRights(readPendingCollectionRights(opening.inputAdmissionReceipt),
+        readPendingCollectionRights(candidate.inputAdmissionReceipt))).toBe(true);
+      const active = await receiver.claimThroughSocket({ ...ready, foregroundState: 'active_steerable',
+        ...(togetherWithLocalId ? { togetherWithLocalId } : {}) });
+      expect(active).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_foreground_turn' });
+      expect(await receiver.claimThroughSocket(ready)).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: candidate.localId, providerAction: 'send' },
+      });
+    } finally { await f.close(); }
+  });
 
   it.each(['plain', 'e2ee'] as const)('keeps two %s peer originals queued across publisher restart until the first saved deadline', async (mode) => {
     const f = await journey(mode);
@@ -1199,7 +1751,12 @@ describe('Agent Session message to a Session on another Machine', () => {
     }
   });
 
-  it.each(['session return', 'Tell me when'] as const)('releases waiting messages with an answer from %s', async origin => {
+  it.each([
+    { origin: 'session return', mode: undefined },
+    { origin: 'Tell me when', mode: undefined },
+    ...queueDrainModes.map(mode => ({ origin: 'active turn' as const, mode })),
+  ].map(({ origin, mode }) => [mode ? `${origin} (${mode})` : origin, origin, mode] as const))(
+    'delivers an answer from %s at the correct boundary', async (_label, origin, drainMode) => {
     const f = await journey();
     try {
       const mode = 'return';
@@ -1207,7 +1764,7 @@ describe('Agent Session message to a Session on another Machine', () => {
       const start = BigInt(Date.now());
       const humanOrigin = { sessionId: f.s1.id };
       let questionLocalId: string;
-      if (origin === 'session return') {
+      if (origin !== 'Tell me when') {
         await db.sessionTurn.create({ data: { sessionId: f.s1.id, turnId: sourceSession.sourceTurnId,
           initiator: 'host', status: 'completed', startedAt: start, updatedAt: start, terminalAt: start } });
         const host = buildTrustedHostSessionInputAdmissionV1('agent');
@@ -1250,12 +1807,43 @@ describe('Agent Session message to a Session on another Machine', () => {
         .toMatchObject({ replyProgress: { disposition: 'return_pending', outcome: { kind: 'answer' } } });
 
       const host = buildTrustedHostSessionInputAdmissionV1('agent');
+      const receiving = await registerCollectionPublisher(f, true);
+      if (drainMode) {
+        const opener = await f.enqueueCollectionMachineInput({ t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+          text: 'Start working', admission: { ...host, request: { ...host.request,
+            sourceSession: { sourceSessionId: f.s2.id, sourceTurnId: acceptedTurnId, via: 'action' },
+          } },
+        }) }, { reverse: true });
+        expect(await receiving.claimThroughSocket(readyForPending)).toMatchObject({
+          ok: true, didMaterialize: true, message: { localId: opener },
+        });
+        const openedTurnId = await acceptTogetherOpening(receiving, opener);
+        const returnedLocalId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: f.s2.id, localId: questionLocalId, acceptedTurnId });
+        await f.enqueueCollectionMachineInput({ t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+          text: 'Sunday', admission: { ...host, request: { ...host.request, returnedAnswer: {
+            requestSessionId: f.s2.id, requestLocalId: questionLocalId, senderSessionId: f.s2.id, outcome: 'answer', delivery: 'wake',
+          } } },
+        }) }, { localId: returnedLocalId, reverse: true });
+        const returned = await db.sessionPendingMessage.findUniqueOrThrow({ where: {
+          sessionId_localId: { sessionId: f.s1.id, localId: returnedLocalId },
+        } });
+        expect(returned.inputAdmissionReceipt).not.toHaveProperty('mayWait');
+        const activeReceiver = await connectActivePendingReceiver(f, receiving, drainMode, openedTurnId);
+        try {
+          expect(await activeReceiver.claim(opener, new AbortController().signal)).toMatchObject({
+            ok: true, didMaterialize: false, deferredReason: 'waiting_for_foreground_turn',
+          });
+        } finally { await activeReceiver.close(); }
+        expect(await receiving.claimThroughSocket(readyForPending)).toMatchObject({
+          ok: true, didMaterialize: true, message: { localId: returnedLocalId, providerAction: 'send' },
+        });
+        return;
+      }
       const ordinary = await f.enqueueCollectionMachineInput({ t: 'plain', v: buildProtectedSessionInputTextRecordV1({
         text: 'The map is ready', admission: { ...host, request: { ...host.request,
           sourceSession: { sourceSessionId: f.s2.id, sourceTurnId: acceptedTurnId, via: 'action' },
         } },
       }) }, { reverse: true });
-      const receiving = await registerCollectionPublisher(f, true);
       const collecting = { ...receiving, ...claimOptions, collectAfterMinutes: 2 } as const;
       expect(await materializeNextPendingMessage(collecting)).toMatchObject({
         ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages',
@@ -1282,7 +1870,11 @@ describe('Agent Session message to a Session on another Machine', () => {
     }
   });
 
-  it.each(['completed', 'failed', 'quiet', 'needs input'] as const)('collects an admitted Follow report and releases a %s helper at the correct boundary', async status => {
+  it.each([
+    ...queueDrainModes.map(mode => ({ status: 'completed' as const, mode })),
+    ...(['failed', 'quiet', 'needs input', 'muted'] as const).map(status => ({ status, mode: 'drain_all' as const })),
+  ].map(({ status, mode }) => [`${status} (${mode})`, status, mode] as const))(
+    'collects an admitted Follow report and releases a %s helper at the correct boundary', async (_label, status, mode) => {
     const f = await journey();
     try {
       const now = BigInt(Date.now());
@@ -1328,11 +1920,34 @@ describe('Agent Session message to a Session on another Machine', () => {
         expect(stored.inputAdmissionReceipt).toMatchObject({ followDeliveryV1 });
         return { localId, createdAt: stored.createdAt };
       };
-      const report = await sendFollow(SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
-        original: { sourceSessionId: f.s1.id, sourceMessage: { localId: reportLocalId, seq: 2 } }, event: { kind: 'update_posted' } }));
       const receiver = await registerCollectionPublisher(f);
+      const opener = await f.enqueueCollectionHttpInput(null, 'Working before a helper writes');
+      expect(await receiver.claimThroughSocket(readyForPending)).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: opener },
+      });
+      const openedTurnId = await acceptTogetherOpening(receiver, opener);
+      const report = await sendFollow(SessionFollowInputV1Schema.parse({ v: 1,
+        delivery: status === 'muted' ? 'next_turn' : 'wake',
+        original: { sourceSessionId: f.s1.id, sourceMessage: { localId: reportLocalId, seq: 2 } }, event: { kind: 'update_posted' } }));
+      if (status === 'completed') {
+        const activeReceiver = await connectActivePendingReceiver(f, receiver, mode, openedTurnId);
+        try {
+          expect(await activeReceiver.claim(opener, new AbortController().signal)).toMatchObject({
+            ok: true, didMaterialize: false, deferredReason: 'waiting_for_foreground_turn',
+          });
+        } finally { await activeReceiver.close(); }
+      } else {
+        expect(await receiver.claimThroughSocket({ ...readyForPending, foregroundState: 'active_steerable',
+          togetherWithLocalId: opener })).toMatchObject({
+          ok: true, didMaterialize: false, deferredReason: 'waiting_for_foreground_turn',
+        });
+      }
       const claimOptions = { ...receiver, collectAfterMinutes: 2, deliveryState: 'provider',
         deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      if (status === 'muted') {
+        expect((await f.pending(f.s2.id)).find(row => row.localId === report.localId)).toMatchObject({ ...report, status: "queued", deliveryState: null });
+        return;
+      }
       const waiting = { ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages',
         collectUntilMs: report.createdAt.getTime() + 120_000 };
       expect(await materializeNextPendingMessage(claimOptions)).toMatchObject(waiting);

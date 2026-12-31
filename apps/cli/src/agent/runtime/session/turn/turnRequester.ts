@@ -1,7 +1,7 @@
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readCurrentSessionGoalItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import { isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { isFromAnotherPersonV1, sameActionRequestPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -52,6 +52,20 @@ export type TurnRequester = Readonly<{
   /** A known owner Goal disables the no-cause fallback. Other and unknown setters count as other writers. */
   goalSet: (setterAccountId?: string) => void;
 }>;
+
+/** Advertise the opening claim only when its input and the live turn belong to the same person. */
+export function readTogetherOpeningLocalId(
+  prompt: Pick<PermissionModeQueuedPrompt, 'opensPendingDrain' | 'actionRequestAttributionV1'>,
+  localId: string | null,
+  requestedBy: ActionRequestAttributionV1 | undefined,
+  session: Pick<RequesterSession, 'ownAccountId' | 'getServerIdentityId'>,
+): string | undefined {
+  if (!prompt.opensPendingDrain || !localId || requestedBy?.fromAnotherPerson) return undefined;
+  const serverId = session.getServerIdentityId?.();
+  const accountId = session.ownAccountId;
+  const owner = serverId && accountId ? { serverId, accountId } : undefined;
+  return sameActionRequestPersonV1(requestedBy, prompt.actionRequestAttributionV1, owner) ? localId : undefined;
+}
 
 /** An Embed's visitor has no Account to name, but is known to be another person. */
 const namesPerson = (attribution: ActionRequestAttributionV1 | undefined): boolean =>

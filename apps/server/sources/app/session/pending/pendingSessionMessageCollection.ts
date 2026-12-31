@@ -33,24 +33,67 @@ export function samePendingCollectionRights(left: PendingCollectionRights | null
     return left !== null && right !== null && isDeepStrictEqual(left, right);
 }
 
-function readPendingCollectionKind(receipt: StoredReceipt, autonomousExchangeCause: string | null) {
+type CollectionCause = Pick<CollectionRow, 'autonomousExchangeCause'>
+    & Readonly<{ replySourceSessionId?: string | null; replySourceTurnId?: string | null }>;
+
+function readPendingCollectionKind(receipt: StoredReceipt, cause: CollectionCause) {
     const follow = receipt?.followDeliveryV1;
     if (receipt?.nextTurnNote || follow?.delivery === 'next_turn') {
         return { kind: 'quiet' } as const;
     }
-    if (autonomousExchangeCause === 'returned_answer') return { kind: 'urgent' } as const;
+    if (cause.autonomousExchangeCause === 'returned_answer') return { kind: 'urgent' } as const;
     if (follow && 'event' in follow && follow.event.kind === 'finished' && 'sourceTurn' in follow.original) {
         return { kind: 'finish', sourceSessionId: follow.original.sourceSessionId } as const;
     }
     if ((follow && isSessionFollowReport(follow)) || receipt?.mayWait === true) {
         return { kind: 'ordinary' } as const;
     }
+    if (cause.replySourceSessionId && cause.replySourceTurnId) {
+        return { kind: 'question', sourceSessionId: cause.replySourceSessionId } as const;
+    }
     return { kind: 'urgent' } as const;
+}
+
+function isTogetherInput(receipt: StoredReceipt): receipt is NonNullable<StoredReceipt> {
+    return Boolean(receipt && !receipt.sentByEmbedVisitor && !receipt.followDeliveryV1 && !receipt.nextTurnNote
+        && !(receipt.issuer === 'authenticatedAccount' ? receipt.eventKind : receipt.discussionAddressing));
+}
+
+function isTogetherPeerInput(receipt: NonNullable<StoredReceipt>): boolean {
+    return !receipt.followSetByAnotherPerson
+        && (receipt.issuer !== 'authenticatedMachine' || !receipt.startedWorkReturn);
+}
+
+export function readPendingTogetherCandidatePredicate(
+    openingInputAdmissionReceipt: unknown,
+    sessionPeersFor: string | undefined,
+    sessionPeersOnly: boolean,
+): ((candidate: CollectionCause & Readonly<{ inputAdmissionReceipt: unknown }>) => boolean) | undefined {
+    const opening = readStoredSessionInputAdmissionReceipt(openingInputAdmissionReceipt);
+    if (!isTogetherInput(opening)) return undefined;
+    const openingRights = readCollectionRights(opening);
+    if (!openingRights) return undefined;
+    const openingActor = readVerifiedSessionInputActorAccountId(opening);
+    const allowPeers = sessionPeersFor !== undefined && isTogetherPeerInput(opening);
+    if (!openingActor && !allowPeers) return undefined;
+    return candidate => {
+        const receipt = readStoredSessionInputAdmissionReceipt(candidate.inputAdmissionReceipt);
+        if (!isTogetherInput(receipt)) return false;
+        const candidateActor = readVerifiedSessionInputActorAccountId(receipt);
+        const samePresentActor = openingActor !== null && openingActor === candidateActor;
+        if (sessionPeersOnly || !samePresentActor) {
+            if (!allowPeers || !isTogetherPeerInput(receipt)) return false;
+            const classification = readPendingCollectionKind(receipt, candidate);
+            if (classification.kind !== 'ordinary'
+                && !(classification.kind === 'question' && classification.sourceSessionId !== sessionPeersFor)) return false;
+        }
+        return samePendingCollectionRights(openingRights, readCollectionRights(receipt));
+    };
 }
 
 /** A previously claimed finish keeps its eligibility if its fellow worker finishes between claims. */
 export function canRetainCollectedPendingInput(row: Pick<CollectionRow, 'inputAdmissionReceipt' | 'autonomousExchangeCause'>): boolean {
-    const { kind } = readPendingCollectionKind(readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt), row.autonomousExchangeCause);
+    const { kind } = readPendingCollectionKind(readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt), row);
     return kind === 'ordinary' || kind === 'finish';
 }
 
@@ -63,7 +106,7 @@ export async function readPendingCollectionCandidatesInTx(
     const candidates = rows.map(row => {
         const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
         const rights = readCollectionRights(receipt);
-        const classification = readPendingCollectionKind(receipt, row.autonomousExchangeCause);
+        const classification = readPendingCollectionKind(receipt, row);
         return { row, receipt, rights, classification };
     });
     const managedWork = candidates.some(({ row, rights, classification }) => rights && classification.kind === 'finish'

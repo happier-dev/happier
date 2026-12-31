@@ -358,7 +358,10 @@ export type PendingClaimCustody = Readonly<{
 
 export const PendingTogetherClaimSchema = lazyZodSchema(() => z.object({
   togetherWithLocalId: z.optional(PendingLocalIdSchema),
+  togetherSessionPeersOnly: z.optional(z.literal(true)),
 }));
+
+export type PendingTogetherClaim = z.infer<typeof PendingTogetherClaimSchema>;
 
 export const PendingClaimCustodySchema = lazyZodSchema(() => z.object({
   custodyLocalIds: z.optional(z.array(PendingLocalIdSchema)),

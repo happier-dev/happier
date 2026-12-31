@@ -809,7 +809,7 @@ export function createSessionClientInteractionApi(
             : deps.resolvePendingClaimDeliveryTiming?.(opts.deliveryTiming) ?? opts.deliveryTiming;
         const togetherTurn = (contractResult.pendingInputProtocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V8
             && !target && !retainedContextLocalIds.length && opts.togetherTurn?.signal.aborted === false
-            && scope !== 'foreground_turn' && deps.allowTogetherPendingDrain?.() ? opts.togetherTurn : undefined;
+            && scope !== 'foreground_turn' ? opts.togetherTurn : undefined;
         let togetherRunOpeningLocalId: string | undefined;
         let materializeResult: PendingQueueMaterializeNextResult | null;
         let targetAuthorAccountId: string | null = null;
@@ -860,7 +860,10 @@ export function createSessionClientInteractionApi(
                         foregroundState,
                         ...(!target && opts.collectAfterMinutes !== undefined
                             ? { collectAfterMinutes: opts.collectAfterMinutes } : {}),
-                        ...(togetherTurn ? { togetherWithLocalId: togetherTurn.localId } : {}),
+                        ...(togetherTurn ? {
+                            togetherWithLocalId: togetherTurn.localId,
+                            ...(deps.allowTogetherPendingDrain?.() ? {} : { togetherSessionPeersOnly: true }),
+                        } : {}),
                         ...(retainedContextLocalIds.length ? { retainedContext: {
                             localIds: retainedContextLocalIds,
                             ...(quietReportLocalIds.length ? { quietReportLocalIds } : {}),

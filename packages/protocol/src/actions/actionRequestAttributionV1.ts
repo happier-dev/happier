@@ -79,6 +79,20 @@ export function deriveActionRequestActorV1(context: ActionExecutorContext, actio
   }, actionId);
 }
 
+type RequesterIdentity = Pick<ActionRequestAttributionV1, 'requester' | 'fromAnotherPerson'>;
+
+/** The live and incoming causes must name the same person, including the Home they belong to. */
+export function sameActionRequestPersonV1(
+  left: RequesterIdentity | undefined,
+  right: RequesterIdentity | undefined,
+  implicitOwner?: NonNullable<RequesterIdentity['requester']>,
+): boolean {
+  const previous = left?.requester ?? (left?.fromAnotherPerson ? undefined : implicitOwner);
+  const requested = right?.requester ?? (right?.fromAnotherPerson ? undefined : implicitOwner);
+  return previous?.serverId === requested?.serverId && previous?.accountId === requested?.accountId
+    && left?.fromAnotherPerson === right?.fromAnotherPerson;
+}
+
 /** Whether a cause is another person's than this Account's, by name or because Home says so without one. */
 export function isFromAnotherPersonV1(cause: ActionRequestAttributionV1 | undefined, accountId: string | null | undefined): boolean {
   return Boolean(cause?.fromAnotherPerson || cause?.requester && cause.requester.accountId !== accountId);

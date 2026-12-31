@@ -241,8 +241,8 @@ export function holdsPendingSessionInput(
 
 export type PendingExplicitActionsOnlyReason = 'waiting_for_quota_reset' | 'waiting_for_predecessor';
 
-export function selectPendingProviderInvocation(params: Readonly<{
-    rows: readonly PendingInvocationCandidate[];
+export function selectPendingProviderInvocation<T extends PendingInvocationCandidate>(params: Readonly<{
+    rows: readonly T[];
     foregroundState: PendingClaimForegroundState;
     deliveryTiming: PendingClaimDeliveryTiming;
     readRuntimeActivity: () => 'idle' | 'active' | 'unknown';
@@ -253,7 +253,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
     allowBackgroundSteering?: boolean;
     waitingSendNowLocalIds?: ReadonlySet<string>;
     sendAsNewHeadLocalId?: string;
-    canSteerWaitingInput?: (candidate: PendingInvocationCandidate) => boolean;
+    canSteerWaitingInput?: (candidate: T) => boolean;
 }>): PendingProviderInvocationSelection {
     const ordered = orderedPendingCandidates(params.rows);
     if (ordered.length === 0) {

@@ -1072,6 +1072,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     });
 
     await expect(api.materializeNextPendingMessageSafely({
+      togetherTurn: { localId: 'opening-input', signal: new AbortController().signal },
       onDiagnosticPhase: (phase) => observedPhases.push(phase),
     })).resolves.toMatchObject({
       type: 'materialized', localId: 'old-local', seq: 8,

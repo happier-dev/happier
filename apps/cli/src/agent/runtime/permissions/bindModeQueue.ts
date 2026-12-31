@@ -530,7 +530,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       localId,
       ...(message.pendingSessionMessageCollection ? { pendingSessionMessageCollection: true as const } : {}),
       ...(typeof message.pendingClaimUpdatedAt === 'number' ? { pendingClaimUpdatedAt: message.pendingClaimUpdatedAt } : {}),
-      ...(pendingProviderAction === 'send' && requestedAction?.kind === 'enqueue' ? { opensPendingDrain: true as const } : {}),
+      ...(pendingProviderAction === 'send' && (requestedAction?.kind === 'enqueue' || requestedAction?.kind === 'steer_if_active')
+        ? { opensPendingDrain: true as const } : {}),
       ...(nobodyTyped ? { nobodyTyped: true as const } : {}),
       ...(followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
       ...(message[nativePendingVerifiedPresentWriter]
@@ -700,12 +701,18 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     //   Without the capability, ambient mode changes keep the queue path (handled by the main
     //   loop).
     const steer = opts.inFlightSteer;
+    // Home already matched the queued writer to this opening input. An implicit
+    // cause in that claim keeps the person already admitted for the live turn.
+    const steerAttribution = automaticSteer && message.pendingTogetherTurnSignal?.aborted === false
+      && !actionRequestAttributionV1?.requester && !actionRequestAttributionV1?.fromAnotherPerson
+      ? undefined : actionRequestAttributionV1;
     const steerCandidate: RuntimeSteerCandidate = {
       localId,
       ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
-      ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+      ...(steerAttribution ? { actionRequestAttributionV1: steerAttribution } : {}),
     };
     const matchesTogetherTurn = (): boolean => message.pendingTogetherTurnSignal?.aborted === false
+      && !causalPermissionAuthority?.sourceAuthority
       && !didChangePermissionMode()
       && (modelSelection ? steer?.isActivePromptModelSelection?.(modelSelection) === true : !steer?.readArmedModelSelection?.());
     const canSteerCurrentProviderTurn = Boolean(
@@ -962,7 +969,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               ...(queuedPrompt[nativePendingVerifiedPresentWriter]
                 ? { [nativePendingVerifiedPresentWriter]: queuedPrompt[nativePendingVerifiedPresentWriter] } : {}),
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
-              ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+              ...(steerAttribution ? { actionRequestAttributionV1: steerAttribution } : {}),
               ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}),
               ...(workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt } : {}),
               ...(preparedDispatch.structuredInput ? { structuredInput: preparedDispatch.structuredInput } : {}),
