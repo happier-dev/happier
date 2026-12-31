@@ -83,6 +83,8 @@ test('Gate integration shell derives selected scripts from manifests and preserv
   // Use the real workspace discovery and package-label owners; pnpm is the process boundary.
   fs.cpSync(path.join(repoRoot, 'scripts'), path.join(workspace, 'scripts'), { recursive: true, filter: (source) => !source.includes('node_modules') });
   fs.cpSync(path.join(repoRoot, 'apps/stack/scripts/utils'), path.join(workspace, 'apps/stack/scripts/utils'), { recursive: true });
+  const releaseRingCatalog = 'packages/release-runtime/releaseRings.cjs';
+  write(workspace, releaseRingCatalog, fs.readFileSync(path.join(repoRoot, releaseRingCatalog)));
   write(workspace, 'package.json', '{}');
   write(workspace, 'pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n');
   for (const name of ['server', 'cli', 'ui', 'stack']) {

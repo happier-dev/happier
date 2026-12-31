@@ -50,6 +50,15 @@ test('hotfix source contracts run separately and non-UI gates do not select the 
   assert.equal(jobs['release-contracts'].outputs.source_policy, 'production');
 });
 
+test('release contracts can run when Gate preparation fails and honor explicit job selection', () => {
+  const job = workflow('tests.yml').jobs['release-contracts'];
+  const needs = {'gate-prepare': {result: 'failure', outputs: {}}};
+  assert.equal(evaluate(condition(job.if), {select_jobs_explicitly: false}, needs), true);
+  assert.equal(evaluate(condition(job.if), {select_jobs_explicitly: true, run_release_contracts: true}, needs), true);
+  assert.equal(evaluate(condition(job.if), {select_jobs_explicitly: true, run_release_contracts: false}, needs), false);
+  assert.equal(job.needs, undefined);
+});
+
 test('the affected gate accepts only a deliberately skipped non-UI compiler and requires contracts', t => {
   const {jobs} = workflow('tests.yml');
   const script = jobs.gate.steps.find(step => step.env?.NEEDS_JSON).run;

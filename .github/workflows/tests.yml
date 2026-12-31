@@ -2885,8 +2885,7 @@ jobs:
           pnpm --dir apps/stack run test:integration --shard=${{ matrix.part }}/4
 
   release-contracts:
-    needs: [gate-prepare]
-    if: ${{ !cancelled() && (!inputs.select_jobs_explicitly || inputs.run_release_contracts) && (needs.gate-prepare.result == 'skipped' || (needs.gate-prepare.result == 'success' && needs.gate-prepare.outputs.metadata_only != 'true')) }}
+    if: ${{ !cancelled() && (!inputs.select_jobs_explicitly || inputs.run_release_contracts) }}
     name: Release Contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 110
@@ -2902,6 +2901,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -2912,10 +2913,13 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: none
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
-          prepared-artifact: ${{ needs.gate-prepare.result == 'success' && 'gate-prepared-workspace' || '' }}
+
+      - name: Build release contract workspace dependencies
+        run: pnpm --filter @happier-dev/cli-common... --filter @happier-dev/iroh-native... run build
 
       - name: Run release contract tests
         run: |
