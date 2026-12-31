@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Animated, FlatList, Pressable, View } from 'react-native';
+import { Animated, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { NavigationList } from './NavigationList';
 import { Text } from '@/components/ui/text/Text';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { RelativeTimeText } from '@/components/ui/selectionList/accessories/RelativeTimeText';
@@ -634,27 +635,18 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
             tabIndex={0}
             accessibilityRole="list"
         >
-            <FlatList
+            <NavigationList
                 data={rows}
                 extraData={renderRow}
                 keyExtractor={keyExtractor}
                 renderItem={renderRow}
                 style={styles.root}
                 contentContainerStyle={styles.content}
-                keyboardShouldPersistTaps="handled"
-                maintainVisibleContentPosition={KEEP_READER_POSITION}
                 ListFooterComponent={props.footer}
-                initialNumToRender={16}
-                windowSize={7}
-                removeClippedSubviews={false}
             />
         </KeyboardView>
     );
 });
-
-// New turns are inserted above: hold the rows a scrolled reader is looking at, and show the new turn
-// when the reader is at the top.
-const KEEP_READER_POSITION = Object.freeze({ minIndexForVisible: 0, autoscrollToTopThreshold: 1 });
 
 function keyExtractor(row: TranscriptNavigationTimelineRow): string {
     return row.id;
