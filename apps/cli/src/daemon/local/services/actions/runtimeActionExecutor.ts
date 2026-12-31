@@ -330,6 +330,7 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
                 const code = started.reasonCode ?? 'test_database_start_failed';
                 const message = code === 'test_database_storage_shared' ? 'The selected database service must use disposable Compose storage.'
                     : code === 'test_database_connection_unavailable' ? 'Select a Project connection variable that points to this database service.'
+                    : code === 'test_database_unhealthy' ? 'The database started, but its Compose health check did not pass in time. On a busy computer, allow more retries or a start period.'
                     : code === 'action_forbidden' ? 'A disposable database can only be started by its Workflow Run.'
                     : 'The disposable database could not be started.';
                 return carryActionFailureDiagnostic({ ok: false as const, errorCode: code, error: message }, started);

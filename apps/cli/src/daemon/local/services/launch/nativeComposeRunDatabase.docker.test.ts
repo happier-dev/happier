@@ -12,7 +12,8 @@ const docker = process.env.FX16_DOCKER_PATH;
 const prefix: string[] = JSON.parse(process.env.FX16_DOCKER_ARGS ?? '[]');
 const dbImage = 'postgres:17';
 
-async function fixture(storage: 'disposable' | 'bind' | 'external' | 'fixed' = 'disposable', build = false) {
+async function fixture(storage: 'disposable' | 'bind' | 'external' | 'fixed' = 'disposable', build = false,
+    healthcheck: Record<string, unknown> = { test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U fixture -d "$$POSTGRES_DB"'], interval: '1s', start_period: '45s' }) {
     const cwd = await mkdtemp(join(tmpdir(), 'happier-suite-db-'));
     const project = `happier-suite-fixture-${randomUUID().slice(0, 8)}`;
     const normalPort = await reserveEphemeralPort();
@@ -24,7 +25,7 @@ async function fixture(storage: 'disposable' | 'bind' | 'external' | 'fixed' = '
             container_name: `${project}-db`,
             environment: { POSTGRES_USER: 'fixture', POSTGRES_PASSWORD: 'fixture', POSTGRES_DB: '${COMPOSE_PROJECT_NAME}' },
             ports: [`127.0.0.1:${normalPort}:5432`],
-            healthcheck: { test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U fixture -d "$$POSTGRES_DB"'], interval: '1s', start_period: '45s' },
+            healthcheck,
             volumes: [storage === 'bind' ? './normal-data:/var/lib/postgresql/data' : 'data:/var/lib/postgresql/data'],
         } },
         volumes: { data: storage === 'external' ? { external: true, name: 'normal-external-data' }
@@ -189,3 +190,18 @@ it.skipIf(!docker).each(['bind', 'external', 'fixed'] as const)(
             await h.dispose();
         }
     }, 120_000);
+
+it.skipIf(!docker)('says that the health check failed and leaves nothing of the Run', async () => {
+    const h = await fixture('disposable', false, { test: ['CMD', 'false'], interval: '1s', retries: 1 });
+    const runId = randomUUID();
+    try {
+        await expect(nativeCompose.startNativeComposeRunDatabase({ ...h.options, runId }))
+            .rejects.toMatchObject({ code: 'test_database_unhealthy' });
+        const label = `label=com.docker.compose.project=happier-suite-${createHash('sha256').update(runId).digest('hex')}`;
+        expect(await h.run(['ps', '-aq', '--filter', label])).toBe('');
+        expect(await h.run(['volume', 'ls', '-q', '--filter', label])).toBe('');
+    } finally {
+        await nativeCompose.removeNativeComposeRunDatabase({ ...h.options, runId });
+        await h.dispose();
+    }
+}, 120_000);

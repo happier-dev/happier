@@ -479,7 +479,11 @@ export async function startNativeComposeRunDatabase(input: NativeComposeRunDatab
     const startError = () => new PluginError({ code: 'test_database_start_failed', message: 'The disposable database did not become ready.' });
     try {
         const started = await compose('up', '--detach', '--wait', '--no-deps', input.composeService);
-        if (started.exitCode !== 0) throw startError();
+        if (started.exitCode !== 0) {
+            throw /\bis unhealthy\b/u.test(started.stderr ?? '')
+                ? new PluginError({ code: 'test_database_unhealthy', message: 'The disposable database did not pass its Compose health check.' })
+                : startError();
+        }
         input.signal?.throwIfAborted();
         const published = await compose('port', input.composeService, String(target));
         const match = /^127\.0\.0\.1:(\d+)$/u.exec(published.stdout.trim());
@@ -496,7 +500,7 @@ export async function startNativeComposeRunDatabase(input: NativeComposeRunDatab
         try { await removeNativeComposeRunDatabase(input); }
         catch { logger.warnLocalFile(`Could not remove database project ${project}.`); }
         if (input.signal?.aborted) throw new PluginError({ code: 'cancelled', message: 'The database setup was stopped.' });
-        throw startError();
+        throw isPluginError(error) && error.code === 'test_database_unhealthy' ? error : startError();
     }
 }
 
