@@ -7,7 +7,7 @@ import type { PlanCardProps } from './PlanCard';
 import { PlanTaskSave } from './PlanTaskSave';
 import type { usePlanTaskSave } from './usePlanTaskSave';
 
-function useOpenPage(href: string | null): (() => void) | undefined {
+export function useOpenPlanPage(href: string | null): (() => void) | undefined {
     const source = useOptionalSessionTranscriptSource();
     const router = useRouter();
     // A Run's own page has no transcript around it. A transcript without navigation opens nothing.
@@ -16,7 +16,7 @@ function useOpenPage(href: string | null): (() => void) | undefined {
 }
 
 function OpenSavedTasks({ save }: Readonly<{ save: ReturnType<typeof usePlanTaskSave> }>) {
-    const open = useOpenPage(save.openHref);
+    const open = useOpenPlanPage(save.openHref);
     return open ? <RoundButton testID="plan-task-save-open" size="small" display="secondary" title={t('session.planOutput.openSavedTasks')} onPress={open} /> : null;
 }
 
@@ -26,20 +26,21 @@ export function savedPlanTasks(save: ReturnType<typeof usePlanTaskSave> | null |
 }
 
 /** The Tasks part of an offered plan, with what the person can do about them. */
-export function OfferedPlanTasks({ save, titles, fromEarlierPlan }: Readonly<{
+export function OfferedPlanTasks({ save, titles, fromEarlierPlan, onSaveAsNew }: Readonly<{
     save: ReturnType<typeof usePlanTaskSave>;
     titles: readonly string[];
     fromEarlierPlan?: boolean;
+    onSaveAsNew?: (() => Promise<void>) | null;
 }>) {
-    const open = useOpenPage(save.openHref);
-    const openChange = useOpenPage(save.changeHref);
+    const open = useOpenPlanPage(save.openHref);
+    const openChange = useOpenPlanPage(save.changeHref);
     return <PlanTaskSave
         state={fromEarlierPlan && save.state.kind === 'saved' ? { ...save.state, fromEarlierPlan } : save.state}
         count={titles.length}
         titles={titles}
         onOpen={open}
         onCheck={async () => { await save.check(); }}
-        onSaveAsNew={async () => { await save.saveAsNew(); }}
+        onSaveAsNew={onSaveAsNew === undefined ? async () => { await save.saveAsNew(); } : onSaveAsNew ?? undefined}
         onCompare={openChange}
     />;
 }

@@ -3,19 +3,27 @@ import { View, type TextProps } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { readBundledAgentPresentation } from '@happier-dev/agents/presentation';
+import { buildMessageRouteId } from '@happier-dev/session-core/messages';
 import { normalizeAgentCatalogId } from '@/agents/backendCatalog/agentCatalogProjection';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { useDaemonMergedProjectionSummary } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { useLayoutPresentationActive, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useSessionMachineId, useSessionSelector, useSessionServerId } from '@/sync/store/hooks';
+import { useSessionMachineId, useSessionMessagesById, useSessionSelector, useSessionServerId } from '@/sync/store/hooks';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useAcpCatalogDataForServer } from '@/sync/store/useAcpCatalog';
-import type { PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { parsePlanOutputV1, type PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
+import { readMessageHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
 import { usePlanStart } from '@/components/sessions/plans/usePlanStart';
+import { readNewestRunPlan } from '@/components/sessions/plans/useOfferedPlan';
 import { usePlanTaskSave } from '@/components/sessions/plans/usePlanTaskSave';
-import { OfferedPlanTasks, savedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
+import { OfferedPlanTasks, savedPlanTasks, useOpenPlanPage } from '@/components/sessions/plans/OfferedPlanTasks';
 import { canSavePlanTasks, planTasksHoldStart } from '@/components/sessions/plans/planTaskSaveState';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import {
@@ -157,35 +165,80 @@ type PlanOutputBodyProps = PlanOutputMessageCardProps & Readonly<{
 function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
     model: PlanCardModel;
     offerKey?: string;
+    saveAsNew: (() => Promise<void>) | null;
 }> {
     const { taskSave } = props;
     const runId = props.payload.runRef?.runId;
     const offerKey = runId ? `plan-start:${runId}:${props.payload.generatedAtMs}` : undefined;
-    const observedTurnId = useSessionSelector(props.sessionId, props.serverId, session => {
+    const source = useOptionalSessionTranscriptSource();
+    const isSharedTranscript = source?.kind === 'readOnly';
+    const explicitServerId = props.serverId ?? source?.serverId;
+    const sessionServerId = useSessionServerId(props.sessionId, !isSharedTranscript);
+    const serverId = explicitServerId ?? sessionServerId;
+    const observedTurnId = useSessionSelector(props.sessionId, serverId, session => {
         const input = session?.latestTurnAuthorityInput;
         return offerKey && input?.localId === offerKey ? input.turnId : undefined;
     });
     const { start, state } = usePlanStart(offerKey, observedTurnId);
-    const source = useOptionalSessionTranscriptSource();
-    const isSharedTranscript = source?.kind === 'readOnly';
-    const context = usePlanCardContext(isSharedTranscript ? null : props.sessionId, props.serverId ?? source?.serverId, props.canSendMessages);
+    const projectReplacement = Boolean(runId && props.canSendMessages && !isSharedTranscript
+        && (state.status === 'waiting' || state.status === 'not_sent' || state.status === 'overtaken')
+        && (!explicitServerId || (sessionServerId && areServerProfileIdentifiersEquivalent(sessionServerId, explicitServerId))));
+    const messages = useSessionMessagesById(props.sessionId, projectReplacement, { textUpdates: false });
+    let replacement: Readonly<{ routeId: string; generatedAtMs: number }> | undefined;
+    for (const message of Object.values(messages)) {
+        const envelope = readMessageHappierMetaEnvelope(message);
+        const plan = envelope?.kind === 'plan_output.v1' ? parsePlanOutputV1(envelope.payload) : null;
+        if (plan && plan.runRef.runId === runId
+            && plan.generatedAtMs > (replacement?.generatedAtMs ?? props.payload.generatedAtMs)) {
+            replacement = { routeId: buildMessageRouteId(message), generatedAtMs: plan.generatedAtMs };
+        }
+    }
+    const openCurrent = useOpenPlanPage(replacement
+        ? buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId, suffix: `/message/${encodeURIComponent(replacement.routeId)}` })
+        : runId ? buildSessionExecutionRunRouteHref({ sessionId: props.sessionId, serverId, runId }) : null);
+    const overtaken: PlanCardState = { kind: 'overtaken', onOpenCurrent: openCurrent };
+    const context = usePlanCardContext(isSharedTranscript ? null : props.sessionId, serverId, props.canSendMessages);
     const canSendMessagesRef = React.useRef(props.canSendMessages === true);
     React.useLayoutEffect(() => {
         canSendMessagesRef.current = props.canSendMessages === true;
     }, [props.canSendMessages]);
 
+    const [saving, setSaving] = React.useState(false);
+    const runUnlessOvertaken = (
+        perform: (account: ServerAccountScopeLifetime | null) => ReturnType<Parameters<typeof start>[0]>,
+    ) => {
+        if (!canSendMessagesRef.current) return Promise.resolve(false);
+        const account = taskSave?.account ?? (serverId ? readCurrentServerCredentialAccountScopeLifetime(serverId) : null);
+        return start(async () => {
+            if (runId) {
+                // Asked before any Task is saved. When nobody can say, the plan goes its ordinary way.
+                const newest = await readNewestRunPlan(props.sessionId, runId, { serverId, scope: account?.scope });
+                if (newest?.runRef.runId === runId && newest.generatedAtMs > props.payload.generatedAtMs) return 'overtaken';
+            }
+            if (account && !account.isCurrent()) return 'not_released';
+            return perform(account);
+        });
+    };
     const handleStart = () => {
-        if (!canSendMessagesRef.current) return;
-        fireAndForget(start(async () => {
-            const prepared = taskSave ? await taskSave.prepareStart() : null;
+        setSaving(false);
+        fireAndForget(runUnlessOvertaken(async account => {
+            const prepared = taskSave ? await taskSave.prepareStart(account ?? undefined) : null;
             if (taskSave && !prepared) return 'not_released';
             const delivery = await sendPlanAdoption({
-                sessionId: props.sessionId, serverId: props.serverId, localId: offerKey,
+                sessionId: props.sessionId, serverId, localId: offerKey,
                 plan: props.payload, saved: prepared?.forAgent ?? null, displayText: t('session.planOutput.startPlanMessage'),
-                ...(prepared?.forAgent ? { accountLifetime: prepared.account } : {}),
+                accountLifetime: prepared?.account ?? account ?? undefined,
             });
             return delivery.persistence === 'pending' || delivery.providerAcceptancePending ? 'queued_input' : 'delivered_input';
         }).catch(() => undefined), { tag: 'PlanOutputMessageCard.adoptPlan' });
+    };
+
+    const saveTasks = async (save: (account?: ServerAccountScopeLifetime) => Promise<unknown>) => {
+        setSaving(true);
+        await runUnlessOvertaken(async account => {
+            await save(account ?? undefined);
+            return 'not_released';
+        }).catch(() => undefined);
     };
 
     const cardState: PlanCardState = (() => {
@@ -194,28 +247,30 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
             case 'started': return { kind: 'started' };
             case 'queued': return { kind: 'queued' };
             case 'delivered': return { kind: 'delivered' };
-            case 'overtaken': return { kind: 'overtaken' };
-            case 'sending': return { kind: 'sending', starts: true };
+            case 'overtaken': return overtaken;
+            case 'sending': return { kind: 'sending', starts: !saving };
             case 'unconfirmed': return { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') };
-            case 'not_sent': return { kind: 'notSent', reason: getErrorMessage(state.error) || t('session.planOutput.failedToAdopt') };
-            case 'waiting': return { kind: props.canSendMessages ? 'waiting' : 'readOnly' };
+            case 'not_sent': return replacement ? overtaken : { kind: 'notSent', reason: getErrorMessage(state.error) || t('session.planOutput.failedToAdopt') };
+            case 'waiting': return replacement ? overtaken : { kind: props.canSendMessages ? 'waiting' : 'readOnly' };
         }
     })();
     return {
         offerKey,
+        saveAsNew: taskSave && (cardState.kind === 'waiting' || cardState.kind === 'notSent')
+            ? () => saveTasks(taskSave.saveAsNew) : null,
         model: {
             ...context, content: projectRunPlanContent(props.payload),
             state: cardState, primary: 'start', startSaves: Boolean(taskSave && taskSave.state.kind !== 'saved'),
             startHeld: Boolean(taskSave && planTasksHoldStart(taskSave.state)),
             onStart: props.canSendMessages ? handleStart : undefined,
             onSave: props.canSendMessages && taskSave && canSavePlanTasks(taskSave.state)
-                ? () => { if (canSendMessagesRef.current) void taskSave.save(); } : undefined,
+                ? () => { void saveTasks(taskSave.save); } : undefined,
         },
     };
 }
 
 function PlanOutputMessageCardBody(props: PlanOutputBodyProps) {
-    const { model, offerKey } = useRunPlanCardModel(props);
+    const { model, offerKey, saveAsNew } = useRunPlanCardModel(props);
     const find = useStructuredFindState();
     const renderField = (id: string, text: string, textProps: TextProps) => {
         const block = runPlanBlock(id, text);
@@ -237,8 +292,8 @@ function PlanOutputMessageCardBody(props: PlanOutputBodyProps) {
             </ExecutionRunResultLayout>
         ) : undefined}
         tasks={props.taskSave && props.canSendMessages
-            ? <OfferedPlanTasks save={props.taskSave} titles={(props.payload.tasks ?? []).map(task => task.title)} /> : null}
-        saved={props.canSendMessages ? savedPlanTasks(props.taskSave) : undefined}
+            ? <OfferedPlanTasks save={props.taskSave} titles={(props.payload.tasks ?? []).map(task => task.title)} onSaveAsNew={saveAsNew} /> : null}
+        saved={props.canSendMessages && model.state.kind !== 'overtaken' ? savedPlanTasks(props.taskSave) : undefined}
         supplement={<>
             {props.payload.recommendedBackendId ? (
                 <PlanRecommendedBackend backendId={props.payload.recommendedBackendId} sessionId={props.sessionId} />

@@ -53,6 +53,16 @@ function readTranscriptOffers(messages: readonly Message[]): NativeOffers {
     return offers;
 }
 
+/** The newest plan of a Run, as the process that has the Run answers. Null when it isn't known. */
+export async function readNewestRunPlan(
+    sessionId: string, runId: string, options: Parameters<typeof sessionExecutionRunGet>[2],
+): Promise<PlanOutputV1 | null> {
+    const result = await sessionExecutionRunGet(sessionId, { runId, includeStructured: true }, options);
+    const parsed = 'structuredMeta' in result && result.structuredMeta
+        ? createStoredReadSchema(PlanOutputV1Schema).safeParse((result.structuredMeta as { payload?: unknown }).payload) : null;
+    return parsed?.success ? parsed.data : null;
+}
+
 const SHARED_TRANSCRIPT = Symbol();
 /** The Agent's recorded offer in the Session or the Run that wrote the plan. */
 export function useOfferedPlan(sessionId: string, serverId: string | null | undefined, source: PlanChangeSource): Read {
@@ -78,11 +88,8 @@ export function useOfferedPlan(sessionId: string, serverId: string | null | unde
     React.useEffect(() => {
         if (native) return;
         const reading = new AbortController();
-        void sessionExecutionRunGet(sessionId, { runId: source.id, includeStructured: true }, { serverId, signal: reading.signal }).then(result => {
+        void readNewestRunPlan(sessionId, source.id, { serverId, signal: reading.signal }).then(plan => {
             if (reading.signal.aborted) return;
-            const parsed = 'structuredMeta' in result && result.structuredMeta
-                ? createStoredReadSchema(PlanOutputV1Schema).safeParse((result.structuredMeta as { payload?: unknown }).payload) : null;
-            const plan = parsed?.success ? parsed.data : null;
             setRun({ id: source.id, read: plan?.tasks?.length
                 ? { kind: 'read', source: { kind: 'plan_run', id: source.id }, plan: { text: plan.summary, tasks: plan.tasks, milestones: plan.milestones } } : GONE });
         });
