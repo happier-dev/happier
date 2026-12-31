@@ -119,7 +119,7 @@ describe('ArtifactHtmlBody', () => {
         </ArtifactBodyActionsProvider>);
         const { frame } = await openGuest(screen);
         await act(async () => openFullScreen?.());
-        await act(async () => screen.tree.root.findAll(node => node.type === 'View' && typeof node.props.onLayout === 'function'
+        await act(async () => screen.tree.root.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function'
             && node.parent !== null && screen.findByTestId('artifact:openedPage-screen') !== null)
             .forEach(node => node.props.onLayout({ nativeEvent: { layout: { width: 900, height: 700 } } })));
         const opened = screen.tree.root.findAllByType('iframe').find(candidate => candidate.props['data-testid'] === 'artifact:openedPage-frame');
