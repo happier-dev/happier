@@ -1252,7 +1252,7 @@ async function collectQueuedBatch<Mode, Message>(
     const isLocalId = (localId: string) => (message: Message) => readInputLocalIds(message).includes(localId);
     const collectedSessionMessageLocalIds: string[] = [];
     while (opts.collection.successor && !opts.abortSignal.aborted) {
-      const { localId, expectedLocalId } = opts.collection.successor;
+      const { localId, expectedLocalId }: NonNullable<CollectionDrain['successor']> = opts.collection.successor;
       const head = opts.messageQueue.readDispatchableMessages().next();
       if (head.done) {
         opts.collection.successor = undefined;

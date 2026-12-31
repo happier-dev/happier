@@ -38,9 +38,9 @@ export function retainWorkflowRecordingBrowser(sessionId: string, runId: string,
 
 export function readApprovedWorkflowRecordingBrowser(context: ActionExecutorContext, browserSessionId: string, commandId: string) {
   const origin = context.approvedActionReplay?.origin;
-  if (origin?.caller.kind !== 'workflowRun' || context.actionRequestId !== commandId) return;
+  if (origin?.caller.kind !== 'workflowRun' || context.actionRequestId !== commandId) return undefined;
   const scope = recordingBrowsers.get(browserSessionId);
-  if (scope?.runId === origin.caller.runId && scope.accountId === origin.accountId) return scope.browser;
+  return scope?.runId === origin.caller.runId && scope.accountId === origin.accountId ? scope.browser : undefined;
 }
 
 export type BrowserPreparationRow = Pick<WorkflowCoordinatorInvocation,
