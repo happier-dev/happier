@@ -35,8 +35,9 @@ export function isBoardDigestCallerInput(actionId: string | null, path: string, 
 /** The choice each of them is, in the board's words. */
 export function boardDigestInputField(name: BoardDigestNamedInput): EffectiveActionInputField {
     return name === 'boardId'
-        ? { path: 'boardId', title: t('widgetFrame.surfaceBoard'), widget: 'select', required: true }
-        : { path: 'widgets', title: t('boards.widgets.group'), widget: 'multiselect', required: false, unsetLabel: t('boards.digest.allWidgets') };
+        ? { path: 'boardId', title: t('widgetFrame.surfaceBoard'), widget: 'select', visible: true, required: true, disabled: false }
+        : { path: 'widgets', title: t('boards.widgets.group'), widget: 'multiselect', visible: true, required: false, disabled: false,
+            unsetLabel: t('boards.digest.allWidgets') };
 }
 
 type DigestInput = Readonly<Record<string, unknown>>;
