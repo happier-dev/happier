@@ -232,7 +232,8 @@ describe('Action confirmations', () => {
             expect(asked.chrome.header).toBe('question');
             const { description: body, ...buttons } = asked.props;
             expect(asked.chrome.title).toBe(readable ? 'Delete Legal check?' : 'Delete this phase?');
-            expect(body).toBe(readable ? 'Its Task stays in Release the contract, directly under the job. What waits for what stays the same.' : `Its Task stays in Release the contract, directly under the job. What waits for what stays the same.\n\nTask: ${taskId}`);
+            expect(body).toBe(readable ? 'Its Task stays in Release the contract, directly under the job. What waits for what stays the same.' : `Its Task stays in Release the contract, directly under the job. What waits for what stays the same.\n\nTask: ${t('approvals.referenceNameUnavailable')}`);
+            if (!readable) expect(body).not.toContain(taskId);
             expect(buttons).toMatchObject({ confirmLabel: 'Delete the phase', destructive: false });
             expect(homes.requestsFor(path).map(request => request.serverId)).toEqual([serverId]);
         } finally { account.dispose(); }
@@ -276,7 +277,9 @@ describe('Action confirmations', () => {
         }));
         try {
             await waitForHomeGovernance(() => {
-                expect(screen.getTextContent()).toContain(readable ? 'Legal check' : taskId);
+                const text = screen.getTextContent();
+                expect(text).toContain(readable ? 'Legal check' : t('approvals.referenceNameUnavailable'));
+                if (!readable) expect(text).not.toContain(taskId);
                 expect(homes.requestsFor(path).map(request => request.serverId)).toEqual([serverId]);
             });
         } finally { await screen.unmount(); }
