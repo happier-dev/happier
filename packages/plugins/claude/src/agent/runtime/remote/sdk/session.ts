@@ -107,6 +107,7 @@ import type {
     ClaudeUsageObservationSubscription,
 } from '../../../usage/types.js';
 import { isClaudeUltracodeSupportedModelId } from '../../reasoningEffort.js';
+import { CLAUDE_SPEED_OPTION_ID, readClaudeSpeed, type ClaudeSpeed, type ClaudeSpeedCapabilities, type ClaudeSpeedEvidence } from '../../speed.js';
 import { getClaudeProjectPath } from '../../../surfaces/sessions/handoff/path.js';
 import type {
     ClaudeProviderPromptDeliveryOutcomeCallback,
@@ -990,6 +991,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     startupInstructions?: string;
     initialEffort?: string | null;
     initialUltracode?: boolean;
+    initialSpeed?: ClaudeSpeed;
     providerModel?: AgentSessionProviderBinding['model'];
     initialProviderSessionId?: string | null;
     /** A missing retained file warrants asking Claude before sending any prompt. */
@@ -1038,6 +1040,7 @@ export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Reado
     observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void>;
     subscribeCanonicalAgentSessionEvents: ReturnType<typeof createClaudeRuntimeActivityPublisher>['subscribe'];
     subscribeEffectiveModel: ClaudeEffectiveModelEvidenceSubscription;
+    subscribeSpeed?(listener: (evidence: ClaudeSpeedEvidence) => void): () => void;
     subscribeUsageObservation: ClaudeUsageObservationSubscription<ClaudeRuntimeUsageObservation>;
     setOnPromptDeliveryOutcome(handler: ClaudeProviderPromptDeliveryOutcomeCallback | null): void;
     /** Once the runtime is watched: adopt a held Agent when the host handed one over (no-op otherwise). */
@@ -1070,6 +1073,10 @@ export function createClaudeAgentSdkTurnOperations(
     const listeners = new Set<(event: ClaudeProviderEvent) => void>();
     let commandCatalog: Extract<ClaudeProviderEvent, { kind: 'available-commands' }> | undefined;
     const effectiveModelListeners = new Set<(evidence: ClaudeEffectiveModelEvidence) => void>();
+    const speedListeners = new Set<(evidence: ClaudeSpeedEvidence) => void>();
+    let speedEvidence: ClaudeSpeedEvidence = { supportedModels: new Set(), observedSpeed: 'standard' };
+    let requestedSpeed = params.initialSpeed ?? 'standard';
+    let lastSpeedNotice: string | null = null;
     const usageObservationListeners = new Set<(observation: ClaudeRuntimeUsageObservation) => void>();
     let providerSessionId = readClaudeProviderIdentityValue(params.materializedForkChildProviderSessionId);
     const initialProviderSessionId = providerSessionId ?? readClaudeProviderIdentityValue(params.initialProviderSessionId);
@@ -1414,6 +1421,20 @@ export function createClaudeAgentSdkTurnOperations(
             ...(reasoningEffort ? { reasoningEffort } : {}),
         });
         for (const listener of effectiveModelListeners) listener(published);
+    }
+
+    function publishSpeedEvidence(supportedModels: ClaudeSpeedCapabilities, observedSpeed: ClaudeSpeed): void {
+        const previous = speedEvidence.supportedModels;
+        if (observedSpeed === speedEvidence.observedSpeed && (supportedModels === previous
+            || (supportedModels.size === previous.size && [...supportedModels].every(modelId => previous.has(modelId))))) return;
+        speedEvidence = { supportedModels, observedSpeed };
+        for (const listener of speedListeners) listener(speedEvidence);
+    }
+
+    function updateRequestedSpeed(speed: ClaudeSpeed): void {
+        if (requestedSpeed === speed) return;
+        requestedSpeed = speed;
+        lastSpeedNotice = null;
     }
 
     function retireGoalStatusTail(tail: ClaudeAgentSdkGoalStatusTail): Promise<void> {
@@ -1914,6 +1935,27 @@ export function createClaudeAgentSdkTurnOperations(
         let hasInitializeCatalog = false;
         const turnQuery = queryWithContext(params.queryContext ?? params.ctx.agentRuntime.exec, {
             ...config,
+            ...(readTurnId && params.initialSpeed ? { speed: {
+                readSelection: () => ({
+                    modelId: currentModelId ?? config.options?.model ?? 'default',
+                    speed: currentProviderModel ? 'standard' : requestedSpeed,
+                }),
+                onInitialize(supportedModels) {
+                    if (!runtimeDisposed && disposeQuery === turnQuery) publishSpeedEvidence(supportedModels, 'standard');
+                },
+                onObservation({ speed, reason }) {
+                    if (runtimeDisposed || disposeQuery !== turnQuery) return;
+                    publishSpeedEvidence(speedEvidence.supportedModels, speed);
+                    if (speed === 'fast') {
+                        lastSpeedNotice = null;
+                        return;
+                    }
+                    const notice = sanitizeProviderErrorPreview(reason) ?? 'Claude answered at standard speed.';
+                    if (lastSpeedNotice && (!reason || lastSpeedNotice === notice)) return;
+                    lastSpeedNotice = notice;
+                    void publishSdkSessionNotice(notice, 'fast-mode');
+                },
+            } satisfies NonNullable<Parameters<typeof queryWithContext>[1]['speed']> } : {}),
             readSavedPrompts: resumeIdentityOwner?.readSavedPrompts,
             hasCompetingSignInWork: () => providerActivityLedger.hasUnsettledProviderTasks(turnQuery),
             onInitialized(response) {
@@ -3683,6 +3725,11 @@ export function createClaudeAgentSdkTurnOperations(
             effectiveModelListeners.add(listener);
             return () => effectiveModelListeners.delete(listener);
         },
+        ...(params.initialSpeed ? { subscribeSpeed(listener: (evidence: ClaudeSpeedEvidence) => void) {
+            speedListeners.add(listener);
+            listener(speedEvidence);
+            return () => speedListeners.delete(listener);
+        } } : {}),
         subscribeUsageObservation(listener) {
             usageObservationListeners.add(listener);
             return () => usageObservationListeners.delete(listener);
@@ -3858,7 +3905,12 @@ export function createClaudeAgentSdkTurnOperations(
                 if (submission.cancelled || runtimeDisposed) {
                     throw new Error('Claude Agent SDK turn was cancelled before provider submission.');
                 }
-                readLiveRetainedQuery();
+                if (readLiveRetainedQuery()?.requiresStandardProcess()) {
+                    await invalidateRetainedQueryReuse().catch(error => {
+                        params.ctx.logger.debug('[ClaudeAgentSdk] Could not dispose retired Fast query', { error });
+                    });
+                    if (submission.cancelled || runtimeDisposed) throw new Error('Claude Agent SDK turn was cancelled before provider submission.');
+                }
                 const retained = retainedIdleQuery;
                 if (retained) {
                     if (adoptedQuery === retained.query) adoptedQuery = null;
@@ -3867,7 +3919,9 @@ export function createClaudeAgentSdkTurnOperations(
                         waitingTurn = { query: retainedQuery, uuid: nativeUserMessageId, turnId: submittedTurnId,
                             hostTurnId, completion, submission, settle };
                     }) : null;
-                    const transportOutcome = await retainedQuery.sendUserMessage(promptContent, nativeUserMessageId);
+                    const transportOutcome = await retainedQuery.sendUserMessage(promptContent, nativeUserMessageId, {
+                        newTurn: { isCurrent: () => !submission.cancelled && !runtimeDisposed },
+                    });
                     if (transportOutcome.kind !== 'rejected_before_effect') nativeLaunchArgs.consumeStartupSelectors();
                     let outcome = projectPromptTransportOutcome(transportOutcome);
                     if (outcome.kind === 'rejected_before_effect' && waitingTurn?.submission === submission) {
@@ -4013,7 +4067,7 @@ export function createClaudeAgentSdkTurnOperations(
             const shouldBackgroundTasks = sessionContext && meta?.steerTiming === 'immediate'
                 ? () => readSteerQuery() === turnQuery && activeCompletion === completion
                 : undefined;
-            return projectPromptTransportOutcome(await turnQuery.sendUserMessage(content, uuid, shouldBackgroundTasks));
+            return projectPromptTransportOutcome(await turnQuery.sendUserMessage(content, uuid, { shouldBackgroundTasks }));
         },
         async waitForProviderTurnCompletion(opts) {
             const timeoutMs = readTimeoutMs(opts);
@@ -4095,6 +4149,10 @@ export function createClaudeAgentSdkTurnOperations(
         async updateProviderConfiguration(update) {
             const configOption = isRecord(update.configOption) ? update.configOption : null;
             const configOptionId = readString(configOption?.id);
+            const speed = configOptionId === CLAUDE_SPEED_OPTION_ID
+                ? configOption?.value === null ? 'standard' : readClaudeSpeed(configOption?.value)
+                : undefined;
+            if (speed === null) return { status: 'unsupported' as const, reason: 'claude_model_option_unsupported' };
             if (
                 !supportsEffort
                 && (configOptionId === 'reasoning_effort' || configOptionId === 'effort' || configOptionId === 'ultracode')
@@ -4184,6 +4242,9 @@ export function createClaudeAgentSdkTurnOperations(
                     directory: params.directory, launchEnv: params.launchEnv, settingSources: params.settingSources,
                 });
             }
+            const nextSpeed = speed ?? (
+                nextModelSelection !== undefined && nextModelSelection !== currentModelSelection ? 'standard' : undefined
+            );
             const fallbackModel = readClaudeRuntimeConfigModelUpdate(update.fallbackModel, effectiveProviderModel);
             const effort = readEffortFromRuntimeConfigUpdate(update);
             const ultracode = readUltracodeFromRuntimeConfigUpdate(update);
@@ -4208,7 +4269,8 @@ export function createClaudeAgentSdkTurnOperations(
                     currentModelSelection = nextModelSelection ?? null;
                 }
                 if (changesEffort) currentEffort = effort;
-                return { status: 'applied' as const, timing: 'current_window' as const };
+                if (nextSpeed !== undefined) updateRequestedSpeed(nextSpeed);
+                return { status: 'applied' as const, timing: speed === undefined ? 'current_window' as const : 'before_next_prompt' as const };
             }
             if (modelId !== undefined) {
                 launchSettingsChanged ||= currentModelId !== modelId;
@@ -4241,9 +4303,10 @@ export function createClaudeAgentSdkTurnOperations(
             if (launchSettingsChanged) {
                 await invalidateRetainedQueryReuse();
             }
+            if (nextSpeed !== undefined) updateRequestedSpeed(nextSpeed);
             // Launch controls describe the next query even when the requested value is unchanged.
             if (launchSettingsChanged || modelId !== undefined || fallbackModel !== undefined
-                || effort !== undefined || ultracode !== undefined) {
+                || effort !== undefined || ultracode !== undefined || speed !== undefined) {
                 return { status: 'applied' as const, timing: 'before_next_prompt' as const };
             }
             return undefined;

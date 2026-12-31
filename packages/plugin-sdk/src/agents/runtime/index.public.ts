@@ -1,6 +1,7 @@
 export { createCloudTurnRuntime } from '../../agentRuntime/cloudTurnRuntime.js';
 export type { AgentAcpProviderTurnSink, AgentAcpProviderTurnSourceHost, AgentAcpProviderTurnSource, AgentAcpProviderTurnSourceFactory } from '../../agentRuntime/acpProviderTurns.js';
 export { isWindowsSystemEnvKey, readNonBlankOpaqueIdentifier } from '../../agentRuntime/projections.js';
+export { MODEL_BOUND_SESSION_CONFIG_OPTION_CATEGORY } from '../../agentRuntime/projections.js';
 export { tailLiveToolOutput, trimUtf8TextHeadToMaxBytes } from '../../agentRuntime/projections.js';
 export { compareVersions, isNewerVersion } from '../../agentRuntime/projections.js';
 export { sessionRuntimeScheduledWakesEqual } from '../../agentRuntime/projections.js';

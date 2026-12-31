@@ -44,6 +44,7 @@ import {
   writeModelIntentToMetadata,
   readModelIntentFromMetadata,
   readModelIntentUpdatedAtFromMetadata,
+  resetModelBoundConfigOptionIntents,
   writePermissionModeIntentToMetadata,
 } from './bindings/intent.js';
 import { MODEL_OVERRIDE_KEY, MODEL_SELECTION_INTENT_KEY } from './bindings/metadataKeys.js';
@@ -336,9 +337,12 @@ export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
       delete next.modelSelectionIntentV1;
       delete next.modelOverrideV1;
       accepted = true;
+      const previous = SessionModelSelectionV2Schema.safeParse(record.modelSelectionIntentV2);
+      const selectionChanged = !previous.success || JSON.stringify(previous.data.ref) !== JSON.stringify(requested.ref);
+      const withModelBoundChoicesReset = selectionChanged ? resetModelBoundConfigOptionIntents(next, updatedAt) : next;
       return (effort && isCarriedReasoningEffortUnavailable(effort, updatedAt, input.selectedModelOptions)
-        ? writeAcpConfigOptionIntentToMetadata(next, { configId: effort.configId, value: null, updatedAt })
-        : next) as TMetadata;
+        ? writeAcpConfigOptionIntentToMetadata(withModelBoundChoicesReset, { configId: effort.configId, value: null, updatedAt })
+        : withModelBoundChoicesReset) as TMetadata;
     },
     readState: () => ({ accepted, updatedAt }),
   });

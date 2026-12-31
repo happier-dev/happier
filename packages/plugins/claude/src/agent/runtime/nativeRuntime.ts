@@ -52,6 +52,12 @@ import type {
   ClaudeEffectiveModelEvidenceSubscription,
 } from './effectiveModelEvidence.js';
 import { createClaudeAgentSdkTurnOperations } from './remote/sdk/session.js';
+import {
+  CLAUDE_SPEED_OPTION_ID,
+  readClaudeSpeed,
+  withClaudeSpeedOption,
+  type ClaudeSpeedEvidence,
+} from './speed.js';
 import { forkClaudeSdkSessionAtMessage } from './remote/sdk/forkAtMessage.js';
 import { resolveClaudeResumeModelOverride } from './ownModelAfterProvider.js';
 import { explicitlySelectedClaudeDefault, readClaudeRuntimeConfigModelUpdate } from './shared/runtimeHelpers.js';
@@ -187,6 +193,7 @@ export type ClaudeNativeSessionOperations = ClaudeRuntimeTurnOperations & Readon
   supportsEffort?: boolean;
   observeSourceTranscript?(input: ClaudeSourceTranscriptObservation): Promise<void>;
   subscribeEffectiveModel?: ClaudeEffectiveModelEvidenceSubscription;
+  subscribeSpeed?: (listener: (evidence: ClaudeSpeedEvidence) => void) => () => void;
   subscribeUsageObservation?: ClaudeUsageObservationSubscription<ClaudeRuntimeUsageObservation>;
   subscribeCanonicalAgentSessionEvents?: (
     handler: (event: AgentSessionRuntimeEvent) => void,
@@ -753,12 +760,25 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         ...(model.capabilities ? { capabilities: model.capabilities } : {}),
       }));
   const modelListeners = new Set<(snapshot: ReturnType<typeof readModels>) => void>();
+  let speedEvidence: ClaudeSpeedEvidence | null = null;
   const selectedKeyCatalogConfidence = request.connectedAccounts?.some(row => row.purpose === CLAUDE_KIMI_PURPOSE)
     ? 'account_unverified' as const : undefined;
   const withObservedEffort = (model: AgentSessionModel, value: string | null): AgentSessionModel => model.modelOptions
     ? { ...model, modelOptions: model.modelOptions.map(option => option.id === 'reasoning_effort'
       ? { ...option, currentValue: value } : option) }
     : model;
+  const projectSpeed = (model: AgentSessionModel, binding: AgentSessionProviderBinding | undefined): AgentSessionModel => {
+    if (!speedEvidence) return model;
+    if (!binding && speedEvidence.supportedModels.has(model.id)) {
+      return withClaudeSpeedOption(model, model.id === currentModelId ? speedEvidence.observedSpeed : 'standard');
+    }
+    const modelOptions = model.modelOptions?.filter(option => option.id !== CLAUDE_SPEED_OPTION_ID);
+    return {
+      ...model,
+      ...(modelOptions ? { modelOptions } : {}),
+      suppressedModelOptionIds: [...(model.suppressedModelOptionIds ?? []), CLAUDE_SPEED_OPTION_ID],
+    };
+  };
   function readModels() {
     const binding = currentProviderBinding;
     const effort = binding ? null : observedEffort;
@@ -773,11 +793,14 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       : undefined;
     return {
       // Unbound Sessions still take their active option values from the native catalog.
-      models: effort ? models.map(model => model.id === effort.modelId || model.extendedContextModelId === effort.modelId
-        ? withObservedEffort(model, effort.value) : model) : models,
+      models: models.map(model => projectSpeed(
+        effort && (model.id === effort.modelId || model.extendedContextModelId === effort.modelId)
+          ? withObservedEffort(model, effort.value) : model,
+        binding,
+      )),
       observedAt: 0,
       currentModelId,
-      ...(sharedModel ? { currentModel: withObservedEffort(sharedModel, boundEffort) } : {}),
+      ...(sharedModel ? { currentModel: projectSpeed(withObservedEffort(sharedModel, boundEffort), binding) } : {}),
       ...(currentReasoningEffort ? { currentReasoningEffort } : {}),
       ...(currentModelId === null ? {} : { currentModelEvidence: 'provider_observed' as const }),
       ...(selectedKeyCatalogConfidence ? { catalogConfidence: selectedKeyCatalogConfidence } : {}),
@@ -982,6 +1005,11 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     }
     if (modelChanged || previousModelId !== currentModelId || previousEffort !== observedEffort?.value) publishModels();
   }) ?? (() => undefined);
+  const unsubscribeSpeed = operations.subscribeSpeed?.(evidence => {
+    if (disposed) return;
+    speedEvidence = evidence;
+    publishModels();
+  });
   const unsubscribeUsageObservation = operations.subscribeUsageObservation?.((observation) => {
     if (disposed) return;
     const { emittedAtMs, ...event } = projectClaudeUsageObservation(observation, nameContextModel);
@@ -1405,7 +1433,8 @@ export function createClaudeNativeSessionRuntimeFromOperations(
                   effectiveProviderBinding?.model,
                 )
               )
-            : false;
+            : id === CLAUDE_SPEED_OPTION_ID && !effectiveProviderBinding && operations.subscribeSpeed !== undefined
+              && (value === null || readClaudeSpeed(value) !== null);
         if (!supported) {
           return {
             status: 'unsupported',
@@ -1512,6 +1541,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       unsubscribeEvents();
       unsubscribeActivity();
       unsubscribeEffectiveModel();
+      unsubscribeSpeed?.();
       unsubscribeUsageObservation();
       operations.setSteerAvailabilityListener?.(null);
       activeInputBinding?.dispose();
@@ -1904,6 +1934,13 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
     effort: requestedEffort,
     ...(providerModel ? { providerModel } : {}),
   }) : null;
+  const speedChoice = request.configuration?.options[CLAUDE_SPEED_OPTION_ID];
+  // Attached Runs use a Session-shaped context but still carry a single admitted launch choice.
+  const isRun = input.scope === 'execution_run' || Boolean(input.context.session.executionRunId);
+  const initialSpeed = providerModel || launchSettings.providerSettingsEnv || request.backgroundTask
+    ? undefined
+    : speedChoice && (isRun || speedChoice.updatedAtMs >= (request.configuration?.model.updatedAtMs ?? 0))
+      ? readClaudeSpeed(speedChoice.value) ?? 'standard' : 'standard';
   const requestedUltracode = request.configuration?.options.ultracode?.value;
   const initialUltracode = input.supportsEffort === true
     && (requestedUltracode === true || requestedUltracode === 'true')
@@ -1952,6 +1989,7 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
     initialModelOverride,
     initialResetToDefault,
     ...(initialEffort ? { initialEffort } : {}),
+    ...(initialSpeed ? { initialSpeed } : {}),
     ...(initialUltracode ? { initialUltracode: true } : {}),
     ...(providerModel ? { providerModel } : {}),
     mcpServers: request.mcpServers,

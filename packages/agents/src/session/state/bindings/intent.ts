@@ -12,6 +12,8 @@ import { projectSessionModelSelectionIntentToLegacyModelOverrideV1, readSessionM
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/schemas';
 import { AcpConfigOptionOverridesV1Schema, AcpSessionModeOverrideV1Schema, ModelOverrideV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { MODEL_BOUND_SESSION_CONFIG_OPTION_CATEGORY } from '@happier-dev/protocol/models/descriptor';
+import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { parsePermissionIntentAlias } from '../../../permissions/index.js';
 import { resolveTimestampedFieldUpdate, type TimestampedFieldStaleBehavior } from '../../timestamps/resolveTimestampedFieldUpdate.js';
@@ -104,8 +106,9 @@ export function writeModelIntentToMetadata(
   update: SessionModelSelectionIntentV1,
 ): SessionMetadata {
   const candidate = SessionModelSelectionIntentV1Schema.parse(update);
+  const current = readModelIntentFrontier(metadata);
   const result = resolveTimestampedFieldUpdate({
-    current: readModelIntentFrontier(metadata),
+    current,
     candidate: { value: candidate.selection, updatedAt: candidate.updatedAt },
     staleBehavior: 'bump-if-value-changed',
     isEqual: (left, right) => JSON.stringify(left) === JSON.stringify(right),
@@ -127,7 +130,30 @@ export function writeModelIntentToMetadata(
   } else {
     delete nextMetadata[MODEL_OVERRIDE_KEY];
   }
-  return nextMetadata as SessionMetadata;
+  return JSON.stringify(current?.value ?? null) === JSON.stringify(candidate.selection)
+    ? nextMetadata as SessionMetadata
+    : resetModelBoundConfigOptionIntents(nextMetadata as SessionMetadata, result.updatedAt);
+}
+
+/** Settle choices from the old model in the same write as the new model intent. */
+export function resetModelBoundConfigOptionIntents(metadata: SessionMetadata, modelUpdatedAt: number): SessionMetadata {
+  const root = readAcpConfigOptionOverridesFromMetadata(metadata);
+  if (!root || !Object.values(root.overrides).some(entry => entry.value !== null && entry.updatedAt < modelUpdatedAt)) return metadata;
+  const catalog = readSessionModelCatalogV1(metadata);
+  if (!catalog) return metadata;
+
+  const models = catalog.currentModel ? [catalog.currentModel, ...catalog.availableModels] : catalog.availableModels;
+  const optionIds = new Set(models.flatMap(model => (model.modelOptions ?? [])
+    .filter(option => option.category === MODEL_BOUND_SESSION_CONFIG_OPTION_CATEGORY)
+    .map(option => option.id)));
+  let next = metadata;
+  for (const configId of optionIds) {
+    const entry = root.overrides[configId];
+    if (entry && entry.value !== null && entry.updatedAt < modelUpdatedAt) {
+      next = writeAcpConfigOptionIntentToMetadata(next, { configId, value: null, updatedAt: modelUpdatedAt });
+    }
+  }
+  return next;
 }
 
 export function readPermissionModeIntentFromMetadata(

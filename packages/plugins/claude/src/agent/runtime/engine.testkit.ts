@@ -248,6 +248,7 @@ export function createSdkExecFixture(options: Readonly<{
   providerExitOwnership?: 'direct';
   acknowledgePrompts?: boolean;
   initializeCommands?: readonly unknown[];
+  initializeModels?: readonly unknown[];
   initializeAccount?: Readonly<{ apiKeySource?: string; tokenSource?: string }>;
 }> = { providerExitOwnership: 'direct' }): Readonly<{
   spawnClient: ReturnType<typeof vi.fn>;
@@ -326,6 +327,7 @@ export function createSdkExecFixture(options: Readonly<{
               response: {
                 ...(options.initializeAccount ? { account: options.initializeAccount } : {}),
                 ...(options.initializeCommands ? { commands: options.initializeCommands } : {}),
+                ...(options.initializeModels ? { models: options.initializeModels, fast_mode_state: 'off', fast_mode_disabled_reason: 'sdk_opt_in_required' } : {}),
               },
             } })));
           }
