@@ -452,6 +452,73 @@ export async function createUiTeamSharedSecretReference(teamId: string,
     return { resourceRef: shared.resourceRef, revision: shared.revision };
 }
 
+/** Supplies a vendor sign-in through the App's credential persistence owner. */
+export const saveUiConnectedAccountCredential: typeof import('./actionClientIntegrationTestkit.d.mts').saveUiConnectedAccountCredential =
+    async (ref, authenticationModeId, payload) => {
+        const [{ captureLazyActionAccountContext }, { createUiConnectedAccountCredentialPersistence }] = await Promise.all([
+            import('@/sync/ops/actions/actionAccountContext'),
+            import('@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence'),
+        ]);
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('The App is signed out');
+        const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+        try {
+            const persistence = createUiConnectedAccountCredentialPersistence(account);
+            await persistence.mutateCredential({
+                ref, authenticationModeId, expectedCredentialRevision: null, metadata: { scopes: [] },
+                content: await persistence.content.seal('credential', undefined, payload),
+            });
+        } finally {
+            account.dispose();
+        }
+    };
+
+/** Presses the account choice on the open Session using the composer's loan and settlement operations. */
+export const pickUiGuestSessionConnectedAccount: typeof import('./actionClientIntegrationTestkit.d.mts').pickUiGuestSessionConnectedAccount =
+    async (input, execute) => {
+        const [{ SESSION_OWNER_METADATA_PROJECTION }, { preparePickedSessionConnectedAccount },
+            { settleGuestSessionConnectedServiceAuthSwitch }, { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 },
+            { ConnectedServiceBindingsV2IngressSchema }, { parseQualifiedPluginContributionKey }] = await Promise.all([
+            import('@/sync/domains/session/readSessionOwnerMetadataView'),
+            import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts'),
+            import('@/sync/ops/connectedServices/sessionAuthSwitch'),
+            import('@happier-dev/protocol/actions/actionIds'),
+            import('@happier-dev/protocol/connect/connected-service-bindings'),
+            import('@happier-dev/protocol/plugins/contribution-identity'),
+        ]);
+        const scope = captureActiveServerAccountScopeLifetime();
+        if (!scope) throw new Error('The guest App is signed out');
+        const { serverId } = scope.scope;
+        const { sessionId, machineId, routing } = input;
+        const sync = getSyncSingleton();
+        await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
+        const session = selectHomeQualifiedSession(storage.getState(), sessionId, serverId, serverId);
+        if (!session) throw new Error('The retained Session is missing from the guest App');
+
+        const bindings = ConnectedServiceBindingsV2IngressSchema.parse(routing.bindings);
+        const selected = routing.selectedServiceId;
+        const service = selected && parseQualifiedPluginContributionKey(selected);
+        const selection = selected ? bindings.bindingsByServiceId[selected] : undefined;
+        if (!service || selection?.source !== 'connected' || selection.selection !== 'profile') {
+            throw new Error('The guest must pick a connected account');
+        }
+        const refusal = await preparePickedSessionConnectedAccount({
+            scope: scope.scope, sessionId, encryptionMode: session.encryptionMode, start: session[SESSION_OWNER_METADATA_PROJECTION],
+            pick: { machineId, ref: { service, accountId: selection.profileId } },
+        });
+        if (refusal) throw new Error(`The App could not lend the chosen account (${refusal.errorCode})`);
+        const result = await execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, input, { defaultSessionId: sessionId });
+        const receipt = await settleGuestSessionConnectedServiceAuthSwitch(result, {
+            bindings,
+            writeOwnerMetadata: update => sync.patchSessionMetadataWithRetry(sessionId, update, { accountLifetime: scope, serverId }),
+        });
+        if (!receipt.ok) {
+            const phase = result.ok ? 'save the account choice in the Session' : 'apply the account choice on the computer';
+            throw new Error(`The App could not ${phase} (${receipt.errorCode})`);
+        }
+        return receipt;
+    };
+
 /** Real UI client for cross-app journeys, including the App's Home/Account lifecycle. */
 export async function connectUiActionClient(params: Readonly<{ serverUrl: string; publicEndpoint?: string; addressAnchorUrl?: string; credentials: AuthCredentials;
     /** A Person client mounts this lifecycle in its existing AppShell instead. */

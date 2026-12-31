@@ -608,7 +608,25 @@ export async function readSessionProjectSelectionInTx(tx: Tx, input: Readonly<{
     const session = await tx.session.findUnique({ where: { id: input.sessionId },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true } });
     if (!session || session.accountId !== input.accountId) return null;
-    const target = readStoredSessionMachineBinding(session);
+    let target = readStoredSessionMachineBinding(session);
+    if (!target) {
+        const keys = await tx.accessKey.findMany({ where: { accountId: input.accountId, sessionId: input.sessionId },
+            select: { machineId: true } });
+        const current: Array<{
+            machineId: string;
+            admission: NonNullable<Awaited<ReturnType<typeof readCurrentAttachedRunMachineAdmissionInTx>>>;
+        }> = [];
+        for (const key of keys) {
+            const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, ...input, machineId: key.machineId, currentAccessOnly: true });
+            if (admission) current.push({ machineId: key.machineId, admission });
+        }
+        if (current.length === 1 && current[0].admission.custodianAccountId !== input.accountId) {
+            const homeId = await readCurrentServerIdentityId(process.env, tx);
+            if (!homeId) return null;
+            target = { homeId, accountId: input.accountId, sessionId: input.sessionId,
+                machineId: current[0].machineId, installationId: current[0].admission.installationId };
+        }
+    }
     if (!target) return null;
     const { machineId, installationId } = target;
     const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, ...input, machineId, currentAccessOnly: true });

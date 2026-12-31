@@ -19,6 +19,7 @@ import { AutomationActionTriggerSchema, projectAutomationActionTriggerStructural
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { deriveRestrictedSessionContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
@@ -73,6 +74,8 @@ import { registerSessionMessageRoutes } from '../session/registerSessionMessageR
 import { registerSessionSecretGrantRoutes } from '../session/registerSessionSecretGrantRoutes';
 import { connectRoutes } from '../connect/connectRoutes';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+import { readCurrentAttachedRunMachineAdmissionInTx } from '@/app/api/socket/sessionScopedBinding';
+import { ensureSessionMachineAccessKeyBinding } from '../../../../../../cli/src/api/session/ensureSessionMachineAccessKeyBinding';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
 
@@ -557,6 +560,37 @@ it.each(['account', 'terminal'] as const)("starts an Agent's Session on a Full c
         expect(born.statusCode, born.body).toBe(200);
         expect(await db.session.findUniqueOrThrow({ where: { id: born.json().session.id }, select: { accountId: true } })).toEqual({ accountId: j.guest.id });
     } finally { await j.app.close(); }
+});
+
+it('keeps project picking available after an ordinary Full requester-custody birth', async () => {
+    const j = await createGuestJourney('full');
+    const origin = 'http://home.test';
+    const restoreHttp = installAxiosFastifyAdapter({ app: j.app, origin, restoreSignedRequests: true });
+    try {
+        const bearer = await auth.createToken(j.guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const installationId = (await db.machine.findUniqueOrThrow({ where: { id: j.machineId }, select: { installationId: true } })).installationId;
+        const born = await j.app.inject({ method: 'POST', url: '/v1/sessions', headers: {
+            ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}`,
+            [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId: j.machineId, installationId }),
+        }, payload: { tag: randomUUID(), metadataLayoutVersion: 1, sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+            ownerMetadata: { t: 'plain', v: { v: 1 } }, dataEncryptionKey: null, encryptionMode: 'plain' } });
+        expect(born.statusCode, born.body).toBe(200);
+        const sessionId = born.json().session.id as string;
+        await ensureSessionMachineAccessKeyBinding({ serverUrl: origin, token: bearer, sessionId, machineId: j.machineId, sessionCreatedByCaller: true });
+        expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { runtimeMachineTarget: true } })).toEqual({ runtimeMachineTarget: null });
+        expect(await readCurrentAttachedRunMachineAdmissionInTx({ tx: db, accountId: j.guest.id, machineId: j.machineId, sessionId,
+            currentAccessOnly: true })).toMatchObject({ machineId: j.machineId, custodianAccountId: j.owner.id });
+        const selected = await j.app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/machine-secret-grants/lent?project=1`,
+            headers: { authorization: `Bearer ${bearer}` } });
+        expect(selected.statusCode, selected.body).toBe(200);
+        expect(selected.json()).toMatchObject({ lent: null, projectSelection: {
+            machineId: j.machineId, custodianAccountId: j.owner.id, hasProject: false, workspaceRef: null,
+        } });
+        const reopened = await j.app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/machine-secret-grants/lent?project=1`,
+            headers: { authorization: `Bearer ${bearer}` } });
+        expect(reopened.statusCode, reopened.body).toBe(200);
+        expect(reopened.json()).toEqual(selected.json());
+    } finally { restoreHttp(); await j.app.close(); }
 });
 
 it('moves the guest’s plain Session to a Full computer using its signed placement and no data key', async () => {

@@ -9,6 +9,8 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   dialect?: 'v2';
   auditNativeSessions?: boolean;
   nativeReply?: { modelId: string; text: string };
+  /** Routes a native model to a test vendor using the API key OpenCode received. */
+  nativeVendor?: { modelId: string; url: string };
   rateLimitedModelId?: string;
   rateLimitedPrompt?: string;
   accountLimit?: { exhaustedPrompts: readonly string[]; message: string; retryAfterMs?: number };
@@ -31,14 +33,12 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
 
 if (process.argv.includes('--version')) {
   console.log('${version}');
   process.exit(0);
 }
-const portAt = process.argv.indexOf('--port');
-if (!process.argv.includes('serve') || portAt < 0) process.exit(1);
-const port = Number(process.argv[portAt + 1]);
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
 const v2 = ${options?.dialect === 'v2'};
 const echo = ${options?.echo === true};
@@ -52,6 +52,26 @@ const load = (updatedId) => {
   for (const [id, kept] of JSON.parse(readFileSync(store, 'utf8'))) if (id !== updatedId && !writing.get(id)) sessions.set(id, kept);
 };
 load();
+// The daemon's ACP reachability probe reads the same persisted conversations as serve.
+if (process.argv.includes('acp')) {
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method, params } = JSON.parse(line);
+    if (id === undefined) continue;
+    const outcome = method === 'initialize'
+      ? { result: { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } } }
+      : method !== 'session/load'
+        ? { error: { code: -32601, message: 'Method not found' } }
+        : sessions.has(params?.sessionId)
+          ? { result: {} }
+          : { error: { code: -32602, message: 'Session not found' } };
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...outcome }) + '\n');
+  }
+  process.exit(0);
+}
+const portAt = process.argv.indexOf('--port');
+if (!process.argv.includes('serve') || portAt < 0) process.exit(1);
+const port = Number(process.argv[portAt + 1]);
+
 const save = (updatedId) => {
   if (!keeps) return;
   load(updatedId);
@@ -80,7 +100,8 @@ const rateLimitedPrompt = ${JSON.stringify(options?.rateLimitedPrompt ?? null)};
 const accountLimit = ${JSON.stringify(options?.accountLimit ?? null)};
 const auditNativeSessions = ${options?.auditNativeSessions === true};
 const nativeReply = ${JSON.stringify(options?.nativeReply ?? null)};
-const declaredModel = nativeReply?.modelId ?? rateLimitedModelId;
+const nativeVendor = ${JSON.stringify(options?.nativeVendor ?? null)};
+const declaredModel = nativeReply?.modelId ?? nativeVendor?.modelId ?? rateLimitedModelId;
 const nativeModelSeparator = declaredModel?.indexOf('/') ?? -1;
 const nativeProviderId = declaredModel?.slice(0, nativeModelSeparator);
 const nativeModelId = declaredModel?.slice(nativeModelSeparator + 1);
@@ -130,9 +151,20 @@ const vendorReply = async (input, requestedModel) => {
   if (slowAnswer && input.includes(slowAnswer.words)) await new Promise(resolve => setTimeout(resolve, slowAnswer.ms));
   if (echo) return { providerId: 'fixture', model: 'echo', text: 'Answer to ' + input };
   const slash = config.model?.indexOf('/') ?? -1;
-  const providerId = requestedModel?.providerID ?? config.model?.slice(0, slash);
-  const model = requestedModel?.modelID ?? config.model?.slice(slash + 1);
+  const providerId = requestedModel?.providerID ?? config.model?.slice(0, slash) ?? (nativeVendor ? nativeProviderId : undefined);
+  const model = requestedModel?.modelID ?? config.model?.slice(slash + 1) ?? (nativeVendor ? nativeModelId : undefined);
   const provider = config.provider?.[providerId];
+  if (nativeVendor && providerId + '/' + model === nativeVendor.modelId) {
+    const response = await fetch(nativeVendor.url, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input, apiKey: expandEnvironment(provider?.options?.apiKey) || null }) });
+    if (response.status === 401) {
+      return { providerId, model, text: '', error: { name: 'APIError', data: {
+        statusCode: 401, message: 'Unauthorized', responseBody: await response.text(), isRetryable: false,
+      } } };
+    }
+    if (!response.ok) throw new Error('Synthetic upstream refused with status ' + response.status);
+    return { providerId, model, text: (await response.json()).output[0].content[0].text };
+  }
   if (nativeReply && providerId + '/' + model === nativeReply.modelId) {
     const providerEnvironmentPresent = Object.keys(config.provider ?? {}).length > 0
       || providerCredentialKeys.some(key => Object.hasOwn(process.env, key));
@@ -482,8 +514,8 @@ createServer(async (request, response) => {
       time: { created: info.time.created, completed: now }, modelID: answer.model, providerID: answer.providerId,
       mode: 'build', path: { cwd: process.cwd(), root: process.cwd() }, cost: 0,
       tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
-      ...(rateLimited ? { error } : { finish: 'stop' }) },
-      parts: rateLimited ? [] : [...(opened?.parts ?? []), { id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: messageId, type: 'text', text: answer.text }] };
+      ...(rateLimited || answer.error ? { error: answer.error ?? error } : { finish: 'stop' }) },
+      parts: rateLimited || answer.error ? [] : [...(opened?.parts ?? []), { id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: messageId, type: 'text', text: answer.text }] };
     active.messages[active.messages.findIndex(message => message.info.id === messageId)] = assistant;
     save();
     if (stopOpenRequest && !rateLimited) audit('answer', { sessionId, text: answer.text });
@@ -491,6 +523,12 @@ createServer(async (request, response) => {
       appendFileSync(new URL('./native-opencode-prompts.log', import.meta.url), JSON.stringify({ sessionId, text }) + '\n');
       save();
       publish('message.part.updated', { part: assistant.parts.at(-1) });
+      publish('message.updated', { info: assistant.info });
+      publish('session.idle', { sessionID: sessionId });
+    }
+    if (nativeVendor) {
+      if (answer.error) publish('session.error', { sessionID: sessionId, error: answer.error });
+      else publish('message.part.updated', { part: assistant.parts.at(-1) });
       publish('message.updated', { info: assistant.info });
       publish('session.idle', { sessionID: sessionId });
     }

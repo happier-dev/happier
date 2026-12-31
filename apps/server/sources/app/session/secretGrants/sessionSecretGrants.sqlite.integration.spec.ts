@@ -165,6 +165,43 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         });
     }
 
+    async function addOwnMachine(f: Awaited<ReturnType<typeof fixture>>, machineId: string) {
+        const keys = tweetnacl.sign.keyPair();
+        const machine = await db.machine.create({ data: { id: machineId, accountId: f.account.id,
+            metadata: encodePlainMachineStoredContent({ host: machineId, platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/own", happyHomeDir: "/home/own/.happier" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1, installationId: `${machineId}-installation`, installationPublicKey: Buffer.from(keys.publicKey) } });
+        await db.accessKey.create({ data: { accountId: f.account.id, machineId: machine.id, sessionId: f.sessionA.id,
+            data: "own-session-machine-binding" } });
+        return machine;
+    }
+
+    async function addForeignMachine(f: Awaited<ReturnType<typeof fixture>>, machineId: string) {
+        const custodian = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const keys = tweetnacl.sign.keyPair();
+        const xwing = await createXWingDraft11Recipient(randomBytes(32));
+        const machine = await db.machine.create({ data: { id: machineId, accountId: custodian.id,
+            metadata: encodePlainMachineStoredContent({ host: machineId, platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/foreign", happyHomeDir: "/home/foreign/.happier" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1, installationId: `${machineId}-installation`, installationPublicKey: Buffer.from(keys.publicKey),
+            installationXWingPublicKey: Buffer.from(xwing.publicKey) } });
+        await db.userRelationship.createMany({ data: [
+            { fromUserId: custodian.id, toUserId: f.account.id, status: "friend" },
+            { fromUserId: f.account.id, toUserId: custodian.id, status: "friend" },
+        ] });
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
+            actorAccountId: custodian.id, machineId: machine.id,
+            principal: { kind: "account", accountId: f.account.id }, level: "view", accessClass: "full",
+        }))).toMatchObject({ kind: "saved" });
+        await db.accessKey.create({ data: { accountId: f.account.id, machineId: machine.id, sessionId: f.sessionA.id,
+            data: "foreign-session-machine-binding" } });
+        return { machine, custodian };
+    }
+
     async function pairInstallation(f: Awaited<ReturnType<typeof fixture>>, installationXWingSeed: Uint8Array = randomBytes(32)) {
         const installationXWingPublicKey = (await createXWingDraft11Recipient(installationXWingSeed)).publicKey;
         const homeId = await getOrCreateServerIdentityId();
@@ -276,6 +313,56 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await read()).toEqual(picked);
         // The person's other Session there picked nothing.
         expect(await read(f.sessionB.id)).toEqual({ ok: true, grants: [] });
+    });
+
+    it("returns no project choice when the Session has an own and a foreign current computer", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await pairInstallation(f);
+        await addOwnMachine(f, "machine-own-current");
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: f.sessionA.id }))).toBeNull();
+    });
+
+    it("returns no project choice when two foreign computers are current", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await pairInstallation(f);
+        await addForeignMachine(f, "machine-foreign-current");
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: f.sessionA.id }))).toBeNull();
+    });
+
+    it("returns no project choice when the only foreign computer has lost access", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await pairInstallation(f);
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: f.custodian.id, machineId: f.machine.id,
+            principal: { kind: "account", accountId: f.account.id } }))).toMatchObject({ kind: "removed" });
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: f.sessionA.id }))).toBeNull();
+    });
+
+    it("keeps a stored Session placement authoritative", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        const { homeId } = await pairInstallation(f);
+        const target = { homeId, accountId: f.account.id, sessionId: f.sessionA.id, machineId: f.machine.id, installationId: "installation-r" };
+        await db.session.update({ where: { id: f.sessionA.id }, data: { runtimeMachineTarget: target } });
+        await addForeignMachine(f, "machine-foreign-earlier");
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: f.sessionA.id }))).toMatchObject({
+            machineId: f.machine.id, installationId: "installation-r", custodianAccountId: f.custodian.id,
+        });
+    });
+
+    it.each(["plain", "e2ee"] as const)("keeps the sole foreign project choice for a %s Account", async encryptionMode => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await pairInstallation(f);
+        await db.account.update({ where: { id: f.account.id }, data: {
+            encryptionMode, ...(encryptionMode === "e2ee" ? createSignedAccountContentBinding() : {}),
+        } });
+        await db.session.update({ where: { id: f.sessionA.id }, data: { encryptionMode } });
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: f.sessionA.id }))).toMatchObject({
+            machineId: f.machine.id, custodianAccountId: f.custodian.id, hasProject: false, workspaceRef: null,
+        });
     });
 
     it("refuses issuance without an authenticated Session-start issuer", async () => {

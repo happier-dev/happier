@@ -25,6 +25,19 @@ import type { DecryptedArtifact } from '../../sync/domains/artifacts/artifactTyp
 import type { BundledPluginUiAppArtifactInventory, PluginHostBundledUiDeclaration } from '../../sync/domains/plugins/availability/bundledPluginUiArtifactInventory.js';
 export type { BundledPluginUiAppArtifactInventory, PluginHostBundledUiDeclaration } from '../../sync/domains/plugins/availability/bundledPluginUiArtifactInventory.js';
 
+export function saveUiConnectedAccountCredential(
+    ref: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef,
+    authenticationModeId: string,
+    payload: import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope').QualifiedConnectedAccountCredentialPayloadV1,
+): Promise<void>;
+
+export function pickUiGuestSessionConnectedAccount(
+    input: Omit<import('@happier-dev/protocol/actions/actionSpecs').PublicActionInputById[
+        typeof import('@happier-dev/protocol/actions/actionIds').SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1
+    ], 'sessionId'> & Readonly<{ sessionId: string }>,
+    execute: (actionId: ActionId, input: unknown, context?: Partial<ActionExecutorContext>) => Promise<ActionExecuteResult>,
+): Promise<import('@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch').SessionConnectedServiceAuthSwitchReceipt>;
+
 export function installBundledPluginUiArtifactsForTests(artifacts: BundledPluginUiAppArtifactInventory): () => void;
 export function installBundledPluginUiDeclarationsForTests(declarations: readonly PluginHostBundledUiDeclaration[]): () => void;
 export function installPersonTransientConfirmationBoundary(): () => void;
