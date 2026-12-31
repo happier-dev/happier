@@ -67,7 +67,6 @@ function everyUnconfirmedStopOutcome(): ReadonlyArray<readonly [string, SessionS
       SessionStopOutcomeSchema.parse({ status, reason }),
     ] as const);
   }).filter(([, stopOutcome]) => !isSessionStopConfirmed({
-    sessionId: 'session-1',
     stopped: false,
     stopOutcome,
   }));
