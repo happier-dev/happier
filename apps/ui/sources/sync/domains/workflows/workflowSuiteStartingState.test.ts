@@ -20,6 +20,7 @@ import {
     setSuiteTestData,
     trySetSuiteTestData,
     trySetSuiteOutsideServices,
+    type SuiteOutsideService,
     type SuiteOutsideServices,
     type SuiteTestData,
 } from './workflowSuiteStartingState';
@@ -123,9 +124,9 @@ describe('suite Starting state after saving and reopening', () => {
         const start = (id: string): WorkflowBlock => ({ ...launch, id, input: { ...launch.input, targetId: literal(`project-service:${id}`),
             declaration: literal({ workspaceRefId: 'shop', selection: { kind: 'manifest', name: id } }) } });
         const pays = { id: 'payments', name: 'Payments', origins: ['https://payments.example'], mode: 'passThrough',
-            launch: { mode: 'test', variable: 'PAYMENTS_KEY', secret: { ref: 'payments-test' } } } as const;
+            launch: { mode: 'test', variable: 'PAYMENTS_KEY', secret: { ref: 'payments-test' } } } satisfies SuiteOutsideService;
         const mail = { id: 'mail', name: 'Mail', origins: ['https://mail.example'], mode: 'block',
-            launch: { mode: 'caught', variable: 'SMTP_URL', serviceId: 'project-service:mailbox' } } as const;
+            launch: { mode: 'caught', variable: 'SMTP_URL', serviceId: 'project-service:mailbox' } } satisfies SuiteOutsideService;
 
         it('keeps the Run database, mailbox and application distinct in a saved suite', async () => {
             const local = { kind: 'local', service: { kind: 'manifest', name: 'db' },
