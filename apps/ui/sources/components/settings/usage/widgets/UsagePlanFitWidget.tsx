@@ -387,8 +387,9 @@ function PlanRow(
   const exactPrice = selectedPrice ? formatHappierDataExactValue(selectedPrice.amount, getAppFormattingLocale()) : null;
   const exactFigure = multiple !== null ? `${formatHappierDataExactValue(multiple, getAppFormattingLocale())}×`
     : selectedPrice && exactPrice && !(amountText ?? '').includes(exactPrice) ? `${selectedPrice.currency} ${exactPrice}` : null;
+  const wide = !props.compact && (presentation?.geometry?.width ?? 0) >= FIT_ONE_LINE_FROM_PX;
   const figure = keyFact === null ? null : (
-    <Text style={[styles.price, text.title]} numberOfLines={1}>
+    <Text style={[styles.price, wide ? styles.priceWide : null, text.title]} numberOfLines={1}>
       {keyFact}
     </Text>
   );
@@ -407,7 +408,6 @@ function PlanRow(
   const identity = <UsagePlanIdentity name={props.name} compact />;
   // Wide: who, the peaks and the verdict on one line (lab `p2fit`), the price's quiet line under the name. Narrower the
   // peaks and the verdict stand under them.
-  const wide = !props.compact && (presentation?.geometry?.width ?? 0) >= FIT_ONE_LINE_FROM_PX;
   const fitTrack = verdict === null ? null : <>
     <PlanFitTrack peaks={fit.peaks} wide={wide} testID={`${props.testID}.peaks`} />
     <Text style={[styles.verdict, wide ? styles.verdictWide : null, text.detail,
@@ -603,6 +603,8 @@ const styles = StyleSheet.create((theme) => ({
   oneLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16, minWidth: 0 },
   who: { flex: 3, minWidth: 0 },
   verdict: { ...Typography.default(), color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
+  // One width for every row's price, so that the peaks share one scale.
+  priceWide: { minWidth: 64, textAlign: 'right' },
   verdictWide: { flex: 3, minWidth: 0 },
   // The inset keeps the first and the last dot whole at 0% and 100%.
   track: { flexDirection: 'row', height: 16, marginHorizontal: 5, borderRadius: theme.borderRadius.sm },

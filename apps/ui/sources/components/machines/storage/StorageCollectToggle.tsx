@@ -26,6 +26,7 @@ import {
   resolveStorageCollectToggle,
   type StorageCollectable,
   type StorageCollectState,
+  type StorageGroupReach,
   type StoragePileDelta,
 } from './storagePileModel';
 import { describeStorageFailure } from './storageViewModel';
@@ -197,14 +198,14 @@ export function useStorageCollect(
     [input.readOnly, items, keyDown, toggle],
   );
   const collectAll = React.useCallback(
-    (rows: readonly StorageCollectable[]) => {
-      send(resolveStorageCollectAll(rows, items));
+    (rows: readonly StorageCollectable[], reach?: StorageGroupReach) => {
+      send(resolveStorageCollectAll(rows, items, reach), reach === 'everyRow');
     },
     [items, send],
   );
   const groupOf = React.useCallback(
-    (rows: readonly StorageCollectable[]) =>
-      input.readOnly ? null : describeStorageGroupCollect(rows, items),
+    (rows: readonly StorageCollectable[], reach?: StorageGroupReach) =>
+      input.readOnly ? null : describeStorageGroupCollect(rows, items, reach),
     [input.readOnly, items],
   );
   return React.useMemo(

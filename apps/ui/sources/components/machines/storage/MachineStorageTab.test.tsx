@@ -114,6 +114,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { MachineStorageTab } = await import('./MachineStorageTab');
 const { StorageItemRow } = await import('./StorageItemRow');
+const { localHistoryRowKey } = await import('./LocalHistoryKeepSheet');
 const { MachineAlertsPage } = await import('../vitals/MachineAlertsPage');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
@@ -908,6 +909,32 @@ describe('MachineStorageTab', () => {
             expect(screen.findByTestId('local-history-session-linked')).not.toBeNull();
         });
 
+        it('ticks and unticks from the table head every row that has a box, and moves nothing', async () => {
+            const claude = { agentId: 'claude', sourceKey: 'native' };
+            const leavesAtMs = Date.now() + 3 * 86400_000;
+            const { screen, calls } = await mountLogs({
+                sources: [{ source: claude, label: 'Claude Code', ...files, ...allowed, canKeep: true }],
+                rows: [logRow('linked', claude, 'forbidden', 'facts_unavailable', { leavesAtMs, linkedSessionId: 'happier-1' }),
+                    logRow('busy', claude, 'forbidden', 'in_use', { leavesAtMs }),
+                    logRow('removable', claude, 'caution', 'not_rebuildable'), logRow('second', claude, 'caution', 'not_rebuildable')],
+            });
+            const head = 'local-history-collect-all';
+            const checked = (id: string) => screen.findByTestId(id)?.props.accessibilityState?.checked;
+            const boxes = ['linked', 'removable', 'second'].map(id => `local-history-session-${id}-collect`);
+            const pileWrites = () => calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET).map(rpc => rpc.payload);
+            await seen(() => expect(checked(head)).toBe(false));
+            await screen.pressByTestIdAsync(boxes[0]!);
+            await seen(() => expect(checked(head)).toBe('mixed'));
+            await screen.pressByTestIdAsync(head);
+            await seen(() => expect([head, ...boxes].map(checked)).toEqual([true, true, true, true]));
+            expect(pileWrites().flatMap(payload => payload?.add ?? [])).toMatchObject([{ itemId: 'removable' }, { itemId: 'second' }]);
+            expect(screen.findAllHostsByTestId('local-history-session-busy-collect')).toHaveLength(0);
+            await screen.pressByTestIdAsync(head);
+            await seen(() => expect([head, ...boxes].map(checked)).toEqual([false, false, false, false]));
+            expect(pileWrites().flatMap(payload => payload?.remove ?? [])).toEqual(['removable', 'second']);
+            expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toHaveLength(0);
+        });
+
         it('offers Undo immediately after moving only part of the Agent Sessions pile', async () => {
             const { screen, calls } = await mountLogs({
                 sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
@@ -1395,7 +1422,9 @@ describe('MachineStorageTab', () => {
         const sheet = await renderScreen(<Sheet {...shown.props} onClose={() => {}} />);
         await vi.waitFor(() => expect(sheet.getTextContent()).toContain('The last native reply'));
         // The card says how big the log is beside when it leaves (lab `lhKeep`).
-        expect(sheet.getTextContent()).toContain(`${formatMachineBytes(GB, 'storage')} · ${t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(row.leavesAtMs!) })}`);
+        const card = sheet.getTextContent(sheet.findByTestId(`keep-stack-card-${localHistoryRowKey(row)}`)!);
+        expect(card).toContain(formatMachineBytes(GB, 'storage'));
+        expect(card).toContain(t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(row.leavesAtMs!) }));
         expect(transcriptReads()).toHaveLength(1);
         await sheet.pressByTestIdAsync('keep-stack-keep');
         await vi.waitFor(() => expect(sheet.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
@@ -1571,7 +1600,12 @@ describe('MachineStorageTab', () => {
         expect(submitted()).toEqual([items, items]);
     });
 
-    it.each(['one Agent', 'several Agents'])('names the Agent that removes the kept logs in the due review of %s', async (agents) => {
+    it.each([
+        { agents: 'one Agent', decisions: ['keep', 'let-go'] },
+        { agents: 'one Agent', decisions: ['keep', 'keep'] },
+        { agents: 'one Agent', decisions: ['let-go', 'let-go'] },
+        { agents: 'several Agents', decisions: ['keep', 'let-go'] },
+    ])('names the Agent that removes the kept logs in the due review of $agents, and says what $decisions leaves', async ({ agents, decisions }) => {
         const claude = { agentId: 'claude', sourceKey: 'claudeConfig::' };
         const gemini = { agentId: 'gemini', sourceKey: 'native' };
         const retention = { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true };
@@ -1591,6 +1625,7 @@ describe('MachineStorageTab', () => {
             } satisfies LocalHistoryStatusResultV1;
             if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows, nextCursor: null, totalCount: rows.length };
             if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows };
+            if (rpc.method === LOCAL_HISTORY_ACTION.keep || rpc.method === LOCAL_HISTORY_ACTION.letGo) return { changed: 1 };
         });
         await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).not.toBeNull());
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Gemini'));
@@ -1612,6 +1647,21 @@ describe('MachineStorageTab', () => {
             expect(sheet.getTextContent()).not.toContain(onItsDate);
         }
         expect(sheet.findByTestId('local-history-keep-never')).not.toBeNull();
+        expect(sheet.getTextContent()).toContain(t('machineStorage.localHistory.keepAgain', { days: '30 days' }));
+        const keptUntil = formatStorageDay(Date.now() + 30 * 86_400_000);
+        await sheet.pressByTestIdAsync(`keep-stack-${decisions[0]}`);
+        // The decided card's picture still moves away; the card a person decides on is the next one.
+        await vi.waitFor(() => expect(sheet.findByTestId(`keep-stack-card-${localHistoryRowKey(rows[0]!)}`)).toBeNull());
+        await sheet.pressByTestIdAsync(`keep-stack-${decisions[1]}`);
+        await vi.waitFor(() => expect(sheet.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
+        const kept = decisions.filter(decision => decision === 'keep').length;
+        const letGo = decisions.length - kept;
+        const keptText = t('machineStorage.localHistory.reviewKept', { count: kept, date: keptUntil });
+        const letGoText = t('machineStorage.localHistory.reviewLetGo', { count: letGo, date: formatStorageDay(rows[1]!.leavesAtMs!), sameDay: true });
+        const said = sheet.getTextContent();
+        expect(said.includes(keptText)).toBe(agents === 'one Agent' && kept > 0);
+        expect(said.includes(t('machineStorage.localHistory.reviewAgain', { date: keptUntil }))).toBe(agents === 'one Agent' && kept > 0);
+        expect(said.includes(letGoText)).toBe(agents === 'one Agent' && letGo > 0);
     });
 
     it('sets Never from the Keep review for that card’s native source', async () => {
@@ -1989,8 +2039,10 @@ describe('MachineStorageTab', () => {
                 tree('multiple', multiple, 'keep'), tree('older-active', { code: 'in_use' }, 'keep')] } : undefined);
         const row = (id: string) => screen.getTextContent(screen.findByTestId(`machine-storage-worktree-${id}`)!);
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-worktree-merged')).not.toBeNull(); });
-        expect(row('merged')).toContain('merged in #309 · clean');
+        expect(row('merged')).toContain('merged in #309');
+        expect(row('merged')).toContain(t('machineStorage.reasons.merged_clean'));
         expect(row('active')).toContain('Claude is working here');
+        expect(row('active')).toContain(t('machineStorage.reasons.in_use'));
         expect(row('multiple')).toContain('Claude and Codex are working here');
         expect(row('older-merge')).toContain(t('machineStorage.reasons.merged_clean'));
         expect(row('older-active')).toContain(t('machineStorage.reasons.in_use'));

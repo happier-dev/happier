@@ -212,10 +212,10 @@ const work = allocateFixtureWork({
   evidence: [evidence('s1', 't1', 2493)],
 });
 /** The same work, with each Session's commit compared against one target: s1 took the most per kept line. */
-const keptLines = (sessionId: string, turnId: string, commit: string, addedLines: number) => ({ commitSha: commit.repeat(40), sessionId, turnId,
+const keptLines = (sessionId: string, turnId: string, commit: string, addedLines: number, status: 'retained' | 'partial' = 'retained') => ({ commitSha: commit.repeat(40), sessionId, turnId,
   repositoryKey: 'repo', checkpointRef: `checkpoint/${sessionId}/${turnId}`, checkpointCommitSha: 'a'.repeat(40),
   attributionScope: 'no_happier_checkpoint_overlap_observed' as const, branch: { ref: 'refs/heads/glass' as const, headSha: 'c'.repeat(40) },
-  retainedChange: { targetSha: 'c'.repeat(40), method: 'changed_file_tree_comparison' as const, status: 'retained' as const, addedLines, removedLines: 0 } });
+  retainedChange: { targetSha: 'c'.repeat(40), method: 'changed_file_tree_comparison' as const, status, addedLines, removedLines: 0 } });
 const comparedWork = allocateFixtureWork({ contributions, evidence: [evidence('s1', 't1', 2493)],
   branchEvidence: [keptLines('s1', 't1', 'd', 60), keptLines('s2', 't2', 'e', 300)] });
 const coachDetail: UsageCoachDetailFacts = {
@@ -3833,7 +3833,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     // Two commits against the branch's own head add up; one compared with something else never joins them.
     expect(await keptBy([first, second])).toBe(360);
     expect(await keptBy([first, { ...second, retainedChange: { ...second.retainedChange, targetSha: 'f'.repeat(40) } }])).toBe(60);
-    expect(await keptBy([first, { ...second, retainedChange: { ...second.retainedChange, status: 'partial' as const } } as typeof second]))
+    expect(await keptBy([first, keptLines('s2', 't2', 'e', 300, 'partial')]))
       .toBe(`360 · ${t('usage.board.work.linesKeptPartial')}`);
   });
 

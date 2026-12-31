@@ -349,14 +349,21 @@ function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
     ?? t('machineStorage.states.error', { machine: machineName }));
   const reason = row.reason.code === 'facts_unavailable' && !row.reason.detail?.cause
     ? t('machineStorage.reasons.worktree_facts_unavailable') : undefined;
-  const chip = describeStorageVerdict(row);
+  // The chip keeps the short reason; the pull request and the Agent at work stand on the row's line, where they fit.
+  const working = storageWorktreeActivityLabel(row.reason);
+  const mergedNumber = row.reason.code === 'merged_clean' ? row.reason.detail?.number : undefined;
+  const merged = typeof mergedNumber === 'number' && mergedNumber > 0
+    ? t('machineStorage.worktrees.mergedIn', { number: mergedNumber }) : undefined;
+  const workingHere = row.reason.code === 'in_use' ? working : undefined;
+  const chip = describeStorageVerdict(merged || workingHere ? { ...row, reason: { code: row.reason.code } } : row);
   const used = row.lastUsedAt ?? row.lastChangedAt;
   const evidence = [
     ...worktreeEvidence(row),
-    ...(used === undefined ? [] : [t('machineStorage.page.used', { when: formatShortRelativeTimeAt(used, Date.now(), 'long') })]),
+    ...(merged ? [merged] : []),
+    ...(workingHere ? [workingHere] : used === undefined ? [] : [t('machineStorage.page.used', { when: formatShortRelativeTimeAt(used, Date.now(), 'long') })]),
   ].join(' · ');
   const needsCheck = row.verdict === 'check';
-  const activity = row.reason.code === 'in_use' ? undefined : storageWorktreeActivityLabel(row.reason);
+  const activity = workingHere ? undefined : working;
   const notice = needsCheck ? failureText || reason || chip.detail : activity ? evidence : undefined;
   return (
     <StorageItemRow

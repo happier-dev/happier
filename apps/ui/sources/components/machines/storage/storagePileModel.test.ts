@@ -176,6 +176,18 @@ describe('collecting a row into the pile (the pile is the one authority, ruling 
       resolveStorageCollectAll(rows, [ref('a', '/r/a'), ref('b', '/r/b')]),
     ).toEqual({ remove: ['a', 'b'] });
   });
+
+  it('lets the box in a table head pick every row that can be picked by itself, and no locked one', () => {
+    const rows = [
+      item('a', '/r/a', 'safe'),
+      item('warn', '/r/warn', 'caution'),
+      item('f', '/r/f', 'forbidden'),
+      { ...item('held', '/r/held', 'caution'), collectable: false },
+    ];
+    expect(describeStorageGroupCollect(rows, [ref('a', '/r/a')], 'everyRow')).toEqual({ state: 'mixed', availableCount: 1 });
+    expect(resolveStorageCollectAll(rows, [], 'everyRow')?.add?.map((entry) => entry.itemId)).toEqual(['a', 'warn']);
+    expect(resolveStorageCollectAll(rows, [ref('a', '/r/a'), ref('warn', '/r/warn')], 'everyRow')).toEqual({ remove: ['a', 'warn'] });
+  });
 });
 
 describe('the pile bar states (lab rs PM)', () => {

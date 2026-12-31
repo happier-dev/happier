@@ -132,6 +132,19 @@ export function isLocalHistoryKeptOpenEnded(row: LocalHistorySessionRowV1): bool
     return row.kept && row.leavesAtMs === null;
 }
 
+export function isLocalHistoryInUse(row: LocalHistorySessionRowV1): boolean {
+    return row.item?.verdict === 'forbidden' && row.item.reason.code === 'in_use';
+}
+
+/** What a person can do with one log here: `item` goes on the pile, `canKeep` is for Keep or let go, `keepOnly` is ticked for that alone. */
+export function readLocalHistoryRowChoices(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined, canTick: boolean) {
+    const removable = source?.bulkRemove?.allowed === true;
+    const canKeep = isLocalHistoryKeptOpenEnded(row)
+        || (source?.canKeep === true && readLocalHistoryLeavesAt(row, source) !== null);
+    const item = removable && row.item?.collectable ? row.item : null;
+    return { item, removable, canKeep, keepOnly: canTick && canKeep && !item && !isLocalHistoryInUse(row) };
+}
+
 /** How long one Keep lasts: the Agent's own period again, or null where the log then stays until it is let go. */
 export function readLocalHistoryKeepDays(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined): number | null {
     if (isLocalHistoryKeptOpenEnded(row) || !source?.retention) return null;
@@ -146,7 +159,7 @@ export function readLocalHistoryReviewAgent(rows: readonly LocalHistorySessionRo
     });
     const [first] = agents;
     if (!first?.label || first.days === null || agents.some(agent => agent.label !== first.label || agent.days !== first.days)) return null;
-    return { label: first.label, days: formatLocalHistoryDays(first.days) };
+    return { label: first.label, keepDays: first.days, days: formatLocalHistoryDays(first.days) };
 }
 
 /** What Let go leads to for a log kept without a date, or null where no cleanup would take it. */
@@ -155,14 +168,28 @@ export function describeOpenEndedLetGo(row: LocalHistorySessionRowV1, source: Lo
     return t('machineStorage.localHistory.letGoToTrash', { days: formatLocalHistoryDays(source.olderThanDays) });
 }
 
-/** The Keep card's facts (lab `lhKeep`): how big, how many subagents, whether it is linked, then when it leaves. */
-export function describeLocalHistoryCard(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined): string {
-    return [
+/** The Keep card's facts (lab `lhKeep`): how big, how many subagents, whether it is linked; then, at the end, when it leaves. */
+export function describeLocalHistoryCard(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined) {
+    const facts = [
         row.sizeBytes === null ? null : formatMachineBytes(row.sizeBytes, 'storage'),
         row.subagentTranscripts ? t('machineStorage.localHistory.subagents', { count: row.subagentTranscripts }) : null,
         row.linkedSessionId ? t('machineStorage.localHistory.linked') : null,
-        row.leavesAtMs === null ? describeOpenEndedLetGo(row, source) : describeLocalHistoryLeaving(row, row.leavesAtMs, source),
-    ].filter(Boolean).join(' · ');
+    ].filter((fact): fact is string => fact !== null);
+    const leaving = row.leavesAtMs === null ? null : describeLocalHistoryLeaving(row, row.leavesAtMs, source);
+    const letGo = describeOpenEndedLetGo(row, source);
+    return { facts, factAtEnd: leaving, meta: letGo, rowMeta: [...facts, leaving ?? letGo].filter(Boolean).join(' · ') };
+}
+
+/** What the "All set" of a due review says (lab `lhKeep`): until when the kept logs stay, and when the others leave. */
+export function describeLocalHistoryReviewResult(kept: number, keepDays: number, letGoLeavesAt: readonly number[]): string {
+    const keptUntil = formatStorageDay(Date.now() + keepDays * 86_400_000);
+    const letGoLast = letGoLeavesAt.length ? formatStorageDay(Math.max(...letGoLeavesAt)) : null;
+    return [
+        [kept ? t('machineStorage.localHistory.reviewKept', { count: kept, date: keptUntil }) : null,
+            letGoLast !== null ? t('machineStorage.localHistory.reviewLetGo', { count: letGoLeavesAt.length, date: letGoLast,
+                sameDay: formatStorageDay(Math.min(...letGoLeavesAt)) === letGoLast }) : null].filter(Boolean).join(' · '),
+        kept ? t('machineStorage.localHistory.reviewAgain', { date: keptUntil }) : null,
+    ].filter(Boolean).join('\n');
 }
 
 /**

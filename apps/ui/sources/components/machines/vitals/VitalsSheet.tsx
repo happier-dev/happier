@@ -236,7 +236,7 @@ export const VitalsTile = React.memo(function VitalsTile(
         <View style={hasMeta ? styles.leadWithMeta : null}>
           <View style={hasMeta ? styles.readingLead : null}>
             {room.title || props.labelAccessory || hasMeta ? (
-              <View style={[styles.labelRow, room.title ? null : styles.labelRowUntitled]}>
+              <View style={styles.labelRow}>
                 {!room.title ? null : open ? (
                   <HappierPressable
                     testID={props.testID ? `${props.testID}.open` : undefined}
@@ -386,10 +386,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     gap: theme.space.s8,
     minHeight: 18,
-  },
-  // A tile its host names carries only its quiet facts, at the end.
-  labelRowUntitled: {
-    justifyContent: 'flex-end',
   },
   label: {
     ...Typography.variant('meta'),

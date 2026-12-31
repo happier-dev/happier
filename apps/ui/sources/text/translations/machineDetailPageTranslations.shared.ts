@@ -112,6 +112,10 @@ export const localHistory = {
     letGoHint: 'Let the current removal date stand.',
     letGoToTrash: ({ days }: { days: string }) => `If you let it go, Happier’s cleanup moves it to Trash once it’s older than ${days}.`,
     keepNever: 'Never remove logs',
+    keepAgain: ({ days }: { days: string }) => `Keep for another ${days}`,
+    reviewKept: ({ count, date }: { count: number; date: string }, formatNumber: FormatNumber) => `${formatNumber(count)} kept until ${date}`,
+    reviewLetGo: ({ count, date, sameDay }: { count: number; date: string; sameDay: boolean }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'leaves' : 'leave'} ${sameDay ? 'on' : 'by'} ${date}.`,
+    reviewAgain: ({ date }: { date: string }) => `You’ll see the kept ones again before ${date}.`,
     dueTitle: ({ count, machine }: { count: number; machine: string }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'session you kept leaves' : 'sessions you kept leave'} ${machine} soon`,
     dueExplained: ({ label, days }: { label: string; days: string }) => `${label} removes logs after ${days}. Keep moves the date; the session stays as it is and can still be resumed.`,
     letGoOnItsDate: ({ label }: { label: string }) => `Let go changes nothing now. ${label} removes it on its date.`,
@@ -1866,6 +1870,7 @@ export const english = {
         worktrees: {
             empty: "No worktrees on this machine.",
             workingAgents: ({ agents, count }: { agents: string; count: number }) => `${agents} ${count === 1 ? 'is' : 'are'} working here`,
+            mergedIn: ({ number }: { number: number }) => `merged in #${number}`,
             lead: ({ size, count }: { size: string; count: number }) => `${size} in ${count} ${count === 1 ? 'worktree' : 'worktrees'}.`,
             about: ({ count }: { count: number }) => `${count} can be deleted. Each one says why it stays or why it can go.`,
             find: 'Find a worktree or branch',

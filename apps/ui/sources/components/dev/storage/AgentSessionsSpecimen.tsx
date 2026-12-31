@@ -4,8 +4,8 @@ import type { StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 
 import { AgentSessionRow, SessionTableHead } from '@/components/machines/storage/StorageAgentSessionsPage';
 import { showLocalHistoryKeepSheet } from '@/components/machines/storage/LocalHistoryKeepSheet';
-import { isLocalHistoryKeptOpenEnded, type LocalHistorySourceStatus } from '@/components/machines/storage/localHistoryPresentation';
-import { useStorageCollect } from '@/components/machines/storage/StorageCollectToggle';
+import { isLocalHistoryKeptOpenEnded, readLocalHistoryRowChoices, type LocalHistorySourceStatus } from '@/components/machines/storage/localHistoryPresentation';
+import { PileBar } from '@/components/machines/storage/PileBar';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { t } from '@/text';
@@ -21,7 +21,7 @@ export type AgentSessionsSpecimenState = (typeof AGENT_SESSIONS_SPECIMEN_STATES)
 
 const files = { storage: 'files', canKeep: true, count: 100, sizeBytes: 1000 * MB } as const;
 const CLAUDE: LocalHistorySourceStatus = { ...files, source: { agentId: 'claude', sourceKey: 'specimen' }, label: 'Claude Code', olderThanDays: null,
-    retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30, 60, 90], neverDays: 36_500, writable: true } };
+    bulkRemove: { allowed: true }, retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30, 60, 90], neverDays: 36_500, writable: true } };
 /** An Agent without a period of its own, whose old logs Happier moves to Trash: what is kept here has no date. */
 const PI: LocalHistorySourceStatus = { ...files, source: { agentId: 'pi', sourceKey: 'specimen' }, label: 'Pi', olderThanDays: 90, retention: null,
     bulkRemove: { allowed: true }, cleanup: { allowed: true } };
@@ -57,7 +57,7 @@ function createRow(log: Log, now: number): LocalHistorySessionRowV1 {
 /** The computer's answers, made up: every change succeeds, or every change is refused. Nothing is read or written. */
 function createTarget(refuses: boolean): Parameters<typeof showLocalHistoryKeepSheet>[0]['target'] {
     const change = async () => refuses ? { ok: false, reason: 'request_failed' } as const : { ok: true, value: { changed: 1 } } as const;
-    return { key: { ...MACHINE }, keep: change, letGo: change,
+    return { key: { ...MACHINE, expectedAccountId: null }, keep: change, letGo: change,
         setNever: async () => refuses ? { ok: false, reason: 'request_failed' } : { ok: true, value: { currentDays: 36_500, never: true } } };
 }
 
@@ -73,8 +73,15 @@ function openSheet(rows: readonly LocalHistorySessionRowV1[], refuses = false, d
 export function AgentSessionsSpecimen(props: Readonly<{ state: AgentSessionsSpecimenState; now: number }>) {
     const { state, now } = props;
     const compact = useDeviceType() === 'phone';
-    const collect = useStorageCollect(MACHINE);
-    const rows = React.useMemo(() => LOGS.map(log => ({ source: log.source, row: createRow(log, now) })), [now]);
+    const [ticked, setTicked] = React.useState<ReadonlySet<string>>(new Set());
+    const rows = React.useMemo(() => LOGS.map(log => {
+        const row = createRow(log, now);
+        return { source: log.source, row, ...readLocalHistoryRowChoices(row, log.source, true) };
+    }), [now]);
+    const tickable = rows.filter(entry => entry.item || entry.keepOnly).map(entry => entry.row.remoteSessionId);
+    const picked = rows.filter(({ row }) => ticked.has(row.remoteSessionId));
+    const keepable = picked.filter(entry => entry.canKeep).map(entry => entry.row);
+    const toggle = (id: string) => setTicked(current => new Set(current.has(id) ? [...current].filter(other => other !== id) : [...current, id]));
     React.useEffect(() => {
         if (state === 'agentSessions') return;
         const all = rows.map(({ row }) => row);
@@ -85,15 +92,20 @@ export function AgentSessionsSpecimen(props: Readonly<{ state: AgentSessionsSpec
     return (
         <ItemList testID="agent-sessions-specimen">
             <ItemGroup title={t('machineStorage.localHistory.sessionsTitle')}>
-                {compact ? null : <SessionTableHead ticks sort="newest" onSort={NOOP} />}
-                {rows.map(({ row, source }, index) => (
-                    <AgentSessionRow key={row.remoteSessionId} row={row} source={source} namesAgent={false} removable={source.bulkRemove?.allowed === true}
-                        collect={row.item && source.bulkRemove?.allowed ? collect.rowProps(row.item, []) : null} serverId={MACHINE.serverId}
-                        compact={compact} disabled={false} showDivider={index < rows.length - 1}
-                        onKeep={isLocalHistoryKeptOpenEnded(row) || (source.canKeep && row.leavesAtMs !== null && !(row.item?.collectable && source.bulkRemove?.allowed))
-                            ? () => openSheet([row]) : undefined} />
+                {compact ? null : <SessionTableHead tick={{ state: picked.length === 0 ? 'group-unchecked' : picked.length < tickable.length ? 'group-mixed' : 'group-checked',
+                    onToggle: () => setTicked(new Set(picked.length < tickable.length ? tickable : [])) }} sort="newest" onSort={NOOP} />}
+                {rows.map(({ row, source, item, removable, canKeep, keepOnly }, index) => (
+                    <AgentSessionRow key={row.remoteSessionId} row={row} source={source} namesAgent={false} removable={removable}
+                        collect={item || keepOnly ? { state: ticked.has(row.remoteSessionId) ? 'collected' : 'available', onToggle: () => toggle(row.remoteSessionId) } : null}
+                        serverId={MACHINE.serverId} compact={compact} disabled={false} showDivider={index < rows.length - 1}
+                        onKeep={canKeep && !item && !keepOnly ? () => openSheet([row]) : undefined} />
                 ))}
             </ItemGroup>
+            {picked.length === 0 ? null : <PileBar compact={compact} note={t('machineStorage.pile.readyNote')} reviewCount={picked.filter(entry => entry.item).length}
+                bar={{ kind: 'ready', count: picked.length, freesBytes: picked.reduce((sum, entry) => sum + (entry.item?.size.freesBytes ?? 0), 0) }}
+                onClear={() => setTicked(new Set())} onReview={picked.some(entry => entry.item) ? NOOP : undefined}
+                keepAction={keepable.length ? { label: t(keepable.every(isLocalHistoryKeptOpenEnded) ? 'keepOrLetGo.letGo' : 'machineStorage.localHistory.keep'),
+                    onPress: () => openSheet(keepable) } : undefined} />}
         </ItemList>
     );
 }

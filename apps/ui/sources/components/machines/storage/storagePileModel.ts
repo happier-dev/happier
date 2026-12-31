@@ -167,12 +167,18 @@ export function resolveStorageCollectToggle(
     : null;
 }
 
-/** Group and range sweeps take the verdict default; Caution and Keep require an explicit row choice. */
+/**
+ * What one press over many rows takes. A sweep takes the verdict default; Caution and Keep require an explicit row
+ * choice. The box in a table's head is that choice for every row the table shows.
+ */
+export type StorageGroupReach = 'sweep' | 'everyRow';
+
 function describeStorageSweepItem(
   item: StorageCollectable,
   pile: StoragePileMembership,
+  reach: StorageGroupReach = 'sweep',
 ): 'available' | 'collected' | null {
-  if (!storageVerdictStartsTicked(item.verdict)) return null;
+  if (reach === 'sweep' && !storageVerdictStartsTicked(item.verdict)) return null;
   const state = describeStorageCollect(item, pile);
   return state === 'available' || state === 'collected' ? state : null;
 }
@@ -180,11 +186,12 @@ function describeStorageSweepItem(
 export function describeStorageGroupCollect(
   items: readonly StorageCollectable[],
   pile: StoragePileMembership,
+  reach?: StorageGroupReach,
 ): Readonly<{ state: 'checked' | 'mixed' | 'unchecked'; availableCount: number }> | null {
   let availableCount = 0;
   let collectedCount = 0;
   for (const item of items) {
-    const state = describeStorageSweepItem(item, pile);
+    const state = describeStorageSweepItem(item, pile, reach);
     if (state === 'available') availableCount += 1;
     if (state === 'collected') collectedCount += 1;
   }
@@ -197,11 +204,12 @@ export function describeStorageGroupCollect(
 export function resolveStorageCollectAll(
   items: readonly StorageCollectable[],
   pile: StoragePileMembership,
+  reach?: StorageGroupReach,
 ): StoragePileDelta | null {
   const add: StorageItemRefV1[] = [];
   const remove: string[] = [];
   for (const item of items) {
-    const state = describeStorageSweepItem(item, pile);
+    const state = describeStorageSweepItem(item, pile, reach);
     if (state === 'available') add.push(toStorageItemRef(item));
     if (state === 'collected') remove.push(pileEntryFor(item, pile)!.itemId);
   }
