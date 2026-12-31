@@ -32,7 +32,9 @@ import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { qualifyTeamBillingOwnerInTx, registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
 import { registerAlwaysOnAddOnRoutes } from "./registerAlwaysOnAddOnRoutes";
-import { recordRevenueCatEvent, recordVerifiedPolarDispute, recordVerifiedPolarRefund } from './revenueLedger';
+import {
+    recordRevenueCatEvent, recordVerifiedPolarDispute, recordVerifiedPolarRefund, type RevenueCatSubscriptionIdentity,
+} from './revenueLedger';
 import { claimReferralCode, issueCustomerReferralCode } from './accountReferralAttribution';
 import { AffonsoReferralUnavailableError, createAffonsoReferralValidator } from './affonsoReferral';
 import { readNativeReferralOffers, resolveAppleReferralReward, resolveNativeReferralOffer } from './nativeReferralOffers';
@@ -163,7 +165,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     const reconcile: BillingReconcile = async (ref, request, options) =>
         await reconcileBillingForRef(ref, {
             polar, revenueCat, supporterRefund: options?.supporterRefund, storeReceiptCorrected: options?.storeReceiptCorrected,
-            env: deps.env ?? await readRequestHomeEnv(request),
+            correctionSubscription: options?.correctionSubscription, env: deps.env ?? await readRequestHomeEnv(request),
         }, options?.transferFrom);
 
     registerPolarSessions(app, deps.env, polar, async (accountId, request) => {
@@ -255,6 +257,7 @@ type BillingReconcile = (ref: string, request: object, options?: Readonly<{
     transferFrom?: readonly string[];
     supporterRefund?: RevenueCatSupporterRefund;
     storeReceiptCorrected?: boolean;
+    correctionSubscription?: RevenueCatSubscriptionIdentity;
 }>) => Promise<unknown>;
 
 /** RevenueCat sends a configured Authorization header with the event. */
@@ -300,7 +303,11 @@ function registerRevenueCatWebhookRoute(
                         await schedulePlayReferralCredits(deps.revenueCat, config, referrers, new Date());
                     }
                 }
-                if (storeReceiptCorrected) await reconcile(app_user_id, request, options);
+                if (storeReceiptCorrected) {
+                    const correction = effect?.correctionSubscription
+                        ? { correctionSubscription: effect.correctionSubscription } : {};
+                    await reconcile(app_user_id, request, { ...options, ...correction });
+                }
             }
         } catch (error) {
             if (!isProviderError(error)) throw error;

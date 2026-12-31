@@ -1,0 +1,220 @@
+import { randomUUID } from "node:crypto";
+
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+
+import { billingRoutes } from "./registerBillingRoutes";
+import { applySupporterPurchaseFactsInTx } from "./supporterRecords";
+
+const monthlyProduct = "dev.happier.app.plus.monthly";
+const yearlyProduct = "dev.happier.app.plus.yearly";
+const auth = "Bearer supporter-transfer-chain-fixture";
+const env = {
+    HAPPIER_PLANS__CONFIG: JSON.stringify({
+        v: 1, graceDays: 90, supporter: null, teams: null,
+        plans: [{
+            id: "plus", name: "Plus",
+            limits: { sessionRetentionDays: 365, subagentRetentionDays: 30,
+                toolOutputRetentionDays: null, pinnedSessions: 4, artifactStorageBytes: null },
+            prices: [
+                { interval: "month", amountMinor: 400, currency: "usd", storeProductId: monthlyProduct },
+                { interval: "year", amountMinor: 4000, currency: "usd", storeProductId: yearlyProduct },
+            ],
+        }],
+    }),
+    REVENUECAT_SECRET_KEY: "fixture",
+    REVENUECAT_WEBHOOK_AUTH: auth,
+};
+
+let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+beforeAll(async () => {
+    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-supporter-transfer-chain-", initAuth: true });
+}, 120_000);
+afterAll(async () => { await harness?.close(); });
+
+function createStore() {
+    const snapshots = new Map<string, object>();
+    const app = createAuthenticatedTestApp({ authentication: "real" });
+    billingRoutes(app, {
+        env,
+        fetchImpl: async (input) => {
+            const url = new URL(String(input));
+            const snapshot = snapshots.get(decodeURIComponent(url.pathname.split("/").at(-1) ?? ""));
+            return snapshot ? Response.json({ subscriber: snapshot }) : new Response(null, { status: 404 });
+        },
+    });
+    const send = async (event: Record<string, unknown>) => {
+        const response = await app.inject({
+            method: "POST", url: "/v1/billing/revenuecat", headers: { authorization: auth },
+            payload: { event: { environment: "PRODUCTION", is_family_share: false, ...event } },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+    };
+    return { app, snapshots, send };
+}
+
+function subscriber(product: string, original: Date, start: Date, end: Date, refunded = false) {
+    return {
+        entitlements: { plus: { product_identifier: product } },
+        subscriptions: { [product]: {
+            purchase_date: start.toISOString(), original_purchase_date: original.toISOString(),
+            expires_date: end.toISOString(), store: "app_store", is_sandbox: false,
+            refunded_at: refunded ? start.toISOString() : null,
+        } },
+        non_subscriptions: {},
+    };
+}
+
+function receipt(product: string, original: string, transactionId: string, start: Date, end: Date, price: number) {
+    return {
+        product_id: product, store: "APP_STORE", original_transaction_id: original, transaction_id: transactionId,
+        purchased_at_ms: start.getTime(), expiration_at_ms: end.getTime(), event_timestamp_ms: start.getTime(),
+        price_in_purchased_currency: price, currency: "USD", entitlement_ids: ["plus"],
+    };
+}
+
+it.each([
+    { order: "March then January", refundOrder: [2, 0] as const },
+    { order: "January then March", refundOrder: [0, 2] as const },
+])("keeps the transferred grant dated to the paid February renewal after refunding $order", async ({ refundOrder }) => {
+    const from = await db.account.create({ data: { publicKey: randomUUID() } });
+    const to = await db.account.create({ data: { publicKey: randomUUID() } });
+    const periods = [
+        new Date("2026-01-15T00:00:00Z"),
+        new Date("2026-02-15T00:00:00Z"),
+        new Date("2026-03-15T00:00:00Z"),
+        new Date("2026-04-15T00:00:00Z"),
+    ] as const;
+    const original = randomUUID();
+    const transactions = [original, randomUUID(), randomUUID()] as const;
+    const unrelated = randomUUID();
+    const subscriptions = [
+        receipt(monthlyProduct, original, transactions[0], periods[0], periods[1], 4),
+        receipt(monthlyProduct, original, transactions[1], periods[1], periods[2], 4),
+        receipt(monthlyProduct, original, transactions[2], periods[2], periods[3], 4),
+    ] as const;
+    const { app, snapshots, send } = createStore();
+    const record = (accountId: string) => db.supporterRecord.findUniqueOrThrow({ where: { accountId } });
+    const refund = async (month: 0 | 1 | 2) => {
+        await send({
+            ...subscriptions[month], id: `${transactions[month]}:refund`, type: "CANCELLATION", app_user_id: to.id,
+            event_timestamp_ms: Date.now(), price_in_purchased_currency: -4, cancel_reason: "CUSTOMER_SUPPORT",
+        });
+    };
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        vi.setSystemTime(periods[0]);
+        snapshots.set(from.id, subscriber(monthlyProduct, periods[0], periods[0], periods[1]));
+        await send({ ...subscriptions[0], id: transactions[0], type: "INITIAL_PURCHASE", app_user_id: from.id });
+        const { number } = await record(from.id);
+
+        vi.setSystemTime(periods[1]);
+        snapshots.set(from.id, subscriber(monthlyProduct, periods[0], periods[1], periods[2]));
+        await send({ ...subscriptions[1], id: transactions[1], type: "RENEWAL", app_user_id: from.id });
+        const february = await db.billingRevenueEntry.findFirstOrThrow({
+            where: { provider: "revenuecat", externalId: transactions[1] },
+        });
+        expect(february).toMatchObject({
+            accountId: from.id, nativeReferralChain: `APP_STORE:${original}`, providerTransactionId: transactions[1],
+        });
+
+        const unrelatedAt = new Date("2026-02-20T00:00:00Z");
+        vi.setSystemTime(unrelatedAt);
+        await send({
+            ...receipt(monthlyProduct, unrelated, unrelated, unrelatedAt, periods[2], 4),
+            id: unrelated, type: "INITIAL_PURCHASE", app_user_id: from.id,
+        });
+
+        snapshots.delete(from.id);
+        snapshots.set(to.id, subscriber(monthlyProduct, periods[0], periods[1], periods[2]));
+        await send({ type: "TRANSFER", transferred_from: [from.id], transferred_to: [to.id] });
+        expect(await record(to.id)).toMatchObject({ number, grantedAt: periods[0], revokedAt: null });
+
+        vi.setSystemTime(periods[2]);
+        snapshots.set(to.id, subscriber(monthlyProduct, periods[0], periods[2], periods[3]));
+        await send({ ...subscriptions[2], id: transactions[2], type: "RENEWAL", app_user_id: to.id });
+        for (const month of refundOrder) {
+            if (month === 2) snapshots.set(to.id, subscriber(monthlyProduct, periods[0], periods[2], periods[3], true));
+            await refund(month);
+        }
+        expect(await record(to.id)).toMatchObject({ number, grantedAt: periods[1], revokedAt: null });
+
+        await refund(1);
+        expect(await record(to.id)).toMatchObject({ number, revokedAt: expect.any(Date) });
+
+        vi.setSystemTime(new Date(periods[2].getTime() + 1));
+        snapshots.set(to.id, subscriber(monthlyProduct, periods[0], periods[2], periods[3]));
+        await send({
+            ...subscriptions[2], id: `${transactions[2]}:reversal`, type: "REFUND_REVERSED", app_user_id: to.id,
+            event_timestamp_ms: Date.now(),
+        });
+        expect(await record(to.id)).toMatchObject({ number, grantedAt: periods[2], revokedAt: null });
+    } finally {
+        vi.useRealTimers();
+        await app.close();
+    }
+}, 120_000);
+
+it("keeps a Supporter number after a yearly refund when an earlier own renewal has no stored chain", async () => {
+    const account = await db.account.create({ data: { publicKey: randomUUID() } });
+    const original = randomUUID();
+    const retainedTransaction = randomUUID();
+    const refundedTransaction = randomUUID();
+    const first = new Date("2024-01-15T00:00:00Z");
+    const retained = new Date("2025-01-15T00:00:00Z");
+    const refunded = new Date("2026-01-15T00:00:00Z");
+    const expires = new Date("2027-01-15T00:00:00Z");
+    const { app, send } = createStore();
+    const record = () => db.supporterRecord.findUniqueOrThrow({ where: { accountId: account.id } });
+    const latest = receipt(yearlyProduct, original, refundedTransaction, refunded, expires, 40);
+    const applyFacts = (isRefunded: boolean) => {
+        const correction = isRefunded ? {
+            storeReceiptCorrected: true,
+            correctionSubscription: { store: "APP_STORE", originalTransactionId: original },
+        } : {};
+        return inTx(tx => applySupporterPurchaseFactsInTx(tx, {
+            accountId: account.id, code: null, now: new Date(), ...correction,
+            facts: {
+                earned: !isRefunded, revoked: isRefunded, recurringActive: !isRefunded, kind: "plan",
+                firstPurchaseAt: refunded,
+                refundedPeriodStarts: isRefunded ? [refunded.getTime()] : [],
+                storeReceiptRanges: [{ productId: yearlyProduct, firstPurchaseAt: first, latestPurchaseAt: refunded }],
+            },
+        }));
+    };
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        vi.setSystemTime(retained);
+        await send({
+            ...receipt(yearlyProduct, original, retainedTransaction, retained, refunded, 40),
+            id: retainedTransaction, type: "RENEWAL", app_user_id: account.id,
+        });
+        const earlier = await db.billingRevenueEntry.findFirstOrThrow({
+            where: { provider: "revenuecat", externalId: retainedTransaction },
+        });
+        expect(earlier).toMatchObject({ providerTransactionId: retainedTransaction, nativeReferralChain: null });
+
+        vi.setSystemTime(refunded);
+        await send({ ...latest, id: refundedTransaction, type: "RENEWAL", app_user_id: account.id });
+        // The current native catalog derives monthly plans only. Exercise the record owner with yearly facts.
+        await applyFacts(false);
+        const granted = await record();
+        expect(granted).toMatchObject({ number: expect.any(Number), grantedAt: refunded, revokedAt: null });
+
+        await send({
+            ...latest, id: `${refundedTransaction}:refund`, type: "CANCELLATION", app_user_id: account.id,
+            price_in_purchased_currency: -40, cancel_reason: "CUSTOMER_SUPPORT",
+        });
+        await applyFacts(true);
+        expect(await record()).toMatchObject({ number: granted.number, grantedAt: retained, revokedAt: null });
+    } finally {
+        vi.useRealTimers();
+        await app.close();
+    }
+}, 120_000);

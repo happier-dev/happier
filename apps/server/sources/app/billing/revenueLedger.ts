@@ -499,9 +499,12 @@ export async function recordVerifiedPolarTeamOrders(
     }, { isolationLevel: 'Serializable' });
 }
 
+export type RevenueCatSubscriptionIdentity = Readonly<{ store: string; originalTransactionId: string }>;
 type RevenueCatReferralEffect =
-    | Readonly<{ kind: 'revoke'; orderId: string }>
-    | Readonly<{ kind: 'schedule'; recipient: ReferralCreditRecipient; config: PlansConfigV1 }>;
+    | Readonly<{ kind: 'revoke'; orderId: string; correctionSubscription?: RevenueCatSubscriptionIdentity }>
+    | Readonly<{ kind: 'reconcile'; correctionSubscription?: RevenueCatSubscriptionIdentity }>
+    | Readonly<{ kind: 'schedule'; recipient: ReferralCreditRecipient; config: PlansConfigV1;
+        correctionSubscription?: RevenueCatSubscriptionIdentity }>;
 
 /** RevenueCat's authenticated event ID distinguishes charged renewals sharing a transaction ID. */
 export async function recordRevenueCatEvent(
@@ -589,6 +592,8 @@ export async function recordRevenueCatEvent(
             if (linked.count > 0) correctedPurchaseId = relatedEntryId;
         }
         let recipient: ReferralCreditRecipient | undefined;
+        const correctionSubscription = event.store && event.original_transaction_id
+            ? { store: event.store, originalTransactionId: event.original_transaction_id } : undefined;
         if (correctedPurchaseId) {
             const purchase = await tx.billingRevenueEntry.findUnique({
                 where: { id: correctedPurchaseId },
@@ -602,7 +607,8 @@ export async function recordRevenueCatEvent(
             }
             if (purchase?.corrections[0]?.kind === 'refund') {
                 await revokeUnusedReferralRewardsForOrderInTx(tx, correctedPurchaseId);
-                return { kind: 'revoke', orderId: correctedPurchaseId };
+                return { kind: 'revoke', orderId: correctedPurchaseId,
+                    ...(correctionSubscription ? { correctionSubscription } : {}) };
             }
             if (purchase?.accountId && purchase.nativeReferralChain && purchase.featureKey) {
                 recipient = await earnNativeReferralRewardInTx(tx, purchase.accountId, purchase.nativeReferralChain, purchase.featureKey);
@@ -610,7 +616,10 @@ export async function recordRevenueCatEvent(
         } else if (entry.accountId && entry.nativeReferralChain && entry.featureKey) {
             recipient = await earnNativeReferralRewardInTx(tx, entry.accountId, entry.nativeReferralChain, entry.featureKey);
         }
-        if (recipient && config) return { kind: 'schedule', recipient, config };
+        if (recipient && config) return { kind: 'schedule', recipient, config,
+            ...(correctionSubscription ? { correctionSubscription } : {}) };
+        if (!isPurchase && correctedPurchaseId) return { kind: 'reconcile',
+            ...(correctionSubscription ? { correctionSubscription } : {}) };
     }, { isolationLevel: 'Serializable' });
 }
 
@@ -676,13 +685,24 @@ export type RevenueCatSubscriptionReceiptRange = Readonly<{
 /** Read settled receipts before the current periods, which the Store snapshot covers. */
 export async function readEarlierRevenueCatPaidPeriodsInTx(
     tx: Tx, accountId: string, ranges: readonly RevenueCatSubscriptionReceiptRange[], grantAt: Date | null,
+    correctionSubscription?: RevenueCatSubscriptionIdentity,
 ): Promise<Readonly<{ earliestPaidAt: Date | null; grantRefunded: boolean }>> {
+    const receiptScope: Prisma.BillingRevenueEntryWhereInput = correctionSubscription ? {
+        OR: [
+            { accountId },
+            { nativeReferralChain: `${correctionSubscription.store}:${correctionSubscription.originalTransactionId}` },
+            { providerTransactionId: correctionSubscription.originalTransactionId },
+        ],
+    } : { accountId };
     const receipts = await tx.billingRevenueEntry.findMany({
         where: {
-            accountId, provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE, grossCents: { gt: 0 },
-            OR: ranges.map(({ productId, firstPurchaseAt, latestPurchaseAt }) => ({
-                featureKey: productId, occurredAt: { gte: firstPurchaseAt, lt: latestPurchaseAt },
-            })),
+            provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE, grossCents: { gt: 0 },
+            AND: [
+                { OR: ranges.map(({ productId, firstPurchaseAt, latestPurchaseAt }) => ({
+                    featureKey: productId, occurredAt: { gte: firstPurchaseAt, lt: latestPurchaseAt },
+                })) },
+                receiptScope,
+            ],
         },
         select: { occurredAt: true, corrections: latestNativeCorrection },
         orderBy: { occurredAt: 'asc' },

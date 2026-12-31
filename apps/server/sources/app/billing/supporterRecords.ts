@@ -10,7 +10,9 @@ import {
 import { importContributorPassInTx } from "@/app/supporter/contributorRecords";
 import type { Tx } from "@/storage/inTx";
 
-import { readEarlierRevenueCatPaidPeriodsInTx, type RevenueCatSubscriptionReceiptRange } from "./revenueLedger";
+import {
+    readEarlierRevenueCatPaidPeriodsInTx, type RevenueCatSubscriptionIdentity, type RevenueCatSubscriptionReceiptRange,
+} from "./revenueLedger";
 
 /**
  * Owner of `SupporterRecord`, the one supporter fact (plans-and-support PROGRAM, State).
@@ -177,6 +179,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     /** Verified Store purchase refunds for this grant, including evidence from a transfer counterpart. */
     refundedStandalonePurchaseDates?: readonly number[];
     storeReceiptCorrected?: boolean;
+    correctionSubscription?: RevenueCatSubscriptionIdentity;
     now: Date;
 }>): Promise<Readonly<{ changed: boolean; revokedNow: boolean }>> {
     const existing = params.accountId
@@ -202,10 +205,10 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     const ranges = facts.storeReceiptRanges ?? [];
     const grantCouldBeEarlierStorePeriod = grantAt !== null && ranges.some(({ firstPurchaseAt, latestPurchaseAt }) =>
         firstPurchaseAt <= grantAt && grantAt < latestPurchaseAt);
-    // The subscriber response cannot report corrections to a previous Store period. Use the Account's receipts.
+    // The subscriber response cannot report corrections to previous Store periods. Use the settled receipts.
     const storeHistory = params.accountId && !independentlyEarned && ranges.length > 0
         && (snapshotRefundedGrant || (grantCouldBeEarlierStorePeriod && (params.storeReceiptCorrected || facts.refundedPeriodStarts?.length)))
-        ? await readEarlierRevenueCatPaidPeriodsInTx(tx, params.accountId, ranges, grantAt) : null;
+        ? await readEarlierRevenueCatPaidPeriodsInTx(tx, params.accountId, ranges, grantAt, params.correctionSubscription) : null;
     const grantRefunded = snapshotRefundedGrant || storeHistory?.grantRefunded === true;
     const earlierStorePurchaseAt = grantRefunded || existing?.revokedAt != null ? storeHistory?.earliestPaidAt ?? null : null;
     const earned = facts.earned || earlierStorePurchaseAt !== null;

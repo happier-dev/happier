@@ -26,7 +26,10 @@ import { hasCompletedPolarCheckoutSubscription, findAccountPolarCheckoutOrder, i
 import { isIdentifiedBackupVaultOrder, isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarOrderChargedPeriod, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND, type PolarAccountPlanRenewalFacts } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber, type RevenueCatSupporterRefund } from "./revenueCatClient";
-import { hasRevenueCatPurchaseReceiptInTx, hasRevenueCatTransferredPlanGrantInTx, recordVerifiedPolarOrdersInTx } from './revenueLedger';
+import {
+    hasRevenueCatPurchaseReceiptInTx, hasRevenueCatTransferredPlanGrantInTx, recordVerifiedPolarOrdersInTx,
+    type RevenueCatSubscriptionIdentity,
+} from './revenueLedger';
 import {
     earnCustomerReferralRewardInTx,
     removeRevokedPolarReferralCredits,
@@ -89,6 +92,7 @@ type ReconcileBillingDeps = Readonly<{
     revenueCat?: RevenueCatClient | null;
     supporterRefund?: RevenueCatSupporterRefund;
     storeReceiptCorrected?: boolean;
+    correctionSubscription?: RevenueCatSubscriptionIdentity;
     env: NodeJS.ProcessEnv;
     now?: () => Date;
     paidCheckout?: PaidPolarCheckout;
@@ -614,6 +618,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     code: account ? null : id,
                     facts: facts.supporter,
                     storeReceiptCorrected: id === first && deps.storeReceiptCorrected,
+                    correctionSubscription: id === first ? deps.correctionSubscription : undefined,
                     refundedStandalonePurchaseDates: id === refundSource?.id || (id === first && movedFrom === refundSource?.id)
                         ? transferRefundDates : revenueCat.refundedStandaloneSupporterPurchaseDates,
                     now,
