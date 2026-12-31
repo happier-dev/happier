@@ -183,7 +183,7 @@ export type DesignPanelCardProps = Readonly<{
   /** Refine found a newer revision than the one on screen. */
   stale?: Readonly<{ detail?: string; onRefineLatest: () => void; onCancel: () => void }>;
   /** The round's request did not fit. */
-  tooLarge?: Readonly<{ editBrief: boolean; onEdit: () => void }>;
+  tooLarge?: Readonly<{ editBrief: boolean; onEdit: () => void; mixed: boolean }>;
   /** What the last press did, once, under the card. */
   notice?: DesignPanelNotice;
   /** The app's appearance: previews open in the matching mode when the work has one. */
@@ -578,8 +578,10 @@ function VariantState({
   onRetry,
   onOpenAgain,
   keepFrom,
+  children,
 }: {
   variant: DesignPanelVariant;
+  children?: ReactNode;
   onRetry?: DesignPanelCardProps['onRetry'];
   onOpenAgain?: DesignPanelCardProps['onOpenAgain'];
   /** A failed round: improving goes on from the round before it. */
@@ -614,6 +616,7 @@ function VariantState({
           {saved ? say('plugins.design.ui.openAgain', 'Open {title} again', { title: variant.title }) : say('plugins.design.ui.tryAgain', 'Try {title} again', { title: variant.title })}
         </button>
       ) : null}
+      {children}
     </div>
   );
 }
@@ -750,18 +753,20 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
       ) : null}
     </div>
   ) : null;
-  if (props.tooLarge) {
-    const { editBrief, onEdit } = props.tooLarge;
-    const brief = say('plugins.design.text.brief', 'Brief');
+  const tooLarge = props.tooLarge;
+  const recovery = tooLarge ? (
+    <button type="button" className="dce-btn secondary" onClick={tooLarge.onEdit}>
+      <DesignIcon name={tooLarge.editBrief ? 'pen' : 'parts'} />
+      {tooLarge.editBrief ? say('plugins.design.ui.edit', 'Edit {name}', { name: say('plugins.design.text.brief', 'Brief') }) : say('plugins.design.ui.changeParts', 'Change parts')}
+    </button>
+  ) : null;
+  if (tooLarge && !tooLarge.mixed) {
     return (
       <DesignPanelCardStatus title={props.title} appearance={props.appearance} tone="failed" notice={notice}
-        heading={editBrief ? undefined : say('plugins.design.ui.thesePartsAreTooLarge', 'These parts are too large to explore from')}
-        text={editBrief ? focus?.error ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.')
+        heading={tooLarge.editBrief ? undefined : say('plugins.design.ui.thesePartsAreTooLarge', 'These parts are too large to explore from')}
+        text={tooLarge.editBrief ? focus?.error ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.')
           : say('plugins.design.ui.nothingWasDrawnUseFewer', 'Nothing was drawn. Use fewer parts, or Mix them exactly in the first card.')}>
-        <button type="button" className="dce-btn secondary" onClick={onEdit}>
-          <DesignIcon name={editBrief ? 'pen' : 'parts'} />
-          {editBrief ? say('plugins.design.ui.edit', 'Edit {name}', { name: brief }) : say('plugins.design.ui.changeParts', 'Change parts')}
-        </button>
+        {recovery}
       </DesignPanelCardStatus>
     );
   }
@@ -1241,7 +1246,9 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
             ) : historyNotice ? (
               <div className="dpc-state" role="status"><span>{historyNotice}</span></div>
             ) : (
-              <VariantState variant={focus} onRetry={props.onRetry} onOpenAgain={props.onOpenAgain} keepFrom={keepFrom} />
+              <VariantState variant={focus} onRetry={props.onRetry} onOpenAgain={props.onOpenAgain} keepFrom={keepFrom}>
+                {recovery}
+              </VariantState>
             )}
           </div>
           <footer className="dpc-foot">
@@ -1353,6 +1360,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           );
         })}
       </div>
+      {recovery}
     </section>
   );
 }

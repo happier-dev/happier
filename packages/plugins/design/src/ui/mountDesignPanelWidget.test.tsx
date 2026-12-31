@@ -1462,6 +1462,33 @@ describe('mounted Design panel result', () => {
         expect(partial.onImplement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ref: centered }));
     });
 
+    it('offers part recovery alongside different failed variants', async () => {
+        const { revision, ...ref } = centered;
+        const frame = { ref, revision, frameId: 'f1', frameRevision: 3 };
+        const name = { name: 'Header', designName: 'Centered headline' };
+        const request = { brief: 'Describe the plans', references: [{ ...frame, nodeIds: ['headline'] }],
+            partLines: [{ ...name, text: 'Keep Header' }] };
+        const explore = { active: vi.fn(async () => false), open: vi.fn(),
+            restore: vi.fn(async (value: ReturnType<typeof DesignExploreAttachmentValueSchema.parse>) => value) };
+        const reasons = { workflow_input_too_large: 'The selected input is too large.', invalid_edit: 'The edit is invalid.' };
+        const panel = await fixture(async () => get({ finished: true, inputs: { request }, output: {
+            variants: [
+                { index: 0, status: 'failed', reason: 'workflow_input_too_large' },
+                { index: 1, status: 'failed', reason: 'invalid_edit' },
+            ],
+        } }), launchInput, undefined, undefined, { explore,
+            presentFailure: async error => reasons[error.code as keyof typeof reasons],
+        });
+        expect(panel.element.textContent).toContain(reasons.workflow_input_too_large);
+        await act(async () => panel.tab(2).click());
+        expect(panel.element.textContent).toContain(reasons.invalid_edit);
+        expect(panel.button('Change parts')).toBeDefined();
+        await act(async () => panel.button('Change parts').click());
+        expect(explore.restore).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            parts: [{ ...frame, nodeId: 'headline', ...name }],
+        }), '');
+    });
+
     it('restores the generated body after a header-only change and implements the exact saved revision', async () => {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';

@@ -188,6 +188,8 @@ function candidatePreview(opened: DesignPanelCandidateSelection['opened']): Desi
     return { work, ...(media ? designBrowserMedia(media) : {}) };
 }
 
+type PanelSizeRecovery = Readonly<{ value: DesignExploreAttachmentValue; note: string; mixed: boolean }>;
+
 type PanelRow = Readonly<{
     index: number;
     variant: DesignPanelVariant;
@@ -288,7 +290,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     /** The Board item of the round before this one, when that round has one. */
     previousBoardItemId?: string;
     mode: DesignExplorationMode;
-    tooLarge?: { value: DesignExploreAttachmentValue; note: string };
+    tooLarge?: PanelSizeRecovery;
     observationFailure?: { message: string; reload?: () => void };
 }) {
     const roundWords = useDesignRoundFailureWords(improvement?.view, input.presentFailure, signal);
@@ -839,7 +841,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
                     catch { throw new Error(say('plugins.design.ui.thePreviousExplorationCouldNot', 'The previous exploration could not be shown. It may no longer be on this Board.')); }
                 }); } } : {}) }}
             explore={input.explore || input.onOpenSession ? { active: activeExplore, onOpen: () => { void runControl(() => explore([])); } } : undefined}
-            tooLarge={tooLarge && input.explore ? { editBrief: tooLarge.value.previous.editBrief === true, onEdit: () => { void runControl(async () => {
+            tooLarge={tooLarge && input.explore ? { mixed: tooLarge.mixed, editBrief: tooLarge.value.previous.editBrief === true, onEdit: () => { void runControl(async () => {
                 setNotice(undefined);
                 finishExplore(await input.explore!.restore(tooLarge.value, tooLarge.note));
             }); } } : undefined}
@@ -938,7 +940,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         const previous = DesignPanelPreviousSchema.safeParse(accepted.previous).data;
         const current = { runId, round: previous ? previous.round + 1 : 1 };
         const mode = DesignExplorationModeSchema.safeParse(accepted.mode).data ?? DEFAULT_DESIGN_EXPLORATION_MODE;
-        let tooLarge: { value: DesignExploreAttachmentValue; note: string } | undefined;
+        let tooLarge: PanelSizeRecovery | undefined;
         const engines = Array.isArray(accepted.engines) ? accepted.engines : [];
         const rows = new Map<number, PanelRow>(engines.map((_engine, index) => [index, {
             index, variant: { id: String(index), index: index + 1, title: say('plugins.design.ui.variant3', 'Variant {value}', { value: index + 1 }), status: 'queued' },
@@ -1400,7 +1402,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             } finally { settled.abort(); }
             await settle(observation);
         }
-        function restoreAcceptedParts() {
+        function restoreAcceptedParts(mixed: boolean) {
             const request = accepted.request;
             if (!isRecord(request) || !Array.isArray(request.references) || !Array.isArray(request.partLines)
                 || typeof request.brief !== 'string') return;
@@ -1421,7 +1423,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             });
             if (restored.success) {
                 const note = typeof accepted.note === 'string' ? accepted.note : '';
-                tooLarge = { value: restored.data, note: editBrief ? [request.brief, note].filter(Boolean).join('\n\n') : note };
+                tooLarge = { value: restored.data, mixed, note: editBrief ? [request.brief, note].filter(Boolean).join('\n\n') : note };
             }
         }
         async function readReview(
@@ -1543,7 +1545,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             }
             if (!improvement && !summary.success && observation.run.errorCode === 'workflow_input_too_large'
                 && ![...outcomes.values()].some(outcome => outcome.status === 'completed')) {
-                restoreAcceptedParts();
+                restoreAcceptedParts(false);
             }
             if (historyFailure) {
                 retainCard(historyFailure.message, historyFailure.reload);
@@ -1570,8 +1572,10 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 return;
             }
             prepareReviews(summary.data);
-            if (summary.data.variants.every(row => row.status === 'failed' && row.reason === 'workflow_input_too_large')) {
-                restoreAcceptedParts();
+            const variants = summary.data.variants;
+            const oversized = variants.filter(row => row.status === 'failed' && row.reason === 'workflow_input_too_large').length;
+            if (oversized && variants.every(row => row.status === 'failed')) {
+                restoreAcceptedParts(oversized !== variants.length);
             }
             render();
             await Promise.all(summary.data.variants.map(observe));
