@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { freemem, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -1270,6 +1270,8 @@ test('the module cache keeps what was read last, also when that was not the firs
     for (let tries = 0; !done(before) && tries < 50; tries += 1) await sleep(100);
   };
   await add('hot');
+  // A second name takes no room.
+  linkSync(at('hot'), at('hot2'));
   await add('cold');
   await trim(before => ['hot', 'cold'].every(name => statSync(at(name)).ctimeMs >= before));
   await read('hot');
@@ -1279,7 +1281,7 @@ test('the module cache keeps what was read last, also when that was not the firs
   writeFileSync(join(cache, 'kept-1/module'), '');
   for (const name of ['empty-1', 'kept-1']) utimesSync(join(cache, name), 0, 0);
   await trim(() => !existsSync(at('cold')) || !existsSync(at('hot')));
-  assert.deepEqual(readdirSync(cache).filter(name => name.length < 5).sort(), ['hot', 'new']);
+  assert.deepEqual(readdirSync(cache).filter(name => name.length < 5).sort(), ['hot', 'hot2', 'new']);
   assert.deepEqual(readdirSync(direct), []);
   for (let tries = 0; existsSync(at('empty-1')) && tries < 50; tries += 1) await sleep(100);
   assert.deepEqual(readdirSync(cache).filter(name => name.endsWith('-1')), ['kept-1']);

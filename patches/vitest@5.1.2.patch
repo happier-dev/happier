@@ -89,6 +89,15 @@ diff --git a/dist/chunks/cli-api.9v9AxcPO.js b/dist/chunks/cli-api.9v9AxcPO.js
  import crypto, { hash, createHash } from 'node:crypto';
  import { distDir } from '../path.js';
  import { B as limitConcurrency, C as createTagsFilter } from './run.zBhXlcZQ.js';
+@@ -6134,7 +6134,7 @@
+ 				hasCoverageData: coverageData !== void 0
+ 			};
+ 			debugFs?.(`${$.yellow("[write]")} ${fetchResult.id} is cached in ${cachedFilePath}`);
+-			await Promise.all([result.hasCoverageData && atomicWriteFile(getCoverageDataPath(cachedFilePath), JSON.stringify(coverageData)), atomicWriteFile(cachedFilePath, appendSourceMap(`${fetchResult.code}${cacheComment}${this.toBase64(result)}`, fetchResult.sourceMap))]);
++			await Promise.all([result.hasCoverageData && atomicWriteFile(getCoverageDataPath(cachedFilePath), JSON.stringify(coverageData)), atomicWriteFile(cachedFilePath, appendSourceMap(`${fetchResult.code}${cacheComment}${this.toBase64(result)}`, fetchResult.sourceMap), true)]);
+ 		}
+ 	}
+ 	getCoverageData(environment, id) {
 @@ -6156,12 +6156,12 @@
  		if (!file.startsWith(`${server.config.root}/`) && existsSync(file)) server.watcher.add(file);
  	}
@@ -123,6 +132,25 @@ diff --git a/dist/chunks/cli-api.9v9AxcPO.js b/dist/chunks/cli-api.9v9AxcPO.js
  		const fsResultPath = join(cacheRoot, cacheKey);
  		debugMemory?.(`${$.yellow("[write]")} ${id} generated a cache in ${fsResultPath}`);
  		this.saveMemoryCache(environment, id, fsResultPath);
+@@ -6430,11 +6431,16 @@
+ *
+ * Added in https://github.com/vitest-dev/vitest/pull/7531
+ */
+-async function atomicWriteFile(realFilePath, data) {
++async function atomicWriteFile(realFilePath, data, once) {
+ 	const dir = dirname(realFilePath);
+ 	const tmpFilePath = join(dir, `.tmp-${Date.now()}-${Math.random().toString(36).slice(2)}`);
++	// Each configuration names its kept modules itself, and most have the same contents: they are links to one file.
++	const shared = once && join(dir, `content-${hash("sha1", data, "hex")}`);
+ 	try {
+-		await writeFile(tmpFilePath, data, "utf-8");
++		if (!shared || !await promises.link(shared, tmpFilePath).then(() => true, () => false)) {
++			await writeFile(tmpFilePath, data, "utf-8");
++			if (shared) await promises.link(tmpFilePath, shared).catch(() => {});
++		}
+ 		await rename(tmpFilePath, realFilePath);
+ 	} finally {
+ 		try {
 diff --git a/dist/chunks/moduleSourceMap.Dp1WduWi.js b/dist/chunks/moduleSourceMap.Dp1WduWi.js
 --- a/dist/chunks/moduleSourceMap.Dp1WduWi.js
 +++ b/dist/chunks/moduleSourceMap.Dp1WduWi.js

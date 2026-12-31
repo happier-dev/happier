@@ -428,14 +428,14 @@ lock() {
 
 free_disk_mb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1000) }'; }
 
-# Keeps so many bytes of the folders, what was read last, every ten minutes and beside the run. Vitest makes a missing entry
-# anew. The disk records only the first time a file is read after a change; the change of mode, which changes nothing,
+# Keeps so many bytes of the folders, what was read last, every ten minutes and beside the run. A file with several names
+# counts once. Vitest makes a missing entry anew. The disk records only the first time a file is read after a change; the change of mode, which changes nothing,
 # makes the next time count again.
 trim_cache() { # mark bytes folders...
   local mark=$1 bytes=$2; shift 2
   [ -z "$(find "$mark" -mmin -10 2>/dev/null)" ] || return 0
   touch "$mark"
-  (find "$@" -type f -printf '%A@ %s %p\n' | sort -rn | awk -v most="$bytes" '{ sum += $2 } sum > most + 0 { sub(/^[^ ]+ [^ ]+ /, ""); print }' \
+  (find "$@" -type f -printf '%A@ %s %n %p\n' | sort -rn | awk -v most="$bytes" '{ sum += $2 / $3 } sum > most + 0 { sub(/^[^ ]+ [^ ]+ [^ ]+ /, ""); print }' \
     | tr '\n' '\0' | nice xargs -0r rm -f
     # Emptied folders of earlier lockfiles: each stays as large as its list of files once was.
     find "$@" -maxdepth 1 -type d -name '*-*' -mmin +60 -exec sh -c '[ "$(ls -A "$1")" != _metadata.json ] || rmdir "$1/_metadata.json" "$1"' - {} \;
