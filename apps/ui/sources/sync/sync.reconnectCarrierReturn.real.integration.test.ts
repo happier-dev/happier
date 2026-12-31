@@ -9,6 +9,7 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { buildAccountIdentitiesChangeV1, CHANGES_AFTER_CURSOR_HTTP_HEADER, ChangesResponseSchema } from '@happier-dev/protocol/changes';
 import { Server } from 'socket.io';
 import { expect, it, vi } from 'vitest';
+import { startInterruptibleTcpProxy } from '../../../../packages/tests/src/testkit/network/interruptibleTcpProxy';
 import { createEphemeralTlsServerFixture } from '../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -128,7 +129,11 @@ async function listen(tls?: ServerOptions, socketGate?: Promise<void>) {
 async function restorePlainHome(
     standard: Awaited<ReturnType<typeof listen>>,
     savedCursor: number,
-    options: Readonly<{ afterSave?: () => void; beforeSettingsRead?: () => void | Promise<void> }> = {},
+    options: Readonly<{
+        afterSave?: () => void;
+        beforeSettingsRead?: () => void | Promise<void>;
+        fetchHome?: typeof fetch;
+    }> = {},
 ) {
     return restoreServerAccountForTest({
         serverUrl: standard.origin, serverIdentityId, accountId,
@@ -141,7 +146,7 @@ async function restorePlainHome(
         },
         request: async (input, init) => {
             const { pathname } = new URL(String(input));
-            if (['/v2/changes', '/v1/account/profile', '/v1/auth/ping', '/health'].includes(pathname)) return fetch(input, init);
+            if (['/v2/changes', '/v1/account/profile', '/v1/auth/ping', '/health'].includes(pathname)) return (options.fetchHome ?? fetch)(input, init);
             if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') {
                 return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
             }
@@ -559,3 +564,84 @@ it.each(['ordinary', 'held changes', 'held GET', 'first subscription', 'cold han
         await tls.cleanup();
     }
 });
+
+it('wakes a waiting Home on browser foreground or Retry during a TCP outage', async () => {
+    const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+    const browser = await installBrowserRuntimeForTests({ url: 'http://localhost:3000' });
+    const visibility = vi.spyOn(browser.document, 'visibilityState', 'get').mockReturnValue('visible');
+    const standard = await listen();
+    const proxy = await startInterruptibleTcpProxy(standard.origin);
+    const cleanup: Array<() => void | Promise<void>> = [browser.restore, standard.close, proxy.close];
+    const attempts: number[] = [];
+    try {
+        const home = await restorePlainHome({ ...standard, origin: proxy.baseUrl }, 1, {
+            afterSave: () => standard.update('Initial', 1),
+            fetchHome: (input, init) => {
+                const { pathname } = new URL(String(input));
+                if (pathname === '/health' || pathname === '/v1/auth/ping') attempts.push(Date.now());
+                return fetch(input, init);
+            },
+        });
+        cleanup.push(home.dispose);
+        const { peekServerReachabilityState } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { retryActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+
+        const accountSocketIds = () => [...standard.peers.values()]
+            .filter(peer => peer.handshake.auth.clientPurpose === 'sync')
+            .map(peer => peer.id);
+        const waitForNewAccountSocket = (previousIds: readonly string[]) => vi.waitFor(() => {
+            expect(accountSocketIds().some(id => !previousIds.includes(id))).toBe(true);
+            expect(storage.getState().socketStatus).toBe('connected');
+        }, { timeout: 20_000 });
+        await waitForNewAccountSocket([]);
+        const moveVisibility = (visibilityState: 'visible' | 'hidden') => {
+            visibility.mockReturnValue(visibilityState);
+            browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
+        };
+        const remainingPause = () => {
+            const state = peekServerReachabilityState(proxy.baseUrl, home.credentials.token);
+            return state?.phase === 'offline' ? (state.nextRetryAt ?? 0) - Date.now() : 0;
+        };
+        for (const signal of ['visibility', 'window focus', 'Retry', 'no signal']) {
+            const previousIds = accountSocketIds();
+            await proxy.refuse();
+            if (signal === 'visibility' || signal === 'window focus') await wait(20_000);
+            await vi.waitFor(() => expect(remainingPause()).toBeGreaterThan(2_500), { timeout: 20_000, interval: 20 });
+            const pauseAtReturn = remainingPause();
+            if (signal === 'visibility' || signal === 'window focus') browser.window.dispatchEvent(new browser.window.Event('blur'));
+            if (signal === 'visibility') moveVisibility('hidden');
+
+            await proxy.listenAgain();
+            const attemptCount = attempts.length;
+            const restoredAt = Date.now();
+            if (signal === 'visibility') moveVisibility('visible');
+            if (signal === 'visibility' || signal === 'window focus') browser.window.dispatchEvent(new browser.window.Event('focus'));
+            const retry = signal === 'Retry' ? retryActiveServerConnection() : undefined;
+            try {
+                if (signal === 'no signal') {
+                    await wait(750);
+                    expect(attempts).toHaveLength(attemptCount);
+                } else {
+                    await vi.waitFor(() => expect(attempts.length).toBeGreaterThan(attemptCount), { timeout: 1_000, interval: 20 });
+                }
+                await waitForNewAccountSocket(previousIds);
+                console.info(`${signal}: remaining pause ${pauseAtReturn}ms, first probe ${attempts[attemptCount]! - restoredAt}ms, socket ${Date.now() - restoredAt}ms`);
+            } catch (error) {
+                console.info(`${signal}: remaining pause ${pauseAtReturn}ms, probes since signal ${attempts.length - attemptCount}`);
+                throw error;
+            } finally {
+                await retry;
+            }
+        }
+
+        // Ordinary focus on a healthy window doesn't add readiness traffic.
+        const healthyAttemptCount = attempts.length;
+        browser.window.dispatchEvent(new browser.window.Event('blur'));
+        browser.window.dispatchEvent(new browser.window.Event('focus'));
+        await wait(350);
+        expect(attempts).toHaveLength(healthyAttemptCount);
+    } finally {
+        for (const close of cleanup.reverse()) await close();
+    }
+}, 110_000);

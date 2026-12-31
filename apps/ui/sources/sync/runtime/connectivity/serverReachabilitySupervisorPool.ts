@@ -252,8 +252,22 @@ function ensureNetworkRecoveryListenerInstalled(): void {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     const target = window;
     const online = () => { void invalidateAllServerReachabilitySupervisors(); };
+    const focus = () => {
+        if (globalThis.document?.visibilityState !== 'visible') return;
+        // Switching windows can leave the document visible throughout. Wake
+        // sleeping retries while leaving healthy and in-flight probes alone.
+        for (const entry of entriesByScopeKey.values()) {
+            if (entry.state.phase === 'offline' && entry.state.nextRetryAt !== null) {
+                void invalidateEntrySupervisor(entry, { supersede: true }).catch(() => undefined);
+            }
+        }
+    };
     target.addEventListener('online', online);
-    removeNetworkRecoveryListener = () => target.removeEventListener?.('online', online);
+    target.addEventListener('focus', focus);
+    removeNetworkRecoveryListener = () => {
+        target.removeEventListener?.('online', online);
+        target.removeEventListener?.('focus', focus);
+    };
 }
 
 function resolveReachabilityScope(serverUrlRaw: string, token: string | null, certificate?: PreparedHomeCertificateEndpoint): Readonly<{
