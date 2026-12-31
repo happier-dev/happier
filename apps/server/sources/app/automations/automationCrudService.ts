@@ -3807,10 +3807,10 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             table: "AutomationRunEvent",
             setTypes: { payload: "jsonb" },
             rows: events.flatMap(({ id, payload }) => {
-                const { reading, sealedReading, ...rest } = readRecord(payload);
+                const { reading, sealedReading, sealedInboxOwed, ...rest } = readRecord(payload);
                 const seal = BrokerDataViewSealedReadingV1Schema.safeParse(sealedReading).data;
                 const readingAlreadyPublic = reading === undefined || WorkflowPublicCheckReadingV1Schema.safeParse(reading).success;
-                if (readingAlreadyPublic && (sealedReading === undefined || seal)) return [];
+                if (readingAlreadyPublic && (sealedReading === undefined || seal) && sealedInboxOwed === undefined) return [];
                 const parsed = WorkflowCheckReadingV1Schema.safeParse(reading).data;
                 const projected = { ...rest,
                     ...(parsed && { reading: projectBrokerDataViewReadingV1(parsed, "e2ee") }),

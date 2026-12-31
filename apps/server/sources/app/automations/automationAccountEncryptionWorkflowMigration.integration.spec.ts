@@ -137,6 +137,9 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         const legacy = await db.automationRunEvent.create({ data: { runId: run.id, type,
             payload: { reading, sealedReading: { ...sealedReading, unrecognizedField: 54321 } },
         } });
+        const legacyWithInboxOwed = await db.automationRunEvent.create({ data: { runId: run.id, type,
+            payload: { reading: publicReading, sealedInboxOwed: { value: 123, limit: 456 } },
+        } });
         const authenticShape = await db.automationRunEvent.create({ data: { runId: run.id, type, payload: { reading, sealedReading } } });
         const written = await db.automationRunEvent.create({ data: { runId: run.id, type, payload: { reading: writtenReading } } });
         expect(await inTx(tx => migrateAutomationAccountEncryptionInTx({
@@ -147,6 +150,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         }))).toEqual({ status: "applied" });
         const payload = async (id: string) => (await db.automationRunEvent.findUniqueOrThrow({ where: { id } })).payload;
         expect(await payload(legacy.id)).toEqual({ reading: publicReading });
+        expect(await payload(legacyWithInboxOwed.id)).toEqual({ reading: publicReading });
         expect(await payload(authenticShape.id)).toEqual({ reading: publicReading, sealedReading });
         expect(await payload(written.id)).toEqual({ reading: { ...publicReading, told: true } });
     });
