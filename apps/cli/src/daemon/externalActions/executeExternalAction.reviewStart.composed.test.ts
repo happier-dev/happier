@@ -1,3 +1,4 @@
+import { registerSessionClientRuntimeHandlers } from '@/api/session/client/executionRuns/registerSessionClientRuntimeHandlers';
 import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encrypt } from '@/api/encryption';
@@ -5,7 +6,15 @@ import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machine
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { deleteRetainedExecutionRunHistory, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import * as processIdentityReader from '@/daemon/processIdentity';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
+import { configuration } from '@/configuration';
+import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority,
+  HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { createRunnerExecutionRunSnapshots } from '@/daemon/agentRuntime/runnerExecutionRunSnapshots';
+import { projectRunnerDaemonPluginServicesFailure } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
+import { AgentRuntimeDaemonServiceRequestV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
@@ -33,12 +42,14 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_EXECUTION_AUTHORI
 import type { RpcHandler, RpcRequest } from '@/api/rpc/types';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { accountSettingsParse, DEFAULT_PROVIDER_SETTINGS_V1, formatSharedSavedSecretRefV1, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
+import { resolveExecutionRunConnectedServicesSelection } from '@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv';
 import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
@@ -63,7 +74,10 @@ import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/acti
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
-import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { withConfiguredDaemonTestHome, writeDaemonStateFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createStartingMachinePoolWorkers } from '@/daemon/lifecycle/startingMachinePoolWorkers';
+import { deriveConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -227,6 +241,7 @@ async function startReview(request: ReviewRequest = {}) {
   const homeVerifications = { ingress: 0, fresh: 0, otherTarget: 0, replay: 0 };
   let verificationPhase: keyof typeof homeVerifications = 'ingress';
   const actionId = request.newRoundOf ? 'review.new_round' as const : 'review.start' as const;
+  const vendorFetch = globalThis.fetch;
   const channel = await createRequesterCurrentnessSocketHarness();
   const receiverStages: string[] = [];
   const homeUrl = channel.serverUrl;
@@ -250,7 +265,8 @@ async function startReview(request: ReviewRequest = {}) {
       : { ok: false, errorCode: 'method_not_found', error: 'method_not_found' });
   }));
   try { return await withConfiguredDaemonTestHome({ prefix: 'happier-admitted-review-', machineId,
-    env: { HAPPIER_SERVER_URL: homeUrl, HAPPIER_ACTIVE_SERVER_ID: homeId, HAPPIER_EXPERIMENTAL_EXECUTION_RUNS: '1' } }, async ({ homeDir }) => {
+    env: { HAPPIER_SERVER_URL: homeUrl, HAPPIER_ACTIVE_SERVER_ID: homeId, HAPPIER_EXPERIMENTAL_EXECUTION_RUNS: '1',
+      [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: undefined } }, async ({ homeDir }) => {
     resetServerFeaturesClientForTests();
     const cwd = join(homeDir, 'review-repository');
     const nativeEngine = request.detachedEngine || request.attachedEngine;
@@ -601,8 +617,16 @@ async function startReview(request: ReviewRequest = {}) {
         requesterWorkAttributionV1: startedBy }, undefined, startedBy);
     }
     const attachedSessionId = request.attachedEngine ? sessionId : null;
+    const useSessionRegistrar = restrictedAttachedReview && !request.stopAttached && !request.twoReviewers;
+    let registeredRuns: ExecutionRunHostBridge | undefined;
     const parent = attachedSessionId ? createMutableApiSessionClientFixture({
       sessionId: attachedSessionId, serverBinding: { serverId: homeId, serverUrl: homeUrl },
+      ...(useSessionRegistrar ? { overrides: {
+        getServerIdentityId: () => homeId,
+        setExecutionRunWorkerUpdateSource: source => {
+          if (source instanceof ExecutionRunHostBridge) registeredRuns = source;
+        },
+      } } : {}),
       metadata: createTestMetadata({ path: cwd, machineId, work: { sessionRolesV1: snapshotSessionRolesAtSpawnV1({
         leadSessionId: attachedSessionId, roles: resolveRolesSnapshotV1({}),
       }) } }),
@@ -697,21 +721,95 @@ async function startReview(request: ReviewRequest = {}) {
       ? new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain' })
       : undefined;
     if (sessionRpc && executionRuns) {
-      registerExecutionRunActionRpcHandlers(sessionRpc, {
-        defaultSessionId: sessionId, machineId, serverId: homeId,
-        runtimeAccountId: restrictedAttachedReview ? undefined : requesterId,
-        executor: createExecutionRunRpcActionExecutor({ manager: executionRuns,
-          context: { sessionId, cwd, machineId, serverId: homeId,
-            // Match the scoped Session created by the App: the host has the guest as
-            // its principal, but the installed Account supplies its transport bearer.
-            ...(restrictedAttachedReview ? { guestSessionRequesterAccountId: requesterId } : { runtimeAccountId: requesterId }),
-            readHomeServerIdentityId: () => homeId,
-            readRequesterWorkAttributionV1: async () => restrictedAttachedReview ? null
-              : { serverId: homeId, accountId: requesterId, machineId, installationId: installation.installationId } },
-          policy: resolveExecutionRunPolicy({ defaults: {
-            boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
-          } }), isExecutionRunsEnabled: () => true }),
-      });
+      if (useSessionRegistrar && parent) {
+        const retainedAgent = runtimeFixture.registry.agentRuntimesByAgentId.get('codex')?.sessionRunnerFactoryBinding;
+        const processFact = await readProcessIdentityByPid(process.pid);
+        if (!retainedAgent || processFact?.processStartTimeMs === undefined) throw new Error('Missing fixture runner');
+        // Only the OS command line is synthetic. The authority file and daemon snapshot transport are real.
+        const command = `${process.execPath} ${process.cwd()}/src/index.ts`;
+        const runner = { pid: process.pid, processStartTimeMs: processFact.processStartTimeMs,
+          processCommandHash: hashProcessCommand(command), snapshotIdentity: `path:${process.cwd()}` };
+        vi.spyOn(processIdentityReader, 'readProcessIdentityByPid').mockResolvedValue({ ...processFact, command });
+        const snapshots = createRunnerExecutionRunSnapshots({ controller: runtimeFixture.controller });
+        const trackedSession = { trackingKey: mintSessionTrackingKey(), happySessionId: sessionId,
+          pid: process.pid, startedBy: 'daemon' as const };
+        const controlToken = randomBytes(32).toString('base64url');
+        const control = createDaemonControlApp({
+          getChildren: () => [trackedSession], stopSession: async () => ({ status: 'not_found' as const }),
+          spawnSession: async () => { throw new Error('Review admission cannot start another Session'); },
+          requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken, machineId,
+          verifyRunMaterializeToken: token => token === deriveConnectedServiceRunMaterializeToken(controlToken),
+          startingWorkers: createStartingMachinePoolWorkers({ machineId: () => machineId, readPressure: () => 'unreported' }),
+        });
+        await control.listen({ host: '127.0.0.1', port: 0 });
+        onTestFinished(() => control.close());
+        const controlAddress = control.server.address();
+        if (!controlAddress || typeof controlAddress === 'string') throw new Error('Missing daemon control address');
+        await writeDaemonStateFixture(homeDir, homeId, { pid: process.pid, httpPort: controlAddress.port, controlToken, machineId });
+        const service = createServer(async (incoming, response) => {
+          const chunks: Buffer[] = [];
+          for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+          try {
+            const operation = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+            const result = await snapshots.dispatch(operation, {
+              sessionId, runner, retainedAgent, trackedSession,
+              invocationContext: { cwd, environment: {}, providerBindingActive: false }, isCurrent: async () => true,
+            });
+            response.end(JSON.stringify(result));
+          } catch (error) {
+            response.end(JSON.stringify({ ok: false, error: projectRunnerDaemonPluginServicesFailure(error, 'dispatch') }));
+          }
+        });
+        service.listen(0, '127.0.0.1');
+        await once(service, 'listening');
+        onTestFinished(() => new Promise<void>(resolve => service.close(() => resolve())));
+        const address = service.address();
+        if (!address || typeof address === 'string') throw new Error('Missing daemon service address');
+        const publicReleaseRing = configuration.publicReleaseRing;
+        const path = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: homeDir, publicReleaseRing });
+        await publishAgentRuntimeDaemonServiceAuthority({ path, happyHomeDir: homeDir, publicReleaseRing,
+          sessionId, runner, retainedAgent, httpPort: address.port, capability: randomBytes(32).toString('base64url') });
+        process.env[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY] = path;
+
+        const unexpectedSessionWrite = async (): Promise<never> => { throw new Error('Unexpected parent Session input'); };
+        const permissionHandler = new ProviderEnforcedPermissionHandler(parent, { logPrefix: '[Attached Review fixture]' });
+        const registration = registerSessionClientRuntimeHandlers({
+          rpcHandlerManager: sessionRpc, token: installed.token, runtimePrincipalAccountId: requesterId,
+          serverId: homeId, serverUrl: homeUrl, localMachineId: machineId, sessionId, session: parent,
+          metadata: parent.getMetadataSnapshot(), metadataPath: cwd, getSessionMetadata: parent.getMetadataSnapshot,
+          readOwnerAccountCredentials: async () => null,
+          sessionRuntimeControls: {
+            readPermissionHandler: () => permissionHandler,
+            // The awake native Session reports its applied model through this runtime boundary.
+            readAppliedChildSelection: () => ({ status: 'applied', modelId: 'fixture', connectedServices: null,
+              backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            }),
+          },
+          enqueueSessionUserMessage: unexpectedSessionWrite, enqueueUserTextMessageCommitted: unexpectedSessionWrite,
+          enqueueAgentMessageCommitted: parent.enqueueAgentMessageCommitted,
+          enqueueVoiceAgentTranscriptTurnCommitted: unexpectedSessionWrite,
+          sendAgentMessageEphemeral: () => {},
+          getTranscriptQueryContext: () => ({ encryptionMode: 'e2ee', encryptionKey: new Uint8Array(32), encryptionVariant: 'dataKey' }),
+          persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+        });
+        onTestFinished(registration.dispose);
+      } else {
+        registerExecutionRunActionRpcHandlers(sessionRpc, {
+          defaultSessionId: sessionId, machineId, serverId: homeId,
+          runtimeAccountId: restrictedAttachedReview ? undefined : requesterId,
+          executor: createExecutionRunRpcActionExecutor({ manager: executionRuns,
+            context: { sessionId, cwd, machineId, serverId: homeId,
+              // Match the scoped Session created by the App: the host has the guest as
+              // its principal, but the installed Account supplies its transport bearer.
+              ...(restrictedAttachedReview ? { guestSessionRequesterAccountId: requesterId } : { runtimeAccountId: requesterId }),
+              readHomeServerIdentityId: () => homeId,
+              readRequesterWorkAttributionV1: async () => restrictedAttachedReview ? null
+                : { serverId: homeId, accountId: requesterId, machineId, installationId: installation.installationId } },
+            policy: resolveExecutionRunPolicy({ defaults: {
+              boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
+            } }), isExecutionRunsEnabled: () => true }),
+        });
+      }
       enableLocalSessionRpcCalls();
       const daemonBirth = await captureProcessBirthWitness(process.pid);
       expect(daemonBirth).not.toBeNull();
@@ -929,15 +1027,22 @@ async function startReview(request: ReviewRequest = {}) {
       })));
       expect(new Set(leaves.map(({ id }) => id)).size).toBe(2);
     }
+    const receiverRunManager = executionRuns;
     if (request.attachedEngine && !request.twoReviewers) {
       const reviewId = deriveAdmittedDetachedReviewIdV1(authorization.binding);
       expect(execution, JSON.stringify({ execution, receiverStages, machineRequests })).toMatchObject({
         ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] },
       });
       expect(artifacts.has(reviewId)).toBe(true);
+      const executionRuns = useSessionRegistrar ? registeredRuns : receiverRunManager;
       const run = executionRuns?.listPublic()[0];
       if (!run || !executionRuns || !turn) throw new Error('Expected the attached Review Run');
       expect(executionRuns.get(run.runId)?.sessionId).toBe(sessionId);
+      if (useSessionRegistrar) {
+        expect(executionRuns.get(run.runId)?.intentInput).toMatchObject({
+          scmReviewScope: { status: 'supported', selectedPaths: ['change.txt'] },
+        });
+      }
       // Null refuses every program of the Run. The guest's own Session supplies the identity its reviewer runs under.
       if (!request.restrictedInstallation) expect(executionRuns.get(run.runId)?.nativeRequester).toBeUndefined();
       if (restrictedAttachedReview) {
@@ -964,6 +1069,40 @@ async function startReview(request: ReviewRequest = {}) {
           externalActionAccountId: custodianAccountId, trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
           isCurrent: () => true, getApiMachineForSessions: () => null });
         const runner = { runId: run.runId, runnerPid: process.pid, expectedParentSessionId: sessionId };
+        if (useSessionRegistrar) {
+          const options = reviewRuntimeOptions[0];
+          if (!options) throw new Error('Review launch did not reach the reviewer runtime');
+          const selection = await resolveExecutionRunConnectedServicesSelection({
+            runId: run.runId, backendId: 'codex', backendSourceKind: 'built_in', agentCatalogEntry: null,
+            contributions: options.engineRegistry?.contributions, connectedServices: options.connectedServices,
+            launchAuthority: options.launchAuthority,
+          });
+          const preparation = await capture(runner);
+          if (!selection || !preparation || !('identity' in preparation)) throw new Error('Expected the Review launch selection');
+          const signIns = preparation.lentConnectedAccounts?.(selection.bindings);
+          if (!signIns?.ok) throw new Error('The reviewer could not open its selected sign-in');
+          const account = signIns.accounts.get('happier.agent.codex/openai-codex');
+          const accessToken = account?.content.payload.values.accessToken;
+          if (typeof accessToken !== 'string') throw new Error('The selected sign-in had no access token');
+          const vendor = createServer((incoming, response) => {
+            response.statusCode = incoming.method === 'POST' && incoming.url === '/v1/responses'
+              && incoming.headers.authorization === 'Bearer guest-fixture-sign-in' ? 200 : 403;
+            response.end('{}');
+          });
+          vendor.listen(0, '127.0.0.1');
+          await once(vendor, 'listening');
+          try {
+            const address = vendor.address();
+            if (!address || typeof address === 'string') throw new Error('Missing stand-in vendor address');
+            const reply = await vendorFetch(`http://127.0.0.1:${address.port}/v1/responses`, {
+              method: 'POST', headers: { authorization: `Bearer ${accessToken}` },
+            });
+            await reply.arrayBuffer();
+            expect(reply.status).toBe(200);
+          } finally {
+            await new Promise<void>(resolve => vendor.close(() => resolve()));
+          }
+        }
         for (const preparation of [await capture(runner), await capture(runner)]) {
           if (!preparation || !('identity' in preparation)) throw new Error('Review runner unavailable');
           expect(preparation.lentConnectedAccounts?.(reviewSignInSelection)).toMatchObject({
@@ -1355,7 +1494,7 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
 
   it.each([false, true])('starts and reopens the Restricted guest’s attached Review (stop: %s)', async stopAttached => {
     await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted: true, restrictedInstallation: true,
-      stopAttached, restrictedDaemonBearer: stopAttached });
+      stopAttached, restrictedDaemonBearer: stopAttached, sessionChanges: !stopAttached });
   });
 
   it('composes one Restricted guest Review with separate sign-in selections for two reviewers', async () => {

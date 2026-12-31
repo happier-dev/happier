@@ -20,6 +20,7 @@ import { readAgentSessionCapabilities, readAgentNativeSandboxCapabilities } from
 import { normalizeExecutionRunSendDelivery, readExactInFlightRunInputRefusal } from './turnDelivery';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { findReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { hasExplicitReviewRunnerBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -5339,10 +5340,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(runParams.unlistedTools === 'deny' && !runParams.allowedTools?.length && runParams.permissionMode !== 'no_tools'
           ? { permissionMode: 'read_only' } : {}) };
       if (preparedParams.sessionId !== null && notifyParentOnCompletion) {
-        if (!this.resolveRunReportPolicy) throw createExecutionRunCodedError('execution_run_not_allowed', 'Run report preferences are unavailable');
-        // Always replace caller/profile fields with the current owning Account
-        // choice. A failed fresh read cannot inherit a predecessor default.
-        preparedParams = { ...preparedParams, runReportPolicy: FollowPolicyV1Schema.parse(await this.resolveRunReportPolicy(params.signal)) };
+        if (this.resolveRunReportPolicy) {
+          // A failed fresh read cannot inherit a predecessor default.
+          preparedParams = { ...preparedParams, runReportPolicy: FollowPolicyV1Schema.parse(await this.resolveRunReportPolicy(params.signal)) };
+        } else if (preparedParams.requesterReviewPorts && preparedParams.installedReviewCustody === 'refused'
+          && preparedParams.requesterExecutionAuthorization?.binding.restrictedTarget === true) {
+          // The admitted Review can report to its Session. Its scoped loan has no Account preferences reader.
+          preparedParams = { ...preparedParams, runReportPolicy: DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1.runReportPolicy };
+        } else {
+          throw createExecutionRunCodedError('execution_run_not_allowed', 'Run report preferences are unavailable');
+        }
       }
       const { secretReferenceOverlay, requiredMachineSecretNames } = preparedParams;
       let runInteractionStore = preparedParams.getPermissionRequestStore?.() ?? null;

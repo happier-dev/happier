@@ -1,3 +1,4 @@
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveExecutionRunAgentDefaultSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
@@ -110,7 +111,7 @@ import {
   type RuntimeActionSettingsProvider,
 } from '@/settings/actionsSettingsProvider';
 import { needsKnownAccountSettings } from '@/settings/accountSettings/unreadAccountSettings';
-import type { ProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { projectProtectedSessionRunSettings, type ProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { ExecutionRunPermissionRequestStore } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
 import {
   readExecutionRunWorkflowObservationSink,
@@ -2263,7 +2264,12 @@ export function createExecutionRunRpcActionExecutor(
           return executionRunNotFound();
         }
       }
-      let protectedSettings: RunInvocation['protectedSettings'];
+      // The exact Review's admission carries its role and sign-in choices. Like an
+      // admitted helper, it uses defaults for policy outside those choices.
+      const admittedScopedReview = scopedReviewStart && admittedGuestStart;
+      let protectedSettings: RunInvocation['protectedSettings'] = admittedScopedReview
+        ? projectProtectedSessionRunSettings({ settings: accountSettingsParse({}), settingsWithheld: true })
+        : undefined;
       let heldReviewRunKey: RunInvocation['heldReviewRunKey'];
       let heldStartEnvironment: RunInvocation['heldStartEnvironment'];
       const signedStart = callerContext?.callerInputAuthorization?.binding;
@@ -2293,9 +2299,9 @@ export function createExecutionRunRpcActionExecutor(
         && resumesKeptRun && (heldStartEnvironment !== undefined
           || admittedLocalStart && hasProtectedObservationScope(params.context)
           && localStarter && localStarter.sessionId === sessionId && localStarter.accountId === params.context.runtimeAccountId);
-      const readsProtectedSettings = !skipsRunSettings && !continuesWithKeptChoices && !brokeredSessionRequesterAccountId && readProtectedRunSettings !== undefined
+      const readsProtectedSettings = !admittedScopedReview && !skipsRunSettings && !continuesWithKeptChoices && !brokeredSessionRequesterAccountId && readProtectedRunSettings !== undefined
         && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId);
-      if (readsProtectedSettings || encryptedGuestRun || admittedRestrictedStart) {
+      if (readsProtectedSettings || encryptedGuestRun || admittedRestrictedStart || admittedScopedReview) {
         try {
           if (readsProtectedSettings) protectedSettings = await readProtectedRunSettings(callerContext);
           if (admittedRestrictedStart && !protectedSettings?.settingsWithheld) {
@@ -2307,8 +2313,8 @@ export function createExecutionRunRpcActionExecutor(
             const newReview = start?.intent === 'review' && resolveReviewExecutionRunIntentInput(start.intentInput).kind !== 'review_follow_up';
             const rolesLeftOut = protectedSettings?.rolesLeftOut;
             // A background Review writes with the Discussion key its own request brought.
-            const bringsReviewKey = !readsProtectedSettings
-              && readRequesterAccountActionContext(callerContext?.callerInputAuthorization)?.reviewRunKey !== undefined;
+            const bringsReviewKey = admittedScopedReview || (!readsProtectedSettings
+              && readRequesterAccountActionContext(callerContext?.callerInputAuthorization)?.reviewRunKey !== undefined);
             if (newReview && !rolesLeftOut && !bringsReviewKey && !heldReviewRunKey) {
               throw createRequesterSettingsUnavailableError('requester_account_settings', REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1);
             }
