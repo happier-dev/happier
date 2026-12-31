@@ -74,21 +74,21 @@ export async function armVoiceAfterCallFollow(input: AfterCallFollow): Promise<{
     const context = { surface: 'voice' as const, authority: 'account_automation' as const, signal,
         serverId: scope.serverId, expectedAccountId: scope.accountId };
     let sessionOnce: PersonalFollowOnceV1 = { kind: 'first_needs_you' };
-    if (runId) {
-        const result = await execute(EXECUTION_RUN_GET_ACTION_ID_V1, { sessionId, runId }, context);
-        if (!result.ok) return result;
-        const read = ExecutionRunGetResponseSchema.safeParse(result.result);
-        if (!read.success) return unavailable('execution_run_get_result_invalid');
-        if (isExecutionRunTerminalStatus(read.data.run.status)) return { notification: 'already_finished' };
-    } else {
-        const result = await execute(SESSION_STATUS_GET_ACTION_ID_V1, { sessionId }, context);
-        if (!result.ok) return result;
-        const read = SessionStatusActionResultV1Schema.safeParse(result.result);
-        if (!read.success) return unavailable('session_status_result_invalid');
-        if (!('session' in read.data)) return unavailable(read.data.code);
-        const turn = read.data.session;
-        if (hasTerminalPrimaryTurnStatusV1(turn.latestTurnStatus)) return { notification: 'already_finished' };
-        if (event === 'finished') {
+    if (event === 'finished') {
+        if (runId) {
+            const result = await execute(EXECUTION_RUN_GET_ACTION_ID_V1, { sessionId, runId }, context);
+            if (!result.ok) return result;
+            const read = ExecutionRunGetResponseSchema.safeParse(result.result);
+            if (!read.success) return unavailable('execution_run_get_result_invalid');
+            if (isExecutionRunTerminalStatus(read.data.run.status)) return { notification: 'already_finished' };
+        } else {
+            const result = await execute(SESSION_STATUS_GET_ACTION_ID_V1, { sessionId }, context);
+            if (!result.ok) return result;
+            const read = SessionStatusActionResultV1Schema.safeParse(result.result);
+            if (!read.success) return unavailable('session_status_result_invalid');
+            if (!('session' in read.data)) return unavailable(read.data.code);
+            const turn = read.data.session;
+            if (hasTerminalPrimaryTurnStatusV1(turn.latestTurnStatus)) return { notification: 'already_finished' };
             if (!turn.latestTurnId) return unavailable('turn_unavailable');
             sessionOnce = { kind: 'turn_finished', sourceTurnId: turn.latestTurnId };
         }

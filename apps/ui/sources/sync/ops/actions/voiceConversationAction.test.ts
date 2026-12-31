@@ -53,7 +53,8 @@ import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecuto
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1,
     projectSessionSharedMetadataV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT } from '@happier-dev/protocol/sessions';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { VoiceConversationActionOutputSchemas } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
@@ -129,7 +130,9 @@ afterEach(async () => { await standardCleanup();
 async function createHarness(start = true, featureEnabled = true, deferActivation = false, originDaemon?: Readonly<{
     machineId: string;
     receive: (payload: SocketRpcRequestPayload) => Promise<unknown>;
-}>, scopeDefault?: VoiceAssistantScope) {
+}>, scopeDefault?: VoiceAssistantScope, followBoundary?: (request: Readonly<{
+    method: string; url: URL; body: unknown;
+}>) => Response | undefined) {
     // Account settings persistence outlives a mounted fixture. Distinct external
     // Home inputs keep each case's versioned bootstrap independent.
     const fixtureOrdinal = ++homeFixtureOrdinal;
@@ -164,7 +167,8 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
         currentDeclaration: entry.declaration, mutation: { contribution, credentialSlotId: recipientContract.credentialSlot.id,
             expectedSettingsVersion: 1, selection: { kind: 'savedSecret' } } });
     purposes.replace(selected.connectedPurposes);
-    const features = FeaturesResponseSchema.parse({ features: { voice: { enabled: featureEnabled } } });
+    const features = FeaturesResponseSchema.parse({ features: { voice: { enabled: featureEnabled },
+        ...(followBoundary ? { sessions: { enabled: true, following: { enabled: true } } } : {}) } });
     // A current Home takes a typed turn into its pending queue before Voice sends it.
     features.capabilities.session.pendingInput = { protocolVersion: 1 };
     let heldFeatureResponse: Readonly<{ entered: ReturnType<typeof createDeferred<void>>; released: ReturnType<typeof createDeferred<void>> }> | null = null;
@@ -201,6 +205,10 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
             const artifactResponse = artifacts.handle(request.path, { method: request.method,
                 ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
             if (artifactResponse) return await artifactResponse;
+            if (request.home === 'voice') {
+                const followed = followBoundary?.(request);
+                if (followed) return followed;
+            }
             const sessions = sessionsByHome.get(request.home);
             if (request.home === 'voice' && originMachine) {
                 if (request.path === '/v1/machines' && request.method === 'GET') return Response.json([originMachine]);
@@ -2024,6 +2032,45 @@ describe('generated OpenAI conversation Action admission and turn controls', () 
             expect(ended.voice).toMatchObject({ attemptId: expectedAttempt, canDismissEnded: true });
             expect((await invoke('ui.voice_global.dismiss', { expectedAttempt, kind: 'ended' })).status).toBe('completed');
             expect((await invoke('ui.voice_global.get', {})).voice.canDismissEnded).toBe(false);
+        } finally { await lifecycle.dispose(); }
+    });
+
+    it('arms the next needs-you notification for a resumable Run whose previous turn ended', async () => {
+        const runId = 'resumable-run';
+        const sessionId = 'session-original';
+        const source = { kind: 'execution_run', sessionId, runId } as const;
+        const receiver = { kind: 'account' } as const;
+        const follow = resolveSessionFollowActionRequest('follow.get', { receiver, source });
+        const writes: unknown[] = [];
+        const { lifecycle, serverId } = await createHarness(true, true, false, {
+            machineId: 'resumable-run-machine',
+            async receive({ method }) {
+                expect(method).toBe(`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`);
+                return { run: { runId, callId: 'call', sidechainId: 'side', intent: 'delegate', status: 'succeeded',
+                    backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+                    retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 } };
+            },
+        }, undefined, ({ method, url, body }) => {
+            if (url.pathname === '/v2/account/session-delivery-mutes') return Response.json({ scopes: [] });
+            if (url.pathname === '/v1/push-tokens') {
+                return Response.json({ tokens: [{ id: 'phone', token: 'test-token', createdAt: 1, updatedAt: 1 }] });
+            }
+            if (url.pathname + url.search !== follow.path) return undefined;
+            if (method === 'GET') return Response.json({ follow: null });
+            if (method !== 'PUT') return undefined;
+            writes.push(body);
+            return Response.json({ changed: true, follow: { source, following: false, persistent: false,
+                policy: { preset: 'quiet' }, ...readRecord(body) } });
+        });
+        try {
+            const deps = { navigate() {}, run: { scope: { serverId, accountId: 'voice-action-account' }, sessionId } };
+            const watch = (afterCall: 'finished' | 'needs_you') => executeVoiceConversationAction(
+                'ui.voice_global.watch.start', { target: { kind: 'run', runId, afterCall } }, deps,
+            );
+            expect(await watch('finished')).toMatchObject({ status: 'completed', notification: 'already_finished' });
+            expect(writes).toEqual([]);
+            expect(await watch('needs_you')).toMatchObject({ status: 'completed', notification: 'armed' });
+            expect(writes).toEqual([{ once: [{ kind: 'first_needs_you' }] }]);
         } finally { await lifecycle.dispose(); }
     });
 
