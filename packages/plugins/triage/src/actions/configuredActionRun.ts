@@ -120,6 +120,7 @@ export function createTriageRunConfiguredActionHandler() {
                 entries: readEntries, signal: context.signal, ...(resolved?.targets.length === 1 ? { session: resolved.targets[0] } : {}),
                 ...(input.resumeStart === undefined ? {} : { resumeStart: input.resumeStart }),
                 ...(input.taskTake === undefined ? {} : { taskTake: input.taskTake }),
+                caller: context.caller,
                 ...(backgroundSend ? { backgroundSend: true } : {}),
             });
             return settle(result);

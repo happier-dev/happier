@@ -1,9 +1,14 @@
+import { PLUGIN_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol';
+import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { startTriageEntrySession } from '../actions/entrySession.js';
+import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { buildAgentTargetKeyV2, type AgentExecutionTargetV1 } from '@happier-dev/plugin-sdk/agents';
 import { checkoutProject, readTestCheckoutDefaults, readTestCheckoutSetting } from './testkit/projectCheckout.test-support.js';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginActionHandlerUnavailableFixture } from '@happier-dev/plugin-sdk/testing';
-import { testkitTriageActionId } from './testkit/entrySessionTestkit.test-support.js';
+import { createTestkitActionInvoker, createTestkitEntrySessionLinkWriter, spawnSuccess, testkitTriageActionId } from './testkit/entrySessionTestkit.test-support.js';
 import { createTriageBulkEntrySessionsController, type TriageBulkHostV1, type TriageBulkSessionsRequestV1 } from './bulkEntrySessionsController.js';
 import { TriageRunConfiguredActionInputV1Schema } from '../actions/configuredActionRunProtocol.js';
 import { TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
@@ -17,38 +22,21 @@ const request: TriageBulkSessionsRequestV1 = { action: TRIAGE_DEFAULT_ACTIONS_V1
         sourceInstance: { source: entryRef.source, sourceInstanceId: '11111111-1111-4111-8111-111111111111' }, presentation: { label: 'One issue' } }], unavailableKeys: ['missing-row'] };
 const TASKS_MAY_START = { status: 'ok', scope: { serverId: 'server-a', accountId: 'account-one' }, todos: [], undoneOrder: [], completedOrder: [] };
 describe('bulk host Action control preparation', () => {
-    it('starts selected issues directly in their one matching checkout', async () => {
+    it('asks once when the Preset of a Fix asks, and starts every issue where the person said', async () => {
         const repository = { kind: 'github', deployment: 'https://example.test', repository: 'example/repository' } as const;
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
-        const otherRepository = { ...repository, repository: 'example/other' };
-        const destinations = [repository, repository, otherRepository];
-        const entries = ['one', 'two', 'three'].map((key, index) => {
-            const entry = request.entries[0]!;
-            return { ...entry, key, entryRef: testkitEntryRef({ kindId: 'issue', entryId: key }), repository: destinations[index]! };
-        });
-        const otherProject = { ...checkoutProject, projectKey: 'other-project' };
-        const projectReads: string[] = [];
-        let accountReads = 0;
+        const entries = ['one', 'two'].map(key => ({ ...request.entries[0]!, key, repository,
+            entryRef: testkitEntryRef({ kindId: 'issue', entryId: key }) }));
         const starts: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
-        const selectActionInput = vi.fn(async () => ({ kind: 'cancelled' }));
+        const selectActionInput = vi.fn(async () => ({ kind: 'serverStartDraft', draft: { agentTarget,
+            executionTarget: { serverId: 'server-a', machineId: 'machine-a' }, directory: { kind: 'path', path: '/chosen' } } }));
         const executeAction = async (ref: unknown, input: unknown) => {
             const actionId = testkitTriageActionId(ref);
-            if (actionId === 'projects.list') return { items: [checkoutProject, otherProject].map((project, index) => ({
-                projectKey: { id: `workspace-${index}` }, project, serverId: 'server-a',
-                machineId: 'machine-a', rootPath: `/workspaces/${index}`, reachable: true, worktrees: [], forge: index ? otherRepository : repository,
-            })), truncated: false };
-            if (actionId === 'projects.sessionDefaults.get') {
-                const expected = projectReads.length === 0 ? checkoutProject : otherProject;
-                projectReads.push(expected.projectKey);
-                return readTestCheckoutDefaults(input, {}, expected);
-            }
-            if (actionId === 'settings.get') {
-                accountReads++;
-                return readTestCheckoutSetting(input);
-            }
+            if (actionId === 'projects.list') return { items: [{ projectKey: { id: 'workspace' }, project: checkoutProject, serverId: 'server-a',
+                machineId: 'machine-a', rootPath: '/workspaces/0', reachable: true, worktrees: [], forge: repository }], truncated: false };
             if (actionId === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Fix',
-                preferredAgentTargetKey: targetKey }] };
+                preferredAgentTargetKey: targetKey, checkout: 'ask' }] };
             if (actionId === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
             if (actionId !== 'sessions/start-entry-v1') throw new Error('Unexpected host Action: ' + actionId);
             starts.push(TriageStartEntrySessionInputV1Schema.parse(input));
@@ -60,10 +48,106 @@ describe('bulk host Action control preparation', () => {
         } as unknown as TriageBulkHostV1);
         try {
             owner.getSnapshot().run({ ...request, entries, unavailableKeys: [], action: {
-                ...request.action, profileId: 'profile-a', workspaceMode: 'repository',
+                ...request.action, actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, profileId: 'profile-a', workspaceMode: 'repository',
             } });
-            await owner.waitForSettled();
+            expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled' });
+            expect(selectActionInput).toHaveBeenCalledTimes(1);
+            expect(starts.map(start => start.destination)).toMatchObject(entries.map(() => ({
+                materialization: { kind: 'selectedProject', directory: '/chosen' } })));
+            // The answer stands: no saved choice may move or refuse it afterwards.
+            for (const { destination } of starts) expect(destination).not.toMatchObject({ spawn: { fixCheckout: expect.anything() } });
+        } finally {
+            owner.dispose();
+        }
+    });
+    it.each(['available', 'unavailable'] as const)('starts selected issues when the first Project checkout choice is %s', async availability => {
+        const fix = availability === 'unavailable';
+        const repository = { kind: 'github', deployment: 'https://example.test', repository: 'example/repository' } as const;
+        const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
+        const targetKey = buildAgentTargetKeyV2(agentTarget);
+        const otherRepository = { ...repository, repository: 'example/other' };
+        const destinations = fix ? [repository, otherRepository] : [repository, repository, otherRepository];
+        const entries = destinations.map((selectedRepository, index) => {
+            const key = `issue-${index}`;
+            const entry = request.entries[0]!;
+            return { ...entry, key, entryRef: testkitEntryRef({ kindId: 'issue', entryId: key }), repository: selectedRepository };
+        });
+        const otherProject = { ...checkoutProject, projectKey: 'other-project' };
+        const projectReads: string[] = [];
+        let accountReads = 0;
+        const starts: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess({ sessionId: 'healthy-session' })] });
+        const linkSession = createTestkitEntrySessionLinkWriter(createTestkitCorpusCollections().collections);
+        const selectActionInput = vi.fn(async () => ({ kind: 'cancelled' }));
+        const executeAction = async (ref: unknown, input: unknown) => {
+            const actionId = testkitTriageActionId(ref);
+            if (actionId === 'projects.list') return { items: [checkoutProject, otherProject].map((project, index) => ({
+                projectKey: { id: `workspace-${index}` }, project, serverId: 'server-a',
+                machineId: 'machine-a', rootPath: `/workspaces/${index}`, reachable: true, worktrees: [], forge: index ? otherRepository : repository,
+            })), truncated: false };
+            if (actionId === 'projects.sessionDefaults.get') {
+                const expected = projectReads.length === 0 ? checkoutProject : otherProject;
+                projectReads.push(expected.projectKey);
+                return readTestCheckoutDefaults(input, { unavailable: fix && expected === checkoutProject }, expected);
+            }
+            if (actionId === 'settings.get') {
+                accountReads++;
+                return readTestCheckoutSetting(input);
+            }
+            if (actionId === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Fix',
+                preferredAgentTargetKey: targetKey }] };
+            if (actionId === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
+            if (actionId !== 'sessions/start-entry-v1') throw new Error('Unexpected host Action: ' + actionId);
+            const start = TriageStartEntrySessionInputV1Schema.parse(input);
+            starts.push(start);
+            if (fix) return await startTriageEntrySession(start, {
+                linkSession,
+                execute: async (id, value, options) => {
+                    if (id === 'session.spawn_new') {
+                        const decision = projectSessionSpawnStartV1(PLUGIN_ACTION_INPUT_SCHEMAS['session.spawn_new'].parse(value), {
+                            documents: { projectCheckout: start.entryRef?.entryId === entries[0]!.entryRef.entryId ? null : undefined },
+                            managed: {}, routingFor: key => key === targetKey ? { key, target: agentTarget } : undefined,
+                        });
+                        if (!decision.ok) {
+                            const refused = createTestkitActionInvoker({
+                                spawn: [{ type: 'error', code: decision.refusal.code, retryable: false }],
+                            });
+                            return refused.execute(id, value, options);
+                        }
+                    }
+                    return invoker.execute(id, value, options);
+                },
+            });
+            return { v: 1, type: 'linked', sessionId: `session-${starts.length}`, disposition: 'created',
+                delivery: 'accepted', finalOpen: 'suppressed' };
+        };
+        const owner = createTriageBulkEntrySessionsController({
+            executeAction, selectActionInput, version: () => ({ methods: ['selectActionInput'] }),
+        } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({ ...request, entries, unavailableKeys: [], action: {
+                ...request.action, actionId: fix ? TRIAGE_DEFAULT_FIX_ACTION_ID_V1 : 'custom-fix',
+                profileId: 'profile-a', workspaceMode: 'repository',
+            } });
+            const { phase } = await owner.waitForSettled();
             expect(starts.map(start => start.entryRef)).toEqual(entries.map(entry => entry.entryRef));
+            if (fix) {
+                expect(phase).toMatchObject({ kind: 'settled', results: [
+                    { status: 'settled', outcome: { start: { type: 'creationFailed', failureCode: 'session_checkout_choice_unavailable' },
+                        entries: [{ entryRef: entries[0]!.entryRef, session: 'notCreated' }] } },
+                    { status: 'settled', outcome: { start: { type: 'linked', sessionId: 'healthy-session' } } },
+                ] });
+                expect(starts.map(start => start.destination)).toMatchObject(['/workspaces/0', '/workspaces/1'].map(directory => ({
+                    spawn: { fixCheckout: 'pressed' }, materialization: { kind: 'selectedProject', directory },
+                })));
+                expect(invoker.callsFor('session.spawn_new').map(call => call.input)).toEqual([
+                    expect.objectContaining({ directory: { kind: 'path', path: '/workspaces/1' }, fixCheckout: 'pressed' }),
+                ]);
+                expect(projectReads).toEqual([]);
+                expect(accountReads).toBe(0);
+                expect(selectActionInput).not.toHaveBeenCalled();
+                return;
+            }
             expect(starts.map(start => start.destination.materialization)).toMatchObject(
                 ['/workspaces/0', '/workspaces/0', '/workspaces/1'].map(directory => ({ kind: 'selectedProject', directory })),
             );

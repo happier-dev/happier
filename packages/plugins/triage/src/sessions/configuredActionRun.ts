@@ -8,14 +8,14 @@ import { openLinkedSession } from './entrySessionOpen.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { resolveTriageConfiguredActionForExecutionV1 } from './actionResolution.js';
 import { readTriageActionPlacementV1, resolveTriageActionReferencesV1, resolveTriageActionInstructionV1 } from './actionResolution.js';
-import { isInternalTaskReferenceV1, triageFailureSubjectEntryV1, triageHealthAlertEntryV1, type TriageSessionHandoffInputV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
+import { isInternalTaskReferenceV1, triageFailureSubjectEntryV1, triageHealthAlertEntryV1, TRIAGE_DEFAULT_FIX_ACTION_ID_V1, type TriageSessionHandoffInputV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 import { composeSessionInputHandoffV1, resolveSessionInputHandoffDeliveryV1, composeSessionInputV1, SessionMessageSendResultV1ProtocolSchema, type ActionSessionAddressV1, type SessionInputForgeEvidenceV1, type SessionStatusActionResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema, DatabaseStatsReasonV1Schema, type DatabaseInsightBriefBuildInputV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
 import { PluginError, isPluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
-import type { ActionExecutionOptions, PluginActionInputById, PluginActionResultById, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
+import type { ActionExecutionOptions, PluginActionInputById, PluginActionResultById, PluginClientActionUi, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport, ProtocolComposerAttachmentAuthorValueV1Schema, ActionOperationGetV1ResponseProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, SessionPullRequestWatchReadResultV1Schema,
@@ -89,7 +89,7 @@ export async function runTriageConfiguredHandoffV1(
     input: TriageSessionHandoffInputV1,
     options: Readonly<{ entries: HandoffEntries | (() => Promise<HandoffEntryRead>); signal: AbortSignal; session?: ActionSessionAddressV1;
         resumeStart?: TriageConfiguredStartRecoveryV1; mintCreationKey?: () => string;
-        taskTake?: TriageRunConfiguredActionInputV1['taskTake']; backgroundSend?: true }>,
+        taskTake?: TriageRunConfiguredActionInputV1['taskTake']; caller?: PluginAccountActionContext['caller']; backgroundSend?: true }>,
 ): Promise<TriageHandoffRunConfiguredActionResultV1> {
     const finish = (
         handoff: TriageSessionHandoffResultV1,
@@ -619,14 +619,20 @@ export async function runTriageConfiguredHandoffV1(
         const execution = databaseWorkspace !== undefined && action.workspaceMode === 'reference_only'
             ? { executionTarget: { serverId: databaseWorkspace.serverId, machineId: databaseWorkspace.machineId }, directory: databaseWorkspace.rootPath }
             : readTriageActionExecutionPlacementV1(placement);
+        const fixCheckout = action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 && action.workspaceMode === 'repository'
+            && existing === undefined && delivery === 'send'
+            ? options.caller?.kind === 'automationRun' ? 'unattended' : 'pressed'
+            : undefined;
         const checkout = await readTriageActionCheckoutV1(host, action.workspaceMode, references.profile?.preferences,
-            existing === undefined && unresolvedChoice === undefined && delivery !== 'compose' ? execution : null, cancellation);
+            !fixCheckout && existing === undefined && unresolvedChoice === undefined && delivery !== 'compose' ? execution : null, cancellation);
         if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
         const projectQuery = checkout === 'preparedReviewWorkspace'
             ? repository === undefined ? undefined : { kind: 'repository' as const, repository }
             : { kind: 'saved' as const };
         const profile = action.profileId === null ? {} : { profileId: action.profileId };
-        const launchDirectory = readTriageActionLaunchDirectoryV1(execution, checkout);
+        const launchDirectory = readTriageActionLaunchDirectoryV1(execution, checkout,
+            // A person whose Preset asks answers in New Session; a start by itself gets the refusal.
+            fixCheckout === 'unattended' || (fixCheckout === 'pressed' && checkout !== 'ask'));
         const directSettlement: unknown = existing !== undefined || delivery === 'compose' || unresolvedChoice !== undefined ? undefined
             : execution !== null && launchDirectory !== undefined && agent?.status === 'resolved'
                 ? { executionTarget: execution.executionTarget, agentTarget: agent.agentTarget, directory: launchDirectory, ...profile }
@@ -660,7 +666,7 @@ export async function runTriageConfiguredHandoffV1(
         if (existing !== undefined) destination = { kind: 'existing', sessionId: existing.sessionId };
         else {
             const projected = projectTriageNewSessionDestinationV1({ workspaceMode: action.workspaceMode,
-                creationKey: (options.mintCreationKey ?? mintTriageOpaqueIdV1)(), settlement: directSettlement,
+                creationKey: (options.mintCreationKey ?? mintTriageOpaqueIdV1)(), settlement: directSettlement, fixCheckout,
                 ...(action.profileId === null ? {} : { profileId: action.profileId }) });
             if (projected.status !== 'settled') return targetUnavailable('new_session_destination_refused', projected.reason);
             destination = projected.destination;

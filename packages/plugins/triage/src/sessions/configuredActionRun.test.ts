@@ -1,3 +1,5 @@
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import { checkoutProject, readTestCheckoutDefaults, readTestCheckoutSetting } from './testkit/projectCheckout.test-support.js';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
@@ -2168,22 +2170,33 @@ describe('configured action execution through the shared Session owner', () => {
         expect(effects).not.toContain('session.open');
     });
     it.each([
-        { checkout: 'reuse_workspace', checkoutIntent: undefined },
-        { checkout: undefined, checkoutIntent: undefined },
-        { checkout: 'ask', checkoutIntent: 'ask' },
-    ] as const)('settles repository checkout for a configured send ($checkout)', async ({ checkout, checkoutIntent }) => {
+        { name: 'another Action reuses the saved folder', actionId: action.actionId, checkout: 'reuse_workspace' },
+        { name: 'another Action reuses the Project folder with no saved choice', actionId: action.actionId },
+        { name: 'another Action opens New Session for an asking Preset', actionId: action.actionId, checkout: 'ask' },
+        { name: 'an unattended Fix with no saved choice', actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, fixCheckout: 'unattended' },
+        { name: 'an unattended Fix with an asking Preset', actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, fixCheckout: 'unattended', checkout: 'ask' },
+        { name: 'a pressed Fix with no saved choice', actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, fixCheckout: 'pressed' },
+        { name: 'a pressed Fix with an asking Preset', actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, fixCheckout: 'pressed', checkout: 'ask' },
+    ] as const)('settles repository checkout for $name', async scenario => {
+        const { actionId } = scenario;
+        const checkout = 'checkout' in scenario ? scenario.checkout : undefined;
+        const fixCheckout = 'fixCheckout' in scenario ? scenario.fixCheckout : undefined;
+        const unattended = fixCheckout === 'unattended';
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
         const selections: unknown[] = [];
         const seeds: unknown[] = [];
         const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()],
             send: [{ status: 'accepted', localId: 'repository-input' }] });
+        const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION,
+            id: 'profile-a', name: 'Selected profile', createdAt: 1, updatedAt: 1, checkout });
+        const spawnRequests: ReturnType<typeof PLUGIN_ACTION_INPUT_SCHEMAS['session.spawn_new']['parse']>[] = [];
         const host = {
             version: () => ({ methods: ['selectActionInput', 'openNewSession'] }),
             selectActionInput: async (request: unknown) => { selections.push(request); return { kind: 'cancelled' }; },
             openNewSession: async (request: unknown) => { seeds.push(request); },
             executeAction: async (id: string, value: JsonValue) => {
-                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', profileId: 'profile-a', workspaceMode: 'repository' }] };
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId, profileId: 'profile-a', workspaceMode: 'repository' }] };
                 if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile',
                     preferredAgentTargetKey: targetKey, ...(checkout === undefined ? {} : { checkout }) }] };
                 if (id === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
@@ -2191,31 +2204,57 @@ describe('configured action execution through the shared Session owner', () => {
                     reachable: true, worktrees: [], forge: repository }], truncated: false };
                 if (id === 'projects.sessionDefaults.get') return readTestCheckoutDefaults(value);
                 if (id === 'settings.get') return readTestCheckoutSetting(value);
-                if (id === 'session.spawn_new' || id === 'session.message.send') {
-                    return invoker.execute(id, PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(value));
+                if (id === 'session.spawn_new') {
+                    const request = PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(value);
+                    spawnRequests.push(request);
+                    const start = projectSessionSpawnStartV1(request, {
+                        documents: { preset }, managed: {},
+                        routingFor: key => key === targetKey ? { key, target: agentTarget } : undefined,
+                    });
+                    if (!start.ok) return { type: 'error', code: start.refusal.code, retryable: false };
+                    return invoker.execute(id, PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(start.input));
                 }
+                if (id === 'session.message.send') return invoker.execute(id, PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(value));
                 throw new Error(`Unexpected Action ${id}`);
             },
         } as unknown as TestAccountActionContext['ui'];
-        const result = await createTriageRunConfiguredActionHandler()(parseHandoffInput({ v: 1, handoff: {
-            task: 'draftReleaseNotes', configuredActionId: 'fix', context: { kind: 'repository', repository },
+        const result = createTriageRunConfiguredActionHandler()(parseHandoffInput({ v: 1, handoff: {
+            task: 'draftReleaseNotes', configuredActionId: actionId, context: { kind: 'repository', repository },
             evidence: [{ kind: 'releaseNotes', repository, selector: { kind: 'proposed', tagName: 'v1', targetCommitish: 'main' }, contextText: 'Selected release context' }],
-            sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
-        } }), { ui: host, serverId: 'outer-home', signal: new AbortController().signal } as unknown as TestAccountActionContext);
+            sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' },
+            delivery: unattended && checkout === 'ask' ? 'send' : 'configured',
+        } }), {
+            ...(unattended ? { caller: { kind: 'automationRun', runId: 'run-fix', automationId: 'workflow-fix', cause: { kind: 'manual' } },
+                services: { actions: { execute: host.executeAction } } } : { ui: host }),
+            serverId: 'outer-home', signal: new AbortController().signal,
+        } as unknown as PluginAccountActionContext);
+        if (unattended && checkout === 'ask') {
+            await expect(result).rejects.toMatchObject({ code: 'session_checkout_choice_required' });
+            expect(spawnRequests).toEqual([expect.objectContaining({ fixCheckout: 'unattended' })]);
+            expect(invoker.calls).toEqual([]);
+            return;
+        }
+        const settled = await result;
         expect(selections).toEqual([]);
         if (checkout !== 'ask') {
-            expect(result).toMatchObject({ v: 1, handoff: { kind: 'sendResult', session: { sessionId: 'session-a' } } });
-            expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({
+            expect(settled).toMatchObject({ v: 1, handoff: { kind: 'sendResult', session: { sessionId: 'session-a' } } });
+            expect(spawnRequests).toEqual([expect.objectContaining({
                 directory: { kind: 'path', path: acceptedWorkspace.checkout.rootPath },
-            });
+            })]);
+            if (fixCheckout === undefined) expect(spawnRequests[0]).not.toHaveProperty('fixCheckout');
+            else expect(spawnRequests[0]).toMatchObject({ fixCheckout });
+            expect(spawnRequests[0]).not.toHaveProperty('checkoutCreationDraft');
+            const checkoutDraft = invoker.callsFor('session.spawn_new')[0]?.input;
+            if (unattended) expect(checkoutDraft).toMatchObject({ checkoutCreationDraft: { kind: 'git_worktree', required: true } });
+            else expect(checkoutDraft).not.toHaveProperty('checkoutCreationDraft');
             expect(seeds).toEqual([]);
         } else {
-            expect(result).toMatchObject({ v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
+            expect(settled).toMatchObject({ v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
             expect(seeds).toEqual([expect.objectContaining({ prompt: expect.stringMatching(/release notes/i), profileId: 'profile-a',
                 placement: { kind: 'exactTarget', serverId: acceptedWorkspace.checkout.serverId,
                     machineId: acceptedWorkspace.checkout.machineId, directory: acceptedWorkspace.checkout.rootPath },
             })]);
-            expect(seeds[0]).toHaveProperty('checkoutIntent', checkoutIntent);
+            expect(seeds[0]).toHaveProperty('checkoutIntent', 'ask');
             expect(invoker.callsFor('session.spawn_new')).toEqual([]);
         }
     });
