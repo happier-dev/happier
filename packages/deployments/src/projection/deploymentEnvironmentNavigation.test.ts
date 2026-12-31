@@ -4,10 +4,19 @@ import {
     DEPLOYMENT_ENVIRONMENT_OVERVIEW_SECTIONS_V1,
     DEPLOYMENT_ENVIRONMENT_SETTINGS_SECTIONS_V1,
     DEPLOYMENT_ENVIRONMENT_TABS_V1,
+    buildDeploymentEnvironmentHrefV1,
     resolveDeploymentEnvironmentDestinationV1,
 } from './deploymentEnvironmentNavigation.js';
 
 describe('Environment navigation destinations', () => {
+    it('addresses an Environment and one of its deployments in the App', () => {
+        const address = { serverId: 'home/one', projectSourceId: 'source one', environmentId: 'environment' };
+        expect(buildDeploymentEnvironmentHrefV1(address))
+            .toBe('/deployments/source%20one?serverId=home%2Fone&deploymentEnvironment=environment');
+        expect(buildDeploymentEnvironmentHrefV1({ ...address, deploymentId: 'receipt' }))
+            .toBe('/deployments/source%20one?serverId=home%2Fone&deploymentEnvironment=environment&deployment=receipt');
+    });
+
     it('owns exactly seven tabs, the Settings sections and the Overview sections, in page order', () => {
         expect(DEPLOYMENT_ENVIRONMENT_TABS_V1).toEqual(['overview', 'history', 'variables', 'domains', 'telemetry', 'permissions', 'settings']);
         expect(DEPLOYMENT_ENVIRONMENT_SETTINGS_SECTIONS_V1)

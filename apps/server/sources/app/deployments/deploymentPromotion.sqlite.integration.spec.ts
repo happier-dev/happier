@@ -200,9 +200,10 @@ describe('stored promotion storage composition', () => {
         // A new Promote is refused while the source's Delete runs, and admitted once it no longer runs.
         const during = await promotionFixture();
         const removal = await runningDelete(during.owner, during.retained);
+        const source = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: during.retained.environmentId } });
         // The person sees the running Delete that blocks it, never that the Environment is gone.
         expect(await promote(during.owner, during.input)).toEqual({ ok: false, error: 'deployment_in_progress', deploymentId: removal.id,
-            href: `/deployments/environments/${during.retained.environmentId}/deployments/${removal.id}` });
+            href: `/deployments/${source.projectSourceId}?serverId=${during.input.serverId}&deploymentEnvironment=${during.retained.environmentId}&deployment=${removal.id}` });
         await db.deployment.update({ where: { id: removal.id }, data: { state: 'failed' } });
         expect(await promote(during.owner, during.input)).toMatchObject({ ok: true });
     });

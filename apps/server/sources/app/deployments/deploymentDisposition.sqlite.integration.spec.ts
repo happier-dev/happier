@@ -235,7 +235,7 @@ it.each(['queued', 'running'])('refuses %s dependent receipt even for explicit d
     const receipt = await f.receipt(state);
     expect(await inTx(tx => unlinkDeploymentTargetInTx(tx, f.owner.id, { ...f.input, detachKeepRunning: true })))
         .toMatchObject({ ok: false, error: 'deployment_in_progress', deploymentId: receipt.id,
-            href: `/deployments/environments/${f.environment.id}/deployments/${receipt.id}` });
+            href: `/deployments/${f.environment.projectSourceId}?serverId=${f.base.serverId}&deploymentEnvironment=${f.environment.id}&deployment=${receipt.id}` });
     expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, { ...f.base, detachKeepRunning: true })))
         .toMatchObject({ error: 'deployment_in_progress', deploymentId: receipt.id });
     expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } })).deletedAt).toBeNull();

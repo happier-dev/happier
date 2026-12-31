@@ -12,6 +12,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { canTransitionDeploymentV1, isDeploymentSettledV1, isDeploymentRollbackSourceEligibleV1, DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, getDeploymentTargetLinkCustodyLineageV1, type DeploymentStateV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { buildDeploymentEnvironmentHrefV1 } from '@happier-dev/deployments';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
@@ -527,7 +528,8 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         : await tx.deployment.findFirst({ where: { environmentId: input.environmentId, state: { in: inProgressStates } }, select: { id: true } });
     const pendingInput = operation === 'deploy' && 'whenBusy' in input && input.whenBusy === 'supersede' ? input : undefined;
     if (busy && !pendingInput) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
-        href: `/deployments/environments/${encodeURIComponent(input.environmentId)}/deployments/${encodeURIComponent(busy.id)}` };
+        href: buildDeploymentEnvironmentHrefV1({ serverId: input.serverId, projectSourceId: loaded.row.projectSourceId,
+            environmentId: input.environmentId, deploymentId: busy.id }) };
     if ((prepared && !pendingInput && loaded.row.revision !== prepared.expectedRevision)
         || (operation !== 'teardown' && loaded.row.runtimeTargetLinkId !== input.targetLinkId)) return deploymentFailure('deployment_conflict');
     if (requiresBuilder && !buildMachineId) return deploymentFailure('deployment_conflict');
@@ -895,7 +897,8 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     if (resumed) {
         const busy = await tx.deployment.findFirst({ where: { environmentId: row.environmentId, id: { not: row.id }, state: { in: deploymentInProgressStates() } }, select: { id: true } });
         if (busy) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
-            href: `/deployments/environments/${encodeURIComponent(row.environmentId)}/deployments/${encodeURIComponent(busy.id)}` };
+            href: buildDeploymentEnvironmentHrefV1({ serverId: input.serverId, projectSourceId: row.projectSourceId,
+                environmentId: row.environmentId, deploymentId: busy.id }) };
     }
     if (input.expectedTargetLinkRevision !== undefined && input.expectedTargetLinkRevision !== link.revision) return deploymentFailure('deployment_conflict');
     const vercel = link.sourceKind === 'plugin' && link.targetKind === 'vercel';

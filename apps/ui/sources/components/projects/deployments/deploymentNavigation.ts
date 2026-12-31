@@ -1,4 +1,4 @@
-import type { DeploymentEnvironmentDestinationV1, DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
+import { buildDeploymentEnvironmentHrefV1, type DeploymentEnvironmentDestinationV1, type DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import {
     DeploymentEnvironmentProposedServiceEditV1Schema,
     type DeploymentEnvironmentProposedServiceEditV1,
@@ -162,10 +162,13 @@ export function buildDeploymentProjectHref(input: Readonly<{ serverId: string; p
 /** The same address as a link path, for consumers that hold a path rather than a typed route. */
 export function buildDeploymentEnvironmentHref(input: DeploymentEnvironmentAddress): `/deployments/${string}?${string}` {
     const { params } = deploymentEnvironmentRoute(input);
-    const search = `serverId=${encodeURIComponent(params.serverId)}`
-        + `&deploymentEnvironment=${encodeURIComponent(params.deploymentEnvironment)}`
-        + ('deployment' in params ? `&deployment=${encodeURIComponent(params.deployment!)}` : '')
-        + ('deploymentTab' in params ? `&deploymentTab=${encodeURIComponent(params.deploymentTab!)}` : '')
+    const base = buildDeploymentEnvironmentHrefV1({
+        serverId: params.serverId,
+        projectSourceId: params.projectSourceId,
+        environmentId: params.deploymentEnvironment,
+        ...('deployment' in params ? { deploymentId: params.deployment! } : {}),
+    });
+    const search = ('deploymentTab' in params ? `&deploymentTab=${encodeURIComponent(params.deploymentTab!)}` : '')
         + ('deploymentSection' in params ? `&deploymentSection=${encodeURIComponent(params.deploymentSection!)}` : '')
         + ('deploymentSetup' in params ? `&deploymentSetup=${encodeURIComponent(params.deploymentSetup!)}` : '')
         + ('deploymentService' in params ? `&deploymentService=${encodeURIComponent(params.deploymentService!)}` : '')
@@ -174,5 +177,5 @@ export function buildDeploymentEnvironmentHref(input: DeploymentEnvironmentAddre
         + ('deploymentPlugin' in params ? `&deploymentPlugin=${encodeURIComponent(params.deploymentPlugin!)}&deploymentPluginPage=${encodeURIComponent(params.deploymentPluginPage!)}` : '')
         + ('deploymentPluginPath' in params ? `&deploymentPluginPath=${encodeURIComponent(params.deploymentPluginPath!)}` : '')
         + ('deploymentPluginView' in params ? `&deploymentPluginView=${encodeURIComponent(params.deploymentPluginView!)}` : '');
-    return `/deployments/${encodeURIComponent(params.projectSourceId)}?${search}`;
+    return `${base}${search}`;
 }

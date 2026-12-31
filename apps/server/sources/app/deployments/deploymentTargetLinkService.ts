@@ -31,6 +31,7 @@ import { isDeploymentTargetLinkCustodyGrant, readReceiptLinkGranteesInTx } from 
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
+import { buildDeploymentEnvironmentHrefV1 } from '@happier-dev/deployments';
 
 type RuntimePlacement = Readonly<{
     sourceKind: string;
@@ -471,7 +472,8 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         const busy = await tx.deployment.findFirst({ where: { environmentId: input.environmentId,
             state: { in: deploymentInProgressStates() } }, select: { id: true } });
         if (busy) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
-            href: `/deployments/environments/${encodeURIComponent(input.environmentId)}/deployments/${encodeURIComponent(busy.id)}` };
+            href: buildDeploymentEnvironmentHrefV1({ serverId: input.serverId, projectSourceId: loaded.row.projectSourceId,
+                environmentId: input.environmentId, deploymentId: busy.id }) };
     }
     const retainsOwnServer = !plugin && previous?.sourceKind === 'host';
     if (previous && retainsOwnServer) {

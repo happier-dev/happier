@@ -20,7 +20,7 @@ import { deploymentFailure, admitDeploymentDefinitionMachinesWithResultInTx, pro
 import { deploymentIntentDigest, environmentCreatedProjectRepeatKey, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
     type DeploymentEnvironmentRow, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
-import { isUnstartedDeploymentFirstDeployFailureV1, selectHeldDeploymentPredecessorIdV1 } from '@happier-dev/deployments';
+import { buildDeploymentEnvironmentHrefV1, isUnstartedDeploymentFirstDeployFailureV1, selectHeldDeploymentPredecessorIdV1 } from '@happier-dev/deployments';
 import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deploymentAcceptedExecution';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import { readDeploymentDomainInventoryInTx, retireDeploymentDomainsInTx } from './deploymentDomainService';
@@ -326,7 +326,8 @@ async function dispositionDependenciesInTx(tx: Tx, input: DispositionInput,
     const busy = await tx.deployment.findFirst({ where: { environmentId: input.environmentId,
         state: { in: deploymentInProgressStates() } }, select: { id: true }, orderBy: [{ requestedAt: 'asc' }, { id: 'asc' }] });
     if (busy) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
-        href: `/deployments/environments/${encodeURIComponent(input.environmentId)}/deployments/${encodeURIComponent(busy.id)}` };
+        href: buildDeploymentEnvironmentHrefV1({ serverId: input.serverId, projectSourceId: row.projectSourceId,
+            environmentId: input.environmentId, deploymentId: busy.id }) };
     const pending = readDeploymentPendingContent(row);
     if (!pending.ok) return pending;
     return pending.pendingDeploy ? deploymentFailure('deployment_conflict') : null;
