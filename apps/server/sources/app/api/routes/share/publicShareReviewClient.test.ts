@@ -281,6 +281,12 @@ describe('public share guest review client', () => {
         expect(new Headers(init?.headers).get(PUBLIC_SHARE_GUEST_SECRET_HEADER)).toBeNull();
     });
 
+    it('keeps the typed consent refusal from the review route', async () => {
+        const reviews = client(encryptedReview(), vi.fn<BrowserFetch>(async () =>
+            json({ error: 'consent_required', requiresConsent: true }, 403)));
+        expect(await reviews.list()).toEqual({ ok: false, failure: 'consent_required' });
+    });
+
     it('distinguishes turned-off comments, a revoked link, a missing comment and an unreachable Home', async () => {
         const review = encryptedReview();
         const responses = [

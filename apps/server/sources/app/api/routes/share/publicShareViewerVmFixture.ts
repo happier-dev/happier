@@ -1,10 +1,8 @@
 import { build } from 'esbuild';
 
-import { loadPublicShareViewerAssets } from './registerPublicShareViewerRoutes';
-
 /** Execute the emitted browser assets in a VM without a native ESM linker. */
 export async function bundlePublicShareViewerForVm(): Promise<string> {
-    const { publicShareViewerEntryId, readPublicShareViewerAsset } = await loadPublicShareViewerAssets();
+    const { publicShareViewerEntryId, readPublicShareViewerAsset } = await import('./publicShareViewerBundle.generated');
     const result = await build({
         entryPoints: [publicShareViewerEntryId],
         bundle: true, write: false, format: 'iife',

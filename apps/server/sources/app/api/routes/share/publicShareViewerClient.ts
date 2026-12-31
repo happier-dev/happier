@@ -12,7 +12,7 @@ import {
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openArtifactSealedHeaderV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER } from './publicShareReviewClient';
-import { mountPublicShareReviewPanel, PUBLIC_SHARE_UNAVAILABLE_COPY } from './publicShareReviewPanel';
+import { mountPublicShareReviewPanel, PUBLIC_SHARE_UNAVAILABLE_COPY, type PublicShareReviewDraft } from './publicShareReviewPanel';
 import { createMarkdownReviewAnchorsV1 } from './markdownReviewAnchors';
 import { renderArtifactHtmlViewer } from './artifactHtmlViewer';
 import { StoredContentPublicShareVisualReadResponseV1Schema } from '@happier-dev/protocol/sharing/public-viewer';
@@ -658,6 +658,11 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
     }
 }
 
+export type PublicShareReviewResume = Readonly<{
+    draft: PublicShareReviewDraft;
+    afterConsent: ReturnType<typeof createPublicShareReviewClient>['afterConsent'];
+}>;
+
 export interface PublicShareViewerRenderOptions {
     delivery?: 'main-origin' | 'isolated-origin';
     newerMessagesControl?: HTMLElement;
@@ -669,7 +674,9 @@ export interface PublicShareViewerRenderOptions {
     /** The browser services guest comments use; absent, a link's comments are not offered. */
     review?: Readonly<{ fetch: typeof fetch; origin: string; homeCommunitySourceId?: string; buildCatalogServiceUrl?: string;
         storage: Pick<Storage, 'getItem' | 'setItem'> | null;
-        randomBytes: (length: number) => Uint8Array }>;
+        randomBytes: (length: number) => Uint8Array;
+        resume?: PublicShareReviewResume;
+        onConsentRequired?: (resume: PublicShareReviewResume) => void }>;
 }
 
 /** Opened text in the reading column. */
@@ -756,17 +763,21 @@ function mountReviewPanel(
     const panel = document.createElement('aside');
     layout.append(surface, panel);
     root.replaceChildren(head, layout);
-    return mountPublicShareReviewPanel(panel, {
-        client: createPublicShareReviewClient({
-            ...reviewOptions,
-            lookupId: reviewed.lookupId,
-            guestSecret: reviewed.guestSecret,
-            fragmentSecret: reviewed.fragmentSecret,
-            consent: reviewed.consent,
-            encrypted,
-            review: reviewed.open,
-        }),
+    const { resume, onConsentRequired, ...clientOptions } = reviewOptions;
+    const client = resume ? resume.afterConsent(reviewed.open, encrypted) : createPublicShareReviewClient({
+        ...clientOptions,
+        lookupId: reviewed.lookupId,
+        guestSecret: reviewed.guestSecret,
+        fragmentSecret: reviewed.fragmentSecret,
+        consent: reviewed.consent,
+        encrypted,
         review: reviewed.open,
+    });
+    return mountPublicShareReviewPanel(panel, {
+        client,
+        review: reviewed.open,
+        draft: resume?.draft,
+        onConsentRequired: draft => onConsentRequired?.({ draft, afterConsent: client.afterConsent }),
         encrypted,
         storage: reviewOptions.storage,
         signal: controller.signal,

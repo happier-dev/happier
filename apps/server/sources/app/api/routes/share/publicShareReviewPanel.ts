@@ -8,7 +8,8 @@ import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicSh
 
 const GUEST_NAME_KEY = 'happier.publicShare.guestName';
 export const PUBLIC_SHARE_UNAVAILABLE_COPY = 'This link is no longer available.';
-const FAILURE_COPY: Readonly<Record<PublicShareReviewFailure, string>> = {
+type PanelFailure = Exclude<PublicShareReviewFailure, 'consent_required'>;
+const FAILURE_COPY: Readonly<Record<PanelFailure, string>> = {
     comment_missing: 'That comment is no longer available.',
     comments_disabled: 'The owner turned off new comments on this link.',
     rate_limited: 'Too many requests. Wait a moment.',
@@ -39,6 +40,20 @@ function ago(createdAt: number, now: number): string {
 }
 
 type Storage_ = Pick<Storage, 'getItem' | 'setItem'>;
+type PickedPin = Readonly<{ pin: PublicShareReviewPin; label: string }>;
+type DraftText = Readonly<{ text: string }>;
+
+export type PublicShareReviewDraft = Readonly<{
+    text: string;
+    name: string;
+    email: string;
+    picked: readonly PickedPin[];
+    editing: string | null;
+    editDrafts: ReadonlyMap<string, DraftText>;
+    replying: string | null;
+    replyDrafts: ReadonlyMap<string, DraftText>;
+    nextBeforeSeq: number | null;
+}>;
 
 /**
  * The guest review panel on a public link: the comments this guest may read, and (when the owner keeps comments
@@ -47,6 +62,8 @@ type Storage_ = Pick<Storage, 'getItem' | 'setItem'>;
  */
 export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<{
     client: PublicShareReviewClient; review: PublicShareReviewOpenV1; encrypted: boolean; storage: Storage_ | null; signal: AbortSignal;
+    draft?: PublicShareReviewDraft;
+    onConsentRequired?: (draft: PublicShareReviewDraft) => void;
     /** What a set of photos was sent with. */
     asked?: Readonly<{ reviewQuestion?: string; sharerName?: string }>;
 }>): ArtifactReviewLayerV1 {
@@ -58,18 +75,18 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let loaded = false;
     let anchors: ArtifactReviewAnchorsV1 | null = null;
     let selected: string | null = null;
-    let picked: readonly Readonly<{ pin: PublicShareReviewPin; label: string }>[] = [];
+    let picked: readonly PickedPin[] = input.draft?.picked ?? [];
     let rootDraftChanged = false;
-    let editing: string | null = null;
-    const editDrafts = new Map<string, Readonly<{ text: string }>>();
-    let replying: string | null = null;
-    const replyDrafts = new Map<string, Readonly<{ text: string }>>();
+    let editing = input.draft?.editing ?? null;
+    const editDrafts = new Map(input.draft?.editDrafts);
+    let replying = input.draft?.replying ?? null;
+    const replyDrafts = new Map(input.draft?.replyDrafts);
     let deleting: string | null = null;
     let reacting: string | null = null;
     let writing: Promise<boolean> | null = null;
     let refreshing: Promise<void> | null = null;
     let notice: string | { earlierPage: string } | null = null;
-    let newestReadFailure: PublicShareReviewFailure | null = null;
+    let newestReadFailure: PanelFailure | null = null;
     const pinListeners = new Set<(pins: readonly ArtifactReviewPinV1[]) => void>();
     const albumSelectionListeners = new Set<(pins: readonly PublicShareReviewPin[]) => void>();
     let listRenderAbort: AbortController | null = null;
@@ -159,7 +176,13 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const post = element('button', { type: 'submit', 'data-primary': '' }, 'Post');
     meta.append(badge, encryption, post);
     composer.append(context, text, who, meta);
-    try { nameInput.value = input.storage?.getItem(GUEST_NAME_KEY) ?? ''; } catch { /* Storage may be blocked. */ }
+    if (input.draft) {
+        text.value = input.draft.text;
+        nameInput.value = input.draft.name;
+        emailInput.value = input.draft.email;
+    } else {
+        try { nameInput.value = input.storage?.getItem(GUEST_NAME_KEY) ?? ''; } catch { /* Storage may be blocked. */ }
+    }
     on(text, 'input', () => {
         rootDraftChanged = true;
         client.discardPostDraft();
@@ -225,6 +248,13 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.close();
     }
     function fail(failure: PublicShareReviewFailure, read?: 'newest' | 'earlier') {
+        if (failure === 'consent_required') {
+            input.onConsentRequired?.({
+                text: text.value, name: nameInput.value, email: emailInput.value, picked,
+                editing, editDrafts: new Map(editDrafts), replying, replyDrafts: new Map(replyDrafts), nextBeforeSeq,
+            });
+            return;
+        }
         const reviewEnded = failure === 'comments_disabled' || failure === 'unavailable';
         if (read === 'newest' && !reviewEnded) {
             newestReadFailure = failure;
@@ -272,7 +302,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (!draftRecovered) notice = FAILURE_COPY[failure];
         } else {
             loaded = true;
-            if (failure === 'unavailable' && result.failure !== 'comments_disabled') {
+            if (result.failure === 'consent_required') {
+                fail(result.failure);
+            } else if (failure === 'unavailable' && result.failure !== 'comments_disabled') {
                 fail(failure);
             } else {
                 // Restore the admitted rows without reviving reads started before the refused write.
@@ -620,10 +652,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (replying !== null && isMissing(replying)) discardReply(replying);
     }
     function render() {
+        if (signal.aborted) return;
         const activeDraft = editing || replying ? list.querySelector<HTMLTextAreaElement>('textarea:focus') : null;
         listRenderAbort?.abort();
         listRenderAbort = new AbortController();
-        if (signal.aborted) listRenderAbort.abort();
         const now = Date.now();
         const all = threads();
         count.textContent = String(all.length);
@@ -828,13 +860,18 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     ) {
         const newestIds = new Set(newest.comments.map(comment => comment.id));
         let cursor = newest.nextBeforeSeq;
-        // The opening read has no earlier range to restore. Afterwards a shared row shows that the pages join.
-        if (!loaded || previous?.commentVisibility !== newest.review.commentVisibility
-            || !overlappingRows.some(comment => newestIds.has(comment.id))) return { ok: true as const, value: newest };
+        const resume = loaded ? undefined : input.draft;
+        const needsEarlierDraft = resume !== undefined && [editing, replying].some(id => id !== null && !newestIds.has(id));
+        // A resumed editor may be on an earlier page. Regular refreshes need a shared row to join the pages.
+        if (previous?.commentVisibility !== newest.review.commentVisibility
+            || (!needsEarlierDraft && (!loaded || !overlappingRows.some(comment => newestIds.has(comment.id))))) {
+            return { ok: true as const, value: newest };
+        }
 
         const admitted = [...newest.comments];
         // Home orders by sequence. Re-read through the previous cursor, taking the entire last page Home admits.
-        while (cursor !== null && (nextBeforeSeq === null || cursor > nextBeforeSeq)) {
+        const through = needsEarlierDraft ? resume.nextBeforeSeq : nextBeforeSeq;
+        while (cursor !== null && (through === null || cursor > through)) {
             const earlier = await client.list(cursor);
             if (!isCurrent()) return null;
             if (!earlier.ok) return earlier;

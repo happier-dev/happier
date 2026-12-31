@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { disposePublicShareViewerContent, loadPublicShareViewerContent, renderPublicShareViewer, type PublicSessionOpenedMessage, type PublicShareViewerRenderOptions } from "./publicShareViewerClient";
+import { disposePublicShareViewerContent, loadPublicShareViewerContent, renderPublicShareViewer, type PublicSessionOpenedMessage, type PublicShareReviewResume, type PublicShareViewerRenderOptions } from "./publicShareViewerClient";
 import { readPublicShareGuestSecret } from "./publicShareReviewClient";
 import { loadArtifactViewer } from 'happier:public-artifact-viewers';
 import { renderPublicTextHtml } from '../../../../../../ui/sources/components/artifacts/publicTextHtml';
@@ -50,14 +50,21 @@ if (root) {
         control.append(button, status);
         return control;
     };
-    const paint = (result: NonNullable<typeof current>) => {
+    const showConsent = (resume?: PublicShareReviewResume) => {
+        renderPublicShareViewer(root, { status: "consent_required" }, () => {
+            consent = true;
+            void load(undefined, resume);
+        }, renderOptions);
+    };
+    const paint = (result: NonNullable<typeof current>, resume?: PublicShareReviewResume) => {
         const beforeSeq = result.nextBeforeSeq;
         if (result.messages && token) newerMessagesControl ??= createNewerMessagesControl();
         renderPublicShareViewer(root, result, beforeSeq === null ? undefined : () => { void load(beforeSeq); }, {
             ...renderOptions, newerMessagesControl,
+            review: renderOptions.review && { ...renderOptions.review, resume, onConsentRequired: showConsent },
         });
     };
-    const load = async (beforeSeq?: number): Promise<void> => {
+    const load = async (beforeSeq?: number, resume?: PublicShareReviewResume): Promise<void> => {
         if (beforeSeq !== undefined) {
             if (paging) return;
             paging = true;
@@ -86,7 +93,7 @@ if (root) {
                 text = beforeSeq === undefined ? result.text : [result.text, text].filter(Boolean).join("\n\n");
                 current = { ...result, text };
             }
-            paint(current);
+            paint(current, resume);
         } else if (canRetry && current && beforeSeq !== undefined) {
             paint(current);
             const notice = root.ownerDocument.createElement("p");
@@ -94,9 +101,10 @@ if (root) {
                 ? "Too many requests for earlier messages. Try again in a moment."
                 : "Earlier messages could not be reached. Try again.";
             root.append(notice);
+        } else if (result.status === "consent_required") {
+            showConsent(resume);
         } else {
-            renderPublicShareViewer(root, result, result.status === "consent_required" ? () => { consent = true; void load(); }
-                : canRetry ? () => { void load(beforeSeq); } : undefined, renderOptions);
+            renderPublicShareViewer(root, result, canRetry ? () => { void load(beforeSeq, resume); } : undefined, renderOptions);
         }
     };
     const showNewerMessages = async (newerButton: HTMLButtonElement, newerStatus: HTMLParagraphElement): Promise<void> => {

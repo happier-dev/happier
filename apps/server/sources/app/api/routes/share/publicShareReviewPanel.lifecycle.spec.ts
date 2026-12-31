@@ -2,6 +2,8 @@
 
 import { createDeferred } from '@/testkit/createDeferred';
 import { webcrypto } from "node:crypto";
+import { runInNewContext } from "node:vm";
+import { encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID,
@@ -882,6 +884,106 @@ function clickButton(parent: ParentNode, label: string): void {
   expect(button).toBeDefined();
   button?.click();
 }
+
+it.each(["refresh", "send"] as const)("keeps guest drafts when the open page requires consent on %s", async trigger => {
+  const origin = "https://viewer.example.test";
+  const root = document.body.appendChild(document.createElement("main"));
+  root.id = "public-share-viewer";
+  root.setAttribute("data-public-share-delivery", "isolated-origin");
+  const content = {
+    subject: { kind: "artifact", id: "artifact" }, encryptionMode: "plain", encryptedDataKey: null,
+    keyDerivation: "fragment_v1", isConsentRequired: false, networkOff: false, messagesAccessToken: null,
+    review: openReview,
+    content: {
+      kind: "artifact", headerVersion: 1, bodyVersion: 1,
+      header: encodePlainArtifactStoredContent({ title: "Shared page" }),
+      body: encodePlainArtifactStoredContent({ body: "Shared text" }),
+    },
+  };
+  const existing = plainComment("existing", "Earlier comment", 1);
+  const recent = plainComment("recent", "Recent comment", 10);
+  let required = false;
+  const sends: Array<{ text: string; consent: boolean }> = [];
+  const guestSecrets = new Set<string | null>();
+  const sentBodies = new Set<RequestInit["body"]>();
+  let admitted = false;
+  const fetch: typeof globalThis.fetch = async (target, options) => {
+    const url = new URL(String(target));
+    const consent = url.searchParams.get("consent") === "true";
+    guestSecrets.add(new Headers(options?.headers).get("x-public-share-guest-secret"));
+    const write = options?.method === "POST";
+    if (write) {
+      sentBodies.add(options.body);
+      sends.push({ text: JSON.parse(String(options.body)).content.v.parts[0].text, consent });
+    }
+    if (required && !consent) return Response.json({ error: "consent_required", requiresConsent: true }, { status: 403 });
+    if (url.pathname.endsWith("/content")) {
+      admitted = consent;
+      return Response.json({ ...content, isConsentRequired: required });
+    }
+    if (required && !admitted) throw new Error("Open the Artifact with consent before requesting its review.");
+    if (write) return Response.json({ comment: { ...plainComment("reply", "Draft reply", 2), replyTo: existing.id } });
+    if (trigger === "send" && !url.searchParams.has("beforeSeq")) {
+      return Response.json({ ...openReview, nextBeforeSeq: 10, comments: [recent] });
+    }
+    return Response.json({ ...openReview, nextBeforeSeq: null, comments: [existing] });
+  };
+  const viewerLocation = { origin, pathname: "/s/lookup", hash: `#k=${"A".repeat(43)}` };
+  const handlers = new Map<string, () => void>();
+  const NodeUint8Array = new TextEncoder().encode("").constructor;
+  vi.stubGlobal("Uint8Array", NodeUint8Array);
+  try {
+    const { bundlePublicShareViewerForVm } = await import("./publicShareViewerVmFixture");
+    const page = await bundlePublicShareViewerForVm();
+    runInNewContext(page, {
+      document, location: viewerLocation, fetch,
+      URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array: NodeUint8Array, crypto: webcrypto,
+      atob, btoa, AbortController, Event, addEventListener: handlers.set.bind(handlers),
+    }, { contextCodeGeneration: { strings: false, wasm: false } });
+    if (trigger === "send") {
+      await vi.waitFor(() => expect(root.textContent).toContain("Recent comment"));
+      clickButton(root, "Load earlier comments");
+    }
+    await vi.waitFor(() => expect(root.textContent).toContain("Earlier comment"));
+    const type = (selector: string, value: string) => {
+      const field = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!;
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    type('input[autocomplete="name"]', "Guest");
+    type('textarea[aria-label="Comment"]', "Draft comment");
+    clickButton(threadFor(root, "Earlier comment"), "Reply");
+    type('textarea[data-comment-draft="reply"]', "Draft reply");
+    clickButton(threadFor(root, "Earlier comment"), "Edit");
+    type('textarea[data-comment-draft="edit"]', "Draft edit");
+
+    required = true;
+    if (trigger === "send") root.querySelector<HTMLButtonElement>('textarea[data-comment-draft="reply"] + div button[data-primary]')!.click();
+    else document.dispatchEvent(new Event("visibilitychange"));
+
+    await vi.waitFor(() => expect([...root.querySelectorAll("button")].some(button => button.textContent === "Continue")).toBe(true));
+    expect(root.textContent).not.toContain("Shared text");
+    expect(root.textContent).not.toContain("Earlier comment");
+    expect(root.querySelector("textarea")).toBeNull();
+    clickButton(root, "Continue");
+
+    await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>('textarea[data-comment-draft="edit"]')?.value).toBe("Draft edit"));
+    expect(root.textContent).toContain("Shared text");
+    expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')?.value).toBe("Draft comment");
+    expect(root.querySelector<HTMLTextAreaElement>('textarea[data-comment-draft="reply"]')?.value).toBe("Draft reply");
+    const refused = trigger === "send" ? [{ text: "Draft reply", consent: false }] : [];
+    expect(sends).toEqual(refused);
+    root.querySelector<HTMLButtonElement>('textarea[data-comment-draft="reply"] + div button[data-primary]')!.click();
+    await vi.waitFor(() => expect(sends).toEqual([...refused, { text: "Draft reply", consent: true }]));
+    expect(sentBodies.size).toBe(1);
+    expect([...guestSecrets]).toEqual([expect.any(String)]);
+  } finally {
+    viewerLocation.hash = "";
+    handlers.get("hashchange")?.();
+    root.remove();
+    vi.unstubAllGlobals();
+  }
+});
 
 function threadFor(panel: HTMLElement, text: string): HTMLElement {
   const thread = [...panel.querySelectorAll<HTMLElement>("[data-comment-thread]")]
