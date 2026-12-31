@@ -1460,10 +1460,12 @@ describe('editor workflow composer', () => {
                     document: { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() } },
         });
         const updates: unknown[] = [];
+        let writeRefusesConsent = false;
         const write = await answerExternalActionAccountForHome(home, serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.update',
             execute: input => {
                 updates.push(input);
+                if (writeRefusesConsent) return { workflow, path, digest, consent: 'review_required' };
                 if ((input as { workflow: string }).workflow !== workflow) {
                     calledConsent = 'trusted';
                     return { workflow: `repo:${calledPath}`, path: calledPath, digest: calledDigest, consent: calledConsent };
@@ -1551,6 +1553,28 @@ describe('editor workflow composer', () => {
         finally { await elsewhere.unmount(); }
 
         consent = 'changed_since_approved';
+        writeRefusesConsent = true;
+        const { useRepositoryWorkflowApproval } = await import('../triggers/useRepositoryWorkflowApproval');
+        function ApprovalWithoutEditor() {
+            const { approval, review } = useRepositoryWorkflowApproval({ project, workflow, triggers: null, accountLifetime: lifetime });
+            return <Pressable testID="review-repository-file" onPress={review}>
+                {approval?.state === 'waiting' && approval.files[0]?.consent === 'review_required'
+                    ? <View testID="repository-file-still-waiting" /> : null}
+            </Pressable>;
+        }
+        const probe = await renderScreen(<ApprovalWithoutEditor />);
+        try {
+            await probe.pressByTestIdAsync('review-repository-file');
+            await waitForHomeGovernance(() => expect(probe.findByTestId('repository-workflow-review-approve')).not.toBeNull());
+            await probe.pressByTestIdAsync('repository-workflow-review-approve');
+            await waitForHomeGovernance(() => expect(updates).toEqual([{ workflow, expectedHash: digest, yaml }]));
+            await waitForHomeGovernance(() => expect(probe.findByTestId('repository-file-still-waiting')).not.toBeNull());
+        } finally {
+            await probe.unmount();
+            updates.length = 0;
+            writeRefusesConsent = false;
+        }
+
         const automation = [...automationHome.rows.values()][0]!;
         const missedAt = '2026-01-02T02:00:00.000Z';
         const refused = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: 'approval_required', createdAt: missedAt,

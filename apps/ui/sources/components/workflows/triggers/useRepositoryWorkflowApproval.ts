@@ -128,7 +128,7 @@ export function useRepositoryWorkflowApproval({ project, workflow, held, trigger
                 }
             } finally {
                 if (approved.length > 0 && isCurrent()) {
-                    const waiting = files.slice(approved.length);
+                    const waiting = files.map((file, index) => ({ ...file, consent: approved[index]?.consent ?? file.consent })).filter(file => file.consent !== 'trusted');
                     setRead({ address, attempt, approval: waiting.length === 0 ? { state: 'approved' } : { state: 'waiting', files: waiting } });
                     onApproved?.(approved);
                 }
