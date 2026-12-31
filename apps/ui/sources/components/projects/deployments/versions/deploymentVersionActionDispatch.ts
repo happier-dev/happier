@@ -1,11 +1,12 @@
 import {
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
-    DeploymentVersionDraftV1Schema, DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema,
-    DeploymentVersionWriteResultV1Schema, type DeploymentVersionDraftV1,
-} from '@happier-dev/protocol';
-import { DeploymentVersionAskResultV1Schema, deploymentVersionStartAllocationRevisionV1, type DeploymentVersionRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import type { DeploymentVersionWriteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    type DeploymentVersionWriteActionIdV1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+    DeploymentVersionAskResultV1Schema, DeploymentVersionDraftV1Schema, DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema,
+    DeploymentVersionWriteResultV1Schema, deploymentVersionStartAllocationRevisionV1, type DeploymentVersionDraftV1, type DeploymentVersionRuleV1,
+} from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';

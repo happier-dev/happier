@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { revisionFromWorkspaceStat } from '@happier-dev/protocol/plugins/openableContent';
 import { OFFICE_EDITOR_FORMATS } from '@happier-dev/plugins-office-editor';

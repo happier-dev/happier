@@ -64,10 +64,11 @@ import { deploymentReadIssue } from './deploymentPresentation';
 import { hasDeploymentManagedDataLink } from './deploymentRestore';
 import { readPlatformResourceName } from './platformTargetLink';
 import { createDeploymentTargetCatalogV1, listDeploymentTargetsFromManifestsV1, readDeploymentTargetDisplayNameV1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
-    DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
     DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, type DeploymentVersionDraftV1, type DeploymentVersionReadableItemV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { projectDeploymentVersionReadRow } from './versions/deploymentVersionReadRow';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 
