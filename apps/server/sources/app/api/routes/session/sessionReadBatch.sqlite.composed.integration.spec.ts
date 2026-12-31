@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionReadBatchResponseV1Schema, SessionWorkTimelinePageV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { deriveSessionFollowOriginalOccurrenceKeyV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -38,7 +39,7 @@ import { deriveExecutionRunSubagents } from '../../../../../../ui/sources/sync/d
 
 describe('Session batch observation → held UI read → list omission (SQLite)', () => {
     let harness: LightSqliteHarness;
-    let measure: { calls: number; rows: number } | undefined;
+    let measure: { calls: number; rows: number; turnRows: number } | undefined;
     const connect = SqliteDriverAdapterFactory.prototype.connect;
     beforeAll(async () => {
         vi.spyOn(SqliteDriverAdapterFactory.prototype, 'connect').mockImplementation(async function (this: SqliteDriverAdapterFactory) {
@@ -52,6 +53,7 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
                     if (measure) {
                         measure.calls++;
                         measure.rows += result.rows.length;
+                        if (/FROM .*["`]SessionTurn["`]/.test(query.sql)) measure.turnRows += result.rows.length;
                     }
                     return result;
                 };
@@ -178,9 +180,12 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
                 for (let begin = 0; begin < helpers; begin += 100) {
                     const chunk = helperIds.slice(begin, begin + 100);
                     await db.session.createMany({ data: chunk.map(id => ({ ...row, id, tag: id, originSessionId: leadId })) });
-                    await db.sessionMessage.createMany({ data: chunk.map(sessionId => {
+                    await db.sessionTurn.createMany({ data: chunk.map(sessionId => ({ sessionId,
+                        turnId: 'done', status: 'completed', startedAt: 1n, updatedAt: 2n, terminalAt: 2n,
+                    })) });
+                    await db.sessionMessage.createMany({ data: chunk.map((sessionId, index) => {
                         const followDeliveryV1 = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
-                            event: { kind: 'message' }, original: { sourceSessionId: leadId, sourceMessage: { localId: sessionId, seq: 1 } } });
+                            event: { kind: 'finished' }, original: { sourceSessionId: helperIds[(begin + index + 1) % helpers]!, sourceTurn: { id: 'done', status: 'completed' } } });
                         return { sessionId, seq: 1, messageRole: 'user', content: { t: 'plain', v: { role: 'user', text: 'fixture' } },
                             acceptedFollowOriginalKey: deriveSessionFollowOriginalOccurrenceKeyV1(followDeliveryV1.original),
                             inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', followDeliveryV1 },
@@ -189,7 +194,7 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
                 }
                 let after: string | null = null;
                 for (const page of [1, 2]) {
-                    const count = { calls: 0, rows: 0 };
+                    const count = { calls: 0, rows: 0, turnRows: 0 };
                     measure = count;
                     const response = await app.inject({ method: 'GET', headers: { 'x-test-user-id': owner.id },
                         url: `/v2/sessions/${leadId}/work-timeline?limit=2${after ? `&after=${encodeURIComponent(after)}` : ''}` })
@@ -201,6 +206,9 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
                     after = result.nextCursor;
                     expect(count.calls).toBeGreaterThan(0);
                     console.info('timeline-sql', JSON.stringify({ helpers, page, ...count }));
+                    const helpersOnPage = result.members.filter(member => member.sessionId !== leadId).length;
+                    expect(result.exchanges).toHaveLength(helpersOnPage);
+                    expect.soft(count.turnRows, `turn rows for ${helpers} helpers on page ${page}`).toBe(helpersOnPage * 2);
                 }
             }
         });
@@ -211,16 +219,18 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${token}` };
-        const create = (accountId: string, createdAt: number, originSessionId?: string) => db.session.create({ data: {
-            accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', originSessionId, createdAt: new Date(createdAt),
+        const create = (accountId: string, createdAt: number, originSessionId?: string, id?: string) => db.session.create({ data: {
+            id, accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', originSessionId, createdAt: new Date(createdAt),
         } });
         const lead = await create(owner.id, 0);
         const helper = await create(owner.id, 1, lead.id);
         const nested = await create(owner.id, 2, helper.id);
         const hidden = await create(outsider.id, 3, lead.id);
         // Siblings with an identical recorded start are deliberately folded by the drawing.
-        const siblings = await Promise.all(Array.from({ length: 38 }, (_, index) => create(owner.id, index + 4, lead.id)));
+        const siblings = await Promise.all(Array.from({ length: SESSION_LIST_PAGE_MAX_LIMIT }, (_, index) => create(owner.id, index + 4, lead.id)));
         const [replacement, silent] = siblings;
+        const outsideHelper = await create(owner.id, 0, undefined, `000-${owner.id}`);
+        const receiverOnLastPage = [...siblings].sort((a, b) => a.id < b.id ? -1 : 1).at(-1)!;
         const authentication = { env: process.env, authority: 'present_user', authenticationEvidence: undefined } as const;
         const manager = (managerSessionId: string, expectedManagerSessionId: string | null) => setSessionManager({
             accountId: owner.id, authentication, sessionId: helper.id, managerSessionId, expectedManagerSessionId,
@@ -233,6 +243,7 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
         await stamp(helper.id, 'first', 'completed', 10n);
         await stamp(helper.id, 'second', 'completed', 20n);
         await stamp(hidden.id, 'hidden-turn', 'completed', 22n);
+        await stamp(outsideHelper.id, 'outside-turn', 'completed', 24n);
         await stamp(silent!.id, 'no-result', 'failed', 30n);
         await db.session.update({ where: { id: silent!.id }, data: { archivedAt: new Date(35) } });
         await db.usageEvent.createMany({ data: [
@@ -255,6 +266,7 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
             } });
         };
         const previous = await notice(helper.id, 'first', lead.id, 1);
+        const outsideNotice = await notice(outsideHelper.id, 'outside-turn', receiverOnLastPage.id, 5);
         await notice(hidden.id, 'hidden-turn', lead.id, 2);
         expect(await manager(replacement!.id, lead.id)).toMatchObject({ ok: true, managerSessionId: replacement!.id });
         const incomingId = 'returned-request';
@@ -308,10 +320,18 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
                 const history = await demand(true);
                 if (history?.kind !== 'ready') throw new Error(JSON.stringify(history));
                 expect(history.pages).toHaveLength(2);
+                expect(history.pages[0]?.members).toHaveLength(SESSION_LIST_PAGE_MAX_LIMIT);
+                // Membership proof can be on a different page from its visible sender.
+                expect(history.pages[0]?.members[0]?.sessionId).toBe(outsideHelper.id);
+                expect(history.pages[1]?.members.some(member => member.sessionId === receiverOnLastPage.id)).toBe(true);
+                expect(history.pages[1]?.exchanges).toContainEqual(expect.objectContaining({
+                    kind: 'delivered', senderSessionId: outsideHelper.id,
+                    recipient: { sessionId: receiverOnLastPage.id, messageId: outsideNotice.id, seq: 5 },
+                }));
                 expect(history.pages[0]?.nextCursor).toEqual(expect.any(String));
                 expect(history.pages[1]?.nextCursor).toBeNull();
                 const members = history.pages.flatMap(({ members }) => members);
-                expect(members.map(member => member.sessionId).sort()).toEqual([lead.id, helper.id, nested.id, ...siblings.map(session => session.id)].sort());
+                expect(members.map(member => member.sessionId).sort()).toEqual([outsideHelper.id, lead.id, helper.id, nested.id, ...siblings.map(session => session.id)].sort());
                 expect(members.find(member => member.sessionId === nested.id)?.starterSessionId).toBe(helper.id);
                 expect(members.find(member => member.sessionId === helper.id)).toMatchObject({
                     starterSessionId: lead.id,

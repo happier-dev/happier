@@ -89,6 +89,10 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         const decisions = new Map([...access.decisions, ...lead.decisions]);
         const allowed = (id: string) => decisions.get(id)?.status === 'allowed';
         const birthIds = [...birth.keys()].filter(allowed);
+        const after = input.after;
+        const isAfter = (id: string) => after === undefined || id > after;
+        // Outside participants can move an otherwise eligible birth member to a later page.
+        const possibleBirthPage = new Set(birthIds.filter(isAfter).sort().slice(0, input.limit));
         const incoming = [];
         const replies = new Map<string, Prisma.SessionMessageGetPayload<{ select: typeof replySelect }>>();
         for (const chunk of portableQueryChunks({ values: birthIds, bindingsPerValue: 2, fixedBindings: 1 })) {
@@ -140,14 +144,18 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         }
 
         const turnAccess = { userId: input.accountId, authentication: input.authentication, rows: access.rows, decisions };
-        const exactTurns = arrivals.flatMap(({ original }) => 'sourceTurn' in original && allowed(original.sourceSessionId)
+        // An exchange within the birth neighborhood cannot add membership. An exchange
+        // with an outside participant can, even when its delivery falls on another page.
+        const pageOrMembershipArrivals = arrivals.filter(({ message, original }) =>
+            possibleBirthPage.has(message.sessionId) || !birth.has(original.sourceSessionId));
+        const exactTurns = pageOrMembershipArrivals.flatMap(({ original }) => 'sourceTurn' in original && allowed(original.sourceSessionId)
             ? [{ sessionId: original.sourceSessionId, turnId: original.sourceTurn.id }] : []);
         const sourceTurns = await readTimelineTurns(tx, {
             ...turnAccess, sessionIds: [...new Set(exactTurns.map(turn => turn.sessionId))], exactTurns,
         });
         const exchangesByRecipient = new Map<string, SessionWorkTimelinePageV1['exchanges']>();
         const observed = new Set<string>();
-        for (const { message, original, notice } of arrivals.sort((left, right) =>
+        for (const { message, original, notice } of pageOrMembershipArrivals.sort((left, right) =>
             left.message.createdAt.getTime() - right.message.createdAt.getTime() || left.message.seq - right.message.seq)) {
             const sourceId = original.sourceSessionId;
             const exchange: SessionWorkTimelinePageV1['exchanges'][number] = {
@@ -175,7 +183,9 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         for (const row of returns) {
             byDestination.set(pairKey(row.destination, row.localId), row);
         }
-        for (const chunk of portableQueryChunks({ values: returns, bindingsPerValue: 4, fixedBindings: 0 })) {
+        const pageOrMembershipReturns = returns.filter(({ original, destination }) =>
+            possibleBirthPage.has(destination) || !birth.has(destination) || !birth.has(original.sessionId));
+        for (const chunk of portableQueryChunks({ values: pageOrMembershipReturns, bindingsPerValue: 4, fixedBindings: 0 })) {
             const exact = chunk.flatMap(row => allowed(row.destination) ? [{
                 sessionId: row.destination, localId: row.localId,
                 ...buildSessionMessagesPublicationWhere([access.rows.get(row.destination)!]),
@@ -209,8 +219,7 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
             }
         }
 
-        const memberIds = [...new Set([...birthIds, ...observed])].sort()
-            .filter(id => input.after === undefined || id > input.after);
+        const memberIds = [...new Set([...birthIds, ...observed])].sort().filter(isAfter);
         const pageIds = memberIds.slice(0, input.limit);
         const turnsBySession = await readTimelineTurns(tx, { ...turnAccess, sessionIds: pageIds });
         const pageRowIds = new Set(pageIds);
