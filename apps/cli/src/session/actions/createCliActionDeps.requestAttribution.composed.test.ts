@@ -267,7 +267,8 @@ describe('CLI input requester through protected custody and danger approval', ()
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'tasks.internal.transition': ['agent'], 'discussion.post': ['agent'] } }),
     })).toMatchObject({ ok: true, result: { status: 'applied' } });
     expect(stored).toMatchObject({ v: 2, status: 'open', actionId: 'discussion.post', discussionDraftReview: true,
-      executionOriginV1: { accountId, caller: { kind: 'session', sessionId }, actionRequestAttributionV1 } });
+      executionOriginV1: { accountId, caller: { kind: 'session', sessionId },
+        ...(scenario === 'background' ? {} : { actionRequestAttributionV1 }) } });
 
     // Reopen the stored draft on a new executor after the Task has been relinked.
     discussionId = 'relinked-discussion';
@@ -278,16 +279,14 @@ describe('CLI input requester through protected custody and danger approval', ()
     await expect(decide('colleague', 'reject')).resolves.toMatchObject({ ok: false });
     expect(stored).toMatchObject({ status: 'open' });
     if (scenario === 'background') {
-      await expect(decide(accountId, 'approve')).resolves.toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
-      expect(stored).toMatchObject({ status: 'open' });
-      await expect(decide(accountId, 'reject')).resolves.toMatchObject({ ok: true });
-      expect(stored).toMatchObject({ status: 'rejected' });
-    } else {
-      const result = await decide(accountId, scenario);
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-      expect(stored).toMatchObject({ status: scenario === 'approve' ? 'executed' : 'rejected' });
+      // Nobody asked in this turn, so the draft claims nobody: it is the Task owner's own.
+      expect(stored).not.toHaveProperty('executionOriginV1.actionRequestAttributionV1');
     }
-    expect(posted).toEqual(scenario === 'approve' ? ['original-discussion'] : []);
+    const decision = scenario === 'reject' ? 'reject' : 'approve';
+    const result = await decide(accountId, decision);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(stored).toMatchObject({ status: decision === 'approve' ? 'executed' : 'rejected' });
+    expect(posted).toEqual(decision === 'approve' ? ['original-discussion'] : []);
   });
 
   it.each(['plain', 'e2ee'] as const)('retains the requester when an approval result resumes the agent before Browser navigation (%s)', async mode => {

@@ -276,11 +276,17 @@ describe('settled Task Discussion draft', () => {
     });
   });
 
-  it.each(['blank prose', 'another creator', 'removed link'])('makes no approval for %s', async fault => {
+  it.each(['blank prose', 'another creator', 'removed link', 'a colleague\u2019s turn'])('makes no approval for %s', async fault => {
     const h = worker(fault === 'another creator' ? 'bob' : 'alice', fault === 'removed link' ? '' : 'discussion');
     const transition = fault === 'blank prose' ? { ...finish, claim: { kind: 'result', report: '   ' } } : finish;
-    expect(await h.executor.execute('tasks.internal.transition', transition, workerContext))
-      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    const turn = fault === 'a colleague\u2019s turn' ? { ...workerContext,
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'work-turn',
+        requester: { accountId: 'bob', serverId: 'srv_home' },
+        persona: { serverId: 'srv_home', sessionId: 'receiver' }, origin: null }) } : workerContext;
+    const finished = await h.executor.execute('tasks.internal.transition', transition, turn);
+    // A colleague's turn doesn't finish the owner's Task, so there is no result to draft.
+    expect(finished, JSON.stringify(finished)).toMatchObject(fault === 'a colleague\u2019s turn'
+      ? { ok: false, errorCode: 'permission_denied' } : { ok: true, result: { status: 'applied' } });
     expect(h.stored()).toBeNull();
     expect(h.publications).toHaveLength(0);
   });

@@ -3806,6 +3806,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const draftContext: ActionExecutorContext = {
       ...ordinaryChildContext(context), actionCaller: caller, defaultSessionId: caller.sessionId, actionRequestId: localId,
       discussionReplyReturn: undefined, verifiedPersonDiscussionAnswer: undefined,
+      // The draft is the Task owner's own, checked above. A turn that names nobody is no other person's request.
+      ...(context.actionRequestAttributionV1?.requester ? {} : { actionRequestAttributionV1: undefined }),
     };
     const editions = new Map<string, { artifactId: string; bodyVersion: number; copyId: string; title?: string; kind?: string; mime?: string }>();
     for (const source of todo.results ?? []) {
