@@ -2102,6 +2102,11 @@ export type WorkflowsActionResultById = {
                 fields: ('engine' | 'instructions' | 'literalInputs' | 'retryLimit' | 'timeLimit')[];
                 remainingPieces: null | number;
                 literalInputNames?: string[] | undefined;
+                heldEngines?: undefined | {
+                    agentTarget?: ActionDtoShape_45376f43771440d8;
+                    modelSelection?: ActionDtoShape_ee943e6457ac8917;
+                    roleId?: string | undefined;
+                }[];
                 lastEdit?: ActionDtoShape_8a77527e24977c64;
             }[];
         } | {
