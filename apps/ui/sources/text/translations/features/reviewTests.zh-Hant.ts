@@ -120,7 +120,7 @@ export const reviewTests = createReviewTestTranslations({
         commit: '提交',
         openPullRequest: '開啟拉取請求',
         same: '檔案裡已經有這些內容',
-        changed: '此檔案在這段期間已被變更，因此沒有覆寫任何內容。請重新讀取，查看現在的內容',
+        changed: '檔案或分支在這段期間已變更，因此沒有寫入任何內容。請重新讀取，查看現在的內容',
         readAgain: '重新讀取',
         committed: ({ branch }) => `已提交到 ${branch}`,
         opened: ({ number }) => number === null ? '拉取請求已開啟' : `拉取請求 #${number} 已開啟`,

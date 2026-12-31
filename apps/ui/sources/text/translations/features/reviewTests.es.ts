@@ -120,7 +120,7 @@ export const reviewTests = createReviewTestTranslations({
         commit: 'Hacer commit',
         openPullRequest: 'Abrir pull request',
         same: 'El archivo ya dice todo esto',
-        changed: 'Este archivo cambió mientras tanto, así que no se sobrescribió nada. Vuelve a leerlo para ver qué hay ahora',
+        changed: 'El archivo o la rama cambió mientras tanto, así que no se escribió nada. Vuelve a leerlo para ver qué hay ahora',
         readAgain: 'Leer de nuevo',
         committed: ({ branch }) => `Commit hecho en ${branch}`,
         opened: ({ number }) => number === null ? 'La pull request está abierta' : `La pull request n.º ${number} está abierta`,

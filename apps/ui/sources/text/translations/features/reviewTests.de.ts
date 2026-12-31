@@ -120,7 +120,7 @@ export const reviewTests = createReviewTestTranslations({
         commit: 'Committen',
         openPullRequest: 'Pull Request öffnen',
         same: 'Das steht alles schon in der Datei',
-        changed: 'Diese Datei wurde inzwischen geändert, deshalb wurde nichts überschrieben. Lies sie neu, um den jetzigen Stand zu sehen',
+        changed: 'Die Datei oder der Branch hat sich inzwischen geändert, deshalb wurde nichts geschrieben. Lies sie neu, um den jetzigen Stand zu sehen',
         readAgain: 'Neu lesen',
         committed: ({ branch }) => `Auf ${branch} committet`,
         opened: ({ number }) => number === null ? 'Der Pull Request ist offen' : `Pull Request #${number} ist offen`,

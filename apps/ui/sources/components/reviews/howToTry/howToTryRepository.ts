@@ -1,8 +1,7 @@
-import { normalizeScmOperationOutcome, type ScmOperationErrorCode } from '@happier-dev/protocol/scm';
-import { SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ScmRepositoryFilesPullRequestActionResultV1Schema, type ScmRepositoryFilesPullRequestPartialV1 } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
+import type { ScmOperationErrorCode } from '@happier-dev/protocol/scm';
+import { SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ScmRepositoryFilesCurrentBranchResultV1Schema, ScmRepositoryFilesPullRequestActionResultV1Schema, type ScmRepositoryFilesPullRequestPartialV1 } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
 
-import { announceActionApprovalPending } from '@/components/approvals/announceActionApprovalPending';
 import { decodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { digest } from '@/platform/digest';
@@ -10,12 +9,9 @@ import { runWorkspaceScmMutation } from '@/scm/operations/runSessionScmMutation'
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
-import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
-import {
-  machineScmCommitCreate, machineScmFileRead, machineScmLogList, machineScmStatusSnapshot,
-} from '@/sync/ops/scm/machineScm';
+import { machineScmFileRead, machineScmLogList, machineScmStatusSnapshot } from '@/sync/ops/scm/machineScm';
 import { invokeUiScmAction, isScmActionNotRun } from '@/sync/ops/scm/scmActionInvocation';
-import { workspaceReadFile, workspaceStatFile, workspaceWriteFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
+import { workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
 import { t } from '@/text';
 
 import { howToTryFolder, howToTryPath, howToTryRepository, howToTryTitle } from './howToTrySkill';
@@ -39,10 +35,13 @@ export type HowToTryPlace = Readonly<{
 }>;
 export type HowToTryFile = Readonly<{ repository: string; path: string; places: readonly HowToTryPlace[] }>;
 
-/** `changed`: somebody else wrote the file since it was read. `notRun`: nothing happened, and the person knows why. */
+/** `changed`: the file, the branch or its last commit is another one than was read, and nothing was written. `notRun`: nothing happened, and the person knows why. */
 export class HowToTryError extends Error {
   constructor(readonly reason: 'changed' | 'notRun' | 'failed', message = '') { super(message); }
 }
+
+/** The computer's own refusals before it writes, when the folder is no longer as it was read. */
+const CHANGED_CODES: ReadonlySet<string> = new Set(['COMMIT_HEAD_CHANGED', 'FILE_CHANGED', 'expected_file_absent', 'expected_file_missing', 'hash_mismatch']);
 
 type Failure = Readonly<{ errorCode?: string; actionErrorCode?: string; error?: string }>;
 const scmError = (failure: Failure) => isScmActionNotRun(failure) || failure.errorCode === 'approval_required' ? new HowToTryError('notRun')
@@ -52,9 +51,7 @@ const read = (contentBase64: string) => { const bytes = decodeBase64(contentBase
 export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: ServerAccountScopeLifetime, signal: AbortSignal): Promise<HowToTryFile> {
   const { machineId } = checkout;
   const { serverId, accountId } = lifetime.scope;
-  // The window's own button is the person's yes to exactly this, so the steps behind it don't ask again.
   const reads = { serverId, accountId, signal };
-  const writes = { serverId, accountId, confirmedByPerson: true } as const;
   const status = await machineScmStatusSnapshot(machineId, { cwd: checkout.directory, detail: 'facts' }, reads);
   if (!status.success) throw scmError(status);
   const snapshot = 'snapshot' in status ? status.snapshot : undefined;
@@ -64,39 +61,43 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
   const repository = howToTryRepository(checkout.directory, facts);
   const path = howToTryPath(repository);
 
-  /** Writes and commits only this file in one folder. `expected`: the bytes that were read, or null for no file. */
-  const committer = (scope: WorkspaceScopeBase, branch: string, before: Readonly<{ text: string | null; expected: string | null | undefined }>) => {
+  /** Writes and commits only this file on the branch and commit it was read at. `expected`: the bytes that were read, or null for no file. */
+  const committer = (branch: string, baseCommit: string, before: Readonly<{ text: string | null; expected: string | null }>) => {
     let { expected } = before;
     return async (text: string, current: AbortSignal) => {
-      const file = await workspaceWriteFile({ machineId, rootPath: scope.rootPath, serverId }, path, text, expected, { signal: current, accountId });
-      if (!file.success) {
-        if (file.kind === 'conflict') throw new HowToTryError('changed');
-        if (file.kind === 'approval_required' && file.approvalArtifactId) {
-          announceActionApprovalPending(file.approvalArtifactId, serverId);
-          throw new HowToTryError('notRun');
-        }
-        throw new HowToTryError('failed', file.error);
-      }
-      expected = file.hash;
-      current.throwIfAborted();
-      const uncommitted = (message?: string) => new HowToTryError('failed',
-        [message, t('reviewTests.howToTry.uncommitted', { path })].filter(Boolean).join(' '));
-      const result = await runWorkspaceScmMutation({ state: storage.getState(), scope, cwd: scope.rootPath, operation: 'commit', fallbackError: t('common.error'),
-        run: call => machineScmCommitCreate(machineId, { cwd: scope.rootPath, message: `${before.text === null ? 'Add' : 'Update'} how to try ${howToTryTitle(repository)}`,
-          expectedRef: `refs/heads/${branch}`, scope: { kind: 'paths', include: [path] } }, { ...writes, onDispatched: call.onDispatched }) });
-      if (!result.started) throw uncommitted(result.message);
-      if (result.response === 'cancelled') throw uncommitted();
-      const outcome = normalizeScmOperationOutcome(result.response as Parameters<typeof normalizeScmOperationOutcome>[0]);
-      if (outcome.kind === 'succeeded' || ('effect' in outcome && outcome.effect?.kind === 'commit')) return;
+      const last: { refusal?: ScmRepositoryFilesPullRequestPartialV1 } = {};
+      const scope = { serverId, machineId, rootPath };
+      const result = await runWorkspaceScmMutation({ state: storage.getState(), scope, cwd: rootPath, operation: 'commit', fallbackError: t('common.error'),
+        run: async call => {
+          last.refusal = undefined;
+          const saved = await invokeUiScmAction({
+            actionId: SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1,
+            schema: ScmRepositoryFilesCurrentBranchResultV1Schema,
+            confirmed: true,
+            input: { cwd: rootPath, baseCommit, baseBranch: branch, title: `${before.text === null ? 'Add' : 'Update'} how to try ${howToTryTitle(repository)}`,
+              files: [{ path, content: text, expectedHash: expected }] },
+            context: { externalActionTarget: { kind: 'machine', machineId }, serverId, expectedAccountId: accountId, signal: current },
+            onDispatched: call.onDispatched,
+          });
+          if ('success' in saved) return saved;
+          if (saved.kind === 'commit' || saved.headCommit) return { success: true, commitSha: saved.headCommit };
+          last.refusal = saved;
+          if (saved.writtenPaths?.includes(path)) expected = encodeHex(await digest('SHA-256', new TextEncoder().encode(text))).toLowerCase();
+          return { success: false, errorCode: saved.errorCode, error: saved.errorCode };
+        } });
+      if (!result.started) throw new HowToTryError('failed', result.message);
+      if (result.response === 'cancelled') throw new HowToTryError('notRun');
+      if (result.response.success) return;
+      const written = last.refusal?.writtenPaths?.includes(path);
+      if (!written && CHANGED_CODES.has(last.refusal?.errorCode ?? '')) throw new HowToTryError('changed');
       const failure = scmError(result.response);
-      if (outcome.kind === 'outcome_unknown') throw failure;
-      throw uncommitted(failure.message);
+      throw written ? new HowToTryError(failure.reason, `${failure.message} ${t('reviewTests.howToTry.uncommitted', { path })}`) : failure;
     };
   };
 
   const places: HowToTryPlace[] = [];
   const { head, headOid, detached } = snapshot.branch;
-  if (head && !detached) {
+  if (head && headOid && !detached) {
     let problem: string | null = null;
     let text: string | null = null;
     let expected: string | null = null;
@@ -112,7 +113,7 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
         expected = encodeHex(await digest('SHA-256', content.bytes)).toLowerCase();
       } else problem = file.error;
     }
-    const commit = committer({ serverId, machineId, rootPath }, head, { text, expected });
+    const commit = committer(head, headOid, { text, expected });
     places.push({ kind: 'commit', branch: head, text, problem, save: async (next, current) => { await commit(next, current); return { kind: 'commit', branch: head }; } });
   }
 
@@ -136,6 +137,7 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
         throw new HowToTryError('failed', t('reviewTests.howToTry.folderThere', { folder: pending.continuation.worktree.path }));
       }
       const result = await invokeUiScmAction({
+        // The window's own button is the person's yes to exactly this.
         actionId: SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1,
         schema: ScmRepositoryFilesPullRequestActionResultV1Schema,
         confirmed: true,

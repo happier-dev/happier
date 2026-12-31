@@ -120,7 +120,7 @@ export const reviewTests = createReviewTestTranslations({
         commit: 'コミット',
         openPullRequest: 'プルリクエストを開く',
         same: 'このファイルにはすでにすべて書かれています',
-        changed: 'その間にこのファイルが変更されたため、何も上書きしていません。もう一度読み込んで今の内容を確認してください',
+        changed: 'その間にファイルまたはブランチが変わったため、何も書き込んでいません。もう一度読み込んで今の内容を確認してください',
         readAgain: 'もう一度読み込む',
         committed: ({ branch }) => `${branch} にコミットしました`,
         opened: ({ number }) => number === null ? 'プルリクエストを開きました' : `プルリクエスト #${number} を開きました`,

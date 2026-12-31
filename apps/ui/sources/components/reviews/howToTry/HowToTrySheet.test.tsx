@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { createScmCapabilities } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ScmRepositoryFilesPullRequestInputV1Schema } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
+import { ScmRepositoryFilesCurrentBranchInputV1Schema, ScmRepositoryFilesPullRequestInputV1Schema } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
 import { repositoryFilesPullRequestGitIdentity, repositoryFilesPullRequestProposal } from '../../../../../../packages/protocol/src/scm/repositoryFilesPullRequest.testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -32,7 +32,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
   ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
   machineRpcWithServerScope: async ({ method, payload, timeoutMs }: { method: string; payload: Record<string, unknown>; timeoutMs?: number }) => {
     switch (method) {
-      case RPC_METHODS.SCM_COMMIT_CREATE:
+      case RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES:
       case RPC_METHODS.SCM_PULL_REQUEST_OPEN_FOR_FILES: {
         const input = (payload.kind === 'targeted_action_rpc' ? payload.input : payload) as Record<string, unknown>;
         machine.calls.push({ actionId: method, input, timeoutMs });
@@ -62,6 +62,8 @@ let folders: Record<string, string | null>;
 let onMain: string | null;
 let branch: { head: string | null; headOid?: string; detached: boolean };
 let refuse: Record<string, unknown>;
+/** The Git refusal after the Machine wrote the file. */
+let commitRefusal: string | null;
 let lifetime: ServerAccountScopeLifetime;
 const folderOf = (path: unknown) => Object.keys(folders).sort((a, b) => b.length - a.length).find(folder => String(path).startsWith(`${folder}/`))!;
 
@@ -71,14 +73,10 @@ beforeEach(async () => {
   storage.setState(storage.getInitialState(), true);
   const serverId = await homes.addHome({ name: 'Test Home', serverUrl: SERVER_URL,
     accountId: 'alice', serverIdentityId: 'srv_how_to_try', currentAccount: true });
-  for (const actionId of ['daemon.filesystem.readFile', 'daemon.filesystem.writeFile'] as const) {
+  for (const actionId of ['daemon.filesystem.readFile'] as const) {
     const boundary = await answerExternalActionAccountForHome(homes, serverId, {
       machineId: 'laptop', actionId, tokenEpoch: 0,
-      execute: input => {
-        const payload = input as Record<string, unknown>;
-        if (actionId === 'daemon.filesystem.writeFile') machine.calls.push({ actionId, input: payload });
-        return machine.act(actionId, payload);
-      },
+      execute: input => machine.act(actionId, input as Record<string, unknown>),
     });
     homes.answer(serverId, '/v1/machines', { body: [boundary.machine] });
   }
@@ -88,7 +86,7 @@ beforeEach(async () => {
   const scope = getActiveServerAccountScope();
   if (!scope) throw new Error('Expected the requester Account to be restored');
   storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, scmGitIdentity: repositoryFilesPullRequestGitIdentity }, 1);
-  folders = { [ROOT]: null }; onMain = null; refuse = {}; machine.calls = [];
+  folders = { [ROOT]: null }; onMain = null; refuse = {}; commitRefusal = null; machine.calls = [];
   branch = { head: 'feat/saved-filters', headOid: OID.branch, detached: false };
   lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
   seedMachine();
@@ -109,15 +107,17 @@ beforeEach(async () => {
     if (refuse[actionId]) return refuse[actionId];
     switch (actionId) {
       case 'daemon.filesystem.readFile': return { success: true, content: base64(folders[folderOf(input.path)]!) };
-      case 'daemon.filesystem.writeFile': {
-        const folder = folderOf(input.path);
-        const there = folders[folder];
-        const holds = input.expectedHash === undefined || (input.expectedHash === null ? there === null : there !== null && input.expectedHash === sha(there!));
-        if (!holds) return { success: false, error: 'hash_mismatch', errorCode: 'hash_mismatch' };
-        folders[folder] = Buffer.from(String(input.content), 'base64').toString();
-        return { success: true, hash: sha(folders[folder]!) };
+      // As the Machine does: branch and commit first, then the file, then the write, then the commit.
+      case RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES: {
+        const request = ScmRepositoryFilesCurrentBranchInputV1Schema.parse(input);
+        const file = request.files[0]!;
+        const refused = (stage: 'write' | 'commit', errorCode: string, writtenPaths: string[] = []) => ({ kind: 'partial', stage, errorCode, writtenPaths });
+        if (request.baseBranch !== branch.head || request.baseCommit !== branch.headOid) return refused('write', 'COMMIT_HEAD_CHANGED');
+        const there = folders[request.cwd];
+        if (file.expectedHash !== (there === null ? null : sha(there!))) return refused('write', file.expectedHash === null ? 'expected_file_absent' : 'hash_mismatch');
+        folders[request.cwd] = String(file.content);
+        return commitRefusal ? refused('commit', commitRefusal, [file.path]) : { kind: 'commit', headCommit: OID.made, branchName: branch.head };
       }
-      case 'scm.commit.create': return { success: true, commitSha: OID.made };
       case 'scm.pullRequest.openForFiles': return { kind: 'pullRequest', headCommit: OID.made, branchName: 'try-ledger',
         pullRequest: { provider, number: 12, title: 'Add how to try Ledger', url: 'https://github.com/acme/ledger/pull/12', baseBranch: 'main', headBranch: 'try-ledger', state: 'open' } };
       default: throw new Error(`Unexpected Action ${actionId}`);
@@ -148,6 +148,7 @@ async function open(report: ReviewTryItReportV1 = REPORT) {
 }
 const acted = () => machine.calls.map(call => call.actionId);
 const inputOf = (actionId: string) => machine.calls.find(call => call.actionId === actionId)?.input;
+const fileOf = (call: number) => (machine.calls[call]?.input.files as { content: string; expectedHash: string | null }[])[0]!;
 const enabled = (screen: Awaited<ReturnType<typeof open>>) => { const { props } = screen.findHostByTestId('how-to-try:save')!; return !(props.disabled || props['aria-disabled'] || props.accessibilityState?.disabled); };
 
 it('writes and commits the new file only after the press, on the branch it names', async () => {
@@ -158,11 +159,11 @@ it('writes and commits the new file only after the press, on the branch it names
   expect(acted()).toEqual([]);
   await screen.pressByTestIdAsync('how-to-try:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:saved')).not.toBeNull());
-  expect(acted()).toEqual(['daemon.filesystem.writeFile', 'scm.commit.create']);
+  expect(acted()).toEqual([RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES]);
   expect(folders[ROOT]).toContain('name: try-ledger');
   expect(folders[ROOT]).toContain('Start with `pnpm dev --port 5173`. Sign in with `LEDGER_TEST_PASSWORD`.');
   expect(folders[ROOT]).toContain('http://localhost:5173');
-  expect(inputOf('scm.commit.create')).toMatchObject({ cwd: ROOT, expectedRef: 'refs/heads/feat/saved-filters', scope: { kind: 'paths', include: [PATH] } });
+  expect(inputOf(RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES)).toMatchObject({ cwd: ROOT, baseBranch: 'feat/saved-filters', baseCommit: OID.branch, files: [{ path: PATH, expectedHash: null }] });
 });
 
 it('uses the setup instructions and sanitized address, while excluding other review prose and URL operands', async () => {
@@ -198,7 +199,6 @@ it('does not overwrite a file that changed meanwhile, and reads it again', async
   await screen.pressByTestIdAsync('how-to-try:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:problem')).not.toBeNull());
   expect(folders[ROOT]).toBe(theirs);
-  expect(acted()).not.toContain('scm.commit.create');
   expect(enabled(screen)).toBe(false);
   await screen.pressByTestIdAsync('how-to-try:read-again');
   await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:changes')).not.toBeNull());
@@ -217,32 +217,43 @@ it('has nothing to commit when the file already says it all', async () => {
   expect(enabled(again)).toBe(false);
 });
 
-it('checks the written file again after a refused commit', async () => {
-  refuse['scm.commit.create'] = { success: false, errorCode: 'COMMIT_IDENTITY_REQUIRED', error: 'no identity' };
+it('changes nothing when the folder was switched to another branch meanwhile, and reads it again', async () => {
+  folders[ROOT] = THERE;
+  const screen = await open();
+  branch = { head: 'other', headOid: 'd'.repeat(40), detached: false };
+  await screen.pressByTestIdAsync('how-to-try:save');
+  await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:problem')).not.toBeNull());
+  expect(folders[ROOT]).toBe(THERE);
+  expect(enabled(screen)).toBe(false);
+  await screen.pressByTestIdAsync('how-to-try:read-again');
+  await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:changes')).not.toBeNull());
+  await screen.pressByTestIdAsync('how-to-try:save');
+  await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:saved')).not.toBeNull());
+  expect(machine.calls.at(-1)?.input).toMatchObject({ baseBranch: 'other', baseCommit: 'd'.repeat(40) });
+});
+
+it('commits the file it already wrote when the commit was refused', async () => {
+  commitRefusal = 'COMMIT_IDENTITY_REQUIRED';
   const screen = await open();
   await screen.pressByTestIdAsync('how-to-try:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:problem')).not.toBeNull());
   expect(screen.getTextContent()).toContain(t('errors.scmCommitIdentityRequired'));
   expect(screen.getTextContent()).toContain(`was left uncommitted: ${PATH}`);
-  refuse = {};
+  commitRefusal = null;
   await screen.pressByTestIdAsync('how-to-try:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:saved')).not.toBeNull());
-  expect(acted()).toEqual(['daemon.filesystem.writeFile', 'scm.commit.create', 'daemon.filesystem.writeFile', 'scm.commit.create']);
-  expect(machine.calls[2]?.input.expectedHash).toBe(sha(folders[ROOT]!));
+  expect(fileOf(1).expectedHash).toBe(sha(folders[ROOT]!));
 });
 
 it('leaves a later edit alone when retrying a refused commit', async () => {
-  refuse[RPC_METHODS.SCM_COMMIT_CREATE] = { success: false, errorCode: 'COMMIT_IDENTITY_REQUIRED', error: 'no identity' };
+  commitRefusal = 'COMMIT_IDENTITY_REQUIRED';
   const screen = await open();
   await screen.pressByTestIdAsync('how-to-try:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:problem')).not.toBeNull());
-  const written = folders[ROOT]!;
   folders[ROOT] = '# A later edit\n';
-  refuse = {};
+  commitRefusal = null;
   await screen.pressByTestIdAsync('how-to-try:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('how-to-try:read-again')).not.toBeNull());
-  expect(machine.calls[2]?.input.expectedHash).toBe(sha(written));
-  expect(acted().filter(method => method === RPC_METHODS.SCM_COMMIT_CREATE)).toHaveLength(1);
   expect(folders[ROOT]).toBe('# A later edit\n');
 });
 

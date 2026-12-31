@@ -120,7 +120,7 @@ export const reviewTests = createReviewTestTranslations({
         commit: 'Commit',
         openPullRequest: 'Open pull request',
         same: 'The file already says all of this',
-        changed: 'This file was changed meanwhile, so nothing was overwritten. Read it again to see what is there now',
+        changed: 'The file or the branch changed meanwhile, so nothing was written. Read it again to see what is there now',
         readAgain: 'Read again',
         committed: ({ branch }) => `Committed to ${branch}`,
         opened: ({ number }) => number === null ? 'The pull request is open' : `Pull request #${number} is open`,

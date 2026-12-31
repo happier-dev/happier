@@ -123,7 +123,7 @@ export const reviewTests = createReviewTestTranslations({
         commit: 'Сделать коммит',
         openPullRequest: 'Открыть pull request',
         same: 'В файле уже всё это есть',
-        changed: 'Файл тем временем изменился, поэтому ничего не перезаписано. Прочитайте его ещё раз, чтобы увидеть, что в нём сейчас',
+        changed: 'Файл или ветка тем временем изменились, поэтому ничего не записано. Прочитайте файл ещё раз, чтобы увидеть, что в нём сейчас',
         readAgain: 'Прочитать ещё раз',
         committed: ({ branch }) => `Коммит сделан в ${branch}`,
         opened: ({ number }) => number === null ? 'Pull request открыт' : `Pull request №${number} открыт`,

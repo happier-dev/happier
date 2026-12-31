@@ -123,7 +123,7 @@ export const reviewTests = createReviewTestTranslations({
         commit: 'Zatwierdź',
         openPullRequest: 'Otwórz pull request',
         same: 'Plik już to wszystko zawiera',
-        changed: 'Ten plik został w międzyczasie zmieniony, więc nic nie nadpisano. Odczytaj go ponownie, aby zobaczyć, co teraz zawiera',
+        changed: 'Plik lub gałąź zmieniły się w międzyczasie, więc nic nie zapisano. Odczytaj go ponownie, aby zobaczyć, co teraz zawiera',
         readAgain: 'Odczytaj ponownie',
         committed: ({ branch }) => `Zatwierdzono na ${branch}`,
         opened: ({ number }) => number === null ? 'Pull request jest otwarty' : `Pull request nr ${number} jest otwarty`,
