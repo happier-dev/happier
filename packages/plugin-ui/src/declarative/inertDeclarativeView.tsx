@@ -97,13 +97,14 @@ export function renderDeclarativeView(
   theme: HappierUiTheme,
   labels: InertDeclarativeLabels,
   tablePaging?: DeclarativeTablePaging,
+  localize = readDeclarativeText,
 ): ReactNode {
   return createElement(InertThemeContext.Provider, { value: theme }, renderDeclarativeNode(root, {
     tablePaging,
     host: createInertRenderingHost(labels),
     presentationTheme: theme,
     minimumTouchTarget: 0,
-    localize: readDeclarativeText,
+    localize,
     resolveAction: () => null,
     renderField: () => null,
     renderCollectionList: () => null,

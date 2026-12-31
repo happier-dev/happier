@@ -5647,6 +5647,61 @@ describe('PluginSurfacePlacementHost', () => {
         }
     });
 
+    it('names the Analytics Views Board chart’s direct source in German', async () => {
+        const { ANALYTICS_VIEWS_PLUGIN_ID: pluginId, ANALYTICS_VIEW_WIDGET_ID: surfaceId } =
+            await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const { WIDGET_ROLE } = await import('@/sync/domains/plugins/ui/widgetContract');
+        const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
+        const { PluginInlineSurfaceHost } = await import('./PluginSurfaceHost');
+        const { default: de } = await import('../../../../../../packages/plugins/analytics-views/src/i18n/de.json');
+        const { analyticsViewDocumentResource } = await import('../../../../../../packages/plugins/analytics-views/src/viewWidget');
+        const { createTestResourceInvocationContext } = await import('@happier-dev/plugin-sdk/testing');
+        const occurrenceId = 'analytics-view-widget-occurrence';
+        const rendererId = 'analytics-view-chart';
+        const translations = {
+            id: `translations:${pluginId}`, pluginId, occurrenceId,
+            contributionKind: 'translations', locales: ['de'], bundles: { de },
+        };
+        const target = primeExactTargetedContributions({
+            pluginId, occurrenceId,
+            projection: PluginProjectionV2Schema.parse({
+                v: 2, generation: 1, installedPackagesById: {},
+                familiesById: { pluginUi: { family: 'pluginUi', entriesById: { [translations.id]: translations } } },
+            }),
+        });
+        const projection = withMountedTargetPackage({
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            generation: 1,
+        }, target, { displayName: 'Data View', version: '1.0.0' });
+        const placement = reactNativeInlineSurfacePlacementFixture({
+            pluginId, surfaceId, rendererId, role: WIDGET_ROLE, target: { kind: 'app' },
+        }, occurrenceId);
+        const context = createTestResourceInvocationContext({
+            context: { kind: 'surface', mountInstanceKey: 'board-referrers', launchInput: { artifactId: 'referrers' } },
+            readAction: async () => ({ ok: true, result: {
+                title: 'Referrers', measure: 'events',
+                source: { kind: 'product-analytics', query: { operation: 'breakdown', input: { dimension: { kind: 'referrer' } } } },
+                chart: { style: 'bar', rows: [{ key: '__direct__', value: 10, partial: false }], hasMore: false },
+            } }),
+        });
+        const document = JSON.parse(String(await analyticsViewDocumentResource.runtime.read(context)));
+        const chart = document.root.children.find((child: { kind: string }) => child.kind === 'chart');
+        const renderer = { kind: 'declarative' as const, contributionId: rendererId, model: admittedDeclarativeModelFixture({
+            identity: { pluginId, localId: rendererId, occurrenceId }, visible: true,
+            root: { ...chart, path: 'root', order: 0 },
+        }) };
+        setPreferredLanguageFromSettings('de');
+        await preloadTranslations();
+        const screen = await renderScreen(<WidgetFrame testID="board-widget:referrers" title="Referrers"
+            frameStyle="card" placement="board" body={{ kind: 'content', children: <PluginInlineSurfaceHost
+                placement={{ ...placement, renderer }} inlineMount={{ role: WIDGET_ROLE, presentation: 'content' }}
+                machineId="machine-1" serverId="server-a" pluginUiProjection={projection} platform="web"
+            /> }} />);
+        const chartName = () => screen.tree.findAll(node => typeof node.props.accessibilityLabel === 'string')
+            .map(node => node.props.accessibilityLabel as string).find(label => label.startsWith('Events:'));
+        await vi.waitFor(() => expect(chartName() ?? screen.getTextContent()).toContain('Direkt'));
+    });
+
     it('captures installed declarative rendered values through the shared widget snapshot slot', async () => {
         const slot = createWidgetSnapshotCaptureSlot();
         const projection = declarativeDocumentProjection();

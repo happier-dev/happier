@@ -19,6 +19,7 @@
   "plugins.analyticsViews.text.dataView": "資料檢視",
   "plugins.analyticsViews.text.period": "期間",
   "plugins.analyticsViews.text.queryParameters": "查詢參數",
+  "plugins.analyticsViews.category.direct": "直接造訪",
   "plugins.analyticsViews.page.refresh": "重新整理",
   "plugins.analyticsViews.page.askAgent": "詢問代理程式",
   "plugins.analyticsViews.page.askPrompt": "幫我看懂這個資料檢視。",

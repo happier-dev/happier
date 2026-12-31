@@ -178,14 +178,14 @@ export function canEditAnalyticsViewChartV1(access: unknown): boolean {
     return access === 'owner' || access === 'edit';
 }
 
-export function isDatabaseQueryAnalyticsViewV1<View extends AnalyticsViewDefinitionV1>(view: View): view is Extract<View, {
+export function isDatabaseQueryAnalyticsViewV1<View extends ReturnType<typeof resolveViewDefinition>>(view: View): view is Extract<View, {
     source: { kind: 'database-query' };
 }> {
     return view.source.kind === 'database-query';
 }
 
 /** Resolve the period of a View that can supply an alert series. */
-export function resolveAnalyticsViewAlertSeriesV1(view: AnalyticsViewDefinitionV1) {
+export function resolveAnalyticsViewAlertSeriesV1(view: ReturnType<typeof resolveViewDefinition>) {
     if (isDatabaseQueryAnalyticsViewV1(view)) {
         const series = view.presentation.series;
         return series === undefined
@@ -258,6 +258,20 @@ export function encodeAnalyticsViewArtifact(definition: AnalyticsViewDefinitionI
     };
 }
 
+function openAnalyticsViewBody(body: string) {
+    return ViewArtifactBodyV1Schema.parse(JSON.parse(body));
+}
+
+/** The check offer only needs the opened View body; its authority is admitted on press. */
+export function canWatchAnalyticsViewBodyV1(body: unknown): boolean {
+    if (typeof body !== 'string') return false;
+    try {
+        return resolveAnalyticsViewAlertSeriesV1(resolveViewDefinition(openAnalyticsViewBody(body))).ok;
+    } catch {
+        return false;
+    }
+}
+
 export function openAnalyticsViewArtifact(artifact: OpenedArtifact | null): SavedAnalyticsViewV1 {
     if (!artifact || artifact.header.kind !== ANALYTICS_VIEW_ARTIFACT_KIND_V1) {
         throw new PluginError({ code: 'analytics_view_not_found' });
@@ -265,7 +279,7 @@ export function openAnalyticsViewArtifact(artifact: OpenedArtifact | null): Save
     const title = AnalyticsViewTitleV1Schema.safeParse(artifact.header.title);
     if (!title.success || typeof artifact.body !== 'string') throw new PluginError({ code: 'analytics_view_invalid' });
     try {
-        const definition = ViewArtifactBodyV1Schema.parse(JSON.parse(artifact.body));
+        const definition = openAnalyticsViewBody(artifact.body);
         const { artifactId, ownerAccountId, access, publicAudience, sharedWithTeamScope, revision } = artifact;
         return { ...resolveViewDefinition(definition), v: definition.v, hostedDataViewId: definition.hostedDataViewId,
             title: title.data, artifactId, ownerAccountId, access, publicAudience, revision,

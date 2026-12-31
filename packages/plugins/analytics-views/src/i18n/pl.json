@@ -19,6 +19,7 @@
   "plugins.analyticsViews.text.dataView": "Widok danych",
   "plugins.analyticsViews.text.period": "Okres",
   "plugins.analyticsViews.text.queryParameters": "Parametry zapytania",
+  "plugins.analyticsViews.category.direct": "Bezpośrednio",
   "plugins.analyticsViews.page.refresh": "Odśwież",
   "plugins.analyticsViews.page.askAgent": "Zapytaj agenta",
   "plugins.analyticsViews.page.askPrompt": "Pomóż mi zrozumieć ten widok danych.",

@@ -19,6 +19,7 @@
   "plugins.analyticsViews.text.dataView": "数据视图",
   "plugins.analyticsViews.text.period": "周期",
   "plugins.analyticsViews.text.queryParameters": "查询参数",
+  "plugins.analyticsViews.category.direct": "直接访问",
   "plugins.analyticsViews.page.refresh": "刷新",
   "plugins.analyticsViews.page.askAgent": "询问智能体",
   "plugins.analyticsViews.page.askPrompt": "帮我看懂这个数据视图。",

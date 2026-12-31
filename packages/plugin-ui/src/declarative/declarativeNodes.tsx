@@ -18,6 +18,7 @@ import { HappierStatus } from '../presentation/status/Status.js';
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
 import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor, type HappierTone } from '../presentation/semantics.js';
 import type { HappierUiAccessibility, HappierUiTheme } from '../environment/index.js';
+import { readPluginDeclarativeChartCategoryLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginDeclarativeCountedGroupStateV1, PluginDeclarativeCountedGroupsNodeV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiDeclarativeNodeV2 as PluginDeclarativeNodeV2, PluginUiDeclarativeToneV2 as PluginDeclarativeToneV2 } from '@happier-dev/plugin-sdk/ui';
 type PluginDeclarativeStateV2 = Extract<PluginDeclarativeNodeV2, { kind: 'state' }>['state'];
@@ -523,6 +524,10 @@ function renderParsedDeclarativeData(
         }
         const rows = paging?.rows ?? readPluginDeclarativeDataRowsV1(data, node.rows);
         if (node.kind === 'chart') {
+            const categoryLabel = (row: unknown) => {
+                const label = readPluginDeclarativeChartCategoryLabelV1(node, row);
+                return label === undefined ? {} : { label: context.localize(label) };
+            };
             // Each bucket opens the host's lens, the same owner its Usage charts use.
             const renderPlotOverlay = context.host.renderSeriesLens;
             if ('series' in node) {
@@ -532,8 +537,8 @@ function renderParsedDeclarativeData(
                     const name = String(readPluginDeclarativeDataFieldV1(row, node.series));
                     let entry = series.get(name);
                     if (!entry) { entry = { id: name, label: name, points: [] }; series.set(name, entry); }
-                    const point = createHappierSeriesCategoryPoint(
-                        readPluginDeclarativeDataFieldV1(row, node.x), Number(readPluginDeclarativeDataFieldV1(row, node.value)));
+                    const point = { ...createHappierSeriesCategoryPoint(
+                        readPluginDeclarativeDataFieldV1(row, node.x), Number(readPluginDeclarativeDataFieldV1(row, node.value))), ...categoryLabel(row) };
                     entry.points.push(point);
                     if (!categories.has(point.id)) categories.set(point.id, point);
                 }
@@ -554,7 +559,7 @@ function renderParsedDeclarativeData(
                 {...(node.partial ? { partialLabel: context.localize(node.partial.label) } : {})}
                 points={rows.map((row) => {
                     const x = readPluginDeclarativeDataFieldV1(row, node.x);
-                    return { x: typeof x === 'boolean' ? String(x) : x, y: Number(readPluginDeclarativeDataFieldV1(row, node.y)),
+                    return { x: typeof x === 'boolean' ? String(x) : x, y: Number(readPluginDeclarativeDataFieldV1(row, node.y)), ...categoryLabel(row),
                         ...(node.partial ? { partial: readPluginDeclarativeDataFieldV1(row, node.partial.field) === true } : {}) };
                 })} />;
         }

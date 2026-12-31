@@ -19,6 +19,7 @@
   "plugins.analyticsViews.text.dataView": "データビュー",
   "plugins.analyticsViews.text.period": "期間",
   "plugins.analyticsViews.text.queryParameters": "クエリパラメーター",
+  "plugins.analyticsViews.category.direct": "直接アクセス",
   "plugins.analyticsViews.page.refresh": "更新",
   "plugins.analyticsViews.page.askAgent": "エージェントに聞く",
   "plugins.analyticsViews.page.askPrompt": "このデータビューの内容を説明してください。",

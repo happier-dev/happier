@@ -45,6 +45,7 @@
     "project:finite": "node --conditions=happier-source --import ../../cli-common/registerSourceRuntime.mjs --experimental-strip-types ../../../apps/cli/scripts/build-owned/checkBundledPluginWorkspace.mjs"
   },
   "dependencies": {
+    "@happier-dev/analytics": "0.1.0",
     "@happier-dev/database-protocol": "0.0.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0"

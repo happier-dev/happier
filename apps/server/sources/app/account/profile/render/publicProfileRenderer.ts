@@ -14,7 +14,7 @@ import { buildHappierSeriesPath, createHappierPeriodReading, createHappierSeries
 import { createPlanetDots, createPlanetScene, planetLightForProgress } from '@happier-dev/brand/planet';
 import { registryKindWordEn } from '@happier-dev/protocol/registries/registryKindCopy';
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
-import { isPluginDeclarativeDataNodeV1, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1, type PluginDeclarativeCountedGroupStateV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
+import { isPluginDeclarativeDataNodeV1, readPluginDeclarativeChartCategoryLabelV1, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1, type PluginDeclarativeCountedGroupStateV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import type { ReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { createPublicProfileTheme, PUBLIC_PROFILE_TYPOGRAPHY, PUBLIC_PROFILE_PALETTES } from './publicProfileEnvironment';
@@ -205,7 +205,10 @@ function renderReportNode(node: unknown, itemKey: string, charts: ReportChart[])
                     const group = groups.get(id) ?? { id, label: namedSeries ? id : label, points: [] };
                     const annotation = partial && readPluginDeclarativeDataFieldV1(row, partial.field) === true
                         ? resolvePluginLocalizedStringV2Text(partial.label) : undefined;
-                    group.points.push({ ...createHappierSeriesCategoryPoint(coordinate, value), ...(annotation ? { annotation } : {}) });
+                    const category = readPluginDeclarativeChartCategoryLabelV1(record, row);
+                    group.points.push({ ...createHappierSeriesCategoryPoint(coordinate, value),
+                        ...(category === undefined ? {} : { label: resolvePluginLocalizedStringV2Text(category) }),
+                        ...(annotation ? { annotation } : {}) });
                     groups.set(id, group);
                 }
                 const series = [...groups.values()];
@@ -217,7 +220,7 @@ function renderReportNode(node: unknown, itemKey: string, charts: ReportChart[])
                         namedSeries ? createElement('h4', null,
                             createElement('span', { 'aria-hidden': true, style: { color: REPORT_SERIES_COLORS[seriesIndex % REPORT_SERIES_COLORS.length] } }, '\u25A0 '), entry.label) : null,
                         createElement('ul', null, entry.points.map((point, index) => {
-                            const coordinate = readPeriod?.(point.x) ?? String(point.x);
+                            const coordinate = point.label ?? readPeriod?.(point.x) ?? String(point.x);
                             const annotation = point.annotation && !coordinate.endsWith(` ${point.annotation}`)
                                 ? point.annotation.startsWith('(') ? ` ${point.annotation}` : ` (${point.annotation})` : '';
                             const value = point.y === null ? '' : formatReportValue(point.y);

@@ -3,7 +3,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../../contributionIdentity.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../../actions/jsonSchemaValidation.js';
-import { PluginJsonSchemaV2Schema, PluginJsonValueV2Schema, PluginLocalizedStringV2Schema, type PluginJsonSchemaV2 } from '../publicTypes.js';
+import { PluginJsonSchemaV2Schema, PluginJsonValueV2Schema, PluginLocalizedStringV2Schema, type PluginJsonSchemaV2, type PluginJsonValueV2 } from '../publicTypes.js';
 
 export const PluginDeclarativeDataFieldV1Schema = lazyZodSchema(() => z.strictObject({
   path: z.array(z.string().check(z.minLength(1))), type: z.enum(['string', 'number', 'boolean']),
@@ -138,6 +138,15 @@ function readPluginDeclarativeDataPathV1(value: unknown, path: readonly string[]
     current = (current as Readonly<Record<string, unknown>>)[key];
   }
   return current;
+}
+
+/** A value chart may name a category separately from the value that identifies it. */
+export function readPluginDeclarativeChartCategoryLabelV1(node: z.infer<typeof PluginDeclarativeChartNodeV1Schema>, row: unknown) {
+  if (node.x.period || node.data.kind !== 'value') return undefined;
+  const label = readPluginDeclarativeDataPathV1(row, ['categoryLabel']);
+  if (label === undefined) return undefined;
+  const parsed = PluginLocalizedStringV2Schema.safeParse(label);
+  return parsed.success ? parsed.data : undefined;
 }
 
 export function readPluginDeclarativeDataFieldV1(value: unknown, field: PluginDeclarativeDataFieldV1): string | number | boolean {
@@ -282,14 +291,22 @@ export function freezePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNod
     };
   }
   if (node.kind === 'chart') {
+    const category = (row: unknown): Record<string, PluginJsonValueV2> => {
+      const fields: Record<string, PluginJsonValueV2> = { x: readPluginDeclarativeDataFieldV1(row, node.x) };
+      const label = readPluginDeclarativeChartCategoryLabelV1(node, row);
+      if (label !== undefined) fields.categoryLabel = typeof label === 'string' ? label : {
+        key: label.key, fallback: label.fallback, ...(label.params === undefined ? {} : { params: label.params }),
+      };
+      return fields;
+    };
     if ('y' in node) return {
       ...node, data: { kind: 'value', value: rows.map(row => ({
-        x: readPluginDeclarativeDataFieldV1(row, node.x), y: readPluginDeclarativeDataFieldV1(row, node.y),
+        ...category(row), y: readPluginDeclarativeDataFieldV1(row, node.y),
         ...(node.partial ? { partial: readPluginDeclarativeDataFieldV1(row, node.partial.field) } : {}),
       })) }, rows: [], x: { ...node.x, path: ['x'] }, y: { path: ['y'], type: 'number' },
       ...(node.partial ? { partial: { ...node.partial, field: { path: ['partial'], type: 'boolean' } } } : {}),
     };
-    return { ...node, data: { kind: 'value', value: rows.map(row => ({ x: readPluginDeclarativeDataFieldV1(row, node.x),
+    return { ...node, data: { kind: 'value', value: rows.map(row => ({ ...category(row),
       series: readPluginDeclarativeDataFieldV1(row, node.series), value: readPluginDeclarativeDataFieldV1(row, node.value) })) },
       rows: [], x: { ...node.x, path: ['x'] }, series: { path: ['series'], type: 'string' }, value: { path: ['value'], type: 'number' } };
   }

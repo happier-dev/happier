@@ -19,6 +19,7 @@
   "plugins.analyticsViews.text.dataView": "Vista de dados",
   "plugins.analyticsViews.text.period": "Período",
   "plugins.analyticsViews.text.queryParameters": "Parâmetros da consulta",
+  "plugins.analyticsViews.category.direct": "Direto",
   "plugins.analyticsViews.page.refresh": "Atualizar",
   "plugins.analyticsViews.page.askAgent": "Perguntar ao agente",
   "plugins.analyticsViews.page.askPrompt": "Ajude-me a entender esta vista de dados.",

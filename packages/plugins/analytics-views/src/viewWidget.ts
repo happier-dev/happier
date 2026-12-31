@@ -1,3 +1,4 @@
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/analytics/attribution';
 import {
     ANALYTICS_VIEW_HOSTED_DETAIL_RESOURCE_ID_V1, ANALYTICS_VIEW_HOSTED_DOCUMENT_RESOURCE_ID_V1, AnalyticsViewRevisionV1Schema,
 } from '@happier-dev/database-protocol/v1';
@@ -75,16 +76,30 @@ function chartNode(label: string, style: AnalyticsViewChart['style'], rows: Anal
     } satisfies PluginUiDeclarativeNodeV2;
 }
 
-function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart, axis: 'period' | 'category') {
-    const rows: Array<AnalyticsViewChart['rows'][number]> = [];
+const directSourceLabel = { key: 'plugins.analyticsViews.category.direct', fallback: 'Direct' } as const;
+
+function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart,
+    axis: 'period' | 'category' | 'referrer',
+) {
+    const rows: Array<AnalyticsViewChart['rows'][number] & { categoryLabel?: typeof directSourceLabel }> = [];
     const partial = chart.rows.some(row => row.partial);
     // Reserve room for the source coverage label before filling rows.
     const more: PluginUiDeclarativeNodeV2 = { kind: 'text', text: chart.hasMore
         ? 'More results are available from the source.' : 'Some results are unavailable.' };
-    const children: PluginUiDeclarativeNodeV2[] = [title, chartNode(label, chart.style, rows, partial, axis), more, ...about];
+    const children: PluginUiDeclarativeNodeV2[] = [title, chartNode(label, chart.style, rows, partial, axis === 'period' ? 'period' : 'category'), more, ...about];
     const document = widgetDocument(children);
     let { bytesRemaining, valuesRemaining } = documentBudget(document);
     for (const point of chart.rows) {
+        if (axis === 'referrer' && point.key === ANALYTICS_DIRECT_SOURCE_KEY) {
+            const labeled = { ...point, categoryLabel: directSourceLabel };
+            const { bytes, values } = measureDatabaseStatementTableJson(labeled);
+            const rowBytes = bytes + Number(rows.length !== 0);
+            if (values > valuesRemaining || rowBytes > bytesRemaining) break;
+            rows.push(labeled);
+            valuesRemaining -= values;
+            bytesRemaining -= rowBytes;
+            continue;
+        }
         const values = 4;
         // Exact UTF-8 byte length of JSON.stringify({ key, value, partial }):
         // {"key": (7) + keyBytes + ,"value": (9) + valueBytes + ,"partial": (11) + (4|5) + } (1) = 28 + ...
@@ -146,7 +161,7 @@ function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginCont
         function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, page: AnalyticsViewPage, detail: AnalyticsViewDetail,
             canEditChart = false, failureCode?: typeof databaseViewQueryFailure.code) {
             return JSON.stringify(detailPage ? { document, page, detail, ...(canEditChart ? { canEditChart } : {}),
-                ...(failureCode === undefined ? {} : { failureCode }) } : document);
+                ...(failureCode === undefined ? {} : { failureCode }), ...(watchable === undefined ? {} : { watchable }) } : document);
         }
         const outcome = await read(readAction, { ...viewBinding, ...(tablePage ? { page: tablePage } : {}),
             ...(pricing === undefined ? {} : { pricing }), includeTrust: true }, { signal });
@@ -160,6 +175,8 @@ function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginCont
             });
         }
         const value = outcome.result;
+        const watchable = value && typeof value === 'object' && 'watchable' in value && typeof value.watchable === 'boolean'
+            ? value.watchable : undefined;
         if (isPluginActionApprovalRequestCreated(value)) {
             throw new PluginError({ code: 'analytics_view_source_approval_required', details: value });
         }
@@ -185,7 +202,8 @@ function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginCont
             const { query } = source;
             const about: PluginUiDeclarativeNodeV2[] = [{ kind: 'text', text: 'Source: Product Analytics' }];
             const observation = addSourceObservation(about, observedAtMs);
-            const { document, page } = renderChart({ kind: 'text', text: value.title }, [...about, ...openView], productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
+            const axis = query.operation !== 'breakdown' ? 'period' : query.input.dimension.kind === 'referrer' ? 'referrer' : 'category';
+            const { document, page } = renderChart({ kind: 'text', text: value.title }, [...about, ...openView], productMeasureLabels[measure], chart, axis);
             if (!detailPage) return JSON.stringify(document);
             return resourceContent(document, { title: value.title, ...page }, {
                 sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],

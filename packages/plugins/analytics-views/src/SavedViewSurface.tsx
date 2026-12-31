@@ -5,7 +5,7 @@ import {
     Screen, ScrollArea, Stack, Text, useHappierPageName, usePluginTheme, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
     type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { renderDeclarativeView } from '@happier-dev/plugin-ui/declarative';
+import { createDeclarativeTextResolver, renderDeclarativeView } from '@happier-dev/plugin-ui/declarative';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { projectPluginActionRejectionV1, type PluginActionExecution, type PluginUiResourceError } from '@happier-dev/plugin-ui/hostApi';
 
@@ -74,6 +74,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     const [chartOpenFailure, setChartOpenFailure] = useState<PluginActionExecution>({ status: 'idle' });
     const name = result?.page.title;
     useHappierPageName(name);
+    const localize = useMemo(() => createDeclarativeTextResolver(t), [t]);
     const nodes = result?.page.children;
     // One value per answer: the rows a person already loaded belong to it, and stay until the next answer.
     const content = useMemo(() => nodes && stackOf(localizeAnalyticsViewData(nodes, locale, t)), [nodes, locale, t]);
@@ -144,8 +145,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
                 {error || queryFailed ? null : <Button title={t('plugins.analyticsViews.page.refresh', 'Refresh')} variant="secondary" onPress={refresh} />}
                 {queryFailed ? null : <Button title={t('plugins.analyticsViews.page.askAgent', 'Ask agent')} variant="secondary" disabled={opening} onPress={askAgent} />}
                 {queryFailed || name === undefined ? null : <>
-                    <Button title={t('plugins.analyticsViews.page.check', 'Tell me when…')} variant="secondary"
-                        onPress={() => openForm('check', name)} />
+                    {result.watchable ? <Button title={t('plugins.analyticsViews.page.check', 'Tell me when…')} variant="secondary"
+                        onPress={() => openForm('check', name)} /> : null}
                     <Button title={t('plugins.analyticsViews.page.schedule', 'Schedule')} variant="secondary" onPress={() => openForm('schedule', name)} />
                 </>}
                 {canEditChart ? <Button title={t('plugins.analyticsViews.page.editChart', 'Edit chart')} variant="secondary" onPress={openChartEditor} /> : null}
@@ -166,7 +167,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
                 more: t('plugins.analyticsViews.page.moreAtSource', 'More results are available from the source.'),
                 loadMore: t('plugins.analyticsViews.page.loadMore', 'Load more'),
                 failed: t('plugins.analyticsViews.page.loadMoreFailed', 'Couldn’t load more results.'),
-            } : undefined)}</ContentInset>}
+            } : undefined, localize)}</ContentInset>}
             {page.described && detail.sourceRevision !== undefined ? <ContentInset><Text variant="meta" tone="secondary"
                 value={t('plugins.analyticsViews.page.revision', 'Saved query revision {revision}', { revision: String(detail.sourceRevision) })} /></ContentInset> : null}
         </>}

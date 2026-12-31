@@ -6,7 +6,7 @@ import { StackedSeriesChart, type StackedSeriesChartProps } from './StackedSerie
 export type HappierDataChartProps = Readonly<{
   label: string;
   style: 'bar' | 'line';
-  points: readonly (HappierDataPoint & { partial?: boolean })[];
+  points: readonly (HappierDataPoint & { label?: string; partial?: boolean })[];
   partialLabel?: string;
   /** The x axis is time: each `x` that is a UTC instant starts a period and reads as its date. */
   period?: boolean;

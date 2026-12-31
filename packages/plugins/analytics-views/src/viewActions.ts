@@ -1,5 +1,5 @@
 import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, AnalyticsViewRevisionV1Schema, AnalyticsViewSourceEstimateV1Schema,
-    canEditAnalyticsViewChartV1, DataViewRefV1Schema, resolveAnalyticsViewHostedSourceV1, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
+    canEditAnalyticsViewChartV1, DataViewRefV1Schema, resolveAnalyticsViewAlertSeriesV1, resolveAnalyticsViewHostedSourceV1, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionDefinition, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
@@ -45,7 +45,8 @@ const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
 const artifactRef = { artifactId: AnalyticsViewArtifactIdV1Schema };
 const viewResult = { title: text, source: DataViewRefV1Schema };
-const observedView = { ...viewResult, observedAtMs: defineProtocolNumber() };
+const observedView = { ...viewResult, observedAtMs: defineProtocolNumber(),
+    watchable: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional() };
 const preserve = { policy: 'additive-open/preserve' } as const;
 
 const listResult = defineProtocolUnion([ProtocolArtifactListOutputV1Schema, ProtocolActionApprovalRequestCreatedResultSchema]);
@@ -139,6 +140,7 @@ export function createAnalyticsViewReadAction(queryReadAction: PluginContributio
             if (hostedOnly && (preview || resolveAnalyticsViewHostedSourceV1(view.source).kind !== 'analytics_view')) {
                 throw new PluginError({ code: 'analytics_view_invalid' });
             }
+            const checkOffer = !preview && includeTrust ? { watchable: resolveAnalyticsViewAlertSeriesV1(view).ok } : {};
             const parameters = 'parameters' in input ? input.parameters : undefined;
             const pricing = input.pricing;
             const { caller } = context;
@@ -152,7 +154,8 @@ export function createAnalyticsViewReadAction(queryReadAction: PluginContributio
             if (!isDatabaseQueryAnalyticsViewV1(view)) {
                 if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
                 if (pricing?.kind === 'estimate') return { kind: 'source-estimate' };
-                return projectReadResult(await readProductAnalyticsChart(view, context, range, mounted));
+                const product = await readProductAnalyticsChart(view, context, range, mounted);
+                return projectReadResult('chart' in product ? { ...product, ...checkOffer } : product);
             }
             const chartRange = range && view.presentation.kind === 'chart';
             const continuationDemand = cursor?.kind === 'rerun' ? cursor.demand : undefined;
@@ -193,7 +196,7 @@ export function createAnalyticsViewReadAction(queryReadAction: PluginContributio
                 ...(result.cost === undefined ? {} : { cost: result.cost }) };
             const trustStatus = includeTrust ? result.provenance?.status : undefined;
             const data = {
-                title: view.title, source: view.source, observedAtMs: context.invokedAtMs,
+                title: view.title, source: view.source, observedAtMs: context.invokedAtMs, ...checkOffer,
                 ...retainViewSourceBillingOperand(context.caller, result.cost, operand),
                 ...(trustStatus === undefined ? {} : { trustStatus }),
             };

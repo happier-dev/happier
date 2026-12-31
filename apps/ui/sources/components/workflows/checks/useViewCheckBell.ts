@@ -1,6 +1,9 @@
 import * as React from 'react';
+import { canWatchAnalyticsViewBodyV1 } from '@happier-dev/database-protocol/v1';
 import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
 
+import { useArtifactBody } from '@/components/artifacts/useArtifactBody';
+import { useArtifact } from '@/sync/store/hooks';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { WidgetFrameBell } from '@/components/widgets/frame/WidgetFrame';
 import { readWidgetViewId } from '@/components/widgets/frame/widgetFrameTitle';
@@ -19,7 +22,12 @@ export function useViewCheckBell(instance: WidgetInstanceV1 | null, name: string
     const { sets, readCurrentSets } = useWorkflowTriggerSets(ACCOUNT_INLINE, undefined, { demanded: artifactId !== null });
     const router = useRouter();
     const active = React.useMemo(() => artifactId !== null && readViewChecks(sets, artifactId).length > 0, [sets, artifactId]);
-    return React.useMemo(() => artifactId === null ? undefined : {
+    const offeredId = active ? null : artifactId;
+    const artifact = useArtifact(offeredId);
+    const opened = useArtifactBody(offeredId ?? '', artifact, { readMissing: offeredId !== null });
+    const view = opened.result?.artifact ?? artifact;
+    const watchable = React.useMemo(() => view?.isDecrypted === true && canWatchAnalyticsViewBodyV1(view.body), [view]);
+    return React.useMemo(() => artifactId === null || (!active && !watchable) ? undefined : {
         active,
         label: active ? t('viewChecks.openCheck', { name }) : t('viewChecks.open'),
         ...(active ? {} : { hint: t('viewChecks.openHint') }),
@@ -52,5 +60,5 @@ export function useViewCheckBell(instance: WidgetInstanceV1 | null, name: string
             const { showViewCheckSheet } = await import('./ViewCheckSheet');
             if (!lifetime || lifetime.isCurrent()) showViewCheckSheet({ artifactId, name });
         },
-    }, [artifactId, active, name, readCurrentSets, router]);
+    }, [artifactId, active, name, readCurrentSets, router, watchable]);
 }

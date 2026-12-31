@@ -23,7 +23,7 @@ import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { WidgetSetupPopover } from '@/components/widgets/add/WidgetSetupPopover';
 import { createWidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
-import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainArtifactHomeFixture, seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 
 import { BoardByStatus } from './byStatus/BoardByStatus';
@@ -484,7 +484,7 @@ describe('WorkBoard widgets', () => {
         expect(b.board().widgets?.map(widget => widget.instance.id)).toEqual(['c1']);
     });
 
-    it('offers "Tell me when…" on a saved Data View’s widget, and on no other', async () => {
+    it('offers "Tell me when…" only on the widget whose saved Data View supplies a period series', async () => {
         const { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
         const { Modal } = await import('@/modal');
         // The window loads with the first press; here it is loaded before, so the press alone is timed.
@@ -493,15 +493,32 @@ describe('WorkBoard widgets', () => {
         onTestFinished(() => show.mockRestore());
         const ORDERS: WidgetCandidate = { ...NOTES, surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID },
             key: `${ANALYTICS_VIEWS_PLUGIN_ID}/${ANALYTICS_VIEW_WIDGET_ID}`, title: 'Data View' };
+        const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const rowsBefore = Object.values(storage.getState().artifacts);
+        onTestFinished(() => seedAdmittedArtifactRows(rowsBefore, storage));
+        const input = { serverId: 'home-a', environmentId: 'prod', since: 0, until: 3_600_000 };
+        const view = (id: string, query: Extract<Parameters<typeof encodeAnalyticsViewArtifact>[0]['source'], { kind: 'product-analytics' }>['query']) => ({
+            ...encodeAnalyticsViewArtifact({ title: id, source: { kind: 'product-analytics', query }, presentation: { kind: 'chart', measure: 'events' } }),
+            id, ownerAccountId: 'account-a', access: 'owner' as const, publicAudience: 'none' as const,
+            isDecrypted: true as const, seq: 1, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1,
+        });
+        seedAdmittedArtifactRows([
+            view('daily-orders', { operation: 'trend', input: { ...input, bucketMs: 3_600_000 } }),
+            view('order-sources', { operation: 'breakdown', input: { ...input, dimension: { kind: 'referrer' }, limit: 10 } }),
+        ], storage);
         const orders = placement({ ...copy('orders', ORDERS), displayName: 'Orders', bindings: { artifactId: { kind: 'value', value: 'daily-orders' } } });
+        const sources = placement({ ...copy('sources', ORDERS), displayName: 'Sources', bindings: { artifactId: { kind: 'value', value: 'order-sources' } } });
         const notes = placement(copy('notes', NOTES));
-        const b = boardStore(boardWith([orders, notes]));
+        const b = boardStore(boardWith([orders, sources, notes]));
         await b.store.refresh();
         const screen = await renderScreen(<>
-            <BoardWidgetCard boardId="b1" placement={orders} scope={surface} descriptor={ORDERS} size={orders.size} index={0} count={2} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:orders" />
-            <BoardWidgetCard boardId="b1" placement={notes} scope={surface} descriptor={NOTES} size={notes.size} index={1} count={2} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:notes" />
+            <BoardWidgetCard boardId="b1" placement={orders} scope={surface} descriptor={ORDERS} size={orders.size} index={0} count={3} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:orders" />
+            <BoardWidgetCard boardId="b1" placement={sources} scope={surface} descriptor={ORDERS} size={sources.size} index={1} count={3} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:sources" />
+            <BoardWidgetCard boardId="b1" placement={notes} scope={surface} descriptor={NOTES} size={notes.size} index={2} count={3} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:notes" />
         </>, { wrapper: Wrapper });
         expect(screen.findHostByTestId('board-widget:notes.bell')).toBeNull();
+        expect(screen.findHostByTestId('board-widget:sources.bell')).toBeNull();
         await screen.pressByTestIdAsync('board-widget:orders.bell');
         await vi.waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { artifactId: 'daily-orders', name: 'Orders' } })));
     });
