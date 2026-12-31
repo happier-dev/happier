@@ -958,11 +958,24 @@ describe('Social scheduled publication', () => {
             siteId: 'site-1', cloudCredential,
             parts: [{ text: 'Original' }], scheduledAt: 2000,
         }, fixture.context(1000));
-        expect(fixture.automations.get(automationId)).not.toHaveProperty('project');
+        const stored = fixture.automations.get(automationId);
+        expect(stored).not.toHaveProperty('project');
+        expect(stored?.context.display).toMatchObject({ description: 'Original' });
+        fixture.trigger.mockClear();
         await social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({ account, scheduledPostId,
             parts: [{ text: 'Edited' }], scheduledAt: 3000,
         }, fixture.context(1500));
         expect(fixture.cloudPosts.get(scheduledPostId)?.value).toMatchObject({ parts: [{ text: 'Edited' }], scheduledAt: 3000 });
+        const updates = fixture.trigger.mock.calls.filter(([actionId]) => actionId === 'workflow.trigger.update');
+        expect(updates).toHaveLength(1);
+        expect(updates[0]?.[1]).toMatchObject({ automationId, patch: { enabled: true,
+            trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 3000 } },
+            display: { name: 'Publish scheduled social post', description: 'Edited' },
+            cloudGrowth: { jobKind: 'social_publish', scheduledPostId },
+        } });
+        expect(fixture.automations.get(automationId)?.context).toEqual({ ...stored?.context,
+            display: { name: 'Publish scheduled social post', description: 'Edited' },
+        });
     });
     it('publishes an admitted manual Cloud occurrence before the scheduled time', async () => {
         const fixture = harness();
@@ -1791,10 +1804,13 @@ describe('Social scheduled publication', () => {
         const host = await fixture.actionHost();
         const scheduledAt = Date.now() + 60_000;
         try {
+            expect(fixture.automations.get(automationId)?.context.display).toMatchObject({ description: 'Ready to ship' });
             await host.invokeAction('scheduled-update', { scheduledPostId, account, parts: [{ text: 'Edited' }], scheduledAt }, fixture.context(3000));
             expect((await fixture.store.get(scheduledPostId))?.value).toMatchObject({ scheduledAt, automationId, parts: [{ text: 'Edited' }] });
             expect(fixture.trigger).toHaveBeenLastCalledWith('workflow.trigger.update', expect.objectContaining({
-                automationId, triggerId: 'schedule-trigger', patch: { enabled: true, trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt }, advanceRevision: true } },
+                automationId, triggerId: 'schedule-trigger', patch: expect.objectContaining({
+                    enabled: true, trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt }, advanceRevision: true },
+                }),
             }), expect.anything());
             await social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(scheduledAt + 1, true));
             expect(JSON.parse(String(fixture.calls[0]?.body))).toMatchObject({ text: 'Ready to ship' });
@@ -1803,6 +1819,7 @@ describe('Social scheduled publication', () => {
                 fixture.context(scheduledAt + 1, true, 1, scheduledAt));
             expect(JSON.parse(String(fixture.calls[1]?.body))).toMatchObject({ text: 'Edited' });
             expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
+            expect(fixture.automations.get(automationId)?.context.display).toMatchObject({ description: 'Edited' });
         } finally { await host.dispose(); }
     });
 

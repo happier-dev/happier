@@ -418,10 +418,12 @@ export async function updateScheduleDraft(request: ReturnType<typeof updateInput
                 }
             }
             const [anchor, ...additional] = (pin ? movingRows : rows).map(({ rowId }) => rowId);
+            const draftsById = new Map(drafts.map(({ previous, nextDraft }) => [previous.rowId, nextDraft]));
             const result = await services.actions.execute('workflow.trigger.update', {
                 automationId: automation.automationId, triggerId: trigger.id, expectedRevision: automation.revision,
                 patch: { enabled: true,
                     trigger: { kind: 'schedule' as const, schedule: { kind: 'once' as const, scheduledAt: nextScheduledAt }, advanceRevision: true as const },
+                    ...(editsCopy ? { display: scheduledDisplay(movingRows.map(({ rowId }) => draftsById.get(rowId)!)) } : {}),
                     ...(row.siteId === undefined ? {} : { cloudGrowth: { siteId: row.siteId, teamId: row.teamId ?? null,
                         jobKind: 'social_publish' as const, scheduledPostId: anchor!, mediaHandoffs,
                         ...(additional.length ? { additionalScheduledPostIds: additional } : {}) } }),

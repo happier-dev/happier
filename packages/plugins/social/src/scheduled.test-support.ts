@@ -29,7 +29,7 @@ export function harness(respond: (request: HttpRequest) => unknown = () => ({ da
     const calls: HttpRequest[] = [];
     const cloudPosts = new Map<string, { value: ReturnType<typeof scheduledPosts.schema.parse>; revision: number }>();
     const automations = new Map<string, { automationId: string; revision: number; enabled: boolean; inputs: unknown;
-        context: { inputs: unknown; inlineDefinition?: unknown };
+        context: { inputs: unknown; inlineDefinition?: unknown; display?: unknown };
         triggers: { id: string; revision: number; [key: string]: unknown }[] }>();
     const workflows = new Map<string, string>();
     let bytes = Uint8Array.of(1, 2, 3);
@@ -115,6 +115,7 @@ export function harness(respond: (request: HttpRequest) => unknown = () => ({ da
             const current = automations.get(input.automationId);
             if (!current || current.revision !== input.expectedRevision) throw new PluginError({ code: 'automation_revision_conflict' });
             const set = { ...current, revision: current.revision + 1, enabled: input.patch.enabled ?? current.enabled,
+                context: input.patch.display === undefined ? current.context : { ...current.context, display: input.patch.display },
                 triggers: current.triggers.map(item => item.id === input.triggerId
                     ? (() => {
                         const nextTrigger = input.patch.trigger;
@@ -138,7 +139,8 @@ export function harness(respond: (request: HttpRequest) => unknown = () => ({ da
         const automationId = (workflow && workflows.get(workflow)) || 'automation-' + (automations.size + 1);
         if (workflow) workflows.set(workflow, automationId);
         const inputs = 'inputs' in input ? input.inputs : undefined;
-        const context = { inputs, inlineDefinition: input.target?.kind === 'inline' ? input.target.definition : undefined };
+        const context = { inputs, inlineDefinition: input.target?.kind === 'inline' ? input.target.definition : undefined,
+            ...('display' in input ? { display: input.display } : {}) };
         const nextRunAt = input.trigger.kind === 'schedule' && input.trigger.schedule.kind === 'once'
             ? input.trigger.schedule.scheduledAt : null;
         const set = { automationId, revision: 1, enabled: true, inputs, context,

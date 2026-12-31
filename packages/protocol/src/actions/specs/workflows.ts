@@ -39,11 +39,11 @@ export function isMountedScheduleChange(input: unknown): boolean {
   const request = WorkflowTriggerUpdateRequestV1Schema.safeParse(input);
   if (!request.success) return false;
   const { automationId: _automationId, triggerId, expectedRevision: _expectedRevision, patch, ...otherRequest } = request.data;
-  const { enabled, trigger, cloudGrowth, ...otherPatch } = patch;
-  // The press covers stopping or changing the time of this schedule. Changing
-  // its authority, executable definition or credential has its own review.
+  const { enabled, trigger, display, cloudGrowth, ...otherPatch } = patch;
+  // The press covers stopping a schedule or changing its once schedule and display together.
+  // Changes to authority, executable definitions and credentials have their own review.
   if (Object.keys(otherRequest).length || Object.keys(otherPatch).length) return false;
-  if (enabled === false) return trigger === undefined && cloudGrowth === undefined;
+  if (enabled === false) return trigger === undefined && display === undefined && cloudGrowth === undefined;
   return enabled === true && triggerId !== undefined && trigger?.kind === 'schedule' && trigger.schedule.kind === 'once'
     && (cloudGrowth === undefined || cloudGrowth.jobKind === 'social_publish');
 }

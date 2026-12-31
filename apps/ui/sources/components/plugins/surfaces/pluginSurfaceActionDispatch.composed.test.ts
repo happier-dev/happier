@@ -4279,10 +4279,17 @@ describe('Board task controls through the contributed Action front door', () => 
         }
     });
 
-    it.each(['default settings', 'saved Ask', 'Agent', 'changes approval policy'] as const)(
-        'executes Social Cancel through the Account Action front door (%s)', async mode => {
+    it.each([
+        ['Cancel', 'default settings'],
+        ['Cancel', 'saved Ask'],
+        ['Cancel', 'Agent'],
+        ['Cancel', 'changes approval policy'],
+        ['Edit schedule', 'default settings'],
+        ['Edit schedule', 'saved Ask'],
+    ] as const)('executes Social %s through the Account Action front door (%s)', async (operation, mode) => {
         const ask = mode === 'saved Ask';
         const agent = mode === 'Agent';
+        const edits = operation === 'Edit schedule';
         const [{ PLUGIN_MANIFEST }, { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE }, { socialAccountActions },
             { installPortableAccountPluginReleaseForTest }, { scopedHomeActionExecutor }, { WORKFLOW_TRIGGER_UPDATE_ACTION_ID },
             { isPluginActionApprovalRequestCreated }, { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary },
@@ -4404,25 +4411,30 @@ describe('Board task controls through the contributed Action front door', () => 
                 return { status: response.status, body: await response.json() };
             } });
         }
-        const action = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.scheduledCancel };
-        const cancel: PluginAccountActionHandler = async (_input, context) => {
+        const action = { pluginId: SOCIAL_PLUGIN_ID, localId: edits ? SOCIAL_ACTIONS.scheduledUpdate : SOCIAL_ACTIONS.scheduledCancel };
+        const scheduledAt = Date.now() + 120_000;
+        const display = { name: 'Publish scheduled social post', description: 'Edited' };
+        const change: PluginAccountActionHandler = async (_input, context) => {
             const result = await context.services.actions.execute(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, {
-                automationId, ...(mode === 'changes approval policy' ? { triggerId } : {}),
-                expectedRevision: 1, patch: { enabled: false,
-                    ...(mode === 'changes approval policy' ? { actionApproval: 'automatic' } : {}),
+                automationId, ...(edits || mode === 'changes approval policy' ? { triggerId } : {}),
+                expectedRevision: 1, patch: edits ? {
+                    enabled: true, display,
+                    trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt }, advanceRevision: true },
+                } : {
+                    enabled: false, ...(mode === 'changes approval policy' ? { actionApproval: 'automatic' } : {}),
                 },
             }, { signal: context.signal });
             if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
-            return { scheduledPostId: 'social-post', cancelled: true };
+            return edits ? { scheduledPostId: 'social-post', automationId, scheduledAt } : { scheduledPostId: 'social-post', cancelled: true };
         };
         const { activateAccount } = definePlugin({ id: SOCIAL_PLUGIN_ID, version: PLUGIN_MANIFEST.version, displayName: 'Social',
-            actions: { ...socialAccountActions, [action.localId]: { ...socialAccountActions[action.localId], run: cancel } } });
+            actions: { ...socialAccountActions, [action.localId]: { ...socialAccountActions[action.localId], run: change } } });
         const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST,
             activate: activateAccount, accountLifetime: lifetime });
         const projection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
         const resolveContributedAction = createPluginUiProjectedActionResolver(projection?.actionsById);
         const declaration = resolveContributedAction(action);
-        if (!declaration?.available) throw new Error('Expected the installed Social Cancel Action');
+        if (!declaration?.available) throw new Error('Expected the installed Social schedule Action');
         const requestSurface = { ...COMPOSED_SURFACE, pluginId: SOCIAL_PLUGIN_ID, contributionId: SOCIAL_POSTS_PAGE };
         const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'plain', mount: { kind: 'destination',
             destination: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_POSTS_PAGE }, container: 'appPage' }, target: { kind: 'app' } });
@@ -4451,7 +4463,7 @@ describe('Board task controls through the contributed Action front door', () => 
             const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, true, surface);
             try {
                 const caller = new AbortController();
-                const input = { scheduledPostId: 'social-post' };
+                const input = { scheduledPostId: 'social-post', ...(edits ? { parts: [{ text: 'Edited' }], scheduledAt } : {}) };
                 const pending = settleComposed(agent
                     ? dispatchPluginSurfaceAction({ action, input, invocationSurface: 'agent', signal: caller.signal,
                         actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
@@ -4471,6 +4483,16 @@ describe('Board task controls through the contributed Action front door', () => 
                     expect(outcome).toEqual({ settled: 'app-asked' });
                     expect(await pending).toMatchObject({ settled: 'rejected' });
                     expect(schedule?.enabled).toBe(true);
+                } else if (edits) {
+                    expect(outcome).toMatchObject({ settled: 'fulfilled', result: { scheduledAt } });
+                    if (!schedule) throw new Error('Expected the saved Social schedule');
+                    expect(schedule).toMatchObject({ enabled: true,
+                        triggers: [{ id: triggerId, schedule: { kind: 'once', scheduledAt } }] });
+                    const { readAutomationDefinitionDisplayV1 } = await import('@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1');
+                    expect(readAutomationDefinitionDisplayV1({ definition: schedule,
+                        encryption: { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } },
+                    })).toEqual({ kind: 'available', source: 'workflowDefinition', display });
+                    expect(artifacts.list()).toHaveLength(0);
                 } else {
                     expect(outcome).toMatchObject({ settled: 'fulfilled', result: { cancelled: true } });
                     expect(schedule?.enabled).toBe(false);

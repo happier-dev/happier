@@ -624,23 +624,48 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined, undefined);
 });
 
-it('reschedules an existing Cloud Social post without moving it to the authoring Machine', async () => {
+it.each(['Home', 'encrypted Machine'] as const)('edits a stored %s schedule display and keeps its inputs and definition', async placement => {
   const f = fixture();
   const reconcile = vi.fn(f.deps.automations.reconcile);
-  const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, reconcile } });
+  const encryption: AdmittedAutomationAccountEncryptionV1 = placement === 'Home'
+    ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
+    : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) } }) };
+  let nonce = 0;
+  const actions = createAccountWorkflowTriggerActions({
+    automations: { ...f.deps.automations, reconcile }, resolveWorkflow: f.deps.resolveWorkflow,
+    newId: f.deps.newId, resolveEncryption: async () => encryption,
+    randomBytes: length => new Uint8Array(length).fill(++nonce),
+  });
   const cloudGrowth = { siteId: 'site-one', jobKind: 'social_publish', scheduledPostId: 'post-one', teamId: null } as const;
   const scheduledAt = Date.now() + 60_000;
-  const saved = await actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth,
+  const inlineDefinition = WorkflowDefinitionV1Schema.parse({ ...definition,
+    inputs: [{ name: 'scheduledPostId', valueType: 'string', required: true }] });
+  const inputs = { scheduledPostId: 'post-one' };
+  const display = { name: 'Publish scheduled social post', description: 'Old copy' };
+  const hosted = placement === 'Home' ? { cloudGrowth } : {};
+  const saved = await actions.add({ target: { kind: 'inline', definition: inlineDefinition }, project, ...hosted, inputs, display,
     trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt } } });
+  const updatedDisplay = { ...display, description: 'Edited copy' };
 
   const moved = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
-    expectedRevision: saved.set.revision, patch: { enabled: true, cloudGrowth,
+    expectedRevision: saved.set.revision, patch: { enabled: true, ...hosted, display: updatedDisplay,
       trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: scheduledAt + 60_000 }, advanceRevision: true } } });
 
   expect(moved).toMatchObject({ triggerRevision: (saved.triggerRevision ?? 0) + 1,
-    set: { automationId: saved.set.automationId, placements: [], enabled: true } });
-  expect(reconcile.mock.calls[0]?.[1]).toMatchObject({ assignments: [], cloudGrowth,
-    triggers: [{ triggerId: saved.triggerId, trigger: { schedule: { kind: 'once', scheduledAt: scheduledAt + 60_000 } } }] });
+    set: { automationId: saved.set.automationId, enabled: true } });
+  expect(reconcile.mock.calls[0]?.[1]).toMatchObject({
+    assignments: placement === 'Home' ? [] : [{ machineId: project.machineId }], ...hosted,
+    triggers: [{ triggerId: saved.triggerId, trigger: { schedule: { kind: 'once', scheduledAt: scheduledAt + 60_000 } } }],
+  });
+  const stored = f.rows.get(saved.set.automationId);
+  const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse(stored?.executionRecipe);
+  expect(recipe.workflow.t).toBe(placement === 'Home' ? 'plain' : 'encrypted');
+  expect(openAutomationStoredWorkflowDefinitionV2({ workflow: recipe.workflow, encryption })).toMatchObject({
+    kind: 'available', definition: { inlineDefinition, inputs, display: updatedDisplay },
+  });
 });
 
 it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conflicting Sites and reopens the admitted Site for legacy inputs', async () => {

@@ -63,6 +63,9 @@ it.each([
     { name: 'mounted Schedule', effect: add, caller: 'ui', writes: true },
     { name: 'mounted Schedule daily sync', effect: add, caller: 'ui', writes: true, input: recurring },
     { name: 'mounted Edit schedule', effect: update, caller: 'ui', writes: true, input: edit },
+    { name: 'mounted Edit schedule with display', effect: update, caller: 'ui', writes: true, input: {
+        ...edit, patch: { ...edit.patch, display: { name: 'Publish scheduled social post', description: 'Edited' } },
+    } },
     { name: 'mounted Withdraw', effect: update, caller: 'ui', writes: true },
     { name: 'mounted Delete whole set', effect: remove, caller: 'ui', input: { automationId } },
     { name: 'mounted Social Schedule with its plugin timer policy set to Ask', effect: add, caller: 'ui', ask: 'plugin', social: true },

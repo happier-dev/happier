@@ -227,6 +227,23 @@ describe('a mounted page changing the schedule of its own Action', () => {
     expect(route(input)).toBe(false);
   });
 
+  it('uses the mounted press to update the display with a once schedule', () => {
+    const display = { name: 'Publish scheduled social post', description: 'Edited' };
+    expect(route({ ...reschedule, patch: { ...reschedule.patch, display } })).toBe(false);
+  });
+
+  it('keeps approval for display alone, display on Stop and display with executable changes', () => {
+    const display = { name: 'Publish scheduled social post', description: 'Edited' };
+    expect(route({ ...reschedule, patch: { display } })).toBe(true);
+    expect(route({ ...disable, patch: { ...disable.patch, display } })).toBe(true);
+    for (const patch of [
+      { inputs: { scheduledPostId: 'other-post' } },
+      { target: { kind: 'inline', definition: { version: 1, blocks: [] } } },
+      { actionApproval: 'automatic' },
+      { cloudGrowth: { jobKind: 'gsc_sync', siteId: 'site', gscProperty: 'sc-domain:example.test' } },
+    ]) expect(route({ ...reschedule, patch: { ...reschedule.patch, display, ...patch } })).toBe(true);
+  });
+
   it('still asks for Agent, MCP, background and foreign HTML, and honors a saved Ask', () => {
     for (const surface of ['agent', 'mcp', 'plugin'] as const) {
       expect(route(disable, { ...mounted, surface, mountedHostedUiEffect: undefined })).toBe(true);
