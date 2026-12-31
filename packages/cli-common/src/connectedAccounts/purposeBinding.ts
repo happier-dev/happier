@@ -14,10 +14,10 @@ import type { ConnectedAccountMaterializationRequest, QualifiedConnectedAccountP
 import type { ConnectedAccountInvocationPurposeBinding, PluginActionConnectedAccountPurposeBindingV2 } from '@happier-dev/protocol';
 export type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/protocol';
 import { PluginError } from '../plugins/errors.js';
-import { listConnectedAccountActionFormOptions, readConnectedAccountPurposeProfileLabel,
+import { listConnectedAccountActionFormOptions, projectConnectedAccountPurposeInventory, readConnectedAccountPurposeProfileLabel,
   type ConnectedAccountPurposeTargetSource } from './purposeInventory.js';
 export type { ConnectedAccountPurposeTargetSource } from './purposeInventory.js';
-import { createConnectedAccountPurposeTargetAccountListing, projectConnectedAccountPurposeTargetInventory,
+import { createConnectedAccountPurposeTargetAccountListing, projectConnectedAccountPurposeTargetInventory, projectUniqueConfiguredAccountBases,
   type ConnectedAccountPurposeMetadataList } from './purposeAccountListing.js';
 import type { ConnectedAccountConfiguredEndpoint } from './configuredOrigins.js';
 import type { ConnectedAccountPurposeMaterializationInput } from './purposeMaterialization.js';
@@ -265,6 +265,32 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
           return result;
         },
       });
+    },
+    async listUnselectedConfiguredAccounts(input: ConnectedAccountPurposePortSelection & Readonly<{
+      limit?: number;
+    }>): Promise<ConnectedAccountPurposeMetadataList | null> {
+      if (input.expectedAccount || readConnectedAccountPurposeBindingTarget(input.purposeBindings, input.purpose)
+        || findConnectedAccountPurposeChoice(input.purposeBindings.teamResourceSelections ?? [], input.purpose)) return null;
+      const [serviceRef, ...others] = input.serviceRefs;
+      if (!serviceRef || others.length) return null;
+      const service = await source.resolveService(serviceRef, input.signal);
+      if (!service) return null;
+      const profiles = await source.listAccounts(service.service, input.signal, true);
+      input.signal.throwIfAborted();
+      const inventory = projectConnectedAccountPurposeInventory({ ...service, profiles });
+      const listing = createConnectedAccountPurposeTargetAccountListing({
+        readTargetAccountInventory: async () => inventory,
+        resolveConnectedAccountEndpoints: source.resolveConnectedAccountEndpoints,
+      });
+      const accounts = await listing.projectAccounts(inventory.entries, input.signal);
+      const byBase = projectUniqueConfiguredAccountBases(accounts.map(account => ({ account, bases: account.connectedAccountBases })));
+      const selected = accounts.flatMap(account => {
+        const bases = account.connectedAccountBases.filter(base => byBase.get(base) === account);
+        return bases.length === 0 ? [] : [{ ...account, connectedAccountBases: bases,
+          connectedAccountOrigins: [...new Set(bases.map(base => new URL(base).origin))] }];
+      });
+      const page = selected.slice(0, input.limit);
+      return { status: page.length < selected.length ? 'truncated' : 'complete', accounts: page };
     },
     async listActionFormConnectedAccountOptions(input: Readonly<{ serviceRefs: readonly QualifiedConnectedAccountRef['service'][];
       signal: AbortSignal }>): Promise<readonly Readonly<{ value: ConnectedAccountActionFormOwnOrTeamSelectionV1; label: string }>[]> {

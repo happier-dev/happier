@@ -38,8 +38,11 @@ import type {
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { clonePluginPlainData } from '@/plugins/runtime/plainData';
 import { readHostingProviderExecutionAuthority, readScmHostingActionExecutor } from './executionAuthority';
-import { normalizeConnectedAccountConfiguredBase } from '@/plugins/runtime/connectedAccounts/configuredOrigins';
-import { readScmRequesterCredentials } from '../accountScope';
+import {
+    matchesSelectedConnectedAccountDeployment,
+    normalizeConnectedAccountConfiguredBase,
+} from '@/plugins/runtime/connectedAccounts/configuredOrigins';
+import { isScmRequesterAccountWithheld, readScmRequesterCredentials } from '../accountScope';
 
 const githubAppCloneToken = new AsyncLocalStorage<Readonly<{ providerId: string; host: string; token: string }>>();
 
@@ -63,7 +66,7 @@ type ScmHostingProviderRuntimeRegistryInput = Readonly<{
         Pick<StablePluginConnectedAccountsOwner, 'materialize'>
         // Optional: a host that cannot list accounts recognizes no configured deployment, which
         // is exactly what an absent projection should mean.
-        & Partial<Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'listConfiguredAccounts'>>
+        & Partial<Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'listConfiguredAccounts' | 'materializeScmHostingAccount'>>
         & Partial<Pick<ConnectedAccountPurposeBindingOwner, 'resolveCurrentSessionPurposeBindingSnapshot'>>
     ) | null;
 }>;
@@ -204,6 +207,16 @@ function resolveHttpsOrigin(host: string): string | null {
     }
 }
 
+function isGitlabHostingProvider(input: ScmHostingProviderRuntimeRegistryInput, id: string): boolean {
+    return (input.contributes.scmHostingProviders ?? []).some(provider =>
+        provider.definition.kind === 'gitlab' && id === `${provider.pluginId}/${provider.definition.id}`);
+}
+
+function readHostingDeployment(base: string): ReturnType<typeof normalizeConnectedAccountConfiguredBase> | null {
+    try { return normalizeConnectedAccountConfiguredBase(base); }
+    catch { return null; }
+}
+
 function createScmConnectedAccountMaterializationRequest(origin: string) {
     return ConnectedAccountHttpHeadersRequestSchema.parse({
         kind: 'httpHeaders',
@@ -296,11 +309,17 @@ function createHostScmHostingProviderOperationRegistry(
         runtimeServices,
         async prepareHostingProviderOperation({ action, input: actionInput }) {
             const execute = readScmHostingActionExecutor();
-            const providerId = readRecord(readRecord(actionInput).provider).id;
-            const authorization = typeof providerId === 'string' ? resolveProviderPurposeAuthorization(input, providerId) : null;
-            const owner = readScmRequesterCredentials() ? undefined : input.resolveConnectedAccountPurposeBindingOwner?.();
+            const provider = ScmHostingProviderRefSchema.safeParse(readRecord(actionInput).provider).data;
+            const authorization = provider ? resolveProviderPurposeAuthorization(input, provider.id) : null;
+            const deployment = action && execute && provider && isGitlabHostingProvider(input, provider.id)
+                ? readHostingDeployment(provider.baseUrl) : null;
+            const requester = readScmRequesterCredentials();
+            const owner = requester
+                ? deployment && !isScmRequesterAccountWithheld(requester.account) ? requester.connectedAccounts : null
+                : input.resolveConnectedAccountPurposeBindingOwner?.();
             const snapshot = authorization && owner?.resolveCurrentSessionPurposeBindingSnapshot
-                ? await owner.resolveCurrentSessionPurposeBindingSnapshot({ authorizedPurposes: [authorization], signal }) : null;
+                ? await owner.resolveCurrentSessionPurposeBindingSnapshot({ authorizedPurposes: [authorization], signal,
+                    ...(deployment ? { unselectedDeploymentBase: deployment.base } : {}) }) : null;
             if (!action || !execute) {
                 if (snapshot?.teamResourceSelections.length) {
                     throw new PluginError({ code: 'plugin_connected_account_team_resource_unavailable',
@@ -413,11 +432,8 @@ export function createHostScmHostingProviderRuntimeServices(
         sessionId: string | undefined,
     ) {
         if (!owner.getBinding || !owner.listAccounts) return null;
-        let deployment: ReturnType<typeof normalizeConnectedAccountConfiguredBase>;
-        try {
-            deployment = normalizeConnectedAccountConfiguredBase(request.provider.baseUrl);
-        } catch { return null; }
-        if (deployment.origin !== origin) return null;
+        const deployment = readHostingDeployment(request.provider.baseUrl);
+        if (!deployment || deployment.origin !== origin) return null;
         // Two independent reads of the same request's owner, in parallel; the inventory's
         // own failure matters only once a binding exists, as it did when it was read second.
         const ownerRequest = { ...authorization, ...(sessionId ? { sessionId } : {}), signal };
@@ -428,21 +444,47 @@ export function createHostScmHostingProviderRuntimeServices(
         if ('error' in listing) throw listing.error;
         const { listed } = listing;
         const selected = listed.accounts.find((account) => sameQualifiedConnectedAccountRef(account.account, binding.account));
-        if (!selected) return null;
-        if (selected.connectedAccountBases.length > 0) {
-            const matches = selected.connectedAccountBases.some((base) => {
-                try { return normalizeConnectedAccountConfiguredBase(base).base === deployment.base; }
-                catch { return false; }
-            });
-            if (!matches) return null;
-        } else if (deployment.base !== deployment.origin) {
-            return null;
-        }
+        if (!selected || !matchesSelectedConnectedAccountDeployment(selected.connectedAccountBases, deployment)) return null;
         // Fixed-origin services may publish no configured base. Only a bare
         // origin can use that retained seam: the canonical account runtime still
         // validates origin, and expectedAccount pins its exact selected identity.
         return { kind: 'account' as const, account: binding.account };
     }
+    async function materializeHostingAccount(
+        owner: NonNullable<ReturnType<typeof resolveHostingConnectedAccountsOwner>>,
+        authorization: NonNullable<ReturnType<typeof resolveProviderPurposeAuthorization>>,
+        request: ScmHostingProviderRuntimeMaterializationRequest,
+        origin: string,
+        authority: ReturnType<typeof captureHostingAuthAuthority>,
+        signal: AbortSignal,
+    ) {
+        const sessionId = readHostedSessionScope()?.sessionId;
+        const scope = { ...authorization, ...(sessionId ? { sessionId } : {}), signal };
+        const materializationRequest = createScmConnectedAccountMaterializationRequest(origin);
+        if (owner.materializeScmHostingAccount
+            && isGitlabHostingProvider(input, authority.qualifiedId)) {
+            const deployment = readHostingDeployment(request.provider.baseUrl);
+            if (!deployment || deployment.origin !== origin || request.provider.id !== authority.qualifiedId) {
+                return { kind: 'unavailable' as const };
+            }
+            return owner.materializeScmHostingAccount({ ...scope, deployment, request: materializationRequest });
+        }
+        const target = await resolveBoundHostingAccount(owner, authorization, request, origin, authority, signal, sessionId);
+        if (!target) return { kind: 'unavailable' as const };
+        if (target.kind === 'account') return { kind: 'materialized' as const, account: target.account,
+            materialization: await owner.materialize({ ...scope, expectedAccount: target.account, request: materializationRequest }) };
+        // The executing OS user's native login is never another person's credential.
+        const nativeService = request.kind === 'scm_hosting_token'
+            && !('boundAccountOnly' in request && request.boundAccountOnly) && !readScmRequesterCredentials()
+            ? authorization.serviceRefs.find(service => (input.contributes.connectedAccountDescriptors ?? []).some(descriptor =>
+                descriptor.pluginId === service.pluginId && descriptor.definition.id === service.localId
+                && descriptor.definition.authentication.native !== undefined))
+            : undefined;
+        if (!nativeService) return { kind: 'unbound' as const };
+        return { kind: 'materialized' as const, account: undefined,
+            materialization: await owner.materialize({ ...scope, nativeService, request: materializationRequest }) };
+    }
+
     const services = {
         async resolveScmHostingTokenMaterialization(
             request: ScmHostingProviderRuntimeTokenMaterializationRequest,
@@ -475,44 +517,14 @@ export function createHostScmHostingProviderRuntimeServices(
             const owner = resolveHostingConnectedAccountsOwner(input);
             if (!owner) return { kind: 'missing', reason: 'credential_unavailable' };
             const signal = options?.signal ?? new AbortController().signal;
-            const sessionId = readHostedSessionScope()?.sessionId;
-            const target = await resolveBoundHostingAccount(
-                owner,
-                authorization,
-                requestSnapshot,
-                origin,
-                authority,
-                signal,
-                sessionId,
-            );
-            if (!target) return { kind: 'missing', reason: 'credential_unavailable' };
-            // The executing OS user's native login is never another person's credential.
-            if (target.kind === 'unbound' && (('boundAccountOnly' in requestSnapshot && requestSnapshot.boundAccountOnly) || readScmRequesterCredentials())) {
-                return { kind: 'missing', reason: 'account_unbound' };
-            }
-            const nativeService = target.kind === 'unbound'
-                ? authorization.serviceRefs.find((service) => (
-                    (input.contributes.connectedAccountDescriptors ?? []).some((descriptor) => (
-                        descriptor.pluginId === service.pluginId
-                        && descriptor.definition.id === service.localId
-                        && descriptor.definition.authentication.native !== undefined
-                    ))
-                ))
-                : undefined;
-            if (target.kind === 'unbound' && !nativeService) {
-                return { kind: 'missing', reason: 'account_unbound' };
-            }
-            const result = await owner.materialize({
-                ...authorization,
-                ...(sessionId ? { sessionId } : {}),
-                ...(target.kind === 'account' ? { expectedAccount: target.account } : { nativeService }),
-                request: createScmConnectedAccountMaterializationRequest(origin),
-                signal,
-            });
+            const result = await materializeHostingAccount(owner, authorization, requestSnapshot, origin, authority, signal);
             assertHostingAuthCurrent(authority, options?.signal);
+            if (result.kind !== 'materialized') {
+                return { kind: 'missing', reason: result.kind === 'unbound' ? 'account_unbound' : 'credential_unavailable' };
+            }
             let resultSnapshot: ReturnType<typeof snapshotHttpHeadersMaterialization>;
             try {
-                resultSnapshot = snapshotHttpHeadersMaterialization(result);
+                resultSnapshot = snapshotHttpHeadersMaterialization(result.materialization);
             } finally {
                 assertHostingAuthCurrent(authority, options?.signal);
             }
@@ -520,11 +532,11 @@ export function createHostScmHostingProviderRuntimeServices(
                 return { kind: 'missing', reason: 'unsupported_materialization' };
             }
             const token = readScmHostingBearerToken(resultSnapshot.headers);
-            if (!token) return { kind: 'missing', reason: target.kind === 'unbound' ? 'account_unbound' : 'credential_unavailable' };
+            if (!token) return { kind: 'missing', reason: result.account ? 'credential_unavailable' : 'account_unbound' };
             return {
                 kind: 'available',
                 token,
-                ...(target.kind === 'account' ? { account: target.account } : {}),
+                ...(result.account ? { account: result.account } : {}),
             };
         },
         async resolveScmHostingBasicAuthMaterialization(
@@ -550,28 +562,14 @@ export function createHostScmHostingProviderRuntimeServices(
             const owner = resolveHostingConnectedAccountsOwner(input);
             if (!owner) return { kind: 'missing', reason: 'credential_unavailable' };
             const signal = options?.signal ?? new AbortController().signal;
-            const sessionId = readHostedSessionScope()?.sessionId;
-            const target = await resolveBoundHostingAccount(
-                owner,
-                authorization,
-                requestSnapshot,
-                origin,
-                authority,
-                signal,
-                sessionId,
-            );
-            if (target?.kind !== 'account') return { kind: 'missing', reason: target ? 'account_unbound' : 'credential_unavailable' };
-            const result = await owner.materialize({
-                ...authorization,
-                ...(sessionId ? { sessionId } : {}),
-                expectedAccount: target.account,
-                request: createScmConnectedAccountMaterializationRequest(origin),
-                signal,
-            });
+            const result = await materializeHostingAccount(owner, authorization, requestSnapshot, origin, authority, signal);
             assertHostingAuthCurrent(authority, options?.signal);
+            if (result.kind !== 'materialized') {
+                return { kind: 'missing', reason: result.kind === 'unbound' ? 'account_unbound' : 'credential_unavailable' };
+            }
             let resultSnapshot: ReturnType<typeof snapshotHttpHeadersMaterialization>;
             try {
-                resultSnapshot = snapshotHttpHeadersMaterialization(result);
+                resultSnapshot = snapshotHttpHeadersMaterialization(result.materialization);
             } finally {
                 assertHostingAuthCurrent(authority, options?.signal);
             }

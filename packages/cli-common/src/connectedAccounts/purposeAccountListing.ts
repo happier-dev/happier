@@ -8,6 +8,18 @@ import type { ConnectedAccountPurposeInventoryEntry } from './purposeInventory.j
 import { projectConnectedAccountPurposeInventory } from './purposeInventory.js';
 import type { ConnectedAccountPurposeTargetObservation } from './purposeBinding.js';
 
+/** A deployment can stand in for a missing selection only if the inventory names one Account for it. */
+export function projectUniqueConfiguredAccountBases<T>(entries: readonly Readonly<{
+  account: T;
+  bases: readonly string[];
+}>[]): ReadonlyMap<string, T | null> {
+  const byBase = new Map<string, T | null>();
+  for (const { account, bases } of entries) {
+    for (const base of new Set(bases)) byBase.set(base, byBase.has(base) ? null : account);
+  }
+  return byBase;
+}
+
 type Inventory = Readonly<{ entries: readonly ConnectedAccountPurposeInventoryEntry[] }>;
 type Target = QualifiedConnectedAccountPurposeBindingTargetV1;
 type TargetRead = Readonly<{
@@ -90,22 +102,24 @@ export function createConnectedAccountPurposeTargetAccountListing(source: Readon
     return Object.freeze([...new Map(endpoints.map(endpoint => [endpoint.base, endpoint])).values()]
       .sort((left, right) => left.base < right.base ? -1 : 1));
   };
+  const projectAccounts = async (entries: readonly ConnectedAccountPurposeInventoryEntry[], signal: AbortSignal) => {
+    if (!source.resolveConnectedAccountEndpoints) throw configuredOriginsUnavailable();
+    return await Promise.all(entries.map(async entry => {
+      const endpoints = await readEndpoints(entry, signal);
+      return Object.freeze({ account: entry.account, displayName: entry.displayName, state: entry.state,
+        connectedAccountOrigins: Object.freeze([...new Set(endpoints.map(endpoint => endpoint.origin))].sort()),
+        connectedAccountBases: Object.freeze(endpoints.map(endpoint => endpoint.base)) });
+    }));
+  };
   return Object.freeze({
     async projectTargetAccounts(input: TargetRead & Readonly<{ limit?: number }>): Promise<ConnectedAccountPurposeMetadataList> {
-      if (!source.resolveConnectedAccountEndpoints) throw configuredOriginsUnavailable();
       const inventory = await source.readTargetAccountInventory(input);
       const page = inventory.entries.slice(0, input.limit);
-      const accounts: ConnectedAccountPurposeListedAccount[] = await Promise.all(
-        page.map(async (entry) => {
-          const endpoints = await readEndpoints(entry, input.signal);
-          return Object.freeze({ account: entry.account, displayName: entry.displayName, state: entry.state,
-            connectedAccountOrigins: Object.freeze([...new Set(endpoints.map(endpoint => endpoint.origin))].sort()),
-            connectedAccountBases: Object.freeze(endpoints.map(endpoint => endpoint.base)) });
-        }),
-      );
+      const accounts = await projectAccounts(page, input.signal);
       return Object.freeze({ status: page.length < inventory.entries.length ? 'truncated' as const : 'complete' as const,
         accounts: Object.freeze(accounts) });
     },
+    projectAccounts,
     async assertTargetAccountMaterializable(input: TargetRead & Readonly<{
       account: QualifiedConnectedAccountRef; request: ConnectedAccountMaterializationRequest;
     }>): Promise<void | ConnectedAccountConfiguredOriginAssertion> {

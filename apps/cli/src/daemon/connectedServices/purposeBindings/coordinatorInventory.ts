@@ -3,6 +3,11 @@ import type { QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef }
 import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
 import type { ConfiguredConnectedAccountBases } from '@/plugins/runtime/invocation/services/connectedAccounts';
 
+type ConfiguredInventory = Readonly<{
+  status: ConfiguredConnectedAccountBases['status'];
+  entries: readonly Readonly<{ account: QualifiedConnectedAccountRef; bases: readonly string[] }>[];
+}>;
+
 type Service = QualifiedConnectedAccountRef['service'];
 type InventoryRead = {
   valid: boolean;
@@ -10,14 +15,14 @@ type InventoryRead = {
   isCurrent(): boolean;
   retain(): () => void;
   promise: Promise<readonly QualifiedConnectedAccountProfileV4[]>;
-  configured?: { pending: boolean; promise: Promise<ConfiguredConnectedAccountBases> };
-  listConfigured(): Promise<ConfiguredConnectedAccountBases>;
+  configured?: { pending: boolean; promise: Promise<ConfiguredInventory> };
+  listConfigured(): Promise<ConfiguredInventory>;
 };
 
 /** Shared metadata demand owns its HTTP lifetime, independently of any one coordinator. */
 export function createCoordinatorInventory(input: Readonly<{
   isObserved?: () => boolean;
-  projectConfigured(accounts: readonly QualifiedConnectedAccountProfileV4[], signal: AbortSignal): Promise<ConfiguredConnectedAccountBases>;
+  projectConfigured(accounts: readonly QualifiedConnectedAccountProfileV4[], signal: AbortSignal): Promise<ConfiguredInventory>;
   read(services: readonly Service[], signal: AbortSignal, setCurrentness: (isCurrent: () => boolean) => void,
     observationOnly: boolean): Promise<ReadonlyMap<string, readonly QualifiedConnectedAccountProfileV4[]>>;
 }>) {

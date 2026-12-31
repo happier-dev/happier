@@ -1,5 +1,5 @@
 import { createConnectedAccountPurposeMaterializer, readConnectedAccountPurposeInventory, readConnectedAccountPurposeTargetInventory,
-  projectConnectedAccountPurposeTargetInventory, projectConnectedAccountActionFormOptions,
+  projectConnectedAccountPurposeTargetInventory, projectConnectedAccountActionFormOptions, projectUniqueConfiguredAccountBases,
   createConnectedAccountPurposeTargetAccountListing, connectedAccountListedAccountOutOfScope as listedAccountOutOfScope,
   CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND, type ConnectedAccountPurposeInventoryEntry, type ConnectedAccountPurposeTargetSource } from '@happier-dev/cli-common/connectedAccounts';
 import type { DaemonPluginActionFormConnectedAccountOption } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -427,22 +427,25 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
   } = createCoordinatorInventory({
     read: readCoordinatorInventories,
     isObserved: params.coordinatorInventoryIsObserved,
-    async projectConfigured(accounts, signal): Promise<ConfiguredConnectedAccountBases> {
+    async projectConfigured(accounts, signal) {
       const inventory = await Promise.allSettled(accounts.map(async profile =>
         await resolveConfiguredEndpoints?.({ account: profile.ref, signal }) ?? []));
       signal.throwIfAborted();
-      const bases = new Set<string>();
-      let unavailable = 0;
-      for (const entry of inventory) {
-        if (entry.status === 'rejected') unavailable++;
-        else for (const endpoint of entry.value) bases.add(endpoint.base);
-      }
-      return Object.freeze({
-        bases: Object.freeze([...bases]),
-        status: unavailable === 0 ? 'complete' : unavailable === inventory.length ? 'unavailable' : 'truncated',
-      });
+      const entries = inventory.flatMap((entry, index) => entry.status === 'fulfilled'
+        ? [{ account: accounts[index]!.ref, bases: entry.value.map(endpoint => endpoint.base) }] : []);
+      return {
+        entries,
+        status: entries.length === inventory.length ? 'complete' : entries.length === 0 ? 'unavailable' : 'truncated',
+      };
     },
   });
+
+  const readConfiguredInventories = async (serviceRefs: readonly PluginContributionRef[], signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (!resolveConfiguredEndpoints || !params.qualifiedApi
+      || await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised') return [];
+    return await listConfiguredServiceBases(serviceRefs, signal);
+  };
 
   const listServiceAccounts = async (service: QualifiedConnectedAccountRef['service'], signal: AbortSignal, observationOnly = false) =>
     (await listServiceInventories([service], signal, observationOnly))[0];
@@ -861,6 +864,11 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       return admitOpenedTeamDirectMaterial({ establishedRuntimeOwner: params.establishedRuntimeOwner, account: input.account, opened });
     },
     projectTargetAccounts,
+    async resolveUnselectedHostingAccount(serviceRefs, base, signal) {
+      const inventories = await readConfiguredInventories(serviceRefs, signal);
+      if (inventories.some(inventory => inventory.status !== 'complete')) return null;
+      return projectUniqueConfiguredAccountBases(inventories.flatMap(inventory => inventory.entries)).get(base) ?? null;
+    },
     assertTargetAccountMaterializable,
     async resolveCredentialConfigurationRevision(account, signal) {
       if (!params.establishedRuntimeOwner.readCredentialConfigurationRevision) throw listedAccountOutOfScope();
@@ -912,19 +920,14 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     }
   };
   const listConfiguredAccounts: NonNullable<StablePluginConnectedAccountsOwner['listConfiguredAccounts']> = async input => {
-    input.signal.throwIfAborted();
-    if (!resolveConfiguredEndpoints || !params.qualifiedApi
-      || await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised') {
-      return { bases: [], status: 'complete' };
-    }
-    const inventories = await listConfiguredServiceBases(input.serviceRefs, input.signal);
+    const inventories = await readConfiguredInventories(input.serviceRefs, input.signal);
     let status: ConfiguredConnectedAccountBases['status'] = 'complete';
     for (const inventory of inventories) {
       if (inventory.status === 'unavailable') status = 'unavailable';
       else if (inventory.status === 'truncated' && status === 'complete') status = 'truncated';
     }
     return Object.freeze({
-      bases: Object.freeze([...new Set(inventories.flatMap(inventory => inventory.bases))]),
+      bases: Object.freeze([...new Set(inventories.flatMap(inventory => inventory.entries.flatMap(entry => entry.bases)))]),
       status,
     });
   };

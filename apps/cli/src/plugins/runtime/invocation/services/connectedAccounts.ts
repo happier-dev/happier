@@ -79,9 +79,21 @@ export type StablePluginConnectedAccountsOwner = Readonly<{
      * an admitted operation only and never crosses a plugin or guest boundary.
      */
     prepareOperationSelection?: import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').PrepareConnectedAccountOperationSelection;
+    /** Acquire one SCM credential from the admitted requester's deployment-scoped purpose. */
+    materializeScmHostingAccount?(input: StablePluginConnectedAccountsAuthorizedPurpose & Readonly<{
+        deployment: Readonly<{ base: string }>;
+        request: Extract<ConnectedAccountMaterializationRequest, { kind: 'httpHeaders' }>;
+        sessionId?: string;
+        signal: AbortSignal;
+    }>): Promise<Readonly<{ kind: 'unbound' | 'unavailable' }> | Readonly<{
+        kind: 'materialized';
+        account: PluginConnectedAccountRef;
+        materialization: PluginConnectedAccountMaterialization;
+    }>>;
     /** Host-private snapshot for finite SCM Action credential admission. */
     resolveCurrentSessionPurposeBindingSnapshot?(input: Readonly<{
         authorizedPurposes: readonly import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').ConnectedAccountPurposeAuthorizationScope[];
+        unselectedDeploymentBase?: string;
         signal: AbortSignal;
     }>): Promise<import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').ConnectedAccountCurrentSessionPurposeBindingSnapshot>;
     /** Host Agent factories bind an already-admitted Run, rather than durable defaults. */

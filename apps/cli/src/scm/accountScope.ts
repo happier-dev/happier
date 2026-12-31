@@ -55,7 +55,7 @@ export function resolveScmAccountStorageDirectory(directory: string, accountId =
 
 type ScmRequesterAccountContext = import('@/daemon/sessionEncryption/requesterAccountActionContext').RequesterAccountActionContext;
 export type ScmRequesterConnectedAccounts = Pick<import('@/plugins/runtime/invocation/services/connectedAccounts').StablePluginConnectedAccountsOwner,
-  'getBinding' | 'listAccounts' | 'listConfiguredAccounts' | 'materialize'>;
+  'getBinding' | 'listAccounts' | 'listConfiguredAccounts' | 'materialize' | 'materializeScmHostingAccount' | 'resolveCurrentSessionPurposeBindingSnapshot'>;
 export type ScmRequesterOperationSelection = import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner')
   .ConnectedAccountPurposeBindingOwner['prepareOperationSelection'];
 /** The existing finite requester material (`prepareRequesterOperationMaterial`), as the daemon wires it. */
@@ -138,6 +138,13 @@ export async function runWithScmRequesterCredentials<T>(input: Readonly<{
       return await owner.listConfiguredAccounts?.(request) ?? { bases: [], status: 'complete' };
     },
     materialize: async request => await (await open()).connectedAccounts.materialize(request),
+    materializeScmHostingAccount: async request => isScmRequesterAccountWithheld(account) ? { kind: 'unbound' }
+      : await (await open()).connectedAccounts.materializeScmHostingAccount?.(request) ?? { kind: 'unavailable' },
+    resolveCurrentSessionPurposeBindingSnapshot: async request => {
+      const readSnapshot = (await open()).connectedAccounts.resolveCurrentSessionPurposeBindingSnapshot;
+      if (!readSnapshot) throw Object.assign(new Error('Requester Account selection is unavailable'), { code: 'credential_unavailable' });
+      return readSnapshot(request);
+    },
   } : null;
   const prepareOperationSelection: ScmRequesterOperationSelection | undefined = open ? async request => {
     const select = (await open()).prepareConnectedAccountOperationSelection;

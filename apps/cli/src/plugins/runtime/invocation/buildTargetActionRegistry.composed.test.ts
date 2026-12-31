@@ -2878,7 +2878,7 @@ describe('buildTargetActionInvocationRegistry', () => {
         const createOwner = (accountId: string) => {
             const materializeAccount = vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { authorization: `Bearer ${accountId}` } }));
             const readStore = vi.fn(async () => ({ v: 1 as const, bindings: [{ purpose, target: {
-                kind: 'account' as const, account: { service, accountId: `${accountId}-provider` },
+                kind: 'account' as const, account: { service, accountId: 'same-provider-account' },
             } }] }));
             return { materializeAccount, readStore, owner: createConnectedAccountPurposeBindingOwner({
                 credentialOwnerAccountId: accountId,

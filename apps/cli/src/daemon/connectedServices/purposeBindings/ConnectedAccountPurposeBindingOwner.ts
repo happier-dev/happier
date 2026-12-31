@@ -5,7 +5,7 @@ import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamC
 import type { TeamCredentialDirectMaterialConsumerV1 } from '@happier-dev/protocol/teams';
 import { isDeepStrictEqual } from 'node:util';
 import { readConnectedAccountPurposeProfileLabel, type ConnectedAccountPurposeResolvedTarget,
-  type ConnectedAccountInvocationPurposeBinding, type ConnectedAccountConfiguredOriginAssertion } from '@happier-dev/cli-common/connectedAccounts';
+  normalizeConnectedAccountConfiguredBase, type ConnectedAccountInvocationPurposeBinding, type ConnectedAccountConfiguredOriginAssertion } from '@happier-dev/cli-common/connectedAccounts';
 import type { ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { OpenGitHubChannelRepositoryCredential } from '@happier-dev/protocol/identity/githubApps';
 import { isPluginError, PluginError, type Disposable } from '@happier-dev/plugin-sdk';
@@ -70,6 +70,7 @@ import {
   parseHttpHeadersRequestAuthMaterial,
 } from '../requestAuth/parseHttpHeadersRequestAuthMaterial';
 import { runConnectedAccountBindingStage, withConnectedAccountBindingDiagnostic } from './bindingDiagnostics';
+import { matchesSelectedConnectedAccountDeployment } from '@/plugins/runtime/connectedAccounts/configuredOrigins';
 import { isConnectedAccountSourceReconnectRequiredError } from './sourceHealth';
 import {
   assertConnectedAccountPurposeTargetAuthorized as assertTargetAuthorized,
@@ -154,6 +155,8 @@ export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
     accountInUse?: QualifiedConnectedAccountRef,
     pickPoolAccount?: PickPoolAccount,
   ): Promise<ConnectedAccountPurposeResolvedTarget | null>;
+  resolveUnselectedHostingAccount?(serviceRefs: readonly PluginContributionRef[], base: string,
+    signal: AbortSignal): Promise<QualifiedConnectedAccountRef | null>;
   probeIdlePoolQuota?: ProbeIdlePoolQuota;
   /** Producer-owned materializer boundary for the exact resolved current account. */
   materializeAccount(input: Readonly<{
@@ -600,6 +603,7 @@ export type ConnectedAccountPurposeBindingOwner =
      */
     resolveCurrentSessionPurposeBindingSnapshot(input: Readonly<{
       authorizedPurposes: readonly ConnectedAccountPurposeAuthorizationScope[];
+      unselectedDeploymentBase?: string;
       signal: AbortSignal;
     }>): Promise<ConnectedAccountCurrentSessionPurposeBindingSnapshot>;
     /**
@@ -1356,12 +1360,14 @@ export function createConnectedAccountPurposeBindingOwner(
     signal: AbortSignal;
     observationOnly?: true;
     useAdmittedExactAccount?: true;
+    unselectedDeploymentBase?: string;
     expectedAccount?: QualifiedConnectedAccountRef;
   }>, publishedCatalog?: QualifiedConnectedAccountPurposeBindingsV1): Promise<Readonly<{
     target: QualifiedConnectedAccountPurposeBindingTargetV1;
     resolved: ConnectedAccountPurposeResolvedTarget;
     directMaterialOrigin: ActiveConnectedAccountTeamDirectMaterialOrigin | null;
     admittedSession?: true;
+    implicitDeploymentBase?: string;
   }> | null> => {
     input.signal.throwIfAborted();
     const purpose = QualifiedConnectedAccountPurposeV1Schema.parse(input.purpose);
@@ -1430,7 +1436,21 @@ export function createConnectedAccountPurposeBindingOwner(
       // Home is its currentness authority: outside a Session it is refused
       // with a type, never resolved against the personal inventory or erased.
       if (readPurposeTeamResourceSelection(durable, purpose)) throw teamResourceUnavailable();
-      return unavailableBinding(input, 'unselected');
+      const base = input.unselectedDeploymentBase;
+      const account = base === undefined ? null
+        : await dependencies.resolveUnselectedHostingAccount?.(input.serviceRefs, base, input.signal);
+      if (!account || base === undefined) return unavailableBinding(input, 'unselected');
+      const implicit = { kind: 'account' as const, account };
+      assertTargetAuthorized(implicit, input.serviceRefs);
+      const resolved = await dependencies.resolveTarget(implicit, input.signal, input.observationOnly)
+        .catch((error: unknown) => {
+          if (isConnectedAccountSourceReconnectRequiredError(error)) return null;
+          throw error;
+        });
+      input.signal.throwIfAborted();
+      if (!resolved) return unavailableBinding(input, 'unselected');
+      assertResolvedTargetMatchesIntent(implicit, resolved);
+      return { target: implicit, resolved, directMaterialOrigin: null, implicitDeploymentBase: base };
     }
     try {
       assertTargetAuthorized(target, input.serviceRefs);
@@ -1503,6 +1523,7 @@ export function createConnectedAccountPurposeBindingOwner(
   );
   const resolveCurrentSessionPurposeBindingSnapshot = async (input: Readonly<{
     authorizedPurposes: readonly ConnectedAccountPurposeAuthorizationScope[];
+    unselectedDeploymentBase?: string;
     signal: AbortSignal;
   }>): Promise<ConnectedAccountCurrentSessionPurposeBindingSnapshot> => {
     input.signal.throwIfAborted();
@@ -1560,6 +1581,7 @@ export function createConnectedAccountPurposeBindingOwner(
       const resolved = await readAuthorizedResolved({
         purpose: scope.purpose,
         serviceRefs: scope.serviceRefs,
+        ...(input.unselectedDeploymentBase !== undefined ? { unselectedDeploymentBase: input.unselectedDeploymentBase } : {}),
         signal: input.signal,
       }, current);
       if (resolved) {
@@ -1620,6 +1642,7 @@ export function createConnectedAccountPurposeBindingOwner(
       : undefined),
     admittedSelection?: NonNullable<Awaited<ReturnType<typeof readAuthorizedResolved>>>,
     openedDirect?: OpenedTeamDirectMaterial,
+    hostingSelection?: NonNullable<Awaited<ReturnType<typeof readAuthorizedResolved>>>,
   ): Promise<PluginConnectedAccountMaterialization> => {
     if (input.serviceRefs.some(service => contributionKey(service) === contributionKey(HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1))) {
       const basis = input.exactPurposeBindingSubjectId ? purposeBindingsBySubjectId.get(input.exactPurposeBindingSubjectId)?.hostMcpRequestAuth : null;
@@ -1654,6 +1677,7 @@ export function createConnectedAccountPurposeBindingOwner(
         }
         return admittedSelection;
       }
+      if (hostingSelection) return hostingSelection;
       try {
         return await readAuthorizedResolved({ ...authorizationInput,
           ...(input.nativeService ? { requireSelected: true as const } : {}),
@@ -1718,6 +1742,9 @@ export function createConnectedAccountPurposeBindingOwner(
           })
       : await dependencies.materializeAccount({
           account: resolved.resolved.account,
+          ...(resolved.implicitDeploymentBase ? { assertConfiguredOrigin: endpoints => {
+            if (!endpoints.some(endpoint => endpoint.base === resolved.implicitDeploymentBase)) throw bindingOutOfScope();
+          } } : {}),
           ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId } : {}),
           ...(input.sessionId ? { sessionId: input.sessionId } : {}),
           ...(delivery ? { delivery } : {}),
@@ -1748,6 +1775,27 @@ export function createConnectedAccountPurposeBindingOwner(
       }));
     }
     return materialization;
+  };
+
+  const materializeScmHostingAccount: NonNullable<StablePluginConnectedAccountsOwner['materializeScmHostingAccount']> = async input => {
+    const { request } = input;
+    let deployment: ReturnType<typeof normalizeConnectedAccountConfiguredBase>;
+    try { deployment = normalizeConnectedAccountConfiguredBase(input.deployment.base); }
+    catch { return { kind: 'unavailable' }; }
+    if (request.origin !== deployment.origin) return { kind: 'unavailable' };
+    // Keep getBinding's optional read semantics for a stored default that cannot resolve.
+    const selection = await readAuthorizedResolved({ ...input, unselectedDeploymentBase: deployment.base });
+    if (!selection) return { kind: 'unbound' };
+    const { target, resolved, implicitDeploymentBase } = selection;
+    if (!implicitDeploymentBase) {
+      const listing = await dependencies.projectTargetAccounts({ target, observation: resolved.observation, signal: input.signal });
+      const selected = listing.accounts.find(entry => sameQualifiedConnectedAccountRef(entry.account, resolved.account));
+      if (!selected || !matchesSelectedConnectedAccountDeployment(selected.connectedAccountBases, deployment)) {
+        return { kind: 'unavailable' };
+      }
+    }
+    const materialization = await materialize(input, undefined, undefined, undefined, selection);
+    return { kind: 'materialized', account: resolved.account, materialization };
   };
 
   const listAccounts = async (
@@ -2353,6 +2401,7 @@ export function createConnectedAccountPurposeBindingOwner(
       );
     },
     materialize,
+    materializeScmHostingAccount,
     readBindingObservation,
     listAccounts,
     materializeListedAccount,
