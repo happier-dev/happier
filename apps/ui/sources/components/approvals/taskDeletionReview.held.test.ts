@@ -10,7 +10,12 @@ import { canSkipHeldTaskDeletionQuestion } from './taskDeletionReview';
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
-const { preparePluginActionConfirmation } = await import('../plugins/surfaces/pluginSurfaceFeedback');
+const modal = vi.hoisted(() => ({ show: vi.fn((_config: unknown) => 'question') }));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ spies: { show: modal.show as never } }).module;
+});
+const { createPluginActionCurrentIntentHandler, preparePluginActionConfirmation } = await import('../plugins/surfaces/pluginSurfaceFeedback');
 const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 
@@ -49,17 +54,34 @@ describe('the Task deletion question', () => {
                 }] : [],
             }) });
             homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
-            const answer = await preparePluginActionConfirmation({
-                isCurrent: () => true, accountScope: { serverId, accountId: 'owner' },
-                ...(kind === 'without Undo' ? {} : { heldWithUndo: true }),
-            }, { action, input: { v: 1, ...address, expected: {
+            const options = kind === 'without Undo' ? {} : { heldWithUndo: true as const };
+            const accountScope = { serverId, accountId: 'owner' };
+            const input = { v: 1, ...address, expected: {
                 children: kind === 'sub-tasks' ? 1 : 0, revision: 'reviewed',
                 released: kind === 'lone' ? [{ taskId: 'waiter', title: 'Waiter' }] : [],
-            } } });
+            } };
+            const answer = await preparePluginActionConfirmation({ isCurrent: () => true, accountScope, ...options }, { action, input });
             expect(answer).toMatchObject({ skipQuestion: kind === 'lone' });
             expect(answer?.title).toContain('Repair the sign');
             if (kind === 'without Undo') expect(answer?.message).toMatch(/can.t be undone/i);
             else expect(answer?.message).not.toMatch(/can.t be undone/i);
+
+            modal.show.mockClear();
+            const decision = createPluginActionCurrentIntentHandler({
+                requester: { pluginId: action.pluginId, contributionId: 'entry-details', occurrenceId: 'current', invocationId: 'page' },
+                isCurrent: () => true, accountScope,
+            })({ action, input, fingerprint: 'delete', surface: 'ui', invocationSurface: 'ui' }, options);
+            if (kind !== 'lone') {
+                await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
+                const shown = modal.show.mock.calls[0]![0] as {
+                    chrome: { title: string }; props: { description: string | null; onConfirm(): void };
+                };
+                expect(shown.chrome.title).toContain('Repair the sign');
+                if (kind !== 'sub-tasks' && kind !== 'without Undo') expect(shown.props.description).toBeNull();
+                shown.props.onConfirm();
+            }
+            await expect(decision).resolves.toEqual({ status: 'approved', fingerprint: 'delete' });
+            expect(modal.show).toHaveBeenCalledTimes(kind === 'lone' ? 0 : 1);
         },
     );
 
