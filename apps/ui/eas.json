@@ -151,7 +151,7 @@
         "EXPO_APP_NAME": "Happier (dev)",
         "EXPO_APP_BUNDLE_ID": "dev.happier.app.publicdev",
         "EXPO_ANDROID_PACKAGE": "dev.happier.app.publicdev",
-        "HAPPIER_ANDROID_BUILD_ARCHS": "arm64-v8a",
+        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "arm64-v8a",
         "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
         "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
         "HAPPIER_ANDROID_GRADLE_JVMARGS": "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
@@ -189,7 +189,7 @@
       "env": {
         "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "preview",
-        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
+        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "armeabi-v7a,arm64-v8a"
       }
     },
     "preview-apk": {
@@ -205,7 +205,7 @@
       "env": {
         "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "preview",
-        "HAPPIER_ANDROID_BUILD_ARCHS": "arm64-v8a",
+        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "arm64-v8a",
         "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
         "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
         "HAPPIER_ANDROID_GRADLE_JVMARGS": "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
@@ -221,7 +221,7 @@
         "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "alpha",
         "EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL": "alpha",
-        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
+        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "armeabi-v7a,arm64-v8a"
       }
     },
     "alpha-apk": {
@@ -245,7 +245,7 @@
       "env": {
         "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "production",
-        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
+        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "armeabi-v7a,arm64-v8a"
       }
     },
     "production-preview": {
@@ -260,7 +260,7 @@
         "HAPPIER_APP_VARIANT_OVERRIDE": "preview",
         "EXPO_UPDATES_CHANNEL": "preview",
         "EXPO_APP_BUNDLE_ID": "dev.happier.app",
-        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
+        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "armeabi-v7a,arm64-v8a"
       }
     },
     "production-apk": {
@@ -276,7 +276,7 @@
       "env": {
         "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "production",
-        "HAPPIER_ANDROID_BUILD_ARCHS": "arm64-v8a",
+        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "arm64-v8a",
         "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
         "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
         "HAPPIER_ANDROID_GRADLE_JVMARGS": "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
@@ -298,7 +298,7 @@
         "HAPPIER_APP_VARIANT_OVERRIDE": "preview",
         "EXPO_UPDATES_CHANNEL": "preview",
         "EXPO_APP_BUNDLE_ID": "dev.happier.app",
-        "HAPPIER_ANDROID_BUILD_ARCHS": "arm64-v8a",
+        "ORG_GRADLE_PROJECT_reactNativeArchitectures": "arm64-v8a",
         "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
         "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
         "HAPPIER_ANDROID_GRADLE_JVMARGS": "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"

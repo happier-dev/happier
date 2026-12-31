@@ -144,7 +144,7 @@ function canonicalizeEasJson(eas, appEnv) {
       const profile = buildProfiles[name];
       const env = { ...profile.env };
       // Packaging, optimizer switches and compiler memory do not change the JS/native API.
-      delete env.HAPPIER_ANDROID_BUILD_ARCHS;
+      delete env.ORG_GRADLE_PROJECT_reactNativeArchitectures;
       delete env.HAPPIER_ANDROID_ENABLE_MINIFY;
       delete env.HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES;
       delete env.HAPPIER_ANDROID_GRADLE_JVMARGS;

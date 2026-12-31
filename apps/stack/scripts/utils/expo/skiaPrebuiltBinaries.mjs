@@ -239,7 +239,7 @@ function normalizeAndroidArchitectures(architectures) {
 }
 
 export function resolveReactNativeSkiaAndroidArchitecturesFromEnv(env = process.env) {
-  const raw = String(env.HAPPIER_ANDROID_BUILD_ARCHS ?? env.REACT_NATIVE_ARCHITECTURES ?? '').trim();
+  const raw = String(env.ORG_GRADLE_PROJECT_reactNativeArchitectures ?? env.REACT_NATIVE_ARCHITECTURES ?? '').trim();
   if (!raw) return DEFAULT_ANDROID_ARCHITECTURES;
   return normalizeAndroidArchitectures(raw.split(','));
 }

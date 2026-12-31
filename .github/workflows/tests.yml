@@ -4711,22 +4711,6 @@ jobs:
       - name: Prepare Rust for the native modules
         run: node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform ${{ matrix.platform }}
 
-      # Patched react-android (plugins/withReactNativeAndroidArtifact.js): with a cached artifact for
-      # this exact patch + toolchain, prebuild links it instead of compiling React Native from source.
-      - name: Resolve patched React Native Android artifact key
-        id: rn_android_artifact
-        if: ${{ matrix.platform == 'android' }}
-        working-directory: apps/ui
-        run: echo "key=$(node scripts/buildReactNativeAndroidArtifact.mjs --print-key)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore patched React Native Android artifact
-        id: rn_android_artifact_cache
-        if: ${{ matrix.platform == 'android' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.cache/happier/react-native-android/${{ steps.rn_android_artifact.outputs.key }}
-          key: ${{ steps.rn_android_artifact.outputs.key }}
-
       - name: Generate native project
         working-directory: apps/ui
         run: pnpm exec expo prebuild --platform ${{ matrix.platform }} --no-install
@@ -4747,6 +4731,18 @@ jobs:
         with:
           digest: ${{ steps.android_native_inputs.outputs.digest }}
 
+      - name: Add swap headroom for the Android compile peak
+        if: ${{ matrix.platform == 'android' }}
+        # Mitigation: Gradle (5.5 GB) beside two parallel CMake builds left 0.5 GB on this 16 GB runner
+        # and GitHub shut it down (runs 52966210372 and 52971920360).
+        run: |
+          swapfile=/mnt/android-compile.swap
+          [ -w /mnt ] || sudo test -d /mnt || swapfile=/android-compile.swap
+          sudo fallocate -l 10G "$swapfile"
+          sudo chmod 600 "$swapfile"
+          sudo mkswap "$swapfile" >/dev/null
+          sudo swapon "$swapfile"
+
       - name: Compile Android Debug
         if: ${{ matrix.platform == 'android' }}
         working-directory: apps/ui/android
@@ -4757,18 +4753,6 @@ jobs:
         uses: ./.github/actions/cache-android-native-inputs
         with:
           save-key: ${{ steps.android_native_cache.outputs.save-key }}
-
-      - name: Publish patched React Native Android artifact
-        if: ${{ matrix.platform == 'android' && steps.rn_android_artifact_cache.outputs.cache-hit != 'true' }}
-        working-directory: apps/ui
-        run: node scripts/buildReactNativeAndroidArtifact.mjs
-
-      - name: Save patched React Native Android artifact
-        if: ${{ matrix.platform == 'android' && steps.rn_android_artifact_cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.cache/happier/react-native-android/${{ steps.rn_android_artifact.outputs.key }}
-          key: ${{ steps.rn_android_artifact.outputs.key }}
 
       - name: Verify Android native shared content vectors and inflate ceiling
         if: ${{ matrix.platform == 'android' }}
