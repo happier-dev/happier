@@ -3949,6 +3949,60 @@ describe('createOpenCodeServerRuntime', () => {
     expect(JSON.stringify(runtimeEvents)).not.toContain('MUST_NOT_SETTLE_AS_NEW');
   });
 
+  it('commits both answers in native order when the latest steer shares the active turn', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const operations = await createStartedRuntime({ ctx, client, harness, dialect: 'v1' });
+    const runtime = createNativeSessionRuntimeForTest(operations);
+    const turnId = 'outage-turn';
+    const submit = (ordinal: number) => runtime.send({
+      inputIds: [`queued-${ordinal}`],
+      input: { text: `prompt ${ordinal}` },
+      delivery: { kind: ordinal === 1 ? 'newTurn' : 'steer', turnId },
+    });
+
+    try {
+      await submit(1);
+      const inventory = [...await client.sessionMessages({ sessionId: 'ses-1' })];
+      const first = client.sessionPromptImplementation.mock.calls[0]?.[0].messageId;
+      const firstReply = {
+        info: { id: 'msg_reply_1', parentID: first, role: 'assistant', sessionID: 'ses-1',
+          time: { created: 110, completed: 120 }, finish: 'stop' },
+        parts: [{ id: 'part-reply-1', type: 'text', text: 'reply 1', time: { start: 110, end: 120 } }],
+      };
+      const stream = async (reply: typeof firstReply) => {
+        await operations.handleProviderEvent({ payload: { type: 'message.updated', properties: { info: reply.info } } });
+        const part = { ...reply.parts[0], messageID: reply.info.id, sessionID: 'ses-1' };
+        await operations.handleProviderEvent({ payload: { type: 'message.part.delta', properties: {
+          sessionID: 'ses-1', messageID: reply.info.id, partID: part.id, partType: 'text', delta: part.text,
+        } } });
+        await operations.handleProviderEvent({ payload: { type: 'message.part.updated', properties: { part } } });
+      };
+      await stream(firstReply);
+      client.setMessages([...inventory, firstReply]);
+
+      await submit(2);
+      await submit(3);
+      const steered = [...await client.sessionMessages({ sessionId: 'ses-1' })];
+      const third = client.sessionPromptImplementation.mock.calls[2]?.[0].messageId;
+      const thirdReply = {
+        info: { ...firstReply.info, id: 'msg_reply_3', parentID: third, time: { created: 130, completed: 140 } },
+        parts: [{ id: 'part-reply-3', type: 'text', text: 'reply 3', time: { start: 130, end: 140 } }],
+      };
+      await stream(thirdReply);
+      client.setMessages([...steered, thirdReply]);
+      await operations.handleProviderEvent({ payload: { type: 'session.idle', properties: { sessionID: 'ses-1' } } });
+
+      expect(runtimeEvents.filter(event => event.kind === 'message-delta').map(event => event.text))
+        .toEqual(['reply 1', 'reply 3']);
+      expect(runtimeEvents.filter(event => event.kind === 'transcript-agent-message-committed').map(event => event.body))
+        .toEqual([{ type: 'message', message: 'reply 1' }, { type: 'message', message: 'reply 3' }]);
+      expect(runtimeEvents.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+    } finally {
+      await runtime.dispose?.();
+    }
+  });
+
   it('does not let terminal evidence for an earlier steer satisfy the exact current input', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(100);

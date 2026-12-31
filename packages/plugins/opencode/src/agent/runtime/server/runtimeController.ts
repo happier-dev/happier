@@ -1093,12 +1093,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (projection.kind !== 'assistant_transcript') continue;
       const messageId = projection.messageId;
       if (!messageId) continue;
-      const belongsToCurrentTurn = state.currentTurnObservedMessageIds.has(messageId)
-        || (
-          state.currentTurnProviderUserMessageId !== null
-          && readNonBlankOpaqueIdentifier(projection.info?.parentID) === state.currentTurnProviderUserMessageId
-        );
-      if (!belongsToCurrentTurn) continue;
+      const parentId = readNonBlankOpaqueIdentifier(projection.info?.parentID);
+      const acceptedParent = parentId !== null && state.currentTurnProviderUserMessageIds.has(parentId);
+      const latestParent = parentId !== null && parentId === state.currentTurnProviderUserMessageId;
+      if (!state.currentTurnObservedMessageIds.has(messageId) && !acceptedParent && !latestParent) continue;
+      // Earlier V1 inputs own their transcript, but cannot settle the latest input.
+      const countsForFinality = dialect !== 'v1' || !acceptedParent || latestParent;
       const record = asRecord(message);
       const parts = Array.isArray(record?.parts) ? record.parts : [];
       const text = readProjectedTranscriptText(message);
@@ -1106,13 +1106,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
         const toolPart = readOpenCodeToolPart(rawPart);
         if (!toolPart) continue;
-        if (toolPart.state.status === 'completed') completedTool = true;
+        if (countsForFinality && toolPart.state.status === 'completed') completedTool = true;
         foregroundToolTracker.observeToolPart({ part: toolPart });
         observeCurrentTurnToolPart(toolPart);
         await publishToolPart(toolPart);
       }
       if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
-      if (parts.length > 0) currentTurnAssistantWithPartsCount += 1;
+      if (countsForFinality && parts.length > 0) currentTurnAssistantWithPartsCount += 1;
       if (terminalAssistant && terminalAssistant.message === message && terminalAssistant.providerError === null) {
         state.currentTurnOutputLimitReached = terminalAssistant.finish === 'length';
         if (text) {
@@ -1128,9 +1128,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       await publishOpenCodeRuntimeEvent(publishRuntimeEvent, {
         kind: 'transcript-agent-message-committed',
         ...projectOpenCodeRuntimeScope(params.scope),
-        ...(source === 'anchored-inventory'
-          || state.currentTurnProviderUserMessageIds.has(readNonBlankOpaqueIdentifier(projection.info?.parentID) ?? '')
-          ? { turnId: hostTurnId } : {}),
+        ...(source === 'anchored-inventory' || acceptedParent ? { turnId: hostTurnId } : {}),
         emittedAtMs: Date.now(),
         agentId: 'opencode',
         localId: transcriptPublicationId(state.providerSessionId, messageId),
@@ -1206,6 +1204,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
 
     const currentTurnAssistantMessages: unknown[] = [];
+    const v1LatestInputAssistantMessages: unknown[] = [];
     let idle: ReturnType<typeof readOpenCodeV2IdleMessage> = null;
     // The first admitted user anchors the V2 execution, even after a steer updates the latest id.
     const firstProviderUserMessageId = state.currentTurnProviderUserMessageIds.values().next().value ?? providerUserMessageId;
@@ -1231,7 +1230,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           if (compactions?.continuations.get(projection.messageId) === providerUserMessageId) {
             v1ContinuationParentId = projection.messageId;
             // The interrupted attempt can have a completion timestamp without an answer.
-            terminalAttemptStart = currentTurnAssistantMessages.length;
+            terminalAttemptStart = v1LatestInputAssistantMessages.length;
           } else {
             inExecution = false;
             v1ContinuationParentId = null;
@@ -1240,20 +1239,24 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       }
       if (projection.kind !== 'assistant_transcript') continue;
       const parentId = readNonBlankOpaqueIdentifier(info.parentID);
-      if (isV2 || parentId === providerUserMessageId || (v1ContinuationParentId !== null && parentId === v1ContinuationParentId)) {
+      const v1LatestInput = !isV2 && (parentId === providerUserMessageId
+        || (v1ContinuationParentId !== null && parentId === v1ContinuationParentId));
+      if (v1LatestInput) v1LatestInputAssistantMessages.push(message);
+      if (isV2 || v1LatestInput || (parentId !== null && state.currentTurnProviderUserMessageIds.has(parentId))) {
         currentTurnAssistantMessages.push(message);
       }
     }
     const executionFailed = idle?.outcome === 'failed';
     const executionSucceeded = idle?.outcome === 'succeeded';
+    const terminalMessages = isV2 ? currentTurnAssistantMessages : v1LatestInputAssistantMessages;
     const terminalAssistant = executionFailed ? null : selectTerminalAssistantFromHistory(
-      terminalAttemptStart === 0 ? currentTurnAssistantMessages : currentTurnAssistantMessages.slice(terminalAttemptStart),
+      terminalAttemptStart === 0 ? terminalMessages : terminalMessages.slice(terminalAttemptStart),
       'inventory', executionSucceeded,
     );
     if (!isV2 && providerUserMessageResolution.status === 'resolved' && providerStatus?.type === 'idle') {
       const error = compactions?.summaryErrors.get(providerUserMessageId) ?? currentTurnSessionError?.error;
       // An overflow can leave a completed, empty assistant row even though its execution failed.
-      if (error != null && !terminalAssistant?.text && (currentTurnAssistantMessages.length === 0
+      if (error != null && !terminalAssistant?.text && (v1LatestInputAssistantMessages.length === 0
         || compactions?.summaryErrors.has(providerUserMessageId) || asRecord(error)?.name === 'ContextOverflowError')) {
         return { ...EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT, providerSessionError: error };
       }
@@ -1626,6 +1629,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       providerUserMessageId,
     );
     if (currentTurnMessages.length === 0) return;
+    if ((params.dialect ?? 'v1') === 'v1' && state.currentTurnProviderUserMessageIds.size > 1) {
+      // A single prompt response cannot order the other replies in this shared turn.
+      if (providerUserMessageId === state.currentTurnProviderUserMessageId) {
+        await settleCurrentTurnFromAuthoritativeInventory({}, true);
+      }
+      return;
+    }
     const terminalAssistant = selectTerminalAssistantFromHistory(currentTurnMessages, 'prompt-response');
     const historyProjection = await publishObservedAssistantMessagesFromHistory(currentTurnMessages, hostTurnId, terminalAssistant, 'prompt-response').catch((error: unknown) => {
       params.ctx.logger.debug('[OpenCodeServer] prompt response assistant transcript projection failed', { error });
