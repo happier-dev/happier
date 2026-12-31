@@ -3740,7 +3740,9 @@ describe('current UI context Voice tool port', () => {
         current = null;
         await act(async () => {
             retirement.abort(new Error('the exact command retired before dispatch'));
-            await expect(pending).resolves.toEqual({ ok: false, code: 'unavailable', errorCode: 'plugin_ui_invocation_aborted' });
+            await expect(pending).resolves.toEqual({
+                ok: false, code: 'unavailable', errorCode: 'plugin_ui_invocation_aborted', actionHandlerInvocation: 'notStarted',
+            });
         });
         await vi.waitFor(() => expect(visibleModalCount).toBe(0));
         expect(daemonRequests).toEqual([]);
