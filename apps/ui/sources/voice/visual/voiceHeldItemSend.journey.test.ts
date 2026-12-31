@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readVoiceHostText } from '@/voice/session/types';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds, type ComputerRecordingActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -360,6 +361,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     for (const destination of sendingHomes) for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
         await answerExternalActionAccountForHome(home, destination.serverId, { ...shared, machineId: TARGET_MACHINE,
             additionalMachines: [{ machineId: SOURCE_MACHINE }], actionId,
+            failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
             async execute(input, { requestId, invocation }) {
                 if (actionId === 'action.spec.get') {
                     // The Session's Machine describes Send in the form of the surface the App names.

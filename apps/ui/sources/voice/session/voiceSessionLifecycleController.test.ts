@@ -1800,7 +1800,7 @@ describe('createVoiceSessionLifecycleController', () => {
             const { setVoiceSessionSnapshot } = await import('./voiceSessionStore');
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
-            const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
             const { localVoiceSessionSend, replaceLocalVoiceSessionHttpSeed, setLocalVoiceHttpResponder } = await import('@/voice/local/localVoiceEngine.testHarness');
             const { selectVoiceTranscriptEntriesForConversationSession } = await import('@/voice/transcript/voiceTranscriptSelectors');
             const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -1827,7 +1827,10 @@ describe('createVoiceSessionLifecycleController', () => {
             const hosted = { serverId: localVoiceHomeId, sessionId: 'earlier-hosted-voice' };
             const earlierWords = 'Only Hosted heard these words';
             replaceLocalVoiceSessionHttpSeed(hosted.sessionId, createPlainSessionCurrentProjectionRecordFixture({
-                id: hosted.sessionId, active: false, seq: 1, metadata: buildVoiceTranscriptHistorySessionMetadata(),
+                id: hosted.sessionId, active: false, seq: 1, metadata: {
+                    ...createSessionFixture().metadata!,
+                    ...buildVoiceTranscriptHistorySessionMetadata(),
+                },
             }));
             setLocalVoiceHttpResponder(request => request.path === `/v1/sessions/${hosted.sessionId}/messages`
                 ? Response.json({ messages: [{ id: 'hosted-words', localId: null, seq: 1, createdAt: 1,
@@ -1846,12 +1849,13 @@ describe('createVoiceSessionLifecycleController', () => {
                 const carrier = voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID)?.conversationSessionId;
                 if (!carrier) throw new Error('Local call has no history carrier');
                 expect(carrier).not.toBe(hosted.sessionId);
-                const transcript = selectVoiceTranscriptEntriesForConversationSession(state.getState(), carrier);
                 const service = resolveVoiceServiceTitle(createDefaultVoiceProviderRegistry().get('local_conversation')!,
                     tLoose, createPluginLocalizedTextResolver({ projection: null }));
-                expect(transcript).toContainEqual(expect.objectContaining({ kind: 'note',
-                    text: t('voiceSurface.earlierConversationUnavailable', { service }),
-                }));
+                // The note is shown once the Home has stored it.
+                await vi.waitFor(() => expect(selectVoiceTranscriptEntriesForConversationSession(state.getState(), carrier))
+                    .toContainEqual(expect.objectContaining({ kind: 'note',
+                        text: t('voiceSurface.earlierConversationUnavailable', { service }),
+                    })));
                 expect(JSON.stringify([...machineRpcWithServerScope.mock.calls, ...localVoiceSessionSend.mock.calls])).not.toContain(earlierWords);
             } finally {
                 setLocalVoiceHttpResponder(null);

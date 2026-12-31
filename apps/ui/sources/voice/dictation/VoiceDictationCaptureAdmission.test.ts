@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
 
+import { adaptLocalDictationCapture } from './localDictationCapture.testkit';
 import { createVoiceCaptureAdmissionBinding } from '@/voice/runtime/input/VoiceCaptureAdmissionBinding';
 import { createVoiceCaptureAdmissionController } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
 
@@ -48,7 +49,8 @@ function createCaptureBoundary(stopRecording: () => Promise<string | null> = asy
         }),
     });
     // Observe the actual owner; none of these spies substitutes its decisions.
-    return { startCapture: vi.fn(real.startCapture), stopCapture: vi.fn(real.stopCapture), stopSession: vi.fn(real.stopSession) };
+    const capture = adaptLocalDictationCapture(real);
+    return { startCapture: vi.fn(capture.startCapture), stopCapture: vi.fn(capture.stopCapture), stopSession: vi.fn(capture.stopSession) };
 }
 
 const DEVICE_STT_SETTINGS = {

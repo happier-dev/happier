@@ -24,6 +24,7 @@ import { SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_M
 import { getActionSpec, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, readSessionMessageProvenanceV1, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { createDeferred, createSessionFixture, createSessionListRenderableSessionFixture, createSessionMessagesFixture, createSessionViewerFixture, createToolCallMessageFixture, renderHook, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -1763,29 +1764,62 @@ describe('voice tool handlers', () => {
     } finally { barrier.dispose(); }
   });
 
-  it.each([
-    ['refused', () => pendingEnqueue.mockResolvedValueOnce(Response.json({ error: 'forbidden' }, { status: 403 }))],
-    ['unconfirmed', () => pendingEnqueue.mockRejectedValueOnce(new Error('connection lost'))],
-  ] as const)('sends nothing further after an addressed Session message was %s', async (outcome, answerFirst) => {
-    answerFirst();
-    const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
-    const barrier = createRealtimeToolBarrierForVoiceHandlers({
-      handlers: createVoiceToolHandlers({ resolveSessionId: () => 's1' }),
-      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
-      submitResults: async () => {},
-      continueResponse: async () => {},
-    });
-    try {
-      const { results } = await barrier.run({ responseId: 'addressed-batch', turnOrigin: 'person',
-        calls: ['s1', 's2'].map((sessionId, order) => ({ v: 1, responseId: 'addressed-batch', callId: 'send-' + sessionId, order,
-          toolName: 'action_execute', arguments: { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: {
-            sessionTitle: order === 0 ? 'S1 summary' : 'S2 summary', message: 'Run the checks' } } })),
+  it.each(['refused', 'unconfirmed', 'kept waiting at Home'] as const)(
+    'handles an addressed Session message that was %s',
+    async outcome => {
+      const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+      const { createSessionPendingHttpBoundary } = await import('@/dev/testkit/harness/sessionPendingHttpBoundary');
+      const { t } = await import('@/text');
+      const pending = createSessionPendingHttpBoundary('s1');
+      if (outcome === 'refused') {
+        pendingEnqueue.mockResolvedValueOnce(Response.json({ error: 'forbidden' }, { status: 403 }));
+      } else {
+        pendingEnqueue.mockRejectedValueOnce(new Error('Daemon receipt lost'));
+        pendingEnqueue.mockImplementation(({ serverUrl, sessionId, init }) => {
+          if (outcome === 'unconfirmed') return Promise.reject(new Error('Home receipt lost'));
+          const response = pending.handle(new URL(`/v2/sessions/${sessionId}/pending`, serverUrl), init);
+          if (!response) throw new Error('Expected the Home Pending enqueue request');
+          return Promise.resolve(response);
+        });
+      }
+      const readouts: string[] = [];
+      const barrier = createRealtimeToolBarrierForVoiceHandlers({
+        handlers: createVoiceToolHandlers({ resolveSessionId: () => 's1' }),
+        readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
+        submitResults: async () => {},
+        continueResponse: async (_id, _signal, _origin, _turn, text) => {
+          if (text) readouts.push(text);
+        },
       });
-      if (outcome === 'unconfirmed') expect(results[0]).toMatchObject({ status: 'error', errorCode: 'outcome_unknown' });
-      else expect(results[0]?.status, JSON.stringify(results[0])).toBe('success');
-      expect([...new Set(pendingEnqueue.mock.calls.map(([request]) => request.sessionId))]).toEqual(['s1']);
-    } finally { barrier.dispose(); }
-  });
+      try {
+        const sessionIds = outcome === 'kept waiting at Home' ? ['s1'] : ['s1', 's2'];
+        const { results } = await barrier.run({ responseId: 'addressed-batch', turnOrigin: 'person',
+          calls: sessionIds.map((sessionId, order) => ({ v: 1, responseId: 'addressed-batch', callId: 'send-' + sessionId, order,
+            toolName: 'action_execute', arguments: { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: {
+              sessionTitle: order === 0 ? 'S1 summary' : 'S2 summary', message: 'Run the checks' } } })),
+        });
+        expect([...new Set(pendingEnqueue.mock.calls.map(([request]) => request.sessionId))]).toEqual(['s1']);
+        if (outcome === 'refused') {
+          expect(results[0]).toMatchObject({ status: 'success', output: { ok: true, result: { status: 'rejected' } } });
+          return;
+        }
+
+        const localIds = pendingEnqueue.mock.calls.map(([request]) =>
+          PendingLocalIdSchema.parse(JSON.parse(String(request.init.body)).localId));
+        const [localId] = localIds;
+        expect(localIds).toEqual([localId, localId]);
+        if (outcome === 'kept waiting at Home') {
+          expect(results[0]).toMatchObject({ status: 'success', output: { ok: true, result: { status: 'accepted', localId } } });
+          expect([...pending.enqueued.keys()]).toEqual([localId]);
+          expect(readouts.join(' ')).toContain(t('voiceSurface.sessionSendQueued', {}));
+        } else {
+          expect(results[0]).toMatchObject({ status: 'success',
+            output: { ok: true, result: { status: 'outcomeUnknown', localId } } });
+          expect(readouts.join(' ')).toContain(t('session.askRecord.unsure'));
+        }
+      } finally { barrier.dispose(); }
+    },
+  );
 
   it('preserves an execution-run recipient through canonical Voice Message admission', async () => {
     const { createVoiceToolHandlers } = await import('./handlers');

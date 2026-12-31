@@ -6,6 +6,7 @@ import type {
 } from '@happier-dev/audio-stream-native';
 
 import { createDeviceSttController } from '@/voice/input/DeviceSttController';
+import { adaptLocalDictationCapture } from './localDictationCapture.testkit';
 import { createLocalVoiceCaptureOwner } from '@/voice/runtime/input/LocalVoiceCaptureOwner';
 import { createExpoAudioRecordingMicSession } from '@/voice/runtime/mic/NativeMicSession';
 import { createNativeMicSession } from '@/voice/runtime/mic/NativeMicSession';
@@ -152,7 +153,7 @@ function createRecordedDictationHarness(
         }),
     });
     const controller = createVoiceDictationController({
-        captureOwner,
+        captureOwner: adaptLocalDictationCapture(captureOwner),
         getSettings: () => ({
             voice: {
                 dictation: {
@@ -200,7 +201,7 @@ function createDeviceDictationHarness(
         },
     });
     const controller = createVoiceDictationController({
-        captureOwner,
+        captureOwner: adaptLocalDictationCapture(captureOwner),
         getSettings: () => ({
             voice: {
                 dictation: {

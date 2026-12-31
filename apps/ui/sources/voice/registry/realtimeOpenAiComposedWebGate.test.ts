@@ -2437,14 +2437,18 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const address = { serverId: accountConnection.home.id, sessionId: 'earlier-local-voice' };
     const earlierWords = 'Only Local heard these words';
-    const metadata = from === 'Hosted' ? buildVoiceTranscriptHistorySessionMetadata() : writeVoiceConversationBindingMetadata(writeVoiceConversationScopeMetadata({
+    const metadata = from === 'Hosted' ? {
+      ...createSessionFixture().metadata!,
+      ...buildVoiceTranscriptHistorySessionMetadata(),
+    } : writeVoiceConversationBindingMetadata(writeVoiceConversationScopeMetadata({
       ...createSessionFixture().metadata!,
       name: 'Earlier Local Voice',
       machineId: OPENAI_CREDENTIAL_MACHINE_ID,
       ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }),
     }, { kind: 'voice_home' }), {
       adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      transcriptMode: 'native_session', targetSessionAddress: null,
+      conversationSessionId: address.sessionId, conversationSessionAddress: address,
+      transcriptMode: 'native_session', targetSessionAddress: null, updatedAt: 0,
     });
     const conversation = createSessionFixture({ id: address.sessionId, serverId: address.serverId,
       active: from === 'Local', seq: 1, encryptionMode: 'plain', metadata });
@@ -3393,6 +3397,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const { openHostedVoiceCall, settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
     const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
     const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
     const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
     class TextOnlyHostedVoiceSocket extends XaiVoiceWebSocket {
@@ -3429,6 +3434,11 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         kind: 'viewOpened', eventId: 'opened', occurredAt: 1, browserSessionId, viewId, navigationGeneration,
         target: { kind: 'externalUrl', targetId: 'form', url: row.url }, platform: row.platform,
         adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface',
+        adapterCapabilities: buildBrowserAdapterCapabilities({
+          adapterKind: 'chromiumSidecar',
+          supportedTargetKinds: ['externalUrl'],
+          supportedRenderEngines: ['streamedSurface'],
+        }),
       });
       stopControl = registerBrowserRuntimeControlAdapter({ browserSessionId, managedAutomationMachineId: 'machine',
         control: { readState: () => state, applyDispatchResult() {}, accountLifetime } });

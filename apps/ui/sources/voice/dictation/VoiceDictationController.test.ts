@@ -13,6 +13,7 @@ import { DaemonVoiceSpeechTranscribeUploadFinalizeResponseSchema, DaemonVoiceSpe
 import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
+import { adaptLocalDictationCapture } from './localDictationCapture.testkit';
 import { createVoiceCaptureAdmissionBinding } from '@/voice/runtime/input/VoiceCaptureAdmissionBinding';
 import { createVoiceCaptureAdmissionController } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
 import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWebRtcHarness';
@@ -113,12 +114,16 @@ function createRealCaptureBoundary(input: Readonly<{
         }),
     });
     captures.push({ stopSession: real.stopSession, dispose: native.coordinator.dispose });
+    const capture = adaptLocalDictationCapture(real);
     return {
         coordinator: native.coordinator,
         emitSession: native.emitSession,
-        startCapture: vi.fn(real.startCapture),
-        stopCapture: vi.fn(real.stopCapture),
-        stopSession: vi.fn((...args: Parameters<typeof real.stopSession>) => { stopSessionEntered.resolve(); return real.stopSession(...args); }),
+        startCapture: vi.fn(capture.startCapture),
+        stopCapture: vi.fn(capture.stopCapture),
+        stopSession: vi.fn((...args: Parameters<typeof capture.stopSession>) => {
+            stopSessionEntered.resolve();
+            return capture.stopSession(...args);
+        }),
         preparing: preparing.promise, restoring: restoring.promise,
         stopCaptureEntered: stopCaptureEntered.promise, stopSessionEntered: stopSessionEntered.promise,
     };
@@ -361,17 +366,7 @@ describe('createVoiceDictationController', () => {
             },
         }, { createLiveMicSession: browser.createMicSession, createDeviceSttController });
         const controller = createVoiceDictationController({
-            captureOwner: {
-                startCapture: args => {
-                    if (args.provider === 'hosted') throw new Error('Expected local capture');
-                    return captureOwner.startCapture({ ...args, provider: args.provider });
-                },
-                stopCapture: args => {
-                    if (args.provider === 'hosted') throw new Error('Expected local capture');
-                    return captureOwner.stopCapture({ ...args, provider: args.provider });
-                },
-                stopSession: captureOwner.stopSession,
-            },
+            captureOwner: adaptLocalDictationCapture(captureOwner),
             ...TEST_RECORDED_AUDIO_BOUNDARY,
             getSettings: () => ({ voice: { dictation: { sttBinding: 'explicit', stt: { provider: 'device' } } } }),
             transcribeRecordedAudio: createTranscriptionProbe(),
