@@ -307,8 +307,9 @@ An existing alert or digest can reuse its current Channels consent and published
 View revision. The installed client reviews the saved query, schedule and
 calculation before signing the broker arm. On crossing, a private alert writes to
 the requester's Inbox whether or not a Channel is chosen. A Channel delivery
-requires a current Channels grant. The phone alert opens the saved View. The
-Inbox can show the measured value, limit and signed threshold direction for a
+requires a current Channels grant. The phone alert opens the check at the period
+reported by its own alert, when available. A computer sends that period inside
+the encrypted push content for an encrypted Account. The Inbox can show the measured value, limit and signed threshold direction for a
 plain Account. A grouped notice leads with the newest reading and can include
 earlier readings that were past the limit.
 In 0.3 development, the Inbox body also stores up to twelve readings from the

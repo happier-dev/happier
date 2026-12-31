@@ -56,6 +56,21 @@ describe('activity remote alert taps', () => {
                 route: `/plugins/happier.analytics-views/saved-view-detail/saved-chart?serverId=${encodeURIComponent(home.id)}` });
     });
 
+    it('opens the number check when a phone alert has no crossing', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://check-home.example.test', name: 'Check Home' });
+        const { data } = buildActivityNotificationContent({
+            topic: 'notify_me', message: 'A new reading', open: { kind: 'data_view', artifactId: 'chart', revision: 1 },
+            numberCheck: { automationId: 'automation-one', triggerId: 'trigger-one' },
+        }, { readyIncludeMessageText: false });
+        expect(parseNotificationTap({
+            response: tapResponse({ ...data, serverId: home.id, accountId: 'owner' }),
+            defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER,
+        })?.command).toMatchObject({
+            kind: 'openNotice', serverId: home.id, accountId: 'owner',
+            route: `/monitoring/check?automation=automation-one&trigger=trigger-one&serverId=${encodeURIComponent(home.id)}`,
+        });
+    });
+
     it('retains an external plugin button binding without creating a permission response', async () => {
         const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://plugin.example.test', name: 'Plugin Home' });
         const pluginNotification = { pluginId: 'acme.tasks', categoryId: 'review', occurrenceId: 'current', clientRequestId: 'send-one' };

@@ -264,6 +264,8 @@ export function buildActivityNotificationContent(
         ...(event.open?.kind === 'workflow_run' ? { runId: event.open.runId } : {}),
         ...(event.open?.kind === 'data_view'
           ? { dataView: { artifactId: event.open.artifactId, revision: event.open.revision } } : {}),
+        ...(event.numberCheck ? { numberCheck: event.numberCheck } : {}),
+        ...(event.crossing === undefined ? {} : { crossing: event.crossing }),
       },
     };
   }

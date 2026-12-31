@@ -1268,6 +1268,31 @@ it.each([
             if (!sharedChart) expect(await inbox(installedAccount.id)).toHaveLength(0);
             const opened = await openNotice(notices[0]!);
             const dataView = { artifactId: armedAnalytics.viewArtifactId, revision: analyticsView.revision };
+            async function expectPhoneOpensNotice(data: unknown, notice: ReturnType<typeof readNoticeBody>, crossing: number) {
+                const { parseNotificationTap } = await import('../../../../../ui/sources/activity/notifications/notificationRouting');
+                const profiles = await import('../../../../../ui/sources/sync/domains/server/serverProfiles');
+                const profile = await profiles.upsertServerProfile({ serverUrl: 'https://number-check-home.example.test', name: 'Check Home' });
+                try {
+                    await profiles.setServerProfileIdentityForUrl(profile.serverUrl, homeId);
+                    const actionIdentifier = 'expo.modules.notifications.actions.DEFAULT';
+                    const tap = parseNotificationTap({ defaultActionIdentifier: actionIdentifier,
+                        response: { actionIdentifier, notification: { request: { content: { data } } } } });
+                    expect(tap?.command).toMatchObject({ kind: 'openNotice', serverId: profile.id, accountId });
+                    if (tap?.command.kind !== 'openNotice') throw new Error('Expected the phone to open the Check');
+                    if (notice.source.kind !== 'host' || notice.source.topic !== 'notify_me' || !notice.source.check) {
+                        throw new Error('Expected the Inbox notice to identify its Check');
+                    }
+                    const route = new URL(tap.command.route, profile.serverUrl);
+                    const { metricCurve } = notice;
+                    expect(route.pathname).toBe('/monitoring/check');
+                    expect(Object.fromEntries(route.searchParams)).toEqual({
+                        automation: notice.source.check.automationId, trigger: notice.source.check.triggerId, serverId: profile.id,
+                        crossing: String(metricCurve?.points[metricCurve.pointIndex]?.periodEnd ?? crossing),
+                    });
+                } finally {
+                    await profiles.removeServerProfile(profile.id);
+                }
+            }
             const source = { kind: 'host', topic: 'notify_me', open: { kind: 'data_view', ...dataView },
                 check: { automationId: analyticsAutomation, triggerId: analyticsTrigger } };
             const crossingTitle = 'Orders per day is below 753,891';
@@ -1353,7 +1378,8 @@ it.each([
                         : { to: pushToken, title: 'Happier', body: 'Your alert is back to normal.' }),
                 ]);
                 expect(readPushTapRouteV1(phoneAlerts()[1]?.data)).toEqual({
-                    topic: 'notify_me', data: { topic: 'notify_me', homeServerIdentityId: homeId, accountId, dataView },
+                    topic: 'notify_me', data: { topic: 'notify_me', homeServerIdentityId: homeId, accountId, dataView,
+                        numberCheck: source.check, crossing: recoveredAt },
                 });
                 if (encryptionMode === 'plain') {
                     expect(recoveredNotice.body).toMatchObject({ body: expect.stringContaining(`It's ${limit + 1}.`) });
@@ -1369,6 +1395,9 @@ it.each([
                 expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
                 expect(await inbox()).toHaveLength(2);
                 expect(phoneAlerts()).toHaveLength(2);
+                // The old alert still opens its own crossing after a later reading has told.
+                await expectPhoneOpensNotice(phoneAlerts()[0]?.data, readNoticeBody(opened.body), storedReading.reading.period!.to);
+                await expectPhoneOpensNotice(phoneAlerts()[1]?.data, recoveryBody, recoveredAt);
                 expect(telegramCalls).toBe(0);
                 if (sharedChart) {
                     const sharedNotices = [];
@@ -1435,7 +1464,8 @@ it.each([
             expect(crossingAttempts).toHaveLength(otherPushToken ? 2 : 1);
             expect(crossingAttempts[0]).toMatchObject(crossingPush);
             expect(readPushTapRouteV1(crossingAttempts[0]?.data)).toEqual({
-                topic: 'notify_me', data: { topic: 'notify_me', homeServerIdentityId: homeId, accountId, dataView },
+                topic: 'notify_me', data: { topic: 'notify_me', homeServerIdentityId: homeId, accountId, dataView,
+                    numberCheck: source.check, crossing: fellAt },
             });
             if (otherPushToken) {
                 expect(noticeIdsAtFirstPhoneAttempt).toEqual([notices[0]!.id]);

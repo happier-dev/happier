@@ -150,7 +150,11 @@ export async function protectPushContent(params: Readonly<{
   const withoutContent = { title: generic.title, body: generic.body, data: clear, presentation: { subtitle: null } } as const;
   if (!key || !clear.homeServerIdentityId || !clear.registrationId || !clear.accountId) {
     if (!key && !params.encryptedContentOnly) {
-      const { title, data, originalPresentation } = params;
+      const { title, data: originalData, originalPresentation } = params;
+      // An encrypted Account's Check period is private even if this sender cannot seal it.
+      const { crossing: _privateCrossing, ...withoutCrossing } = originalData;
+      const data = params.keys.encryption && originalData.topic === 'notify_me' && originalData.numberCheck
+        ? withoutCrossing : originalData;
       const body = fitPushText(params.body, body =>
         measurePushMessage({ title, body, data, ...originalPresentation }) <= MAX_EXPO_MESSAGE_BYTES);
       return { title, body, data };

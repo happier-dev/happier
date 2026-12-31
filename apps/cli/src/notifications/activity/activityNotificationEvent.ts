@@ -1,3 +1,4 @@
+import type { AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { NotificationsNotifyMeOpenV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { WorkflowRunUpdateNotificationV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceUsageNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
@@ -47,6 +48,8 @@ export type ActivityNotificationEvent =
     html?: string;
     attachments?: readonly NotificationAttachment[];
     open?: NotificationsNotifyMeOpenV1;
+    numberCheck?: AutomationTriggerReferenceV1;
+    crossing?: number;
     actionRequestId?: string;
   }>
   | Readonly<{

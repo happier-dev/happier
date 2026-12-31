@@ -229,7 +229,8 @@ export function useNotificationResponseRouting(params: Readonly<{
             }
         };
 
-        const navigateToNotificationAccount = (target: NotificationAccountNavigationTarget, navigate: () => void, intent?: NotificationNavigationIntent): void => {
+        const navigateToNotificationAccount = (target: NotificationAccountNavigationTarget,
+            navigate: Parameters<typeof navigateWithNotificationAccount>[0]['navigate'], intent?: NotificationNavigationIntent): void => {
             fireAndForget(navigateWithNotificationAccount({ target, navigate,
                 refreshAuth: refreshAuthRef.current, isDisposed: () => cancellation.signal.aborted, intent,
             }), { tag: 'notificationSessionNavigation' });
@@ -344,7 +345,8 @@ export function useNotificationResponseRouting(params: Readonly<{
                             allowExecution, signal: cancellation.signal,
                         }) : notice.route;
                     if (!route || cancellation.signal.aborted) return;
-                    navigateToNotificationAccount({ ...notice, route }, () => { navigateExplicit(route); }, navigationIntent);
+                    navigateToNotificationAccount({ ...notice, route, protectedNumberCheck: parsed.protectedNumberCheck },
+                        href => { navigateExplicit(typeof href === 'string' ? href : route); }, navigationIntent);
                 })(), { tag: 'RootLayout.notificationNav.notice' });
                 return;
             }

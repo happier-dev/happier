@@ -268,6 +268,13 @@ function createCliNotificationActionDepsForHost(
       const outboundChannels = selectsInbox
         ? input.channels?.filter(channel => channel !== BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID)
         : notice && channels ? [...channels, BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID] : channels;
+      const metricNotice = notice?.kind === 'list' ? undefined : notice;
+      const metricCurve = metricNotice?.curve;
+      const automation = context.actionCaller?.kind === 'workflowRun' ? context.actionCaller.automation : undefined;
+      const check = metricCurve && automation?.cause.kind === 'trigger'
+        ? AutomationTriggerReferenceV1Schema.parse({ automationId: automation.automationId, triggerId: automation.cause.triggerId })
+        : undefined;
+      const crossing = metricCurve?.points[metricCurve.pointIndex]?.periodEnd;
       const send = async () => {
         const { PushNotificationClient } = await import("@/api/pushNotifications");
         const { dispatchActivityNotificationAsync } = await import("@/notifications/activity/dispatchActivityNotification");
@@ -292,6 +299,7 @@ function createCliNotificationActionDepsForHost(
             ...(input.html !== undefined ? { html: input.html } : {}),
             ...(attachments === undefined ? {} : { attachments }),
             ...(open ? { open } : {}),
+            ...(check ? { numberCheck: check, crossing } : {}),
             ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
         }, notice ? 'continue' : 'abort');
       };
@@ -303,12 +311,6 @@ function createCliNotificationActionDepsForHost(
         const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: context.serverIdentityId });
         const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-        const metricNotice = notice?.kind === 'list' ? undefined : notice;
-        const metricCurve = metricNotice?.curve;
-        const automation = context.actionCaller?.kind === 'workflowRun' ? context.actionCaller.automation : undefined;
-        const check = metricCurve && automation?.cause.kind === 'trigger'
-          ? AutomationTriggerReferenceV1Schema.parse({ automationId: automation.automationId, triggerId: automation.cause.triggerId })
-          : undefined;
         const receipt = await runWithServerHttpBaseUrl(home, () => store.writeNotice({
           accountId,
           source: { kind: 'host', topic: 'notify_me', actionRequestId: metricNotice?.occurrenceRequestId ?? context.actionRequestId ?? randomUUID(),

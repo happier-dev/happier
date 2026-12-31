@@ -14,11 +14,14 @@ import { resolveIncomingMachineRemoteAlert } from './remoteAlerts/machineRemoteA
 import { machinePageHref, machineResourceAlertTab } from '@/components/machines/page/machinePageHref';
 import { resolveNotificationSavedHome } from './resolveNotificationSavedHome';
 import type { PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1 } from '@happier-dev/protocol/push/encryptedPushContentSchemaV1';
+import type { AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 import { parsePluginNotificationButtonId, PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveConnectedServiceProfileActionRoute } from '@/sync/domains/connectedServices/resolveConnectedServiceProfileActionRoute';
+import { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { resolveInboxItemPageRoute, resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
@@ -75,12 +78,18 @@ function readNotificationData(params: Readonly<{ response: unknown }>): unknown 
     return content.data;
 }
 
+export type ProtectedNumberCheckTap = Readonly<{
+    check: AutomationTriggerReferenceV1;
+    data: Readonly<Record<string, unknown>>;
+}>;
+
 export type ParsedNotificationTap = Readonly<{
     command: ActivityInteractionCommand;
     dedupeKey: string | null;
     actionIdentifier?: string;
     accountId?: string | null;
     noticeKind?: 'managed_machine_deletion';
+    protectedNumberCheck?: ProtectedNumberCheckTap;
 }>;
 
 function readPluginButtonPress(actionIdentifier: string, notification: PluginNotificationPushContextV1 | undefined) {
@@ -127,13 +136,18 @@ export function parseNotificationTap(params: Readonly<{
             ...(press ? { pluginNotificationPress: press } : {}) },
             dedupeKey, actionIdentifier, accountId: notice.data.accountId };
     }
-    if (route?.topic === 'notify_me' && route.data.dataView) {
+    if (route?.topic === 'notify_me' && (route.data.numberCheck || route.data.dataView)) {
         if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
-        const { dataView, serverId, serverUrl, homeServerIdentityId, accountId } = route.data;
+        const { dataView, numberCheck, crossing, serverId, serverUrl, homeServerIdentityId, accountId } = route.data;
         const home = resolveNotificationSavedHome({ serverId, serverUrl: serverUrl ?? '', homeServerIdentityId });
         if (!home || !accountId) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
-        return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId,
-            route: createNotifyMeOpenRoute({ kind: 'data_view', ...dataView }, home.id) }, dedupeKey, accountId };
+        const href = numberCheck ? buildNumberCheckHref({ ...numberCheck, serverId: home.id, crossing })
+            : dataView ? createNotifyMeOpenRoute({ kind: 'data_view', ...dataView }, home.id) : null;
+        if (!href) return { command: { kind: 'ignore', reason: 'malformed' }, dedupeKey };
+        return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId, route: href },
+            dedupeKey, accountId,
+            ...(numberCheck && isRecord(data) && Object.hasOwn(data, ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1)
+                ? { protectedNumberCheck: { check: numberCheck, data } } : {}) };
     }
     if (route?.topic === 'workflow_run_update') {
         const { homeServerIdentityId, serverId, serverUrl, accountId } = route.data;

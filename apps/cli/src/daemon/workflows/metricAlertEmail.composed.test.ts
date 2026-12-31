@@ -14,13 +14,13 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { admitAgentStartV1, AUTH_TOKEN_KIND_AUTHORITIES, AutomationRunCauseSchema,
   DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
-import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, resolveGenericPushTextV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
+import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, openEncryptedPushContentV1, resolveGenericPushTextV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
 import type { ExpoPushMessage } from 'expo-server-sdk';
 import { createActionExecutor, createWorkflowAccountRunActionOwner, createWorkflowActionExecutor,
   createWorkflowDefinitionActions } from '@happier-dev/protocol/actions';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveAccountContentRootV2, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowAnomalyBacktestResultV1Schema } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -886,6 +886,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           }
         }
       }
+      let currentNotice: Awaited<ReturnType<typeof home.openNotice>> | undefined;
       if (inboxUnavailable) expect(home.noticeWrites()).toBe(writesAtResume);
       if (checksInbox) {
         inboxCount += expected.length && !inboxUnavailable ? 1 : 0;
@@ -895,7 +896,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           const item = inbox.items.find(candidate => !capturedNotices.has(candidate.artifactId));
           if (!item) throw new Error(`Missing Inbox notice at look ${index + 1}`);
           expect(item.header).not.toHaveProperty('metricCurve');
-          const body = await home.openNotice(item.artifactId);
+          const body = currentNotice = await home.openNotice(item.artifactId);
           expect(body).toMatchObject({ type: item.header.type });
           const points = Array.from({ length: 12 }, (_, index) => {
             const offsetForPoint = offset - 12 + index;
@@ -930,6 +931,23 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         expect(pushes[0]?.data).toEqual(expect.objectContaining({
           topic: 'notify_me', [ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]: expect.any(Object),
         }));
+        if (scenario === inboxScenario && destination === 'phone') {
+          const wire = pushes[0]?.data;
+          if (!wire || !credentials.encryption) throw new Error('Expected an encrypted Account push');
+          expect(wire).not.toHaveProperty('crossing');
+          const payload = await openEncryptedPushContentV1({
+            sealed: wire[ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1], routing: wire,
+            key: { kind: 'account_notice', selfWrappingKey: deriveDataKeySelfWrappingKeyV1(
+              deriveAccountContentRootV2(credentials.encryption.secret), ACCOUNT_NOTICE_DATA_KEY_PURPOSE,
+            ) },
+          });
+          const notice = currentNotice;
+          if (!notice?.metricCurve || notice.source.kind !== 'host' || notice.source.topic !== 'notify_me') {
+            throw new Error('Expected the Check notice in the Inbox');
+          }
+          expect(wire.numberCheck).toEqual(notice.source.check);
+          expect(payload?.data?.crossing).toBe(notice.metricCurve.points[notice.metricCurve.pointIndex]!.periodEnd);
+        }
         const wireRows = JSON.stringify([...home.rows.values()]);
         expect(wireRows).not.toContain(authoredMessage);
         expect(wireRows).not.toContain('Daily orders');

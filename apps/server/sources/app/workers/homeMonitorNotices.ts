@@ -66,6 +66,8 @@ export async function publishHomeDataViewNotice({
     const noticeId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
     const dataView = { artifactId, revision };
     const missing = kind === 'missingUpdates' ? formatWorkflowMetricMissingUpdatesNotice() : undefined;
+    const check = missing ? undefined : AutomationTriggerReferenceV1Schema.parse({ automationId, triggerId });
+    const crossing = metricCurve?.points[metricCurve.pointIndex]?.periodEnd ?? time;
     const title = missing?.title ?? (kind === 'deliverRecovery' ? formatWorkflowRecoveryNoticeTitle() : 'Your alert was reached');
     const plainPresentation = missing && plainName !== undefined ? formatWorkflowMetricMissingUpdatesNotice(plainName)
         : facts ? formatHostedDataViewAlertNotice(facts, plainName) : undefined;
@@ -73,7 +75,7 @@ export async function publishHomeDataViewNotice({
         plainMetricCurve: metricCurve,
         body: { v: 1, type: kind === 'deliver' ? 'blocked' : 'update', resolved: false,
             source: { kind: 'host', topic: 'notify_me', actionRequestId: noticeId, open: { kind: 'data_view', ...dataView },
-                ...(missing ? {} : { check: AutomationTriggerReferenceV1Schema.parse({ automationId, triggerId }) }),
+                ...(check ? { check } : {}),
             },
         },
     }, noticeId).catch(error => {
@@ -90,6 +92,7 @@ export async function publishHomeDataViewNotice({
         body: phonePresentation?.body ?? missing?.body ?? `${title}.`, logModule: 'home-check-alerts',
         readData: async () => ({
             topic: 'notify_me', homeServerIdentityId: await getOrCreateServerIdentityId(), accountId, dataView,
+            ...(check ? { numberCheck: check, crossing } : {}),
         } satisfies Extract<PushTapRouteV1, { topic: 'notify_me' }>['data']),
     }) === 'failed') {
         warn({ module: 'home-monitor', runId, errorCode: 'hosted_data_view_alert_phone_not_delivered' },

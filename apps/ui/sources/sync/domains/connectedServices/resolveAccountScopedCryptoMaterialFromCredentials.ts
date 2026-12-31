@@ -1,7 +1,7 @@
 import tweetnacl from 'tweetnacl';
 import type { AccountScopedContentCryptoMaterial, AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveAccountContentRootV2, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
@@ -68,6 +68,21 @@ export function resolveAccountScopedCryptoMaterialFromCredentials(
     return { type: 'contentRoot', contentRoot: assert32Bytes('content root', decodeBase64(credentials.rotatedContent.contentRoot, 'base64')) };
   }
   throw new Error('Account encryption material is unavailable for token-only credentials');
+}
+
+/** The Account key that opens protected notification content on its devices. */
+export function deriveAccountNoticeSelfWrappingKeyFromCredentials(
+  credentials: AuthCredentials,
+  allowCurrentOnly = false,
+): Uint8Array | null {
+  const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, allowCurrentOnly);
+  try {
+    return material.contentRoot ? deriveDataKeySelfWrappingKeyV1(material.contentRoot, ACCOUNT_NOTICE_DATA_KEY_PURPOSE) : null;
+  } finally {
+    material.contentRoot?.fill(0);
+    if (material.type === 'legacy') material.secret.fill(0);
+    if (material.type === 'dataKey') material.machineKey.fill(0);
+  }
 }
 
 /**
