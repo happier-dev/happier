@@ -20201,7 +20201,7 @@ const de: typeof en = {
     progress: ({ completed, total }) => `${completed} von ${total}`,
     strip: {
         openInSidebar: 'In der Seitenleiste öffnen',
-        stillWorking: ({ count }) => `${count} arbeiten noch`,
+        stillWorking: ({ count }) => count === 1 ? '1 arbeitet noch' : `${count} arbeiten noch`,
         needsYou: ({ count }) => `${count} braucht dich`,
         a11y: ({ summary }) => `Arbeit: ${summary}`,
     },

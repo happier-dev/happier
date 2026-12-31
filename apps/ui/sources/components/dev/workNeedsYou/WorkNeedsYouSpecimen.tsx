@@ -37,6 +37,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 import { useSeededClientSessions } from './useSeededClientSessions';
+import { WorkAfterStopScene } from './WorkAfterStopScene';
 import { WorkCrewScene } from './WorkCrewScene';
 
 /**
@@ -47,6 +48,7 @@ import { WorkCrewScene } from './WorkCrewScene';
  * `?scene=results` mounts the real one-Send group over fixture answers whose delivery settles sent, changed or
  * failed after a short wait, so Send shows its sending and results states.
  * `?scene=crew` (`&guest=1`, `&pieces=1`) draws a Crew at work with "Stop all agents". `?phone=1` draws the phone width.
+ * `?scene=stopped` draws the line above the message field after a Stop of the lead, at the composer's width.
  * No RPC: the group scene's Send goes through the real approval path and fails without a Machine.
  */
 
@@ -392,10 +394,11 @@ export default function WorkNeedsYouSpecimen() {
   return (
     <ScrollView contentContainerStyle={styles.page}>
       <View
-        style={phone ? styles.phoneColumn : styles.workPane}
+        style={phone ? styles.phoneColumn : params.scene === 'stopped' ? styles.composer : styles.workPane}
         testID="work-needs-you"
       >
         {params.scene === 'results' ? <ResultsScene />
+          : params.scene === 'stopped' ? <WorkAfterStopScene serverId={serverId} />
           : params.scene === 'crew' ? <WorkCrewScene serverId={serverId} guest={params.guest === '1'} pieces={params.pieces === '1'} />
             : <GroupScene />}
       </View>
@@ -412,5 +415,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   phoneColumn: { width: '100%', maxWidth: 390, paddingTop: theme.space.s8 },
   // The Work pane's width beside a Session at 1440 (lab `work-W1`).
+  composer: { width: '100%', maxWidth: 740 },
   workPane: { width: 424, paddingTop: theme.space.s8 },
 }));

@@ -3,7 +3,8 @@ import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/ru
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { ExecutionRunGetRequest, ExecutionRunGetResponse, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunCancelTurnResponseSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -397,6 +398,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const [isDeleting, setIsDeleting] = React.useState(false);
     const [interactionError, setInteractionError] = React.useState<string | null>(null);
     const [pendingInteraction, setPendingInteraction] = React.useState<'cancel_turn' | 'resume' | null>(null);
+    /** The person's messages that go on after this Stop, until the turn after the stopped one has ended. */
+    const [goingOnAfterStop, setGoingOnAfterStop] = React.useState<Readonly<{ count: number; turnId: string | null; address: string }> | null>(null);
     const [resumeInputAddress, setResumeInputAddress] = React.useState<string | null>(null);
     const [rawToolResultExpanded, setRawToolResultExpanded] = React.useState(false);
     const { messages: sessionMessages, isLoaded: sessionMessagesLoaded } = useSessionMessages(
@@ -1083,6 +1086,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             : t('sessionPages.newRun.daemonReadOnly')
         : null;
     const loadedIntent = state.status === 'loaded' ? state.run?.intent : undefined;
+    const keepWaitingMessages = useEventCallback((count: number | undefined) => {
+        const turns = state.status === 'loaded' ? state.run.inputTurns : undefined;
+        setGoingOnAfterStop(count ? { count, turnId: turns?.current?.turnId ?? turns?.last?.turnId ?? null, address: runAddressKey } : null);
+    });
     const stopRun = React.useCallback(() => {
         if (isStopping) return;
         fireAndForget((async () => {
@@ -1109,6 +1116,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         setStopUnconfirmed(props.sessionId !== null && transportIssued && !isExecutionRunMutationForbidden(result));
                     }
                 } else {
+                    keepWaitingMessages(ExecutionRunStopResponseSchema.safeParse(result.result).data?.queuedPersonMessageCount);
                     await load();
                 }
             } catch (error) {
@@ -1271,6 +1279,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     if (isExecutionRunNotRunningMutationError(result)) await load();
                     return;
                 }
+                if (kind === 'cancel_turn') {
+                    const cancelled = ExecutionRunCancelTurnResponseSchema.safeParse(result.result).data;
+                    keepWaitingMessages(cancelled?.ok ? cancelled.queuedPersonMessageCount : undefined);
+                }
                 await load();
             } catch (error) {
                 if (actionScopeIsCurrent()) setInteractionError(resolveActionExecutionErrorMessage(error, t('runs.runDetails.controlFailed')));
@@ -1347,6 +1359,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const lastIdleTurn = state.status === 'loaded' ? readExecutionRunIdleInputTurn(state.run) : undefined;
     const failedTurn = lastIdleTurn?.state === 'failed' ? lastIdleTurn : null;
     const stoppedDetachedTurn = props.sessionId === null && lastIdleTurn?.state === 'cancelled';
+    const lastTurnId = state.status === 'loaded' ? state.run.inputTurns?.last?.turnId : undefined;
+    const waitingMessagesGoOn = goingOnAfterStop?.address === runAddressKey && state.status === 'loaded' && state.run.status === 'running'
+        && (lastTurnId === undefined || lastTurnId === goingOnAfterStop.turnId) ? goingOnAfterStop.count : 0;
     const runFailed = state.status === 'loaded' && state.run.status === 'failed';
     const markerFailure = transcriptMessage?.kind === 'tool-call'
         ? readExecutionRunResultFailure(transcriptMessage.tool.result) : null;
@@ -1667,6 +1682,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 ) : null}
                 {stoppedDetachedTurn ? <Text testID="session-run-details-turn-stopped" style={{ color: theme.colors.text.secondary }}>
                     {t('status.canceled')}
+                </Text> : null}
+                {waitingMessagesGoOn > 0 ? <Text testID="session-run-details-queued-go-on" accessibilityLiveRegion="polite" style={{ color: theme.colors.text.secondary }}>
+                    {t('stepIn.queuedGoOn', { count: waitingMessagesGoOn })}
                 </Text> : null}
                 {failedBeforeReply && turnFailure ? (
                     <View testID="session-run-details-turn-failure">

@@ -3835,6 +3835,31 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await act(async () => settle({ ok: true, status: 'requested', runId: 'run_1', occurrenceId: 'occurrence-1', turnId: 'turn-1' }));
         await vi.waitFor(() => expect(info().cancelResponseAction?.pending).toBe(false));
     });
+    it.each(['session-run-details-cancel-turn', 'session-run-details-stop'] as const)('says after %s that the person’s queued messages go on, until their turn ended', async control => {
+        const turn = (turnId: string, state: 'active' | 'cancelled' | 'completed') => ({ turnId, inputIds: [`input-${turnId}`], state });
+        const show = (inputTurns: Record<string, unknown>) => { runState = liveRun({ inputTurns: { occurrenceId: 'occurrence-1', ...inputTurns } as ExecutionRunPublicState['inputTurns'] }); };
+        const note = () => screen.findByTestId('session-run-details-queued-go-on');
+        show({ current: turn('turn-1', 'active') });
+        const stopped = (reply: object) => async () => { show({ last: turn('turn-1', 'cancelled'), current: turn('turn-2', 'active') }); return reply; };
+        cancelReply = stopped({ ok: true, status: 'requested', runId: 'run_1', occurrenceId: 'occurrence-1', turnId: 'turn-1', queuedPersonMessageCount: 2 });
+        stopReply = stopped({ ok: true, queuedPersonMessageCount: 2 });
+        await mount(); await loaded(); await menu();
+        expect(note()).toBeNull();
+        await screen.pressByTestIdAsync(control);
+        await vi.waitFor(() => expect(note()).not.toBeNull());
+        expect(screen.getTextContent()).toContain('stepIn.queuedGoOn');
+        show({ last: turn('turn-2', 'completed') });
+        await refresh();
+        await vi.waitFor(() => expect(note()).toBeNull());
+    });
+    it('says nothing about queued messages when Stop names none', async () => {
+        runState = liveRun({ inputTurns: { occurrenceId: 'occurrence-1', current: { turnId: 'turn-1', inputIds: ['input-1'], state: 'active' } } });
+        await mount(); await loaded(); await menu();
+        await screen.pressByTestIdAsync('session-run-details-cancel-turn');
+        await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1)).toHaveLength(1));
+        await vi.waitFor(() => expect(info().cancelResponseAction?.pending).toBe(false));
+        expect(screen.findByTestId('session-run-details-queued-go-on')).toBeNull();
+    });
     it('offers explicit recoverable Resume, with pending accessibility state', async () => {
         runState = liveRun({ status: 'succeeded', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' } });
         let settle!: (value: unknown) => void;

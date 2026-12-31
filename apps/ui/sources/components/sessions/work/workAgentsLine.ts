@@ -41,12 +41,16 @@ export type WorkAgentsLine = Readonly<{
     agents: number;
     pieces: Readonly<{ done: number; total: number }> | null;
     working: boolean;
-    facts: readonly Readonly<{ key: Standing; text: string; asks: boolean }>[];
+    facts: readonly Readonly<{ key: Standing | 'results'; text: string; asks: boolean }>[];
+    /** The fact on a phone where another stands beside it. */
+    resultsShort: string | null;
+    /** The person stopped the lead's turn while helpers go on, so the way to stop them stands beside the line. */
+    goesOnAfterStop: boolean;
 }>;
 
 /**
  * The line above the message field: how far the job is and how its agents stand, once each. It is there while a helper
- * is not settled or a Stop all still stands; Workflows and commands have a line of their own.
+ * is not settled, a Stop all still stands or results wait after a Stop; Workflows and commands have a line of their own.
  */
 export function describeWorkAgents(input: Readonly<{
     projection: Pick<WorkProjection, 'sessions' | 'backgroundRuns' | 'agents' | 'summary'>;
@@ -54,14 +58,19 @@ export function describeWorkAgents(input: Readonly<{
     silentKeys: ReadonlySet<string>;
     /** A Stop all still stands, so settled rows keep their line. */
     stopped: boolean;
+    /** The lead's last turn was stopped and none runs since. */
+    turnStopped?: boolean;
+    /** Helper results that came back after a Stop and wait for the person's next message. */
+    heldResults?: number;
 }>): WorkAgentsLine | null {
-    const { projection, leadStatus, silentKeys } = input;
+    const { projection, leadStatus, silentKeys, heldResults = 0 } = input;
     const helpers: readonly WorkItem[] = [...projection.sessions, ...projection.backgroundRuns, ...projection.agents];
     const counts = new Map<Standing, number>();
     const add = (standing: Standing | null) => { if (standing) counts.set(standing, (counts.get(standing) ?? 0) + 1); };
     for (const item of helpers) add(silentKeys.has(item.key) ? 'silent' : readStanding(item.status, item.settled === true));
     const going = [...counts.keys()].some(standing => standing !== 'back' && standing !== 'stopped' && standing !== 'failed' && standing !== 'ended');
-    if (helpers.length === 0 || (!going && !input.stopped)) return null;
+    if (heldResults === 0 && (helpers.length === 0 || (!going && !input.stopped))) return null;
+    const goesOnAfterStop = input.turnStopped === true && !input.stopped && counts.has('working');
     // The lead's own result is the chat itself, and what it asks stands on the message field.
     const countLead = !isBackgroundOnlyWorkStatus(leadStatus);
     const lead = countLead && leadStatus ? readStanding(leadStatus, false) : null;
@@ -70,9 +79,15 @@ export function describeWorkAgents(input: Readonly<{
         agents: helpers.length + 1,
         pieces: projection.summary.ready ?? null,
         working: (counts.get('working') ?? 0) > 0,
-        facts: STANDINGS.flatMap(key => {
+        facts: STANDINGS.flatMap((key): WorkAgentsLine['facts'] => {
             const count = counts.get(key);
-            return count ? [{ key, text: SAY[key](count), asks: ASKS.has(key) }] : [];
+            // Those that came back and wait are said once, as what the person's next message brings.
+            const own: WorkAgentsLine['facts'] = !count || (key === 'back' && heldResults > 0) ? []
+                : [{ key, text: key === 'working' && goesOnAfterStop ? t('sessionWork.strip.stillWorking', { count }) : SAY[key](count), asks: ASKS.has(key) }];
+            return key === 'working' && heldResults > 0
+                ? [...own, { key: 'results', text: t('stepIn.line.results', { count: heldResults }), asks: false }] : own;
         }),
+        resultsShort: heldResults > 0 ? t('stepIn.line.resultsShort', { count: heldResults }) : null,
+        goesOnAfterStop,
     };
 }

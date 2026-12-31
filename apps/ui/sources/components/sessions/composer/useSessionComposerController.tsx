@@ -312,15 +312,19 @@ import { PendingResetStartSetResultV1Schema } from "@happier-dev/protocol/sessio
 import { usageResetStartFailureMessage } from "@/components/settings/usage/widgets/plans/usageResetStartFailure";
 import { executeSessionComposerResolution } from "@/sync/domains/input/slashCommands/executeSessionComposerResolution";
 import { SessionWorkAgentsLine } from "@/components/sessions/work/SessionWorkAgentsLine";
+import { SessionCrewStopAll } from "@/components/sessions/work/SessionCrewStopAll";
 import { describeWorkAgents } from "@/components/sessions/work/workAgentsLine";
 import { WorkStandstillNote } from "@/components/sessions/work/WorkStandstillNote";
 import { useWorkStandstill } from "@/components/sessions/work/workStops";
+import { useSessionSelector } from "@/sync/store/hooks";
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
 import { resolveSessionActivityStatusBadgePresentation, shouldRetainSessionActivityStatusBadge, summarizeSessionManagedWorkflowRuns } from "@/components/sessions/workState/sessionActivityPresentation";
 import { SessionWorkerQuestion } from "@/components/sessions/work/SessionWorkerQuestion";
 import { EMPTY_SESSION_WORKFLOW_ACTIVITY, IDLE_SESSION_MANAGED_WORKFLOW_RUNS, useSessionWorkSources } from "@/components/sessions/work/sessionWorkSources";
 import { groupWorkByState, type WorkItem } from "@/components/sessions/work/workProjection";
+import type { SessionCrewTreeRow } from "@/components/sessions/work/projectSessionCrewTree";
 
+const NO_CREW_ROWS: readonly SessionCrewTreeRow[] = Object.freeze([]);
 const NO_WORK_WORKERS: Readonly<{ needsYou: readonly WorkItem[]; running: readonly WorkItem[] }> = Object.freeze({
     needsYou: Object.freeze([]) as readonly WorkItem[],
     running: Object.freeze([]) as readonly WorkItem[],
@@ -2166,10 +2170,15 @@ export function useSessionComposerController({
     const workProjection = sessionWorkSources?.projection;
     const standstill = useWorkStandstill();
     const everyoneStopped = standstill !== null;
+    // A turn's status moves several times per turn, so it is read live here and not from the retained Session.
+    const turnStopped = useSessionSelector(sessionId, sessionRouteServerId, current => current?.latestTurnStatus === 'cancelled');
+    // A guest's Session carries no agent state, and says nothing here.
+    const heldResults = session.agentState?.heldContextCount ?? 0;
     const workAgentsLine = React.useMemo(() => workProjection && !embedded ? describeWorkAgents({
         projection: workProjection, leadStatus: sessionWorkSources?.leadStatus,
         silentKeys: new Set(standstill?.silent.map(agent => agent.key)), stopped: standstill !== null,
-    }) : null, [embedded, sessionWorkSources?.leadStatus, standstill, workProjection]);
+        turnStopped, heldResults,
+    }) : null, [embedded, heldResults, sessionWorkSources?.leadStatus, standstill, turnStopped, workProjection]);
     const standstillNote = React.useMemo(() => everyoneStopped ? <WorkStandstillNote /> : undefined, [everyoneStopped]);
     const workSummary = workProjection?.summary;
     // Helpers are Sessions of their own, so another Agent taking this chat leaves them where they are.
@@ -2186,11 +2195,12 @@ export function useSessionComposerController({
                 onHandOver={canHandOver ? () => { closePicker(); openHandOver(); } : undefined} /> : undefined,
         [agentSwitchingDecision, canHandOver, embedded, helperSessionCount, openHandOver]);
     // The popover names the workers as Work groups them.
-    const workWorkers = React.useMemo(() => {
-        if (!workProjection) return NO_WORK_WORKERS;
-        const groups = groupWorkByState(workProjection);
-        return { needsYou: groups.needsYou, running: groups.working };
-    }, [workProjection]);
+    const workGroups = React.useMemo(() => workProjection ? groupWorkByState(workProjection) : null, [workProjection]);
+    const helpersStopAll = React.useMemo(() => workAgentsLine?.goesOnAfterStop && workGroups ? <SessionCrewStopAll place="line" leadsCrew
+        sessionId={sessionId} serverId={sessionRouteServerId} title={sessionDisplayTitle(session, sessionRouteServerId)}
+        inner={NO_CREW_ROWS} groups={workGroups} leadStatus={sessionWorkSources?.leadStatus} /> : undefined,
+    [session, sessionId, sessionRouteServerId, sessionWorkSources?.leadStatus, workAgentsLine?.goesOnAfterStop, workGroups]);
+    const workWorkers = React.useMemo(() => workGroups ? { needsYou: workGroups.needsYou, running: workGroups.working } : NO_WORK_WORKERS, [workGroups]);
     const workScheduleAddress = React.useMemo(
         () => showAutomations ? normalizeSessionAddress(sessionRouteServerId, sessionId) ?? undefined : undefined,
         [sessionId, sessionRouteServerId, showAutomations],
@@ -8348,7 +8358,8 @@ export function useSessionComposerController({
                 <SessionWorkerQuestion scopeId={pane?.scopeId ?? null} sources={sessionWorkSources} needsYou={workWorkers.needsYou}
                     leadAsks={unansweredQuestionRequests.length + unansweredPermissionRequests.length > 0} />
             ) : null}
-            {workAgentsLine && !isVoiceComposer && !handingOver ? <SessionWorkAgentsLine line={workAgentsLine} onOpen={openSessionWork} /> : null}
+            {workAgentsLine && !isVoiceComposer && !handingOver ? <SessionWorkAgentsLine line={workAgentsLine} onOpen={openSessionWork}
+                stopAll={helpersStopAll} /> : null}
             </SessionComposerCardStack>
             {readAlong ? <SessionReadAlongFooter name={readAlong.ownerName} onWrite={readAlong.write} /> : <SessionComposerAgentInput
                 composerRef={activeComposerRef}

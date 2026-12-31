@@ -211,6 +211,38 @@ describe('SessionView (right pane auto-open)', () => {
         expect(screen.findHostByTestId('session-work-needs-you-prompts:session:worker')).not.toBeNull();
     });
 
+    it('says after a Stop of the lead that a helper goes on, how many results wait, and offers to stop both', async () => {
+        const { t } = await import('@/text');
+        const now = Date.now();
+        const lead = { ...storage.getState().sessions.s1!, activeAt: now, presence: 'online' as const,
+            latestTurnStatus: 'cancelled' as const, latestTurnStatusObservedAt: now };
+        const worker = createSessionFixture({ id: 'worker', serverId: account.home.id, manager: { sessionId: 's1' }, active: true, activeAt: now,
+            presence: 'online', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now });
+        storage.getState().applySessions([lead, worker]);
+        const screen = await renderSessionView();
+        const line = () => screen.findHostByTestId('session-work-line')?.props.accessibilityLabel as string | undefined;
+        const results = (count: number) => t('stepIn.line.results', { count });
+        expect(line()).toContain(t('sessionWork.strip.stillWorking', { count: 1 }));
+        expect(line()).not.toContain(results(1));
+        expect(screen.findHostByTestId('session-crew-stop-all')).not.toBeNull();
+
+        await act(async () => storage.getState().applySessions([{ ...lead, agentState: { heldContextCount: 2 }, agentStateVersion: lead.agentStateVersion + 1 }]));
+        expect(line()).toContain(t('sessionWork.strip.stillWorking', { count: 1 }));
+        expect(line()).toContain(results(2));
+        expect(screen.findAllHostsByTestId('session-work-line')).toHaveLength(1);
+
+        await act(async () => storage.getState().applySessions([{ ...worker, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now + 1 }]));
+        expect(line()).toContain(results(2));
+        expect(screen.findHostByTestId('session-crew-stop-all')).toBeNull();
+    });
+
+    it('says nothing about waiting results where the Session carries no agent state', async () => {
+        storage.getState().applySessions([{ ...storage.getState().sessions.s1!, latestTurnStatus: 'cancelled', agentState: null }]);
+        const screen = await renderSessionView();
+        expect(screen.findHostByTestId('session-work-line')).toBeNull();
+        expect(screen.findHostByTestId('session-crew-stop-all')).toBeNull();
+    });
+
     it('keeps URL pane sync enabled when multi-pane setting is unset', async () => {
         // A missing persisted preference is normalized by the real LocalSettings owner.
         const { uiMultiPanePanelsEnabled: _removed, ...saved } = storage.getState().localSettings;
