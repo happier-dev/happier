@@ -480,7 +480,7 @@ describe('ordinary native turn control', () => {
 });
 
 it.each([
-  { name: 'reads and waits for an attached Run after its Session host exits', recoverFinished: false },
+  { name: 'reads and waits for an attached Run that answered before its Session host exits', recoverFinished: false },
   { name: 'wakes the Session and delivers explicit recovery once to its finished Run', recoverFinished: true },
 ])('$name on SQLite', async ({ recoverFinished }) => {
   const testDir = run.testDir(recoverFinished ? 'attached-run-recovery-wakes-session' : 'attached-run-session-host-loss');
@@ -612,15 +612,16 @@ it.each([
       execute('execution.run.get', address),
       execute('execution.run.wait', { ...address, condition: 'terminal', timeoutSeconds: 30 }),
     ]);
-    const result = { run: { runId, status: 'failed', error: { code: 'execution_run_host_lost' } } };
+    // The host settled the input before dying, so the retained answer stays readable.
+    const result = { run: { runId, status: 'succeeded', inputTurns: { last: { state: 'completed', inputIds: [localInputId] } } } };
     expect.soft(get.ok ? ExecutionRunGetResponseSchema.parse(get.result) : { errorCode: get.errorCode }).toMatchObject(result);
     expect.soft(wait.ok ? ExecutionRunWaitResultSchema.parse(wait.result) : { errorCode: wait.errorCode })
-      .toMatchObject({ ok: true, status: 'failed', result });
+      .toMatchObject({ ok: true, status: 'succeeded', result });
     if (!get.ok || !wait.ok) return;
 
     const defaultWait = await execute('execution.run.wait', address);
     if (!defaultWait.ok) throw new Error(`Default terminal Wait refused (${defaultWait.errorCode})`);
-    expect(ExecutionRunWaitResultSchema.parse(defaultWait.result)).toMatchObject({ ok: true, status: 'failed', result });
+    expect(ExecutionRunWaitResultSchema.parse(defaultWait.result)).toMatchObject({ ok: true, status: 'succeeded', result });
 
     const guest = await project.createAccount('attached-run-host-loss-guest');
     const ownerId = readAccountIdFromToken(account.credentials.token);
