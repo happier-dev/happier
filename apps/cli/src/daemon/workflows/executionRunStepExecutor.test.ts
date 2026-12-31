@@ -5,8 +5,11 @@ import { describeExecutionRunProtocolV2 } from '@/session/actions/cliActionDeps/
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { decodeExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
 import axios from 'axios';
+import { io } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { QualifiedConnectedAccountGroupResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -52,7 +55,9 @@ import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, Workflo
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { readWorkflowRunConsents } from './workflowActionAdmission';
+import { bindPressedRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
 import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
@@ -67,6 +72,8 @@ import {
   createWorkflowStepExecutorDispatcher,
   prepareWorkflowDetachedExecutionRunStep,
 } from './executionRunStepExecutor';
+
+vi.mock('socket.io-client', { spy: true });
 
 const CLAUDE_TARGET = {
   kind: 'agent' as const,
@@ -2093,6 +2100,173 @@ describe('workflow detached Execution Run step executor', () => {
     await expect(execute(baseParams({ authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' } } })))
       .resolves.toMatchObject({ kind: 'failed', code: 'workflow_permission_escalation_denied' });
     expect(executionRunStart).toHaveBeenCalledOnce();
+  });
+
+  it.each(['explicit model', 'named pool', 'saved pool'] as const)(
+    'refuses a signed guest Workflow native Run with a Team %s before opening a Run',
+    async choice => {
+      const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+      const agentTargetKey = buildBackendTargetKeyV2(CLAUDE_TARGET);
+      const pool = { v: 2 as const, bindingsByServiceId: {
+        'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'group' as const, groupId: 'lender-pool' },
+      } };
+      const team = {
+        agentTargetKey, teamId: 'lender-team', resourceId: 'lender-model', expectedResourceRevision: 7,
+        modelId: 'lender-sonnet', deliveryMode: 'brokered' as const,
+      };
+      const installed: StoredCredentials = {
+        token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`,
+        encryption: null,
+      };
+      const credentials = bindPressedRestrictedStartToCredentials(installed, 'workflow-1', 'guest', null, undefined, {
+        defaultsByAgentTargetKey: { [agentTargetKey]: pool },
+        pools: [{ service, groupId: 'lender-pool', poolName: 'Lender Pool',
+          models: [{ agentTargetKey, selection: { kind: 'team_credential_provider_model', ...team } }] }],
+        accounts: [],
+      });
+      // Only the native Run transport is replaced. The Action and the Workflow step use their normal admission.
+      const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async () => ({
+        runId: 'unexpected-run', callId: 'call', sidechainId: 'side',
+      }));
+      const actionExecutor = createActionExecutor({
+        executionRunStart,
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+        executionRunGet: async () => null,
+      });
+      const execute = createWorkflowDetachedExecutionRunStepExecutor({
+        actionExecutor, workDepth: 0,
+        buildActionContext: () => ({ ...buildActionContext(), machineAdmission: {
+          actorAccountId: 'guest', custodianAccountId: 'custodian', machineId: 'machine-1',
+          installationId: 'installation-1', role: 'use', encryptionMode: 'plain',
+        } }),
+        startHost: { machineId: 'machine-1', installation: undefined,
+          serverHttpBaseUrl: 'https://home.invalid', credentials },
+        resolveSharedRunConversation: async () => null,
+        resolveProducerConversation: async () => null,
+      });
+      const result = await execute(baseParams({
+        execution: {
+          agentTarget: CLAUDE_TARGET, permissionMode: 'default', conversation: { kind: 'fresh' },
+          ...(choice === 'explicit model'
+            ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...team } } }
+            : choice === 'named pool' ? { connectedServices: pool } : {}),
+        },
+      }));
+      expect(result).toMatchObject({
+        kind: 'failed', code: 'team_credential_provider_binding_unavailable',
+        message: expect.stringContaining(choice === 'explicit model' ? team.modelId : 'Lender Pool'),
+      });
+      expect(executionRunStart).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['shared', 'personal'] as const)('uses the current %s pool member at a held Workflow native Run step', async current => {
+    const serviceId = 'happier.agent.claude/anthropic';
+    const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+    const agentTargetKey = buildBackendTargetKeyV2(CLAUDE_TARGET);
+    const groupId = 'native-work';
+    const accountId = 'my-account';
+    const poolName = 'Native Work';
+    const binding = { service, groupId };
+    const pool = { v: 2 as const, bindingsByServiceId: {
+      [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId },
+    } };
+    const teamModel = {
+      kind: 'team_credential_provider_model' as const, agentTargetKey, teamId: 'lender-team', resourceId: 'lender-model',
+      expectedResourceRevision: 7, modelId: 'lender-sonnet', deliveryMode: 'brokered' as const,
+    };
+    const requesterAccountId = 'native-pool-guest';
+    const requester: StoredCredentials = {
+      token: `header.${Buffer.from(JSON.stringify({ sub: requesterAccountId })).toString('base64url')}.signature`,
+      encryption: null,
+    };
+    const credentials = bindHeldWorkflowRun(requester, { runId: 'workflow-1', requesterAccountId, birth: {
+      runDataKey: '', dataEncryptionKey: '',
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+      signIns: { defaultsByAgentTargetKey: { [agentTargetKey]: pool },
+        pools: [current === 'shared' ? { ...binding, accountId } : { ...binding, poolName, models: [{ agentTargetKey, selection: teamModel }] }],
+        // Another step explicitly names this account, so its grant was already sealed for this installation.
+        accounts: [{ account: { service, accountId }, content: {
+          kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: `csr_${'0'.repeat(22)}`,
+          payload: { v: 1, values: { accessToken: 'example-token', expiresAtMs: String(Date.now() + 60_000) } },
+        } }],
+      },
+    } });
+    const machineId = 'machine-1';
+    const installationId = 'installation-1';
+    const serverId = 'native-pool-home';
+    const serverHttpBaseUrl = 'https://native-pool.invalid';
+    const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } },
+    }), { status: 200 }));
+    bindApiSessionSocketMock(vi.mocked(io), createApiSessionSocketStub());
+    onTestFinished(() => { features.mockRestore(); vi.mocked(io).mockRestore(); });
+    const home = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      expect(new URL(url).origin).toBe(serverHttpBaseUrl);
+      expect(config?.headers?.Authorization ?? config?.headers?.authorization).toBe(`Bearer ${credentials.token}`);
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: requesterAccountId } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', contentKeyFingerprint: '00'.repeat(32) }) };
+      }
+      if (path === '/v4/connect/qualified/group') return { status: 200, data: QualifiedConnectedAccountGroupResponseV4Schema.parse({ group: {
+        v: 1, ref: binding, incarnation: 'native-work-incarnation', displayName: poolName, policy: { v: 2 },
+        activeConnectedAccountId: current === 'personal' ? accountId : null,
+        ...(current === 'shared' ? { activeTeamCredentialMemberKey: 'shared' } : {}),
+        generation: 2, runtimeStateRevision: 2, state: { v: 1 }, createdAt: 1, updatedAt: 2,
+        members: [{ v: 1, connectedAccountId: accountId, state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 },
+          { v: 1, memberKey: 'shared', teamCredential: { teamId: teamModel.teamId, resourceId: teamModel.resourceId },
+            state: { v: 1 }, priority: 2, enabled: true, createdAt: 1, updatedAt: 1 }],
+      } }) };
+      throw new Error(`Unexpected Home GET ${path}`);
+    });
+    onTestFinished(() => home.mockRestore());
+    const transport = createWorkflowRunMachineTransport({
+      runId: 'workflow-1', credentials, requesterWorkAttributionV1: { serverId, accountId: requesterAccountId, machineId, installationId },
+      machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'custodian', machineId,
+        installationId, role: 'use', encryptionMode: 'e2ee' },
+      boundary: { serverId, serverHttpBaseUrl, getObservedServerIdentityId: () => serverId, happyHomeDir: tmpdir() },
+      isCurrent: async () => true,
+      transport: { machineId, invoke: async () => { throw new Error('Requester bootstrap uses the admitted Home'); } },
+    });
+    onTestFinished(() => transport.dispose());
+    const requesterContext = await transport.resolveActionRequesterContext().catch((error: unknown) => {
+      throw new Error(`The requester bootstrap failed after ${home.mock.calls.map(([url]) => url).join(', ')}`, { cause: error });
+    });
+    expect(requesterContext?.requesterSessionBootstrap?.attribution.accountId).toBe(requesterAccountId);
+
+    let localInputId = '';
+    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, value) => {
+      const input = requireActionInput(value);
+      expect(input.connectedServices).toEqual({ v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'connected', selection: 'profile', profileId: accountId },
+      } });
+      localInputId = String(input.localInputId);
+      return { runId: 'native-run', callId: 'call', sidechainId: 'side' };
+    });
+    const actionExecutor = createActionExecutor({
+      executionRunStart,
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
+      executionRunGet: async () => completedRun('native-run', localInputId, { done: true }),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor, workDepth: 0,
+      buildActionContext: () => ({ ...buildActionContext(), ...requesterContext }),
+      startHost: { machineId, installation: undefined, serverHttpBaseUrl, credentials },
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null,
+    });
+    const result = await execute(baseParams({
+      execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', conversation: { kind: 'fresh' } },
+    }));
+    if (current === 'shared') {
+      expect(result).toMatchObject({ kind: 'failed', code: 'team_credential_provider_binding_unavailable', message: expect.stringContaining(poolName) });
+      expect(executionRunStart).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ kind: 'completed', result: { done: true } });
+      expect(executionRunStart).toHaveBeenCalledOnce();
+    }
   });
 
   it('keeps omitted, explicit-null, and equal-default Run selections distinct at Action admission', async () => {

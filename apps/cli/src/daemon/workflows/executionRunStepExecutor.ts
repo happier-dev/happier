@@ -5,11 +5,12 @@ import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews
 import { ReviewFindingCheckedComparisonV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
-import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, nameSharedPoolStartFailureV1, projectWorkflowStepPoolSignInV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionExecuteFailure, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -31,6 +32,8 @@ import type {
   RpcActionExecutorContext,
 } from '@/rpc/handlers/_actionDispatchAdapter';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import {
   classifyWorkflowAbort,
   stopsWorkflowOwnedWork,
@@ -49,7 +52,7 @@ import {
 import { resolveWorkflowConversationSelection, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { renderWorkflowRunStartInstructions, withWorkflowRoleInstructions } from './workflowStepInstructions';
-import { readHeldWorkflowStepAccounts, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
+import { readHeldWorkflowStepAccounts, refreshHeldWorkflowStepPools, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
 import { holdWorkflowStepInteraction } from './heldStepInteraction';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { resolveTokenStartContext, type TokenStartHost } from '@/session/actions/tokenStartContext';
@@ -492,23 +495,71 @@ function validateConversation(
 }
 
 /** A guest's step starts only with accounts and Provider connections their Run holds. The recorded selection keeps what the Workflow said. */
-function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost'>, context: RpcActionExecutorContext,
-  chosen: WorkflowRetainedRuntimeSelectionV1, machineId: string):
-  Readonly<{ ok: true; selection: WorkflowRetainedRuntimeSelectionV1 }> | Readonly<{ ok: false; code: string; message: string }> {
+async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost'>, context: RpcActionExecutorContext,
+  chosen: WorkflowRetainedRuntimeSelectionV1, machineId: string, signal?: AbortSignal):
+  Promise<Readonly<{ ok: true; selection: WorkflowRetainedRuntimeSelectionV1 }> | ActionExecuteFailure> {
   const credentials = deps.startHost?.credentials;
   const admission = context.machineAdmission ?? context.admittedHostWorkflowRequester;
-  const pressed = admission && admission.actorAccountId !== admission.custodianAccountId ? credentials?.pressedWorkflowRun : undefined;
-  const start = credentials?.heldWorkflowRun?.birth ?? pressed;
+  const foreignAdmission = admission && admission.actorAccountId !== admission.custodianAccountId ? admission : undefined;
+  const pressed = foreignAdmission ? credentials?.pressedWorkflowRun : undefined;
+  const held = credentials?.heldWorkflowRun;
+  const start = held?.birth ?? pressed;
   if (!credentials || !start) return { ok: true, selection: chosen };
-  const { signIns } = start;
   const provider = selectHeldWorkflowStepProvider(credentials, chosen.modelSelection, machineId);
-  if (provider && !provider.ok) return { ok: false, code: provider.code, message: describeWorkflowStepProviderRefusalV1(provider) };
-  const named = readHeldWorkflowStepAccounts(credentials, chosen);
-  const lent = selectWorkflowStepSignInGrantsV1(signIns, named);
-  // As for a Session step: the Run is told the account its Pool lends, never the Pool, which this computer can't read.
-  const connectedServices = named && replaceWorkflowRunPoolsV1(named, signIns?.pools);
+  if (provider && !provider.ok) {
+    return { ok: false, errorCode: provider.code, error: describeWorkflowStepProviderRefusalV1(provider), effectAttempted: false };
+  }
+  const requesterAccountId = foreignAdmission?.actorAccountId ?? held?.requesterAccountId;
+  const requester = context.requesterSessionBootstrap;
+  const requesterSignIn = requester?.savedSecretOperationContext.credentials;
+  const signInAccountId = requesterSignIn && readAccountIdFromToken(requesterSignIn.token);
+  const carriesRequester = requesterAccountId && requester?.attribution.accountId === requesterAccountId
+    && signInAccountId === requesterAccountId;
+  const errorCode = 'team_credential_provider_binding_unavailable';
+  // A native Run's Workflow progress retains the authored choice, so it cannot restore a shared Pool's
+  // admitted Team model when it has to recreate the Run.
+  const sharedPoolRefusal: ActionExecuteFailure = { ok: false, errorCode, error: errorCode, effectAttempted: false };
+  let { signIns } = start;
+  // A retained Full start on its requester's own Machine can hold just the original bearer.
+  const heldAccountId = requesterAccountId ?? (held && readAccountIdFromToken(credentials.token));
+  if (held && requester && requesterSignIn && heldAccountId && signInAccountId === heldAccountId
+    && requester.attribution.accountId === heldAccountId && requester.attribution.machineId === machineId
+    && requester.credentials.heldWorkflowRun?.runId === held.runId
+    && readRestrictedMachineCredentialScope(requesterSignIn.token) === undefined) {
+    try {
+      signIns = await refreshHeldWorkflowStepPools({
+        credentials: requesterSignIn,
+        serverHttpBaseUrl: requester.serverHttpBaseUrl,
+        accountMode: requester.accountEncryptionMode,
+        machineId,
+        ownMachine: requester.allowNativeAccountCredentials,
+        signal,
+      }, signIns, chosen, { sharedPoolRefusal });
+    } catch (error) {
+      if (isActionExecuteFailure(error)) return error;
+      throw error;
+    }
+  }
+  const pool = projectWorkflowStepPoolSignInV1(signIns, {
+    agentTarget: chosen.agentTarget,
+    connectedServices: readHeldWorkflowStepAccounts(credentials, chosen),
+    modelRef: chosen.modelSelection?.ref,
+  });
+  if (!pool.ok) return pool;
+  if (pool.poolName) return nameSharedPoolStartFailureV1(pool.poolName, sharedPoolRefusal);
+  const teamModel = readTeamCredentialProviderModelSelection(chosen);
+  if (teamModel && requesterAccountId && (!carriesRequester || teamModel.deliveryMode !== 'brokered')) {
+    return { ok: false, errorCode, error: `The Team model “${teamModel.modelId}” is unavailable for this step.`, effectAttempted: false };
+  }
+  const { connectedServices } = pool;
+  const lent = selectWorkflowStepSignInGrantsV1(signIns, connectedServices);
   return lent.ok ? { ok: true, selection: connectedServices === undefined ? chosen : { ...chosen, connectedServices } }
-    : { ok: false, code: lent.code, message: describeWorkflowStepSignInRefusalV1(lent) };
+    : { ok: false, errorCode: lent.code, error: describeWorkflowStepSignInRefusalV1(lent), effectAttempted: false };
+}
+
+function refuseWorkflowRunStepSignIn(failure: ActionExecuteFailure): WorkflowStepExecutionResult {
+  return { kind: 'failed', code: failure.errorCode, message: failure.error,
+    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) };
 }
 
 function buildNativeAgentRunStartInput(params: Readonly<{
@@ -948,8 +999,8 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           }
           return failure;
         }
-        const lent = readStepAccounts(deps, context, runtimeSelection, params.workspace.machineId);
-        if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };
+        const lent = await readStepAccounts(deps, context, runtimeSelection, params.workspace.machineId, params.signal);
+        if (!lent.ok) return refuseWorkflowRunStepSignIn(lent);
         const { selection } = lent;
         const providerResumeIdentity = retainedConversation.providerResumeIdentity;
         if (!selection.agentTarget || !providerResumeIdentity
@@ -990,8 +1041,8 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         acceptedProviderResumeIdentity = providerResumeIdentity;
       }
     } else {
-      const lent = readStepAccounts(deps, context, runtimeSelection, params.workspace.machineId);
-      if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };
+      const lent = await readStepAccounts(deps, context, runtimeSelection, params.workspace.machineId, params.signal);
+      if (!lent.ok) return refuseWorkflowRunStepSignIn(lent);
       const { selection } = lent;
       if (!selection.agentTarget) return { kind: 'failed', code: 'target_unavailable' };
       // A recovered prompt belongs to the comparison originally opened for it.

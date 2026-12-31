@@ -71,11 +71,15 @@ such as **List projects**. With **Full** access, the App can keep the selected
 Session Preset's launch values and eligible saved secrets with the schedule.
 Your App updates the copy after you change or delete the Preset.
 
-Choose your own Connected Account credentials for the Agent. The Machine owner's
-profile and native login are refused with a typed message; select a profile in
-your own Account and update the Workflow's Connected Account selection. Machine
-access does not give its owner server access to your private Runs or give you
-access to theirs. Revocation refuses the next Run or scheduled occurrence while
+Choose Connected Account credentials your Account can use. With Full access
+and your sign-in on the Machine, a Workflow Session step can use a brokered
+Team model from a shared pool when the Agent supports it. Each step that uses a
+pool checks its current account when the step starts, including in a scheduled
+Run. An admitted Session keeps its model. If the share is withdrawn, the next
+step that needs it names the pool in its refusal.
+The Machine owner's profile and native login are refused. Machine access does
+not give its owner server access to your private Runs or give you access to
+theirs. Revocation refuses the next Run or scheduled occurrence while
 admitted Runs can finish. If the Machine loses your saved sign-in context, the
 typed refusal asks you to re-save the schedule on that Machine, or start a direct
 Run again.

@@ -70,6 +70,14 @@ import { readPublishableSessionProjectSourceId } from '@/session/metadata/sessio
 
 type SpawnError = Extract<SpawnSessionResult, { type: 'error' }>;
 
+function projectActionSpawnFailure(code: Parameters<typeof projectSpawnValidationFailure>[0], message: string | undefined,
+  cause: ReturnType<typeof readActionFailureCauseV1>): SpawnError {
+  const refusal = projectSpawnValidationFailure(code, message);
+  return cause ? { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause: {
+    phase: 'client_start', failureReason: 'unknown', actionCause: cause,
+  } } } : refusal;
+}
+
 export type CommittedDaemonLaunchSession = Readonly<{
   sessionId: string;
   /** True only when the Home reported this call created the row; a launch refused before start archives only such a row. */
@@ -298,6 +306,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     }).catch(error => {
       const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
       if (errorDetail) return { errorDetail };
+      const failure = parseActionExecuteFailure(error);
+      if (failure) return { publicationRefusal: projectActionSpawnFailure(failure.errorCode, failure.error, failure.failureCause) };
       const status = readHttpStatus(error);
       if (status === 401 || status === 403 || status === 404 || status === 409) {
         noteRefusal('birth', status);
@@ -307,6 +317,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     });
     if (!birth) return refuse('birth');
     if ('errorDetail' in birth) return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(birth.errorDetail) };
+    if ('publicationRefusal' in birth) return { ok: false, result: birth.publicationRefusal };
     if (!scopedSessionReopen) {
       const bindingWork = input.onCommitted?.({ sessionId: birth.sessionId, created: birth.created });
       offerBirthReceipt(birth.sessionId);
@@ -442,11 +453,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       const failure = parseActionExecuteFailure(error);
       const code = failure?.errorCode ?? readActionErrorCodeV1(error);
       if (!code && !signal?.aborted) throw error;
-      const refusal = projectSpawnValidationFailure(code ?? 'cancelled', failure?.error);
-      const cause = failure?.failureCause ?? readActionFailureCauseV1(error);
-      return { ok: false, result: cause ? { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause: {
-        phase: 'client_start', failureReason: 'unknown', actionCause: cause,
-      } } } : refusal };
+      return { ok: false, result: projectActionSpawnFailure(code ?? 'cancelled', failure?.error,
+        failure?.failureCause ?? readActionFailureCauseV1(error)) };
     }
   }
   const initialTriggers = prepared?.initialTriggers ?? options.initialTriggers;

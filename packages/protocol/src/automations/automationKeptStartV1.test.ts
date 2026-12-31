@@ -113,6 +113,21 @@ describe('installed Restricted Automation kept start', () => {
     });
   });
 
+  it('names a shared pool before writing a kept grant for an unattended Restricted Machine', async () => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const groupId = 'coding';
+    const content = { ...definition, inlineDefinition: { ...definition.inlineDefinition, defaults: {
+      ...definition.inlineDefinition.defaults, connectedServices: { v: 2 as const, bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'group' as const, groupId },
+      } },
+    } } };
+    await expect(Material.prepareAutomationKeptStartGrantV1({ ...input, mode: 'plain', computer: holder,
+      start: { ...input.start, content, signIns: { ...signIns, pools: [{ service, groupId, poolName: 'Shared coding', models: [] }] } },
+    })).rejects.toMatchObject({
+      errorCode: 'connected_account_not_lendable', effectAttempted: false, details: { poolName: 'Shared coding' },
+    });
+  });
+
   it('projects the frozen start only on the matching qualifying Automation claim', () => {
     const machineAdmission = { actorAccountId: holder.accountId, custodianAccountId: 'installer', machineId: holder.machineId,
       installationId: holder.installationId, role: 'use', encryptionMode: 'e2ee' };

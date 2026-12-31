@@ -1,7 +1,21 @@
-import axios from 'axios';
+import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import {
+  TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1,
+  TeamCredentialResourceDiscoverInputV1Schema,
+  TeamCredentialResourceDiscoveryPageV1Schema,
+  TeamCredentialResourceEntitledPageV1Schema,
+} from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { prepareSessionTeamCredentialLaunch } from '@/daemon/startup/prepareSessionTeamCredentialLaunch';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
+import { readSessionTeamCredentialApplications } from '@/session/services/sessionTeamCredentialProviderCatalog';
 import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -28,7 +42,7 @@ import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountS
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
 import { createProductionFreshWorkflowSessionConversation } from './sessionStepExecutor';
-import { runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
+import { createAdmittedFreshWorkflowSessionConversation, runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 
@@ -87,7 +101,8 @@ afterEach(() => {
   resetActiveAccountSettingsSnapshotForTests();
 });
 
-function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCredentials) {
+function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCredentials,
+  prepareAtMachine: (options: ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>) => Promise<ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>> = async options => options) {
   const metadataBySessionId = new Map<string, ReturnType<typeof buildCommittedLaunchMetadata>>();
   vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
   const readyFeatures = FeaturesResponseSchema.parse({
@@ -206,7 +221,7 @@ function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCre
       });
     }
     if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
-      const parsed = SpawnDaemonSessionRequestSchema.parse(request);
+      const parsed = await prepareAtMachine(SpawnDaemonSessionRequestSchema.parse(request));
       const sessionId = 'session-created-1';
       metadataBySessionId.set(sessionId, buildCommittedLaunchMetadata({
         options: parsed,
@@ -224,6 +239,93 @@ function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCre
   vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(machineBoundary);
   vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(machineBoundary as typeof machineRpc.callMachineRpc);
 }
+
+describe('Workflow Session startup on the installed Account', () => {
+  it('admits a Workflow’s explicit Team model through the ordinary Session start', async () => {
+    const credentials = { token: makeToken('own-workflow-account'), encryption: null };
+    const machineId = 'machine-1';
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const pick = { kind: 'team_credential_provider_model', agentTargetKey, teamId: 'team-own-workflow', resourceId: 'team-model',
+      expectedResourceRevision: 7, deliveryMode: 'brokered', modelId: 'claude-sonnet' } as const;
+    const { kind: _kind, ...ref } = pick;
+    const modelSelection = { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...ref } } as const;
+    const admittedPicks: unknown[] = [];
+    const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+      pluginIds: ['happier.agent.claude', 'happier.provider.openrouter'],
+    } });
+    const { lease } = runtime;
+    try {
+      installFreshStartupSuccessBoundaries(credentials, async options => {
+        const { homeDomainAction, privateLabelOpen } = createAccountServerActionDeps({ credentials, token: credentials.token });
+        const admitted = await prepareSessionTeamCredentialLaunch({ options, agentId: 'claude', agentTargetKey, executionMachineId: machineId,
+          lease, homeDomainAction, privateLabelOpen });
+        admittedPicks.push(admitted.teamModelRow?.selection);
+        return SpawnDaemonSessionRequestSchema.parse(admitted.options);
+      });
+      const postHome = vi.mocked(axios.post).getMockImplementation()!;
+      vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+        const availability = readBundledPluginAvailabilityHttpFixture(new URL(String(url)).pathname, body);
+        return availability ? { status: 200, data: availability } : postHome(url, body, config);
+      });
+      const application = readSessionTeamCredentialApplications({ agentId: 'claude', agentTargetKey, lease })[0];
+      if (!application) throw new Error('Expected Claude to declare a compatible Team Provider');
+      const resource = {
+        id: pick.resourceId, teamId: pick.teamId, displayName: null, sourceOwnerDisplayName: null,
+        resourceRevision: pick.expectedResourceRevision, recoveryAction: null, readiness: { kind: 'available' },
+        mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+        sourcePresentation: { kind: 'provider', provider: null },
+        providerModels: [{
+          selection: pick, application, descriptor: { id: pick.modelId, name: 'Team Sonnet' },
+          sourceRevision: 'home-catalog', availability: 'available',
+          sourceFacts: {
+            endpoint: { id: application.endpointTemplateId, protocol: application.protocol, capabilities: {
+              streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported',
+            } },
+            credential: { kind: 'apiKey', required: true, slotId: 'apiKey', transports: [{
+              id: 'api-key', protocols: [application.protocol], uses: ['runtime'],
+              destination: { kind: 'httpHeader', name: 'x-api-key', format: 'raw' },
+            }] },
+          },
+        }],
+      };
+      const entitledPath = bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamId: pick.teamId }).path;
+      const home = vi.mocked(axios.request).getMockImplementation()!;
+      const catalogErrors: unknown[] = [];
+      vi.mocked(axios.request).mockImplementation(async config => {
+        const path = new URL(String(config.url)).pathname;
+        if (path !== TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 && path !== entitledPath) return home(config);
+        try {
+          expect(AxiosHeaders.from(config.headers as never).get('Authorization')).toBe(`Bearer ${credentials.token}`);
+          if (path === entitledPath) return { status: 200, data: TeamCredentialResourceEntitledPageV1Schema.parse({
+            resources: [resource], nextCursor: null,
+          }) };
+          const request = TeamCredentialResourceDiscoverInputV1Schema.parse(typeof config.data === 'string' ? JSON.parse(config.data) : config.data);
+          expect(request).toMatchObject({ teamIds: [pick.teamId] });
+          return { status: 200, data: TeamCredentialResourceDiscoveryPageV1Schema.parse({
+            resources: [resource], nextCursor: null, failures: [],
+            ...(request.applications ? { applicationPages: request.applications.map(query => ({
+              resources: matchesTeamCredentialProviderApplicationV1(query, application) ? [resource] : [], nextCursor: null,
+            })) } : {}),
+          }) };
+        } catch (error) {
+          catalogErrors.push(error);
+          throw error;
+        }
+      });
+      const create = createAdmittedFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId,
+        machineAdmissionTransport: vi.fn(), workDepth: 0, originRunId: 'own-workflow' });
+      const outcome = await create({ creationKey: 'workflow:own-workflow:step', selection: { agentTarget, modelSelection },
+        workspace: { machineId, directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }).catch((error: unknown) => error);
+      expect(catalogErrors).toEqual([]);
+      expect(outcome).toMatchObject({ sessionId: 'session-created-1' });
+      expect(admittedPicks).toEqual([pick]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
 
 describe('workflowSessionStartup observation and pre-spawn concurrency contracts', () => {
   it.each(['stop', 'disconnect'] as const)('settles an admitted startup when the Workflow claim ends by %s', async reason => {

@@ -441,12 +441,13 @@ async function createSignedFixtureInstallation(custodianAccountId: 'alice' | 'bo
 
 it.each([
   { accessClass: 'restricted', signer: 'custodian' },
+  { accessClass: 'restricted', signer: 'custodian', sharedPool: true },
   { accessClass: 'restricted', signer: 'unrelated Account' },
   { accessClass: 'full', signer: 'custodian' },
   { accessClass: 'full', signer: 'unrelated Account' },
   { accessClass: 'full', signer: 'custodian', wrongRun: true },
   { accessClass: 'full', signer: 'custodian', namedSession: true },
-] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession)', async row => {
+] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession, shared Pool: $sharedPool)', async row => {
   const { accessClass, signer } = row;
   const { randomBytes } = await import('node:crypto');
   const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -469,9 +470,26 @@ it.each([
   }
   const events: string[] = [];
   const paths: string[] = [];
+  const sharedPool = 'sharedPool' in row;
+  const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+  const groupId = 'pressed-workflow-pool';
+  const poolName = 'Workflow coding';
   const target = await home('e2ee', events, { originalOwnAction: actionId, machineAccessClass: accessClass,
     sessionsWithoutSignIn: true, publishedMachineContent: true,
     workflowInstallation: { ...receiver.installation, installationBinding, accessClass },
+    ...(sharedPool ? {
+      restrictedProfile: {
+        installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
+        observeGrants: async () => { throw new Error('The pressed Workflow should not send any sign-in grants'); },
+        read: url => url.pathname === '/v4/connect/qualified/group' ? { group: {
+          v: 1, ref: { service, groupId }, incarnation: 'pressed-workflow-incarnation', displayName: poolName,
+          policy: { v: 2 }, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'shared',
+          generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1,
+          members: [{ v: 1, memberKey: 'shared', teamCredential: { teamId: 'workflow-team', resourceId: 'workflow-credential' },
+            state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 }],
+        } } : undefined,
+      },
+    } : {}),
     wrongWorkflowRunId: 'wrongRun' in row,
     switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
     requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes, payload: {},
@@ -486,6 +504,12 @@ it.each([
     source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
     kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
     input: [], result: { kind: 'text' },
+    ...(sharedPool ? { execution: { conversation: { kind: 'fresh' },
+      agentTarget: { kind: 'agent', identity: { pluginId: service.pluginId, localId: 'codex' } },
+      connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+        source: 'connected', selection: 'group', groupId,
+      } } },
+    } } : {}),
   }] } } };
   const { projectWorkflowRequesterConfirmationInputV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
   const confirmation = projectWorkflowRequesterConfirmationInputV1({ actionId, target: targetMachine, requestId: runId }, input);
@@ -499,6 +523,14 @@ it.each([
   });
 
   const seen = JSON.stringify({ result, events, paths });
+  if (sharedPool) {
+    expect(result, seen).toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable',
+      error: expect.stringContaining(poolName), details: { poolName }, effectAttempted: false });
+    expect(paths.some(path => path.startsWith('/v4/connect/qualified/group?'))).toBe(true);
+    expect(paths).not.toContain(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1);
+    expect(target.readReceived()).toBeUndefined();
+    return;
+  }
   if ('namedSession' in row) {
     expect(result, seen).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false });
     expect(events).not.toContain('dispatch');

@@ -16,7 +16,7 @@ import { createOwnAgentVersionSourceV1, readKeptAccountVersionV1, type OwnAgentV
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, requirePersonalWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readDetachedStartProviderConnectionIdsV1, readInitialReviewEngineRunSelectionV1, readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
@@ -117,19 +117,26 @@ export async function readAgentSignInDefaultsInContext(account: LazyActionAccoun
     return defaultsByAgentTargetKey;
 }
 
-type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>;
+type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>
+    & Partial<Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>, 'poolModelChoices'>>;
 
 /** Which accounts a Run uses, by name: those it names, and this person's default for each Agent it names. */
 export async function readSignInChoicesInContext(account: LazyActionAccountContext,
-    { agentTargets, connectedServices, defaultServiceIdsByAgentTargetKey }: Pick<SignInChoiceNeeds, 'agentTargets' | 'connectedServices' | 'defaultServiceIdsByAgentTargetKey'>, machineId: string, signal?: AbortSignal,
-    readPoolMember = createStartPoolReads(account, signal).readPoolMember,
+    { agentTargets, connectedServices, defaultServiceIdsByAgentTargetKey, poolModelChoices }: Omit<SignInChoiceNeeds, 'providerConnectionIds'>,
+    machineId: string, signal?: AbortSignal,
+    readPoolMember?: ReturnType<typeof createStartPoolReads>['readPoolMember'],
     preparedDefaults?: Record<string, ConnectedServiceBindingsV2>) {
     if (agentTargets.size === 0 && connectedServices.length === 0) return undefined;
     const defaultsByAgentTargetKey = preparedDefaults ?? (agentTargets.size > 0
         ? await readAgentSignInDefaultsInContext(account, agentTargets.values(), machineId, signal, 'local', defaultServiceIdsByAgentTargetKey) : {});
     const choices = [...connectedServices, ...Object.values(defaultsByAgentTargetKey)];
-    const pools = requirePersonalWorkflowRunPoolAccountsV1(await readWorkflowRunPoolAccountsV1(choices, readPoolMember));
-    return { signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}) }, accounts: listWorkflowRunLentAccountsV1(choices, pools) };
+    const poolReads = createStartPoolReads(account, signal);
+    const { pools, personal } = await resolveWorkflowRunPoolSignInsV1({ choices, defaultsByAgentTargetKey,
+        poolModelChoices: machineId ? poolModelChoices : undefined, readPoolMember: readPoolMember ?? poolReads.readPoolMember,
+        selectBorrowedPoolModel: (credential, agent, modelId) => poolReads.selectBorrowedPoolModel(credential,
+            { agentTargetKey: agent.key, machineId, modelId, allowDirect: true }),
+    });
+    return { signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}) }, accounts: listWorkflowRunLentAccountsV1(choices, personal) };
 }
 
 /** Another person's computer: which one, and whose. */
@@ -234,8 +241,10 @@ async function withOwnAgentsInContext(account: LazyActionAccountContext, signIns
 export async function readWorkflowRunSignInsInContext(account: LazyActionAccountContext,
     needs: ReturnType<typeof readWorkflowRunSignInNeedsV1>, computer: OtherComputer, signal?: AbortSignal,
     access: 'full' | 'restricted' | 'plain-restricted' = 'full', permissionSettings?: Readonly<Record<string, string>>): Promise<WorkflowRunSignInsV1 | undefined> {
+    // Pressed Restricted Workflow steps start with sealed sign-ins under their installation's step grant.
+    const personalNeeds = { ...needs, poolModelChoices: undefined };
     if (access === 'plain-restricted') {
-        const { signIns } = await readSignInsInContext(account, needs, computer, signal);
+        const { signIns } = await readSignInsInContext(account, personalNeeds, computer, signal);
         if (signIns) assertRunProviderPlacementV1(signIns);
         const blocked = signIns?.accounts.find(({ content }) => 'refusal' in content && content.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED);
         if (blocked) throw createActionExecuteFailureError({ ok: false,
@@ -244,13 +253,14 @@ export async function readWorkflowRunSignInsInContext(account: LazyActionAccount
         return withWorkflowRunPermissionDefaultsV1(signIns, needs.permissionDefaultAgentTargetKeys, permissionSettings);
     }
     if (access === 'restricted') {
-        const chosen = await readSignInChoicesInContext(account, needs, computer.machineId, signal);
+        const chosen = await readSignInChoicesInContext(account, personalNeeds, computer.machineId, signal);
         if (chosen?.accounts.length) throw createActionExecuteFailureError({ ok: false,
             errorCode: 'hosted_worker_use_not_allowed', error: 'Choose your own computer with Full access to use this sign-in.',
             details: { service: chosen.accounts[0].service }, effectAttempted: false });
         const signIns = await lendProvidersInContext(account, needs.providerConnectionIds, computer, signal);
         assertRunProviderPlacementV1(signIns);
-        return withWorkflowRunPermissionDefaultsV1(signIns.providers ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns } : undefined,
+        return withWorkflowRunPermissionDefaultsV1(signIns.providers
+            ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns } : undefined,
             needs.permissionDefaultAgentTargetKeys, permissionSettings);
     }
     return await withOwnAgentsInContext(account, (await readSignInsInContext(account, needs, computer, signal)).signIns, needs.startAgentTargets.values(), false, computer, signal);

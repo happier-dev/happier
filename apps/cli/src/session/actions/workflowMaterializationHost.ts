@@ -1,6 +1,5 @@
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { projectWorkflowRunOriginSelectionV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { describeWorkflowStepSignInRefusalV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readRequesterWorkflowRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { createWorkflowMaterializationHostV1 as createPortableWorkflowMaterializationHostV1, type WorkflowMaterializationHostDepsV1, type WorkflowMaterializationMachineTargetV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { projectWorkflowMaterializationLaunchFacts, type WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -203,8 +202,6 @@ function readHeldOriginSelection(birth: NonNullable<StoredCredentials['heldWorkf
     throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
       details: { reason: 'profile_unavailable' } });
   }
-  const lent = selectWorkflowStepSignInGrantsV1(birth.signIns, origin.connectedServices);
-  if (!lent.ok) throw createActionExecuteFailureError({ ok: false, errorCode: lent.code, error: describeWorkflowStepSignInRefusalV1(lent) });
   const roles = readRequesterWorkflowRoleSelectionV1(birth.roles);
   for (const roleId of origin.roleIds) {
     if (!roles || roles.roleSourceInventory.leftOut?.some(entry => entry.roleId === roleId)

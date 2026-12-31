@@ -905,6 +905,21 @@ export function readSuppliedWorkflowShellCommandV1(definition: WorkflowDefinitio
   })?.id;
 }
 
+/** A detached Agent uses the same source-qualified model as a direct Execution Run. */
+function projectDetachedWorkflowTeamModel(
+  selection: WorkflowResolvedStepSelectionV1,
+  target: WorkflowRunExecutionTargetV1,
+): WorkflowResolvedStepSelectionV1 {
+  const { teamCredentialBindings, ...choices } = selection;
+  if (target.kind !== 'detached_run' || teamCredentialBindings?.length !== 1
+    || !findAssignedProviderModelCredentialBinding(teamCredentialBindings)) return selection;
+  const modelSelection = readAuthoredSessionModelSelection(selection);
+  if (modelSelection?.v !== 2 || modelSelection.ref.source !== 'team_resource' || needsOwnStartTeamKeyV1(modelSelection.ref)) {
+    return selection;
+  }
+  return { ...choices, modelSelection };
+}
+
 /** The one pre-effect pass for direct, saved, inline and trigger admission. */
 export async function materializeWorkflowAcceptedSnapshotV1(input: MaterializeWorkflowAcceptedSnapshotV1Input): Promise<MaterializeWorkflowAcceptedSnapshotV1Result> {
   return materializeWorkflowV1(input, 'run');
@@ -1914,7 +1929,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           }
           const admittedQuiet = await chooseQuietForLaunch(bound.selection, bound.executionTarget);
           if (!admittedQuiet.ok) return admittedQuiet;
-          const parsed = WorkflowAcceptedStepExecutionSelectionV1Schema.safeParse(admittedQuiet.selection);
+          const parsed = WorkflowAcceptedStepExecutionSelectionV1Schema.safeParse(projectDetachedWorkflowTeamModel(admittedQuiet.selection, bound.executionTarget));
           if (!parsed.success) return invalidInput(leaf.id);
           bound.selection = parsed.data;
           if (findWorkflowUnsupportedSelectionFieldV1(bound.selection, bound.executionTarget) !== null) return unavailable(leaf.id);
@@ -1942,7 +1957,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       }
       const admittedQuiet = boundEngines || boundParticipants ? { ok: true as const, selection } : await chooseQuietForLaunch(selection, executionTarget);
       if (!admittedQuiet.ok) return admittedQuiet;
-      const parsedSelection = WorkflowAcceptedStepExecutionSelectionV1Schema.safeParse(admittedQuiet.selection);
+      const parsedSelection = WorkflowAcceptedStepExecutionSelectionV1Schema.safeParse(leaf.kind === 'step'
+        ? projectDetachedWorkflowTeamModel(admittedQuiet.selection, executionTarget) : admittedQuiet.selection);
       if (!parsedSelection.success) return invalidInput(leaf.id);
       selection = parsedSelection.data;
       if (leaf.kind === 'step' && !boundEngines?.selections.length

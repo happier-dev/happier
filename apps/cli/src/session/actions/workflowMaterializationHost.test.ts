@@ -968,6 +968,27 @@ describe('exact-machine workflow materialization effects', () => {
     expect(await read('planner')).toEqual({ ok: false, refusal: { code: 'role_target_unavailable', roleId: 'planner', roleLeftOut: guidedPlanner } });
     expect(reads).not.toHaveBeenCalled();
   });
+  it('lets a guest Workflow inherit the origin Session pool for the step to admit', async () => {
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.codex/codex-subscription': { source: 'connected' as const, selection: 'group' as const, groupId: 'desk' },
+    } };
+    const resolve = createCredentialedWorkflowMaterializationHostV1({
+      credentials: bindHeldWorkflowRun({ token: 'guest-token', encryption: null }, { runId: 'guest-run',
+        birth: { runDataKey: 'unused', dataEncryptionKey: 'unused', launchFacts: {
+          policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 7, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
+        }, originSelection: { agentTargetKey, roleIds: [], connectedServices },
+        signIns: { defaultsByAgentTargetKey: {}, accounts: [], pools: [{
+          service: { pluginId: 'happier.agent.codex', localId: 'codex-subscription' }, groupId: 'desk', poolName: 'Desk pool', models: [],
+        }] } },
+      }),
+      readWorkflowDefinition: async () => null,
+      callMachineAction: async () => { throw new Error('an origin selection requires no Machine read'); },
+    });
+    const host = await resolve({ machineId: 'run-machine', directory: '/repo' });
+    expect(host.roleSelection).toMatchObject({ defaultEngine: { agentTargetKey }, defaultConnectedServices: connectedServices });
+  });
+
   it.each([true, false])('uses native run machine readiness despite unavailable optional ACP authority: %s', async (detachedAvailable) => {
     const calls: string[] = [];
     const resolve = createWorkflowMaterializationHostV1({

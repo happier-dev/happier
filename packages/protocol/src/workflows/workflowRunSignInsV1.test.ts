@@ -13,6 +13,19 @@ const agent = (localId: string) => ({ kind: 'agent' as const, identity: { plugin
 const bindings = (binding: Record<string, unknown>) => ({ v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': binding } });
 const work = { connected: { source: 'connected', selection: 'profile', profileId: 'work' }, pool: { source: 'connected', selection: 'group', groupId: 'pool' } };
 
+it('recovers the Team model admitted for a pool without keeping a credential in the snapshot', () => {
+  const agentTarget = agent('claude');
+  const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+  const selection = { kind: 'team_credential_provider_model', agentTargetKey, teamId: 'team',
+    resourceId: 'shared-models', expectedResourceRevision: 7, modelId: 'model-a', deliveryMode: 'brokered' };
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [], pools: [{
+    service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, groupId: 'pool', poolName: 'Research',
+    models: [{ agentTargetKey, selection }],
+  }] });
+  expect(signIns.pools).toEqual([expect.objectContaining({ poolName: 'Research', models: [{ agentTargetKey, selection }] })]);
+  expect(signIns.accounts).toEqual([]);
+});
+
 it('requests the personal Provider without asking for the Agent default', () => {
   const backendTarget = agent('claude');
   const modelSelection = { agentTargetKey: buildBackendTargetKeyV2(backendTarget), providerConnectionId: 'pc_personal', modelId: 'model-a' };

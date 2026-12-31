@@ -1,5 +1,5 @@
 import type { WorkflowRunOriginSelectionV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
-import { readBackgroundRunAgentTargetV1 } from '../execution/runs/runPrimitives.js';
+import { readBackgroundRunAgentTargetV1, readRunConnectedServiceSelectionV1 } from '../execution/runs/runPrimitives.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import type { prepareRestrictedStartContentOmissionsV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
@@ -19,11 +19,12 @@ import { resolveRoleSelectionV1 } from '../prompts/roles/resolveRoleSelectionV1.
 import type { ProviderConnectionId } from '../providers/ids.js';
 import { readSessionModelRefProviderConnectionId } from '../providers/selection/projection.js';
 import { PersonalSessionModelRefSchema, SessionModelSelectionSchema, type SessionModelSelection } from '../providers/selection/v2.js';
+import { TeamCredentialProviderModelSelectionV1Schema } from '../teams/credentials/providerModelSelectionV1.js';
 import { readAuthoredSessionModelSelection, type SessionTeamCredentialBindingIntentListV1 } from '../teams/credentials/sessionBindingIntentV1.js';
 import { projectSessionStartPresetV1 } from '../sessions/creation/resolveSessionStartV1.js';
 import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
-import { readBackgroundRunSignInNeedsV1, readWorkflowStepDefaultAccountAgentV1, type WorkflowSignInNeeds } from './workflowRunSignInsV1.js';
+import { readBackgroundRunSignInNeedsV1, readWorkflowStepDefaultAccountAgentV1, type WorkflowPoolModelChoiceV1, type WorkflowSignInNeeds } from './workflowRunSignInsV1.js';
 import { getBuiltInApprovalProfileV1, resolveWorkflowApprovalProfileSelectionV1, workflowStepWritesIntoExistingSessionV1,
   type WorkflowApprovalProfileSelectionV1 } from '../actions/approvalProfiles.js';
 import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
@@ -348,6 +349,7 @@ type WorkflowRunSignInNeeds = WorkflowSignInNeeds & Readonly<{
   startAgentTargets: ReadonlyMap<string, AgentExecutionTargetV1>;
   stepAgentDefinitionIds: ReadonlySet<string>;
   permissionDefaultAgentTargetKeys: ReadonlySet<string>;
+  poolModelChoices: readonly WorkflowPoolModelChoiceV1[];
 }>;
 
 /** Use the same defaults when selecting what to lend and when freezing the Step. */
@@ -375,6 +377,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   const permissionDefaultAgentTargetKeys = new Set<string>();
   const defaultServiceIdsByAgentTargetKey = new Map<string, ReadonlySet<string>>();
   const connectedServices: ConnectedServiceBindingsV2[] = [];
+  const poolModelChoices: WorkflowPoolModelChoiceV1[] = [];
   const providerConnectionIds = new Set<ProviderConnectionId>();
   const roleIds = new Set(input.originSelection?.roleIds);
   const addAgent = (target: AgentExecutionTargetV1, usesDefault: boolean, named?: ReadonlySet<string>) => {
@@ -395,7 +398,8 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     if (bindings.success) connectedServices.push(bindings.data);
   };
   const addSignIns = (target: unknown, model: unknown, connectedServices: unknown,
-    presetModel?: SessionModelSelection | null, named?: readonly string[], teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1) => {
+    presetModel?: SessionModelSelection | null, named?: readonly string[], teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1,
+    presetServices?: ConnectedServiceBindingsV2) => {
     const agentTarget = AgentExecutionTargetV1Schema.safeParse(target).data;
     const modelSelection = SessionModelSelectionSchema.safeParse(model).data;
     const ref = readAuthoredSessionModelSelection({ agentTarget, modelSelection, teamCredentialBindings })?.ref
@@ -404,14 +408,21 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     const presetProvider = presetModel && readSessionModelRefProviderConnectionId(presetModel.ref);
     if (provider) providerConnectionIds.add(provider);
     if (presetProvider) providerConnectionIds.add(presetProvider);
-    if (agentTarget) addAgent(agentTarget, !!named?.length || !!readWorkflowStepDefaultAccountAgentV1({ agentTarget, connectedServices,
-      modelRef: presetModel === undefined ? ref
-        : presetModel && backendTargetKeysMatch(agentTarget, presetModel.ref.agentTargetKey) ? presetModel.ref : undefined,
-    }), named?.length ? new Set(named) : undefined);
+    if (agentTarget) {
+      const modelRef = presetModel === undefined ? ref
+        : presetModel && backendTargetKeysMatch(agentTarget, presetModel.ref.agentTargetKey) ? presetModel.ref : undefined;
+      const defaultServiceIds = named?.length ? new Set(named) : undefined;
+      const useAgentDefault = Boolean(readWorkflowStepDefaultAccountAgentV1({ agentTarget, connectedServices, modelRef }));
+      addAgent(agentTarget, !!defaultServiceIds || useAgentDefault, defaultServiceIds);
+      poolModelChoices.push({ agentTarget, modelRef, defaultServiceIds,
+        useAgentDefault: useAgentDefault && !presetServices,
+        connectedServices: connectedServices === null ? null : ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices).data ?? presetServices });
+    }
     addAccounts(connectedServices);
     return agentTarget;
   };
-  const needs = { agentTargets, startAgentTargets, stepAgentDefinitionIds, permissionDefaultAgentTargetKeys, connectedServices, providerConnectionIds, roleIds, defaultServiceIdsByAgentTargetKey };
+  const needs = { agentTargets, startAgentTargets, stepAgentDefinitionIds, permissionDefaultAgentTargetKeys,
+    connectedServices, providerConnectionIds, roleIds, defaultServiceIdsByAgentTargetKey, poolModelChoices };
 
   if ('acceptedStarts' in input) {
     for (const { facts } of input.acceptedStarts) {
@@ -429,6 +440,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   const addStart = (definition: WorkflowDefinitionV1 | undefined, start: Readonly<{
     agentTarget?: unknown; modelSelection?: unknown; connectedServices?: unknown; profileId?: unknown; roleId?: string;
     teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
+    connectedServicesDefaultServiceIds?: readonly string[];
     presetFallback?: Readonly<{ agentTargetKey: string; modelSelection?: SessionModelSelection }>;
   }>, selectedRoleId?: string) => {
     const preset = typeof start.profileId === 'string' ? profiles.get(start.profileId) : undefined;
@@ -440,19 +452,21 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     const target = !roleEngine && start.agentTarget ? start.agentTarget : targetKey && readTargetKey(targetKey);
     const model = roleEngine ? readRoleEngineSessionModelSelectionV1(roleEngine) : !role || role.ok ? start.modelSelection : undefined;
     const { preferredModelSelection = start.presetFallback?.modelSelection } = preset ?? {};
-    // A Preset can replace or clear a Role's model. Keep the Role's Provider as a candidate.
-    const resolvedTarget = addSignIns(target, model, start.connectedServices, typeof start.profileId === 'string' && roleId
-      ? preset?.preferredModelSelection ?? null : model === undefined ? preferredModelSelection : undefined,
-      undefined, start.teamCredentialBindings);
     // The receiver resolves Preset accounts against the Agent's purposes.
+    let presetServices: ConnectedServiceBindingsV2 | undefined;
     if (start.connectedServices === undefined) for (const { purpose, choice } of preset?.connectedAccounts ?? []) {
       if (choice.account !== 'personal') continue;
       const { target } = choice;
       const service = target.kind === 'account' ? target.account.service : target.service;
       const selection = projectAgentConnectedAccountPurposeDefaultsToSessionBindings([{ purpose, service, target, teamResource: null }]);
-      if (selection) connectedServices.push(selection);
+      if (!selection) continue;
+      connectedServices.push(selection);
+      presetServices = { v: 2, bindingsByServiceId: { ...presetServices?.bindingsByServiceId, ...selection.bindingsByServiceId } };
     }
-    return resolvedTarget;
+    // A Preset can replace or clear a Role's model. Keep the Role's Provider as a candidate.
+    return addSignIns(target, model, start.connectedServices, typeof start.profileId === 'string' && roleId
+      ? preset?.preferredModelSelection ?? null : model === undefined ? preferredModelSelection : undefined,
+      start.connectedServicesDefaultServiceIds, start.teamCredentialBindings, presetServices);
   };
 
   const addParticipant = (definition: WorkflowDefinitionV1 | undefined, participant: NonNullable<ReturnType<typeof normalizeAuthoredExecutableParticipantSelectionV1>>) => {
@@ -485,12 +499,23 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
         if (request.kind !== 'spawn_new' && request.kind !== 'execution_run') continue;
         if (resolved.ok && request.kind === 'execution_run' && choice.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !roleId && !request.roleId) {
           const needs = readBackgroundRunSignInNeedsV1(resolved.effectiveInput);
-          const target = readBackgroundRunAgentTargetV1(resolved.effectiveInput)?.target;
-          if (target?.definitionId) addAgent(target, false);
+          const agent = readBackgroundRunAgentTargetV1(resolved.effectiveInput);
+          if (agent?.target.definitionId) addAgent(agent.target, false);
           needs.agentTargets.forEach((target, key) => addAgent(target, true, needs.defaultServiceIdsByAgentTargetKey?.get(key)));
           needs.providerConnectionIds.forEach(id => providerConnectionIds.add(id));
           connectedServices.push(...needs.connectedServices);
           if (typeof resolved.effectiveInput.presetId === 'string') addStart(definition, request.facts);
+          else if (agent) {
+            const selection = readRunConnectedServiceSelectionV1(resolved.effectiveInput);
+            const { modelSelection, modelId, teamCredentialModel } = resolved.effectiveInput;
+            const modelRef = PersonalSessionModelRefSchema.safeParse(modelSelection).data
+              ?? (typeof modelId === 'string'
+                ? PersonalSessionModelRefSchema.safeParse({ agentTargetKey: agent.key, providerConnectionId: null, modelId }).data
+                : undefined);
+            if (selection.ok) poolModelChoices.push({ agentTarget: agent.target, connectedServices: selection.bindings,
+              defaultServiceIds: needs.defaultServiceIdsByAgentTargetKey?.get(agent.key), useAgentDefault: needs.agentTargets.has(agent.key),
+              modelRef, teamCredentialModel: TeamCredentialProviderModelSelectionV1Schema.safeParse(teamCredentialModel).data });
+          }
         } else {
           const target = addStart(definition, { ...request.facts, roleId: roleId ?? request.roleId }, selectedRoleId);
           if (target && request.kind === 'spawn_new' && isSessionSpawnNewActionIdV1(choice.actionId)

@@ -4453,10 +4453,11 @@ describe('captured Account Action response decoding', () => {
         }
         if (requesterContent) await answerOwnProject(machineId, '/guest-project', { PRIVATE_GUEST_VARIABLE: 'private-value' }, secret);
         else homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
+        let sharedPoolModel: ReturnType<typeof answerBorrowedCodexPool> | undefined;
         if (sharedDefaultPool) {
             await answerSavedCodexDefaultPool({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
                 randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
-            answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' }, 'brokered', poolName);
+            sharedPoolModel = answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' }, 'brokered', poolName);
         } else homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: ownCodexPoolAnswer });
         const ownAgents = await answerOwnAgents({ material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
             randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }, custodian.accountId);
@@ -4528,17 +4529,18 @@ describe('captured Account Action response decoding', () => {
             machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
         });
 
-        if (sharedDefaultPool) {
-            expect(dispatched).toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable', effectAttempted: false,
-                error: expect.stringContaining(poolName), details: { poolName } });
-            expect(received).not.toHaveBeenCalled();
-            if (dispatched.ok) throw new Error('Expected the Workflow to refuse the pool');
-            const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
-            const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
-            const problem = resolveWorkflowProblemPresentation(new WorkflowActionError({
-                message: dispatched.error, rawCode: dispatched.errorCode, actionFailure: dispatched,
-            }), 'start');
-            expect(problem.message).toBe(dispatched.error);
+        if (sharedPoolModel) {
+            expect(received, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
+            const authorization = received.mock.calls[0]![0];
+            const opened = openExternalActionRequesterAccountContextV1({ authorization, machineId, installationId,
+                serverIdentityId: root.serverIdentityId, installationXWing: installationXWingFixture(installation.secretKey),
+                purpose: { kind: 'external_action' }, includeInvocation: true });
+            expect(opened?.workflowRunBirth?.signIns?.pools).toContainEqual({
+                service: ownCodex.service, groupId: 'pool', poolName, models: [
+                    { agentTargetKey: sharedPoolModel.agentTargetKey, selection: sharedPoolModel },
+                ],
+            });
+            expect(opened?.workflowRunBirth?.signIns?.accounts).toEqual([]);
             return;
         }
         if (contentKeyChanged) {

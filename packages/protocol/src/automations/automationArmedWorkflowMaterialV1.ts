@@ -48,7 +48,7 @@ import type { HandedOverRunSignInsV1 } from './automationRunSignInsV1.js';
 import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, readSessionProjectFilesCopySourceOperandV1,
   type SessionProjectFilesCopySourceOperandV1 } from '../sessions/creation/sessionProjectFilesOpenV1.js';
-import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../workflows/workflowRunSignInsV1.js';
+import { createSharedPoolRunSignInRefusalV1, WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../workflows/workflowRunSignInsV1.js';
 import { commitArmedActionOperandV1, commitArmedActionsV1, isArmedActionOperandCommittedV1 } from './armedActionCommitmentV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, AutomationKeptStartGrantRequestV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
@@ -364,6 +364,9 @@ export async function prepareAutomationKeptStartGrantV1(input: PrepareAutomation
     const { createActionExecuteFailureError } = await import('../actions/actionExecutionResult.js');
     throw createActionExecuteFailureError(refusal);
   }
+  // An installed Restricted Machine cannot read the requester's Pool at an unattended first start.
+  const sharedPool = start.signIns?.pools?.find(pool => 'poolName' in pool);
+  if (sharedPool) throw createSharedPoolRunSignInRefusalV1(sharedPool.poolName);
   const stepActionIds = choices ? listRestrictedWorkflowStepActionIdsV1(choices) : [];
   return AutomationKeptStartGrantRequestV1Schema.parse({
     v: 1, issuerMode: 'kept_start', homeId: computer.homeId, automationId: start.automationId, templateVersion: start.templateVersion,

@@ -62,11 +62,12 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
       // A step whose Session is no longer here says so itself; the others go on.
       const sessions = [session, ...named].filter(opened => typeof opened === 'object');
       const ownMachine = readAccountIdFromToken(input.home.token) === accountId;
-      let signIns = opened.signIns && readKeptSignInsForStart(opened.signIns, Date.now(), ownMachine);
-      const keptEnvironment = kept?.birth.signIns?.startEnvironments;
-      if (signIns && typeof keptEnvironment === 'string') {
-        signIns = { ...signIns, startEnvironments: keptEnvironment };
-      } else signIns = await sealKeptRunStartEnvironments(signIns, installationXWingSeed, { homeId, accountId, runId, installationId }, randomBytes);
+      let signIns = kept?.birth.signIns;
+      if (!kept && opened.signIns) {
+        // A step resolves its own pools when it starts.
+        const saved = readKeptSignInsForStart(opened.signIns, Date.now(), ownMachine);
+        signIns = await sealKeptRunStartEnvironments(saved, installationXWingSeed, { homeId, accountId, runId, installationId }, randomBytes);
+      }
       const start = { ...opened, signIns, ...(kept ? { recipientKeyEnvelopes: opened.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
         encryptedDataKey: kept.birth.dataEncryptionKey })) } : {}) };
       return await input.run(workflow.acceptedEnvelope === undefined

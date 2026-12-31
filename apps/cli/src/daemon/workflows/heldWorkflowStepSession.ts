@@ -12,9 +12,11 @@ import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { listSelectedProviderSessionGrantsV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { openWorkflowStartEnvironmentsV1, readWorkflowStepAccountsV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 
+import { refreshWorkflowPoolSignIns } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 
 /** Opens the start values a held Workflow brought for the exact installation that runs its step. */
@@ -79,6 +81,23 @@ export function isHeldWorkflowStepSession(heldRun: NonNullable<StoredCredentials
 export function readHeldWorkflowStepAccounts(credentials: StoredCredentials | undefined,
   selection: Parameters<typeof readWorkflowStepAccountsV1>[0]): ReturnType<typeof readWorkflowStepAccountsV1> {
   return readWorkflowStepAccountsV1(selection, credentials?.heldWorkflowRun?.birth.signIns ?? credentials?.pressedWorkflowRun?.signIns);
+}
+
+/** Refresh one new step with the requester's verified sign-in; the admitted launch retains the resulting choice. */
+export async function refreshHeldWorkflowStepPools(
+  scope: Parameters<typeof refreshWorkflowPoolSignIns>[0] & Readonly<{ machineId: string; ownMachine: boolean }>,
+  saved: Parameters<typeof refreshWorkflowPoolSignIns>[2] | undefined,
+  selection: Parameters<typeof readWorkflowStepAccountsV1>[0],
+  detached?: Parameters<typeof refreshWorkflowPoolSignIns>[1]['detached'],
+): Promise<Parameters<typeof refreshWorkflowPoolSignIns>[2] | undefined> {
+  const agentTarget = selection.agentTarget;
+  const connectedServices = readWorkflowStepAccountsV1(selection, saved);
+  if (!saved || !agentTarget || !connectedServices) return saved;
+  return refreshWorkflowPoolSignIns(scope, {
+    choices: [connectedServices],
+    poolModelChoices: [{ agentTarget, connectedServices, useAgentDefault: false, modelRef: readAuthoredSessionModelSelection(selection)?.ref }],
+    ...(detached ? { detached } : {}),
+  }, saved, scope.machineId, scope.ownMachine);
 }
 
 /** The Provider connection a step's model names, as the Run brought it. Only a computer made for the Run is the person's own. */

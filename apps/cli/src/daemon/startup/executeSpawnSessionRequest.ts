@@ -1008,9 +1008,9 @@ export async function executeSpawnSessionRequest(
                     startsSession: !normalizedExistingSessionId,
                     mayUsePreviouslyLentAccounts,
                     teamCredentialBindings: options.teamCredentialBindings, modelSelection,
-                    // A Workflow's step or an API key has nobody present to record a Team pick for it at the Home.
                     requesterSignIn: scopedStartAuthorization && ('credentialId' in scopedStartAuthorization.binding
-                        || readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.workflowStep) ? 'none'
+                        || readRestrictedSessionWorkflowStep(scopedStartAuthorization)
+                            && scopedStartAuthorization.binding.sealsRequesterSignIn !== true) ? 'none'
                         : scopedStartAuthorization?.binding.sealsRequesterSignIn === true ? 'carried' : 'restricted_computer' });
                 if (refusal) return await refuseSpawn(refusal);
             } else if (admittedPresetSecrets) {

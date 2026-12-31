@@ -1,6 +1,11 @@
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -10,15 +15,21 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, sealProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { SessionModelSelectionV2Schema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
-import { selectWorkflowStepProviderV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { projectWorkflowStepPoolSignInV1, selectWorkflowStepProviderV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import tweetnacl from 'tweetnacl';
 
+import { refreshHeldWorkflowStepPools } from '@/daemon/workflows/heldWorkflowStepSession';
+import { runRetainedArmedWorkflow } from '@/daemon/workflows/retainedArmedWorkflow';
+import { createRetainedArmedWorkflowFixture } from '@/daemon/workflows/retainedArmedWorkflow.testkit';
+import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
@@ -47,7 +58,7 @@ function homeWith(accessToken: string | null) {
   onTestFinished(() => home.mockRestore());
 }
 
-type Execution = { connectedServices?: ConnectedServiceBindingsV2; modelSelection?: SessionModelSelection };
+type Execution = { agentTarget?: AgentExecutionTargetV1; connectedServices?: ConnectedServiceBindingsV2; modelSelection?: SessionModelSelection };
 const lender = { credentials: { token: `h.${Buffer.from(JSON.stringify({ sub: 'person' })).toString('base64url')}.s`, encryption: { type: 'legacy' as const, secret } },
   serverHttpBaseUrl: 'http://home.test', accountMode: 'e2ee' as const, isCurrent: async () => true };
 const readAtDueTime = async (execution: Execution = { connectedServices: picked }) => await readDueStartSignIns(lender, startWith(execution));
@@ -56,7 +67,7 @@ const startWith = (execution: Execution): Parameters<typeof readDueStartSignIns>
     document: { text: 'Work', references: [], attachments: [] }, execution: { ...execution, conversation: { kind: 'fresh' as const } } }] },
   workspace: { directory: '/tmp' }, executionTarget: { kind: 'session' } } });
 
-it.each(['due', 'kept'] as const)('names the shared pool before a %s Workflow starts', async kind => {
+it.each(['due', 'kept'] as const)('names an incompatible shared pool in a %s Workflow', async kind => {
   const pooled = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
     source: 'connected' as const, selection: 'group' as const, groupId: 'schedule-pool',
   } } };
@@ -75,11 +86,122 @@ it.each(['due', 'kept'] as const)('names the shared pool before a %s Workflow st
   });
   onTestFinished(() => home.mockRestore());
   const execution = { connectedServices: pooled };
-  const result = kind === 'due' ? readAtDueTime(execution) : readKeptWorkflowSignIns(lender, startWith(execution), 'computer-of-friend', false);
-  await expect(result).rejects.toMatchObject({
+  const signIns = kind === 'due' ? await readAtDueTime(execution)
+    : (await readKeptWorkflowSignIns(lender, startWith(execution), 'computer-of-friend', false)).signIns;
+  expect(projectWorkflowStepPoolSignInV1(signIns, { connectedServices: pooled })).toMatchObject({
     errorCode: 'connected_account_not_lendable', error: expect.stringContaining('Scheduled coding'),
     details: { poolName: 'Scheduled coding' }, effectAttempted: false,
   });
+  expect(signIns?.accounts).toEqual([]);
+});
+
+it.each(['due', 'kept', 'retained fire', 'retained fire with withdrawn share'] as const)('resolves a %s Workflow pool when its step needs it', async kind => {
+  const withdrawn = kind === 'retained fire with withdrawn share';
+  const codex = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+  const agentTargetKey = buildBackendTargetKeyV2(codex);
+  const groupId = 'team-work';
+  const selection = { kind: 'team_credential_provider_model', teamId: 'lender-team', resourceId: 'lender-account',
+    expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey, modelId: 'fixture-team-model' } as const;
+  const home = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    expect(new URL(url).pathname).toBe('/v4/connect/qualified/group');
+    expect(config?.headers?.Authorization).toBe(`Bearer ${lender.credentials.token}`);
+    return { status: 200, data: { group: {
+      v: 1, ref: { service, groupId }, incarnation: 'team-work-incarnation', displayName: 'Scheduled coding',
+      policy: { v: 2 }, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'shared',
+      generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1,
+      members: [{ v: 1, memberKey: 'shared', teamCredential: { teamId: selection.teamId, resourceId: selection.resourceId },
+        state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 }],
+    } } };
+  });
+  const catalogReads: { url: string | undefined; authorization: unknown }[] = [];
+  const catalog = vi.spyOn(axios, 'request').mockImplementation(async config => {
+    catalogReads.push({ url: config.url, authorization: config.headers?.Authorization ?? config.headers?.authorization });
+    const request = TeamCredentialResourceDiscoverInputV1Schema.parse(config.data);
+    expect(request).toMatchObject({ teamIds: [selection.teamId], resourceIds: [selection.resourceId] });
+    const applications = request.applications ?? (request.application ? [request.application] : []);
+    const application = applications.find(application => !('kind' in application) && application.protocol === 'openai-responses');
+    if (!application) throw new Error('Requester did not ask for a Codex Provider application');
+    const resource = {
+      id: selection.resourceId, teamId: selection.teamId, displayName: null, sourceOwnerDisplayName: null,
+      resourceRevision: selection.expectedResourceRevision, connectedServiceSelections: [],
+      readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+      directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+      sourcePresentation: { kind: 'connected_service', service }, providerModels: [{ selection,
+        application,
+        descriptor: { id: selection.modelId, name: 'Team model' }, sourceRevision: 'fixture-source-v7', availability: 'available',
+      }],
+    };
+    const resources = withdrawn ? [] : [resource];
+    return { status: 200, data: TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources, nextCursor: null, failures: [],
+      ...(applications.length > 1 ? { applicationPages: applications.map(query => ({ resources: query === application ? resources : [], nextCursor: null })) } : {}),
+    }) };
+  });
+  onTestFinished(() => { home.mockRestore(); catalog.mockRestore(); });
+  const execution = { agentTarget: codex, connectedServices: { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+    source: 'connected' as const, selection: 'group' as const, groupId,
+  } } } };
+  let signIns;
+  if (kind === 'retained fire' || withdrawn) {
+    const homeId = 'srv_shared-home';
+    const attribution = { serverId: 'home-profile', accountId: 'person', machineId: 'computer-of-friend', installationId: 'installation' };
+    const automationId = 'cd4638cd-444a-42fd-93a2-0be35bffdb9c';
+    const triggerId = 'd64b55a0-33b9-4fdd-b878-c46459a57988';
+    const installationXWingSeed = new Uint8Array(32).fill(41);
+    const holder = { homeId, ...attribution, automationId, triggerId };
+    const poolName = 'Scheduled coding';
+    const { material, accountCurrentness, automationCause } = await createRetainedArmedWorkflowFixture(
+      holder, installationXWingSeed,
+      { defaultsByAgentTargetKey: { [agentTargetKey]: execution.connectedServices }, accounts: [],
+        pools: withdrawn ? [{ service, groupId, poolName, models: [{ agentTargetKey, selection }] }]
+          : [{ service, groupId, accountId: 'personal-when-saved' }] }, undefined, { agentTarget: codex });
+    const first = { agentTarget: codex, connectedServices: { v: 2 as const, bindingsByServiceId: {} } };
+    const inlineDefinition = {
+      ...material.definition.inlineDefinition!,
+      blocks: [first, execution].map((step, index) => ({
+        kind: 'step' as const, id: index === 0 ? 'first' : 'uses-pool', input: [], result: { kind: 'text' as const },
+        document: { text: 'Work', references: [], attachments: [] }, execution: { ...step, conversation: { kind: 'fresh' as const } },
+      })),
+    };
+    const sealedStart = await sealRetainedArmedWorkflowV1({ holder, randomBytes,
+      installationXWingPublicKey: (await createXWingDraft11Recipient(installationXWingSeed)).publicKey,
+      material: { ...material, definition: { ...material.definition, inlineDefinition } } });
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'due-workflow-pool-'));
+    onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
+    const claim: WorkflowClaimForCoordination = { automationId, automationCause, accountCurrentness,
+      runId: 'f64b55a0-33b9-4fdd-b878-c46459a57988', attempt: 1, expectedRevision: 1, definitionEnvelope: 'sealed' };
+    const result = await runRetainedArmedWorkflow({ claim, homeId, happyHomeDir, installationXWingSeed,
+      home: { token: 'machine-custodian', serverId: attribution.serverId, serverHttpBaseUrl: lender.serverHttpBaseUrl },
+      requester: { credentials: lender.credentials, attribution, armedWorkflow: { triggerId, sealedStart } },
+      run: async (_opened, held) => {
+        const scope = { credentials: held, serverHttpBaseUrl: lender.serverHttpBaseUrl,
+          accountMode: lender.accountMode, machineId: attribution.machineId, ownMachine: false };
+        const saved = held.heldWorkflowRun?.birth.signIns;
+        const firstSignIns = await refreshHeldWorkflowStepPools(scope, saved, first);
+        expect(selectWorkflowStepSignInGrantsV1(firstSignIns, first.connectedServices)).toEqual({ ok: true, selected: [] });
+        expect(home).not.toHaveBeenCalled();
+        expect(catalogReads).toEqual([]);
+
+        const later = refreshHeldWorkflowStepPools(scope, saved, execution);
+        if (!withdrawn) return { signIns: await later };
+        await expect(later).rejects.toMatchObject({
+          errorCode: 'team_credential_access_removed', error: expect.stringContaining(poolName),
+          details: { poolName }, effectAttempted: false,
+        });
+        return { firstReady: true };
+      } });
+    if (withdrawn) {
+      expect(result).toEqual({ firstReady: true });
+    } else {
+      signIns = 'signIns' in result ? result.signIns : undefined;
+    }
+  } else {
+    signIns = kind === 'due' ? await readAtDueTime(execution)
+      : (await readKeptWorkflowSignIns(lender, startWith(execution), 'computer-of-friend', false)).signIns;
+  }
+  expect(catalogReads).toEqual([{ url: `http://home.test${TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1}`, authorization: `Bearer ${lender.credentials.token}` }]);
+  if (!withdrawn) {
+    expect(signIns).toMatchObject({ accounts: [], pools: [{ service, groupId, poolName: 'Scheduled coding', models: [{ agentTargetKey, selection }] }] });
+  }
 });
 
 it('brings the sign-in as it is when the Run is due, without the part that renews it', async () => {

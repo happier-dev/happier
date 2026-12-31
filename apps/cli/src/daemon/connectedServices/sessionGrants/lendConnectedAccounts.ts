@@ -1,14 +1,14 @@
 import { prepareBorrowedBackgroundRunModelV1, type SavedRunPoolSignInV1 } from '@happier-dev/protocol/execution/runs/borrowedPoolModelV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
-import { readActiveConnectedAccountPoolMemberV4, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { readActiveConnectedAccountPoolMemberV4, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { prepareCliKeptWorkflowStartContent } from '@/session/creation/restrictedSessionStart';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE, readConnectedAccountAccessOnlyExpiryMsV1, readPersonalConnectedAccountSessionRefusalV1, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
 import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
@@ -16,10 +16,11 @@ import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/prot
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readDetachedStartProviderConnectionIdsV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, requirePersonalWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, nameSharedPoolStartFailureV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowPoolModelChoiceV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
 import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -79,7 +80,7 @@ type RunLender = Lender & Readonly<{ isCurrent(): Promise<boolean>;
   /** Whose computer it is. Without it only the person's own saved secrets go along. */
   custodianAccountId?: string }>;
 /** What the Run starts on: somebody else's computer, which the lender names the owner of, or one of this person's own that is only made for it. */
-type RunComputer = Readonly<{ kind: 'new-own' }> | Readonly<{ kind: 'machine'; machineId: string }>;
+type RunComputer = Readonly<{ kind: 'new-own'; machineId?: string }> | Readonly<{ kind: 'machine'; machineId: string }>;
 
 type ProviderSignIns = Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'>;
 
@@ -101,30 +102,53 @@ async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<Provi
   return { providers, providerKeys: await lendRunProviderKeysV1(refs, reads.readSavedSecretValues) };
 }
 
+type RunSignInNeeds = Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>,
+  'agentTargets' | 'connectedServices' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>
+  & Partial<Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>, 'poolModelChoices'>>;
+
+async function readSignInChoices(lender: RunLender, needs: RunSignInNeeds, machineId?: string,
+  prepared?: Awaited<ReturnType<typeof prepareCliBorrowedBackgroundRunModel>>) {
+  const defaultsByAgentTargetKey: Record<string, ConnectedServiceBindingsV2> = {};
+  for (const [key, target] of needs.agentTargets) {
+    const defaults = prepared ? prepared.defaultsByAgentTargetKey[key]
+      : await readAgentSignInDefault(lender, target, 'local', needs.defaultServiceIdsByAgentTargetKey?.get(key));
+    if (defaults) defaultsByAgentTargetKey[key] = defaults;
+  }
+  const choices = [...needs.connectedServices, ...Object.values(defaultsByAgentTargetKey)];
+  const { pools, personal } = await readRunPoolSignIns(lender, needs.poolModelChoices, defaultsByAgentTargetKey, choices,
+    machineId, prepared?.readPoolMember);
+  return { defaultsByAgentTargetKey, pools, personal, choices };
+}
+
+async function readRunPoolSignIns(
+  lender: Lender, poolModelChoices: RunSignInNeeds['poolModelChoices'],
+  defaultsByAgentTargetKey: WorkflowRunSignInsV1['defaultsByAgentTargetKey'],
+  choices: readonly ConnectedServiceBindingsV2[], machineId?: string, readPoolMember = (group: QualifiedConnectedAccountGroupRef) => readRequesterPoolMember(lender, group),
+  sharedPoolRefusal?: ActionExecuteFailure,
+) {
+  return resolveWorkflowRunPoolSignInsV1({ choices, poolModelChoices, defaultsByAgentTargetKey, readPoolMember,
+    selectBorrowedPoolModel: async (credential, agent, modelId) => {
+      if (sharedPoolRefusal) return sharedPoolRefusal;
+      const { selectCliPoolTeamModel } = await import('@/session/services/sessionTeamCredentialProviderCatalog');
+      return selectCliPoolTeamModel({ ...lender, machineId, allowDirect: true }, credential,
+        { ...agent, resolvedAgentId: resolveExecutionRunRuntimeBackendId(agent.target) }, modelId === 'default' ? undefined : modelId);
+    } });
+}
+
 /**
  * The accounts named, this person's default for each Agent and the Provider connections named, as they are now. One that
  * can't be lent keeps its reason.
  */
-async function readSignIns(lender: RunLender,
-  { agentTargets, connectedServices, providerConnectionIds, defaultServiceIdsByAgentTargetKey }: Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>,
-    'agentTargets' | 'connectedServices' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>, computer?: RunComputer,
-    prepared?: Awaited<ReturnType<typeof prepareCliBorrowedBackgroundRunModel>>): ReturnType<ReadKeptWorkflowSignInsV1> {
+async function readSignIns(lender: RunLender, needs: RunSignInNeeds, computer: RunComputer,
+  prepared?: Awaited<ReturnType<typeof prepareCliBorrowedBackgroundRunModel>>): ReturnType<ReadKeptWorkflowSignInsV1> {
   const versions: Awaited<ReturnType<ReadKeptWorkflowSignInsV1>>['accounts'] = [];
-  const lentProviders = computer ? await lendProviders(lender, providerConnectionIds, computer) : {};
-  if (agentTargets.size === 0 && connectedServices.length === 0) return { accounts: versions,
+  const lentProviders = await lendProviders(lender, needs.providerConnectionIds, computer);
+  if (needs.agentTargets.size === 0 && needs.connectedServices.length === 0) return { accounts: versions,
     ...(lentProviders.providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
-  const defaultsByAgentTargetKey: Record<string, ConnectedServiceBindingsV2> = {};
-  for (const [key, target] of agentTargets) {
-    const defaults = prepared ? prepared.defaultsByAgentTargetKey[key]
-      : await readAgentSignInDefault(lender, target, 'local', defaultServiceIdsByAgentTargetKey?.get(key));
-    if (defaults) defaultsByAgentTargetKey[key] = defaults;
-  }
   const accounts: WorkflowRunSignInsV1['accounts'] = [];
-  const choices = [...connectedServices, ...Object.values(defaultsByAgentTargetKey)];
-  const pools = requirePersonalWorkflowRunPoolAccountsV1(await readWorkflowRunPoolAccountsV1(choices,
-    prepared?.readPoolMember ?? (group => readRequesterPoolMember(lender, group))));
-  const ownMachine = computer?.kind === 'new-own' || lender.custodianAccountId === readAccountIdFromToken(lender.credentials.token);
-  for (const account of listWorkflowRunLentAccountsV1(choices, pools)) {
+  const { defaultsByAgentTargetKey, pools, personal, choices } = await readSignInChoices(lender, needs, computer.machineId, prepared);
+  const ownMachine = computer.kind === 'new-own' || lender.custodianAccountId === readAccountIdFromToken(lender.credentials.token);
+  for (const account of listWorkflowRunLentAccountsV1(choices, personal)) {
     const lent = await lendConnectedAccount(lender, account, ownMachine);
     versions.push({ account, credentialRevision: lent.credentialRevision });
     accounts.push({ account, content: lent.ok ? lent.content
@@ -133,12 +157,15 @@ async function readSignIns(lender: RunLender,
   return { accounts: versions, signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}), accounts, ...lentProviders } };
 }
 
-export async function readRequesterPoolMember(
+function readRequesterPool(
   { credentials, serverHttpBaseUrl, signal }: Pick<RunLender, 'credentials' | 'serverHttpBaseUrl' | 'signal'>,
   group: QualifiedConnectedAccountGroupRef,
 ) {
-  return readActiveConnectedAccountPoolMemberV4(await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
-    readQualifiedConnectedAccountGroupV4({ token: credentials.token, group, signal })));
+  return runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountGroupV4({ token: credentials.token, group, signal }));
+}
+
+export async function readRequesterPoolMember(lender: Parameters<typeof readRequesterPool>[0], group: QualifiedConnectedAccountGroupRef) {
+  return readActiveConnectedAccountPoolMemberV4(await readRequesterPool(lender, group));
 }
 
 /** The pool member and default read during model selection also supply this start's personal sign-ins. */
@@ -166,14 +193,12 @@ export async function prepareCliBorrowedBackgroundRunModel(lender: RunLender, in
 }
 
 export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
-  needs: Parameters<typeof readSignIns>[1], machineId: string): Promise<WorkflowRunSignInsV1 | undefined> {
-  const defaults = await Promise.all([...needs.agentTargets].map(([key, target]) =>
-    readAgentSignInDefault(lender, target, 'local', needs.defaultServiceIdsByAgentTargetKey?.get(key))));
-  const choices = [...needs.connectedServices, ...defaults.flatMap(value => value ? [value] : [])];
-  const pools = requirePersonalWorkflowRunPoolAccountsV1(await readWorkflowRunPoolAccountsV1(choices, group => readRequesterPoolMember(lender, group)));
-  const [personal] = listWorkflowRunLentAccountsV1(choices, pools);
-  if (personal) throw createActionExecuteFailureError({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
-    error: 'Choose your own computer with Full access to use this sign-in.', details: { service: personal.service }, effectAttempted: false });
+  needs: RunSignInNeeds, machineId: string): Promise<WorkflowRunSignInsV1 | undefined> {
+  // A pressed Restricted Workflow starts with sealed sign-ins under its installation's step grant.
+  const { choices, personal } = await readSignInChoices(lender, { ...needs, poolModelChoices: undefined }, machineId);
+  const [account] = listWorkflowRunLentAccountsV1(choices, personal);
+  if (account) throw createActionExecuteFailureError({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
+    error: 'Choose your own computer with Full access to use this sign-in.', details: { service: account.service }, effectAttempted: false });
   if (needs.providerConnectionIds.size === 0) return undefined;
   const providers = await lendProviders(lender, needs.providerConnectionIds, { kind: 'machine', machineId });
   assertRunProviderPlacementV1(providers);
@@ -213,8 +238,8 @@ export async function readBackgroundRunSignIns(lender: RunLender, input: unknown
  * can't be lent stops with that reason.
  */
 export async function readDueStartSignIns(lender: RunLender,
-  start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0]): Promise<WorkflowRunSignInsV1 | undefined> {
-  return (await readSignIns(lender, readArmedWorkflowSignInNeedsV1(start), { kind: 'new-own' })).signIns;
+  start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], machineId?: string): Promise<WorkflowRunSignInsV1 | undefined> {
+  return (await readSignIns(lender, readArmedWorkflowSignInNeedsV1(start), { kind: 'new-own', machineId })).signIns;
 }
 
 /** The same for a start another person's computer keeps, and which version of each that is. */
@@ -233,6 +258,60 @@ export async function readKeptWorkflowSignIns(lender: RunLender,
     ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, ...startContent } : signIns;
   const withPermission = withWorkflowRunPermissionDefaultsV1(birthSignIns, needs.permissionDefaultAgentTargetKeys, permissionSettings);
   return { signIns: withRunOwnAgentsV1(withPermission, own.ownAgents), accounts, ownAgents: own.versions };
+}
+
+/** A new start can use only the requester's current member of each pool it names. */
+export async function refreshWorkflowPoolSignIns(lender: Lender, input: Readonly<{
+  choices: readonly ConnectedServiceBindingsV2[]; poolModelChoices: readonly WorkflowPoolModelChoiceV1[];
+  detached?: Readonly<{ sharedPoolRefusal: ActionExecuteFailure }>;
+}>, saved: WorkflowRunSignInsV1, machineId: string, ownMachine: boolean): Promise<WorkflowRunSignInsV1> {
+  const { choices, poolModelChoices, detached } = input;
+  const readGroups: Array<QualifiedConnectedAccountGroupRef & { poolName: string }> = [];
+  const previousPools = saved.pools ?? [];
+  const { pools, personal } = await readRunPoolSignIns(lender, poolModelChoices, saved.defaultsByAgentTargetKey, choices, machineId, async group => {
+    const current = await readRequesterPool(lender, group);
+    readGroups.push({ ...group, poolName: current?.displayName ?? group.groupId });
+    const member = readActiveConnectedAccountPoolMemberV4(current);
+    if (!member) {
+      const previous = previousPools.find(pool => 'poolName' in pool && sameQualifiedConnectedAccountGroupRef(group, pool));
+      if (previous && 'poolName' in previous) {
+        const errorCode = 'connected_service_credential_reconnect_required';
+        throw createActionExecuteFailureError(nameSharedPoolStartFailureV1(previous.poolName,
+          { ok: false, errorCode, error: errorCode, effectAttempted: false }));
+      }
+    }
+    return member;
+  }, detached?.sharedPoolRefusal);
+  if (readGroups.length === 0) return saved;
+
+  const wasRead = (pool: QualifiedConnectedAccountGroupRef) => readGroups.some(group => sameQualifiedConnectedAccountGroupRef(group, pool));
+  const otherPools = previousPools.filter(pool => !wasRead(pool));
+  const separatelyNamed = listWorkflowRunLentAccountsV1(choices);
+  const accounts = saved.accounts.filter(({ account }) => separatelyNamed.some(ref => sameQualifiedConnectedAccountRef(account, ref))
+    || !previousPools.some(pool => 'accountId' in pool && wasRead(pool) && sameQualifiedConnectedAccountRef(account, pool))
+    || otherPools.some(pool => 'accountId' in pool && sameQualifiedConnectedAccountRef(account, pool)));
+  for (const account of listWorkflowRunLentAccountsV1(choices, personal)) {
+    const active = personal.filter(pool => sameQualifiedConnectedAccountRef(account, pool));
+    const [pool] = active;
+    if (!pool) continue;
+    const existing = accounts.findIndex(entry => sameQualifiedConnectedAccountRef(entry.account, account));
+    const previous = previousPools.filter(pool => 'accountId' in pool && sameQualifiedConnectedAccountRef(account, pool));
+    if (existing !== -1 && (previous.length === 0 || separatelyNamed.some(ref => sameQualifiedConnectedAccountRef(account, ref)))) continue;
+    const kept = detached || !ownMachine && previous.some(old => active.some(group => sameQualifiedConnectedAccountGroupRef(old, group)))
+      ? saved.accounts.find(entry => sameQualifiedConnectedAccountRef(entry.account, account)) : undefined;
+    const poolName = readGroups.find(group => sameQualifiedConnectedAccountGroupRef(group, pool))?.poolName ?? pool.groupId;
+    // The detached runner opens the grants sealed in the Workflow start.
+    const unavailable = detached ? { account, content: { refusal: 'connected_account_not_lendable' as const, label: poolName } } : undefined;
+    const fresh = kept ?? unavailable ?? await lendConnectedAccount(lender, account, ownMachine).then(lent => ({ account,
+      content: lent.ok ? lent.content : { refusal: lent.code, label: poolName } }), (error: unknown) => {
+      if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
+      throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: `“${poolName}” · ${error.message}`,
+        details: { poolName }, effectAttempted: false });
+    });
+    if (existing === -1) accounts.push(fresh);
+    else accounts[existing] = fresh;
+  }
+  return { ...saved, pools: [...otherPools, ...pools], accounts };
 }
 
 /** The accounts a schedule was saved with, for a start that is due now. A token that has ended since says so by its account's name. */

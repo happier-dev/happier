@@ -29,6 +29,7 @@ import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './builtins/repositoryReview.js';
 import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './builtins/reviewAndConverge.js';
 import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { projectWorkflowRunOriginSelectionV1, readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
+import { projectWorkflowRetainedRuntimeSelectionV1 } from './workflowProgressV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
@@ -627,6 +628,20 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       context: { ...context, executionTarget: { kind: 'detached_run' } } });
     expect(result).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ executionTarget: { kind: 'detached_run' },
       selection: { secretReferenceOverlay } }] } });
+  });
+  it('retains the selected Team model of a detached Workflow step', async () => {
+    const ref = { source: 'team_resource' as const, agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+      modelId: 'team-model', teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 2,
+      deliveryMode: 'brokered' as const };
+    const binding = sessionModelSelectionV2TeamBindingIntent({ v: 2, updatedAt: 1, ref });
+    const result = await materialize({
+      definition: { ...definition, defaults: { agentTarget, modelSelection: null, teamCredentialBindings: [binding] } },
+      context: { ...context, executionTarget: { kind: 'detached_run' } },
+    });
+    if (!result.ok) throw new Error(result.error.code);
+    const [leaf] = WorkflowAcceptedSnapshotV1Schema.parse(result.snapshot).materializedLeaves;
+    expect(leaf!.executionTarget.kind).toBe('detached_run');
+    expect(projectWorkflowRetainedRuntimeSelectionV1(leaf!.selection).modelSelection).toMatchObject({ v: 2, ref });
   });
   it.each([
     { environmentVariables: { TOKEN: 'retained-value' } },

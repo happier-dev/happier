@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createSharedPoolRunSignInRefusalV1, nameSharedPoolStartFailureV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
@@ -28,6 +29,7 @@ vi.mock('@/text', async () => {
 });
 
 import {
+    describeWorkflowStepSignInRefusal,
     describeWorkflowReplyHandoffProblem,
     formatWorkflowRunMissedCause,
     describeWorkflowTargetUnavailableProblem,
@@ -47,6 +49,16 @@ function actionError(rawCode: string | null, message = 'server-internal reason')
  * never reach a person as prose the server chose or as the identifier itself.
  */
 describe('workflowProblemPresentation', () => {
+    it('names the shared pool that stopped a new step', () => {
+        const poolName = 'Night shift';
+        const startRefusal = createSharedPoolRunSignInRefusalV1(poolName);
+        const withdrawn = nameSharedPoolStartFailureV1(poolName, {
+            ok: false, errorCode: 'team_credential_access_removed', error: 'team_credential_access_removed',
+        });
+        expect(describeWorkflowStepSignInRefusal('connected_account_not_lendable', startRefusal.message)).toContain(poolName);
+        expect(describeWorkflowStepSignInRefusal(withdrawn.errorCode, withdrawn.error)).toContain(poolName);
+    });
+
     it.each(['action_forbidden', 'credential_scope_denied'])('shows access denied for a Run now %s refusal', errorCode => {
         const failure = WorkflowActionFailureV1Schema.parse({ ok: false, errorCode, error: errorCode });
         const error = new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure });

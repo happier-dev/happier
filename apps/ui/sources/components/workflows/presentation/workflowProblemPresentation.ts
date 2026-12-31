@@ -852,7 +852,7 @@ export function describeWorkflowStepSignInRefusal(code: string, recordedMessage:
     if (name === null) return null;
     if (code === 'hosted_worker_use_not_allowed') return t('workflows.problem.scheduledSignInNotAllowed', { name });
     const cause = code === 'placement_cannot_use_provider' ? describeWorkflowOperationProblem(code).message : presentSessionStartupFailureCause(code);
-    return cause ? `${name}: ${cause}` : null;
+    return cause ? `${name}: ${cause}` : recordedMessage ?? null;
 }
 
 export function describeWorkflowEnvironmentOwnerChange(code: string | null, message?: string): string | null {
