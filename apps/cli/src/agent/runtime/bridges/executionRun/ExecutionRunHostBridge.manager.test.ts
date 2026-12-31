@@ -4138,6 +4138,43 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
+  it('returns the missing Crew folder through the attached Run RPC before dispatch', async () => {
+    const sessionId = 'parent_session_1';
+    const directory = mkdtempSync(join(defaultExecutionRunManagerTestCwd, 'attached-crew-folder-'));
+    const createRuntime = vi.fn(() => createPromptRuntime(() => {}));
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: directory, createRuntime, sendAcp: async () => {},
+      sessionInteractionHost: createManagerParentHost(sessionId, {
+        status: 'applied', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        modelId: 'session-model', connectedServices: null,
+      }),
+    });
+    rmSync(directory, { recursive: true });
+    const { executionRunStart } = createExecutionRunRpcActionDeps({
+      manager,
+      context: { sessionId, cwd: directory },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const request = {
+      intent: 'delegate', instructions: 'Read one file',
+      backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }),
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+    } as const;
+    const options = { startedCrewRow: { rowId: 'reader', title: 'Reader', job: 'Read one file' } };
+    try {
+      await expect(executionRunStart!(sessionId, request, options)).resolves.toMatchObject({
+        ok: false, errorCode: 'invalid_parameters', effectAttempted: false,
+        details: { missing: 'directory', directory, executionRunStart: { runCreation: 'noRunCreated' } },
+      });
+      expect(createRuntime).not.toHaveBeenCalled();
+      mkdirSync(directory);
+      await expect(executionRunStart!(sessionId, request, options)).resolves.toMatchObject({ runId: expect.any(String) });
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   it('projects idle Voice Follow currentness without accepting an intent substitution', async () => {
     const manager = createExecutionRunManager({
       parentProvider: TEST_PRIMARY_BACKEND_ID,
