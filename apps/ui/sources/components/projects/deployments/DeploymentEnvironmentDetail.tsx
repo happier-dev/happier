@@ -26,6 +26,7 @@ import type {
   DeploymentEnvironmentTabV1,
   DeploymentReadControllerV1,
   DeploymentReadDemandV1,
+  DeploymentEnvironmentReadDetailV1,
 } from '@happier-dev/deployments';
 import type { DeploymentReceiptHeaderV1, DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentSecretRecipientsNotice } from './DeploymentSecretRecipientsNotice';
@@ -1014,36 +1015,68 @@ export const DeploymentEnvironmentDetail = React.memo(
         })
       : null;
     const deployAction = props.deploy;
-    const deploy = deployAction ? async (...args: Parameters<typeof deployAction>) => {
-      const [input] = args;
-      // Unsaved Compose and Variables edits are part of what the person deploys: a save that is refused or waits stops here.
-      if (environmentEditing && definitionDocument.changed && detail.content?.definition.kind === 'stored') {
-        const update = await saveStoredDefinitionDocument(environmentEditing.actions, detail.environment, detail.content.definition, definitionDocument.document);
-        if (!update.ok) return update;
-        environmentEditing.onChanged();
+    const readEnvironmentForDeploy = async (refresh: boolean) => {
+      if (refresh) await environment.refresh();
+      else {
+        await environment.joinRefresh();
+        // An earlier background read that failed must not hold this press.
+        if (environment.getSnapshot().status !== 'ready') await environment.refresh();
       }
-      const saved = await bindings.save();
-      if (saved && !saved.ok) return saved;
-      const unsaved = saved?.providerVariables?.failures[0];
-      if (unsaved) throw new HappyError(unsaved.code, false, { code: unsaved.code });
-      if (props.lifetime && !('hostedCredential' in input) && !('sourceIntent' in input && input.sourceIntent?.kind === 'stored')) await prepareDeploymentSourceCheckout(props.lifetime, detail,
-        projectSource.resolveSource, 'sourceMethod' in input ? input.sourceMethod : sourceMethod);
-      return deployAction(...args);
-    } : null;
-    // Overview holds the deploy card with its steps: a press on another tab opens it instead of only spinning there.
-    const pressOnOverview = (run: (requestKey: string) => ReturnType<Parameters<typeof press>[0]>) => {
-      if (!overview) openTab('overview');
-      const requestKey = randomUUID();
-      return press(() => run(requestKey), { controlKey: requestKey });
+      const snapshot = environment.getSnapshot();
+      if (snapshot.status !== 'ready' || !snapshot.value) {
+        const code = snapshot.failure?.code ?? 'deployment_unavailable';
+        throw new HappyError(code, false, { code, failureCause: snapshot.failure?.failureCause,
+          effectAttempted: snapshot.failure?.effectAttempted, requestId: snapshot.failure?.requestId });
+      }
+      return snapshot.value;
     };
-    const pressDeploy = async (targetLinkId = availability.kind === 'ready' ? availability.targetLinkId : null) => {
-      if (!deploy || !targetLinkId) return;
-      const branch = detail.content?.definition.kind === 'repository' ? detail.content.definition.ref : undefined;
-      const hosted = readHostedDeploymentTarget(detail, targetLinkId, { operation: 'vercel.deploy', branch }, { source: projectSource.source?.source });
-      const usesSelectedBranch = hosted?.brokerReview || hosted?.hostedBrokerEntry
-        || hosted?.hostedReview?.target === RAILWAY_DEPLOYMENT_TARGET_KEY_V1;
-      await pressOnOverview(requestKey => deploy(hosted ? { environmentId, ...hosted, requestKey, ...(usesSelectedBranch && branch ? { branch } : {}) }
-        : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
+    // Overview holds the deploy card with its steps: a press on another tab opens it instead of only spinning there.
+    const pressOnOverview = (buildInput: (requestKey: string, current: DeploymentEnvironmentReadDetailV1) =>
+      Parameters<NonNullable<typeof deployAction>>[0], request?: NonNullable<Parameters<typeof press>[1]>['request']) => {
+      if (!deployAction) return;
+      if (!overview) openTab('overview');
+      const start = (reviewAgain: boolean): Promise<void> => {
+        const requestKey = randomUUID();
+        return press(async () => {
+          let current = await readEnvironmentForDeploy(reviewAgain);
+          // A fresh review uses the Environment as saved. The original Deploy also takes open edits with it.
+          if (!reviewAgain) {
+            const definition = current.content?.definition;
+            if (environmentEditing && definition?.kind === 'stored') {
+              const draft = definitionDocument.readDraft(definition);
+              if (draft !== null) {
+                const update = await saveStoredDefinitionDocument(environmentEditing.actions, current.environment, definition, draft);
+                if (!update.ok) return update;
+                current = await readEnvironmentForDeploy(true);
+              }
+            }
+            const saved = await bindings.save();
+            if (saved && !saved.ok) return saved;
+            const unsaved = saved?.providerVariables?.failures[0];
+            if (unsaved) throw new HappyError(unsaved.code, false, { code: unsaved.code });
+            if (saved) current = await readEnvironmentForDeploy(false);
+          }
+          const input = buildInput(requestKey, current);
+          if (props.lifetime && !('hostedCredential' in input) && !('sourceIntent' in input && input.sourceIntent?.kind === 'stored')) await prepareDeploymentSourceCheckout(props.lifetime, current,
+            projectSource.resolveSource, 'sourceMethod' in input ? input.sourceMethod : sourceMethod);
+          return deployAction(input);
+        }, { controlKey: requestKey, ...(request ? { request } : {}), reviewAgain: () => start(true) });
+      };
+      return start(false);
+    };
+    const pressDeploy = async (explicitTargetLinkId?: string) => {
+      const initialTargetLinkId = explicitTargetLinkId ?? (availability.kind === 'ready' ? availability.targetLinkId : null);
+      if (!initialTargetLinkId) return;
+      await pressOnOverview((requestKey, current) => {
+        const targetLinkId = explicitTargetLinkId ?? current.runtimeTargetLink?.id ?? initialTargetLinkId;
+        const definition = current.content?.definition;
+        const branch = definition?.kind === 'repository' ? definition.ref : undefined;
+        const hosted = readHostedDeploymentTarget(current, targetLinkId, { operation: 'vercel.deploy', branch }, { source: projectSource.source?.source });
+        const usesSelectedBranch = hosted?.brokerReview || hosted?.hostedBrokerEntry
+          || hosted?.hostedReview?.target === RAILWAY_DEPLOYMENT_TARGET_KEY_V1;
+        return hosted ? { environmentId, ...hosted, requestKey, ...(usesSelectedBranch && branch ? { branch } : {}) }
+          : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) };
+      });
     };
     const noSingleVersion = fleetServing !== 'several' ? null
       : new Set(servingVersions.flatMap(version => version?.deploymentId ?? [])).size > 1
@@ -1057,14 +1090,16 @@ export const DeploymentEnvironmentDetail = React.memo(
       && activeReceipt.content.images.some(image => image.registryReference !== undefined);
     const canRedeploy = hostedRuntime ? hostedSource !== null : liveSha !== null || redeployStoredImage;
     const pressRedeploy = async () => {
-      if (!deploy || availability.kind !== 'ready') return;
+      if (availability.kind !== 'ready') return;
       if (hostedRuntime && hostedSource) {
-        const reviewed = readHostedDeploymentTarget(detail, availability.targetLinkId, { operation: 'vercel.deploy', ...hostedSource }, { source: projectSource.source?.source });
-        await pressOnOverview(requestKey => deploy({ environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource, requestKey }));
+        await pressOnOverview((requestKey, current) => {
+          const reviewed = readHostedDeploymentTarget(current, availability.targetLinkId, { operation: 'vercel.deploy', ...hostedSource }, { source: projectSource.source?.source });
+          return { environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource, requestKey };
+        });
       } else if (redeployStoredImage) {
         await pressDeploy();
       } else if (liveSha) {
-        await pressOnOverview(requestKey => deploy({ environmentId, targetLinkId: availability.targetLinkId, requestKey,
+        await pressOnOverview(requestKey => ({ environmentId, targetLinkId: availability.targetLinkId, requestKey,
           ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(sourceMethod ? { sourceMethod } : {}) }));
       }
     };
@@ -1546,8 +1581,8 @@ export const DeploymentEnvironmentDetail = React.memo(
     });
     // "Deploy when finished" runs the repository's newest commit after the running one; a stored definition has no newer
     // source to wait for, so it is offered only where a repository can move ahead (R16-D2).
-    const deployWhenFinished = ready && deploy && availability.kind === 'ready' && detail.content.definition.kind === 'repository' ? () => {
-      void pressOnOverview(requestKey => deploy({ environmentId, targetLinkId: availability.targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), whenBusy: 'supersede', ...(sourceMethod ? { sourceMethod } : {}) }));
+    const deployWhenFinished = ready && deployAction && availability.kind === 'ready' && detail.content.definition.kind === 'repository' ? () => {
+      void pressOnOverview(requestKey => ({ environmentId, targetLinkId: availability.targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), whenBusy: 'supersede', ...(sourceMethod ? { sourceMethod } : {}) }));
     } : null;
     const liveDomain = liveAddress?.attention ? liveAddress.domain : null;
     const checkDomainHealth = canDeploy ? props.domainActions?.checkDomainHealth : undefined;
@@ -1950,7 +1985,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               detail={detail}
               proposedEdit={props.proposedServiceEdit}
               updateEnvironment={props.environmentActions?.updateEnvironment ?? null}
-              onDeploy={deploy && availability.kind === 'ready' ? () => pressDeploy() : null}
+              onDeploy={deployAction && availability.kind === 'ready' ? () => pressDeploy() : null}
               review={review}
               machine={machineLabel}
               onDismiss={props.onDismissProposedServiceEdit ?? (() => {})}
@@ -2229,11 +2264,11 @@ export const DeploymentEnvironmentDetail = React.memo(
                 compose={detail.content.definition.compose} railpack={detail.content.definition.railpack}
                 serverId={props.serverId} accountId={props.accountId}
                 disabled={!ready || deployBlocked} onDeploy={canDeploy ? async sourceIntent => {
-                  if (!deploy || availability.kind !== 'ready') return;
+                  if (availability.kind !== 'ready') return;
                   // This press asked for an exact pull-request head; its refusal's remedy speaks to that head.
-                  const requestKey = randomUUID();
-                  await press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId, ...(onFailure ? { onFailure } : {}), sourceIntent, requestKey }),
-                    { controlKey: requestKey, ...(sourceIntent.pullRequestHead ? { request: { pullRequestHead: true } } : {}) });
+                  await pressOnOverview(requestKey => ({ environmentId, targetLinkId: availability.targetLinkId,
+                    ...(onFailure ? { onFailure } : {}), sourceIntent, requestKey }),
+                    sourceIntent.pullRequestHead ? { pullRequestHead: true } : undefined);
                 } : null} /> : null}
               {runtime && runtime.members.length > 1 ? (
                 <EnvironmentServersSection
@@ -2710,7 +2745,7 @@ export function DeployOutcomeBanner(
         ? { action: { label: rebind.label, onPress: props.onRebindManagedDatabase } }
         : rollbackResponseUnavailable ? { action: { label: t('common.retry'), onPress: controller.retry } }
         : recovery?.nextAction.destination === 'review'
-        ? { action: { label: recovery.nextAction.label, onPress: controller.retry } }
+        ? { action: { label: recovery.nextAction.label, onPress: controller.reviewAgain ?? controller.retry } }
         : recovery && openRecovery ? { action: { label: recovery.nextAction.label,
           onPress: () => openRecovery(recovery.nextAction.destination,
             recovery.nextAction.statefulService ? { statefulService: recovery.nextAction.statefulService }

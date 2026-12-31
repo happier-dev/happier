@@ -5448,6 +5448,108 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
+  it.each(['saved', 'conflicted'] as const)('reviews the current stored Compose after a %s edit on a serving fleet', async scenario => {
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { DeploymentActionInputSchemasV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const { createDeploymentActions } = await import('./deploymentActions');
+    const base = environmentDetailForHome();
+    const row = base.targetLinks[0]!;
+    const second = { machineId: 'machine-b', installationId: 'installation-b', state: 'active' as const };
+    const link = { ...row.targetLink, revision: row.targetLink.revision + 1, state: 'deployed' as const,
+      activeDeploymentId: 'serving-r1', machines: [...row.targetLink.machines, second.machineId], members: [...row.targetLink.members, second] };
+    const compose = (version: number) => `services:\n  app:\n    image: nginx:${version}\n`;
+    const detail = { ...base, content: { ...base.content, definition: { kind: 'stored' as const,
+      document: compose(1), contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: ['app'] } },
+      targetLinks: [{ ...row, targetLink: link }] };
+    const serving = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: link.activeDeploymentId, targetLinkId: link.id, state: 'succeeded' }),
+      content: { ...createDeploymentReceiptDetailV1().content, sourceIntent: detail.content.definition,
+        machines: link.machines, machineResults: link.members.map(member => ({
+          machineId: member.machineId, installationId: member.installationId, steps: [],
+          activation: 'succeeded', currentDeploymentId: link.activeDeploymentId, health: 'healthy',
+        })) },
+    });
+    let current = detail;
+    let pendingRead: Promise<void> | undefined;
+    const staleRead = createDeferred<void>();
+    const refresh = createDeferred<void>();
+    const { controller } = controllerFor({ detail, receipt: serving, readEnvironment: async () => {
+      if (pendingRead) {
+        staleRead.resolve();
+        await pendingRead;
+      }
+      return { ok: true, value: current };
+    } });
+    const advance = (document: string) => {
+      current = { ...current, environment: { ...current.environment, revision: current.environment.revision + 1,
+        contentBodyVersion: current.environment.contentBodyVersion + 1 },
+        content: { ...current.content, definition: { ...current.content.definition, document,
+          contentRevision: current.content.definition.contentRevision + 1 } } };
+    };
+    await publishMachineInventoryForTest(scope, link.members.map(member => createMachineFixture({
+      id: member.machineId, installationId: member.installationId, activeAt: Date.now(),
+    })));
+    homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
+      select: () => ({ body: { ok: true, environment: current.environment, targetLinks: [link] } }),
+    });
+    const updates: Array<{ revision: number; document: string }> = [];
+    await answerExternalActionAccountForHome(homes, scope.serverId, { machineId: detail.environment.controllerMachineId,
+      installationId: link.members[0]!.installationId, actionId: 'deployments.environments.update', tokenEpoch: 0,
+      execute: raw => {
+        const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
+        if (input.patch?.definition?.from !== 'compose') throw new Error('Expected Compose update');
+        updates.push({ revision: input.expectedRevision, document: input.patch.definition.document });
+        if (input.expectedRevision !== current.environment.revision) return { ok: false, error: 'deployment_conflict' };
+        advance(input.patch.definition.document);
+        return { ok: true, environmentId: current.environment.id, revision: current.environment.revision };
+      } });
+    const reviewed: Array<{ revision: number; document: string; linkRevision: number }> = [];
+    await answerExternalActionAccountForHome(homes, scope.serverId, { machineId: detail.environment.controllerMachineId,
+      installationId: link.members[0]!.installationId, actionId: 'deployments.deploy', tokenEpoch: 0,
+      deploymentSource: { id: detail.environment.projectSourceId, revision: 1 },
+      execute: raw => {
+        const input = DeploymentActionInputSchemasV1['deployments.deploy'].parse(raw);
+        expect(input.targetLinkId).toBe(link.id);
+        reviewed.push({ revision: current.environment.revision, document: current.content.definition.document, linkRevision: link.revision });
+      },
+      failure: () => ({ errorCode: 'approval_request_created', error: 'approval_request_created',
+        details: { kind: 'approval_request_created', artifactId: 'compose-review', actionId: 'deployments.deploy' } }),
+    });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const actions = createDeploymentActions(lifetime, detail.environment.projectSourceId);
+    const requested = vi.fn();
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false}
+      deploy={actions.deploy} environmentActions={actions} review={{ ...noReview, request: requested }} onOpenReceipt={() => {}} />);
+    try {
+      await selectEnvironmentTab(screen, 'settings');
+      await waitForContent(screen, 'project-deployments.definition.document');
+      await act(async () => screen.findByTestId('project-deployments.definition.document')!.props.onChangeText(compose(2)));
+      if (scenario === 'saved') {
+        pendingRead = refresh.promise;
+        await screen.pressByTestIdAsync('project-deployments.definition.save');
+        await staleRead.promise;
+        await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+        expect(reviewed).toEqual([]);
+        await act(async () => { refresh.resolve(); });
+      } else {
+        advance(compose(3));
+        await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+        const reviewAgain = 'project-deployments.outcome.refused.other.action';
+        await waitForContent(screen, reviewAgain);
+        await screen.pressByTestIdAsync(reviewAgain);
+      }
+      await waitForHomeGovernance(() => {
+        expect(updates, screen.getTextContent()).toEqual([{ revision: detail.environment.revision, document: compose(2) }]);
+        expect(requested, screen.getTextContent()).toHaveBeenCalledExactlyOnceWith('compose-review');
+      });
+      expect(reviewed).toEqual([{ revision: detail.environment.revision + 1,
+        document: compose(scenario === 'saved' ? 2 : 3), linkRevision: link.revision }]);
+    } finally { refresh.resolve(); await screen.unmount(); controller.retire(); }
+  });
+
   async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true }> = {}) {
     const { createDeploymentActions } = await import('./deploymentActions');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');

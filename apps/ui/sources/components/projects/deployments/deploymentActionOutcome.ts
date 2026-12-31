@@ -28,6 +28,7 @@ export type DeploymentOutcomeController = Readonly<{
   pending: boolean;
   openReview: (() => void) | null;
   retry: () => Promise<void>;
+  reviewAgain?: () => Promise<void>;
   openRecovery: ((destination: DeploymentFailureRecoveryDestinationV1, at?: DeploymentRecoveryTarget) => void) | null;
 }>;
 
@@ -201,6 +202,7 @@ type DeploymentPressOptions = Readonly<{
   request?: DeploymentRefusalRequestV1;
   signal?: AbortSignal;
   controlKey?: string;
+  reviewAgain?: () => Promise<void>;
 }>;
 
 /**
@@ -244,7 +246,8 @@ export function useDeploymentPress(
   const retry = React.useCallback(async () => {
     if (lastPress.current) await press(lastPress.current, lastOptions.current);
   }, [press]);
-  const banner = createDeploymentOutcomeController(outcome, review, retry);
+  const banner = { ...createDeploymentOutcomeController(outcome, review, retry),
+    reviewAgain: lastOptions.current?.reviewAgain };
   return { running, outcome, reviewPending: banner.pending, press, banner,
     isLastPress: (controlKey: string) => lastOptions.current?.controlKey === controlKey };
 }

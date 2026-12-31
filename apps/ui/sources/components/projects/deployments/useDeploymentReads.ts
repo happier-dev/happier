@@ -256,10 +256,15 @@ export function useDeploymentEnvironmentHealthRecord(controller: DeploymentReadC
 
 function useEnvironmentRead(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
     demand: DeploymentReadDemandV1, health: boolean | string) {
+    return useDeploymentSnapshot(useEnvironmentLease(controller, environmentId, demand, health), demand);
+}
+
+function useEnvironmentLease(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
+    demand: DeploymentReadDemandV1, health: boolean | string) {
     const acquire = React.useMemo(() => controller && environmentId
         ? (initialDemand: DeploymentReadDemandV1) => controller.acquireEnvironment(environmentId, initialDemand, { health }) : null,
     [controller, environmentId, health]);
-    return useDeploymentLease(acquire, demand);
+    return useDeploymentLeaseBinding(acquire, demand);
 }
 
 /** Names and retained captures consume the same exact record leases as detail pages. */
@@ -351,8 +356,10 @@ export function useDeploymentEnvironmentBackups(controller: DeploymentReadContro
 }
 
 export function useDeploymentEnvironment(controller: DeploymentReadControllerV1 | null, environmentId: string | null, demand: DeploymentReadDemandV1) {
-    const read = useEnvironmentRead(controller, environmentId, demand, true);
-    return { ...read, healthFeed: read.snapshot.value?.healthFeed ?? null };
+    const lease = useEnvironmentLease(controller, environmentId, demand, true);
+    const read = useDeploymentSnapshot(lease, demand);
+    return { ...read, joinRefresh: () => lease?.refresh({ pendingOnly: true }),
+        healthFeed: read.snapshot.value?.healthFeed ?? null };
 }
 
 const NO_HISTORY_QUERY: DeploymentHistoryQueryV1 = Object.freeze({});

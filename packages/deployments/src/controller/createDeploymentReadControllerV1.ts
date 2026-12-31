@@ -556,8 +556,12 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 subscriptions.set(unsubscribe, listener);
                 return () => { subscriptions.delete(unsubscribe); unsubscribe(); };
             },
-            refresh: options => released || !isDeploymentReadDemandActiveV1(demand.current)
-                ? Promise.resolve() : refresh(held, options?.supersede),
+            refresh(options) {
+                if (released || !isDeploymentReadDemandActiveV1(demand.current)) return Promise.resolve();
+                // A consumer of a change can join the read it triggered without issuing a new one.
+                if (options?.pendingOnly) return held.overlap?.request ?? held.request ?? Promise.resolve();
+                return refresh(held, options?.supersede);
+            },
             setDemand(next) {
                 if (released) return;
                 const wasActive = isDeploymentReadDemandActiveV1(demand.current);

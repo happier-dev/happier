@@ -79,7 +79,7 @@ export type DeploymentReadLeaseV1<T> = Readonly<{
     getSnapshot(): DeploymentReadSnapshotV1<T>;
     subscribe(listener: () => void): () => void;
     /** Ordinary borrowers join; user-initiated recovery may supersede a stalled read. */
-    refresh(options?: Readonly<{ supersede?: boolean }>): Promise<void>;
+    refresh(options?: Readonly<{ supersede?: boolean; pendingOnly?: true }>): Promise<void>;
     setDemand(demand: DeploymentReadDemandV1): void;
     release(): void;
 }>;

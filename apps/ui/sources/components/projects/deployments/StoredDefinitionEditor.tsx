@@ -10,7 +10,8 @@ import type { useDeploymentChangePress } from './deploymentActionOutcome';
 import { storedComposeDocumentText } from './storedComposeDocumentText';
 
 type StoredDefinition = Extract<DeploymentEnvironmentContentV1['definition'], { kind: 'stored' }>;
-export type StoredDefinitionDocument = Readonly<{ document: string; changed: boolean; change: (document: string) => void }>;
+export type StoredDefinitionDocument = Readonly<{ document: string; changed: boolean; change: (document: string) => void;
+  readDraft: (definition: StoredDefinition) => string | null }>;
 
 /** The page owns typing across tab changes; a newly loaded document supplies the next editing base. */
 export function useStoredDefinitionDocument(environmentId: string, definition: DeploymentEnvironmentContentV1['definition'] | undefined): StoredDefinitionDocument {
@@ -18,8 +19,11 @@ export function useStoredDefinitionDocument(environmentId: string, definition: D
   const stored = definition?.kind === 'stored' ? definition.document : null;
   const base = React.useMemo(() => (stored === null ? '' : storedComposeDocumentText(stored)), [stored]);
   const [draft, setDraft] = React.useState<Readonly<{ environmentId: string; base: string; document: string }> | null>(null);
-  const document = draft?.environmentId === environmentId && draft.base === base ? draft.document : base;
-  return { document, changed: document !== base,
+  const draftForBase = (currentBase: string) =>
+    draft?.environmentId === environmentId && draft.base === currentBase && draft.document !== currentBase ? draft.document : null;
+  const document = draftForBase(base);
+  return { document: document ?? base, changed: document !== null,
+    readDraft: current => draftForBase(current.document === stored ? base : storedComposeDocumentText(current.document)),
     change: document => setDraft({ environmentId, base, document }) };
 }
 
