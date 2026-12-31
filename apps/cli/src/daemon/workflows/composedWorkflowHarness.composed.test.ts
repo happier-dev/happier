@@ -24,6 +24,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import * as fsPromises from 'node:fs/promises';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8479,7 +8480,7 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     expect(openRowProgress(kit, failed, runCrypto)).toMatchObject({ reason: { code: 'session_input_failed' } });
   });
 
-  it.each(['running', 'waiting_for_approval'] as const)('continues Group and Run Always after stopping an Agent input that is %s', async lifecycle => {
+  it.each(['running', 'waiting_for_approval'] as const)('finishes Group and Run Always after Stop while a cleanup Agent input is %s', async lifecycle => {
     const runId = 'c4545454-5454-4454-8454-545454545456';
     const directory = await projectDirectory();
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [{
@@ -8491,27 +8492,40 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     const ordinaryReply = sessionInput.observe.getMockImplementation()!;
     const held = Promise.withResolvers<string>();
     const stop = new AbortController();
-    onTestFinished(() => stop.abort());
+    const worker = new AbortController();
+    const finishInput = new AbortController();
+    onTestFinished(() => {
+      worker.abort();
+      finishInput.abort();
+    });
     sessionInput.observe.mockImplementation(async request => {
       if (request.localId !== 'held') return await ordinaryReply(request);
-      if (!request.signal) return { ok: true, sessionId, localId: request.localId, result: { kind: 'cancelled', message: 'Provider stopped the turn' } };
       await request.onInputMaterialized?.(Date.now());
       if (lifecycle === 'waiting_for_approval') await request.onAttentionRequired?.('permission');
       held.resolve('held');
-      const { signal } = request;
-      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
-      return { ok: false, code: 'cancelled' };
+      try {
+        request.signal?.throwIfAborted();
+        if (!finishInput.signal.aborted) await once(finishInput.signal, 'abort', { signal: request.signal });
+      } catch (error) {
+        if (!request.signal?.aborted) throw error;
+        return { ok: false, code: 'cancelled' };
+      }
+      return { ok: true, sessionId, localId: request.localId, result: { kind: 'final_text', text: 'Cleanup finished' } };
     });
     const running = workflowDaemonProcess({ storage: kit, sessionInput, directory })({ runId, attempt: 0,
-      expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope, signal: stop.signal });
+      expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope, signal: stop.signal, storageSignal: worker.signal });
     expect(await Promise.race([held.promise, running])).toBe('held');
     expect(rowFor(kit, 'held')).toMatchObject({ lifecycle });
 
     await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
       .resolves.toMatchObject({ intent: 'cancel_requested' });
     stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    // The admitted cleanup input settles independently of the Workflow Stop.
+    finishInput.abort();
     await expect(running).resolves.toMatchObject({ state: 'cancelled' });
-    expect(rowFor(kit, 'held')).toMatchObject({ lifecycle: 'cancelled' });
+    expect(kit.run()).toMatchObject({ state: 'cancelled' });
+    expect(sessionInput.cancel).not.toHaveBeenCalled();
+    expect(rowFor(kit, 'held')).toMatchObject({ lifecycle: 'completed' });
     expect(rowFor(kit, 'group-cleanup')).toMatchObject({ lifecycle: 'completed' });
     expect(rowFor(kit, 'run-cleanup')).toMatchObject({ lifecycle: 'completed' });
     expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
