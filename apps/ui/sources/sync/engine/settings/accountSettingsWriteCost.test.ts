@@ -345,6 +345,24 @@ describe('Account settings write acquisition cost', () => {
         expect(storage.getState().settings.crashReportsOptOut).toBe(true);
     });
 
+    it('costs a new Account no request to look for anything of 0.2 at its opening', async () => {
+        const { syncSettings } = await import('./syncSettings');
+        const listReads = async (upgradeReleasedSettings?: AccountSettingsUpgradeOpening) => {
+            const home = await serveSettings('plain');
+            try {
+                await syncSettings({ credentials: home.credentials, encryption: null, settingsScope: home.scope, upgradeReleasedSettings,
+                    pendingSettings: {}, getPendingSettings: () => ({}), clearPendingSettings: () => {},
+                    requestContext: { scope: home.scope, endpointUrl: 'https://write-cost.example', request: home.account.request } });
+                return home.reads().map(({ path }) => path).sort();
+            } finally { home.account.dispose(); resetAccountSettingsRawSnapshotsForTests(); await harness.reset(); installHomeGovernanceBoundaries(harness); }
+        };
+        const opening: AccountSettingsUpgradeOpening = { state: 'pending', keySetupSettled: true, earlierTagsAsked: true };
+        const ordinary = await listReads();
+        expect(ordinary).not.toEqual([]);
+        expect(await listReads(opening)).toEqual(ordinary);
+        expect(opening.state).toBe('ready');
+    });
+
     it('applies the Home document before it moves an older session organization', async () => {
         const home = await serveSettings('plain');
         home.advance({ ...home.raw, crashReportsOptOut: true, pinnedSessionKeysV1: ['legacy-session'] });

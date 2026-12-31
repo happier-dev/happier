@@ -29,6 +29,8 @@ import { hasTaskEnvelopeRepairCandidatesInTx } from "@/app/todos/taskAccessServi
 import { hasOwnedCollectionEnvelopeRepairCandidatesInTx } from "@/app/plugins/data/collections/sharingRecipientCensus";
 import { hasSavedSecretEnvelopeRepairCandidatesInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
 import { hasSessionMetadataPrivacyUpgradeCandidatesInTx } from "@/app/session/metadata/sessionMetadataRecipientProjection";
+import { readConnectedAccountCatalogRowInTx } from "@/app/account/connectedAccounts/configurationRows";
+import { resolveLegacyQualifiedConnectedAccountService } from "../connect/qualifiedConnectedAccounts/identity";
 import { listPendingMachineContentRootIdsInTx } from "@/app/machines/machineContentRootReadiness";
 import { hasTeamLabelEnvelopeRepairCandidatesInTx } from "@/app/teams/labelEnvelopes";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
@@ -49,6 +51,25 @@ async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string, plain
     return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades, collections,
         ...(discussions ? { discussions: true } : {}),
         ...(plainAccount ? { releasedContent: await hasReleasedEncryptedContentInTx(tx, accountId) } : {}) };
+}
+
+/**
+ * 0.2 used a connected GitHub account for pull requests without a choice: the one saved last. An account 0.2 stored has no
+ * display name, every GitHub sign-in of 0.3 stores one. Once a row of choices exists, the person's own choices hold.
+ */
+async function readReleasedGithubAccountIdInTx(tx: Tx, accountId: string,
+    accounts: AccountConnectedServicesProjection["connectedAccountsV4"]): Promise<string | undefined> {
+    const service = resolveLegacyQualifiedConnectedAccountService("github");
+    const released = accounts.filter(({ ref, status, displayName }) => ref.service.pluginId === service.pluginId
+        && ref.service.localId === service.localId && status === "connected" && displayName === undefined);
+    if (released.length === 0) return undefined;
+    if ((await readConnectedAccountCatalogRowInTx(tx, { accountId, key: "purposes" })).status !== "absent") return undefined;
+    const last = await tx.serviceAccountToken.findFirst({
+        where: { accountId, servicePluginId: service.pluginId, serviceLocalId: service.localId,
+            connectedAccountId: { in: released.map(({ ref }) => ref.accountId) } },
+        orderBy: { updatedAt: "desc" }, select: { connectedAccountId: true },
+    });
+    return last?.connectedAccountId;
 }
 
 const ACCOUNT_PROFILE_CONNECTED_ACCOUNTS_ACCEPT_V1 = 'application/json;happier-account-profile-projection=connected-accounts-v1';
@@ -303,7 +324,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 connectedAccountGroupsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountGroupsV4,
             });
         }
-        const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates, pendingMachineContentRootIds, supporterRingVisible } = await inReadSnapshot(async tx => {
+        const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates, pendingMachineContentRootIds, releasedGithubAccountId, supporterRingVisible } = await inReadSnapshot(async tx => {
             // Load Account and AccountIdentity once in this snapshot so linked-provider
             // presentation and linked-identity management share the same rows.
             const user = await tx.account.findUniqueOrThrow({
@@ -355,6 +376,8 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 ? await readEnvelopeRepairCandidatesInTx(tx, userId, user.encryptionMode === 'plain') : undefined;
             const pendingMachineContentRootIds = repairCandidates && user.encryptionMode === 'e2ee'
                 ? await listPendingMachineContentRootIdsInTx(tx, userId) : [];
+            const releasedGithubAccountId = repairCandidates
+                ? await readReleasedGithubAccountIdInTx(tx, userId, connectedServiceProjection.connectedAccountsV4) : undefined;
             return {
                 user,
                 connectedServiceProjection,
@@ -363,6 +386,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 deploymentArrival,
                 repairCandidates,
                 pendingMachineContentRootIds,
+                releasedGithubAccountId,
                 supporterRingVisible: resolveSupporterDisplay(user, supporterEnabled),
             };
         });
@@ -383,6 +407,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
             ...(deploymentArrival === undefined ? {} : { deploymentArrival }),
             ...(repairCandidates === undefined ? {} : { repairCandidates }),
             ...(pendingMachineContentRootIds.length === 0 ? {} : { pendingMachineContentRootIds }),
+            ...(releasedGithubAccountId === undefined ? {} : { releasedGithubAccountId }),
         });
     });
 }

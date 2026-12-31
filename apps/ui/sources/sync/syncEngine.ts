@@ -13035,6 +13035,15 @@ class Sync {
         fireAndForget(job, { tag: 'Sync.selectedAccountReseal' });
     }
 
+    /** The Settings upgrade stores it, also when that was already over: Settings don't wait for the profile. */
+    private chooseReleasedGithubAccount(accountId: string): void {
+        if (this.embedSessionScope || isEmbedWindowContext()) return;
+        const opening = this.settingsUpgradeOpening;
+        opening.releasedGithubAccountId = accountId;
+        if (opening.state === 'ready') opening.state = 'pending';
+        if (opening.state === 'pending') this.settingsSync.invalidate();
+    }
+
     /** The Home names released encrypted content once, when the App opens a Plain Account. */
     private startReleasedContentConversion(target: SyncServerTarget, credentials: AuthCredentials, isCurrent: () => boolean): void {
         const scope = this.pendingSettingsScope;
@@ -13112,6 +13121,7 @@ class Sync {
                         accountId: profile.id, machineIds: profile.pendingMachineContentRootIds, isCurrent: shouldContinue,
                     });
                 }
+                if (profile.releasedGithubAccountId) this.chooseReleasedGithubAccount(profile.releasedGithubAccountId);
                 if (profile.repairCandidates?.releasedContent) this.startReleasedContentConversion(target, credentials, shouldContinue);
                 this.wakeSelectedAccountReseal(profile);
                 if (profileScope) {

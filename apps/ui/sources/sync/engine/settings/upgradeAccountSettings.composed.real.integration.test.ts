@@ -40,6 +40,7 @@ import { readSavedSecretCatalogLabelsInContext, readSavedSecretReferenceInContex
 import { createAccountSettingsStoredContentReader } from '@/sync/domains/settings/accountSettingsNormalization';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { mutateConnectedAccountPurposeDefaultsInContext } from '@/sync/ops/connectedAccounts/connectedAccountPurposeDefaults';
 import { createUiProfileActionExecuteV1 } from '@/sync/ops/actions/profileActionDeps';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { storage } from '@/sync/domains/state/storage';
@@ -74,6 +75,7 @@ import { PLUGIN_MANIFEST as OPENAI_COMPAT_VOICE } from '../../../../../../packag
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
 import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { authRoutes } from '../../../../../server/sources/app/api/routes/auth/authRoutes';
+import { resolveLegacyServiceAccountTokenIdentityFields } from '../../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { featuresRoutes } from '../../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
@@ -1468,5 +1470,129 @@ describe('an Account that already has something in 0.3', () => {
         expect(result.current).toMatchObject({ acpCatalogSettingsV1: { backends: [{ id: 'broken-agent' }, { id: 'my-agent' }] } });
         expect(result.named).toEqual(expect.arrayContaining(['acp:broken-agent', 'acp:my-agent']));
         expect(result).toMatchObject({ failure: null, secrets: { token: 'token-secret' }, profiles: ['typed', 'work'], servers: ['mcp'] });
+    }, timeout);
+});
+
+describe.each(['plain', 'e2ee'] as const)('the GitHub account 0.2 used by itself (%s)', mode => {
+    const settings: Json = { analyticsOptOut: true };
+    const choice = (accountId: string) => ({ purpose: { consumer: { pluginId: 'happier.scm.forge.github', localId: 'github' }, purpose: 'authentication' },
+        target: { kind: 'account', account: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId } } });
+    /** One stored account, in the form 0.2 left it or as 0.3 connects one. */
+    async function connectGithub(account: TestAccount, profileId: string, stored: 'released' | 'expired' | 'connected in 0.3' = 'released', savedAt = new Date()) {
+        const credentialRevision = `csr_${randomBytes(24).toString('base64url')}`;
+        const metadata = stored === 'connected in 0.3'
+            ? { v: 4, storage: 'stored_envelope_v1', values: { kind: 'token', displayName: 'octocat', scopes: [] }, credentialRevision }
+            : { ...(mode === 'plain' ? { v: 3, storage: 'plain_json_v1' } : { v: 2, format: 'account_scoped_v1' }), kind: 'token', providerAccountId: '1', credentialRevision,
+                ...(stored === 'expired' ? { health: { v: 1, status: 'needs_reauth', reconnectRequired: true, lastRefreshFailureKind: 'invalid_grant' } } : {}) };
+        await db.serviceAccountToken.create({ data: { accountId: account.id, vendor: 'github', profileId, token: bytes(8), metadata, updatedAt: savedAt,
+            ...resolveLegacyServiceAccountTokenIdentityFields({ serviceId: 'github', profileId, credentialKind: 'token' }) } });
+    }
+    const readChoices = async (account: TestAccount) => {
+        const context = await captureLazyActionAccountContext(connection!.serverId);
+        try {
+            const { material } = await resolveAccountScopedStorageContext(context.credentials, { encryption: getSyncSingleton().encryption, request: context.request,
+                serverId: context.serverId, usage: 'identity' });
+            const row = await readConnectedAccountCatalogRowInContext(context, 'purposes', undefined, { fresh: true });
+            const opened = row.status === 'present' ? openConnectedAccountCatalogContentV1({ mode, material, key: 'purposes', content: row.content }) : null;
+            return { failure: readAccountSettingsUpgradeFailure({ serverId: connection!.serverId, accountId: account.id }),
+                settingsVersion: (await db.account.findUniqueOrThrow({ where: { id: account.id } })).settingsVersion,
+                bindings: opened?.status === 'opened' && opened.record.key === 'purposes' ? opened.record.value.bindings : opened };
+        } finally { context.dispose(); }
+    };
+    /** Until the start-up profile has arrived and the sync it may ask for is over. */
+    async function open(account: TestAccount) {
+        await openApp(account);
+        await vi.waitFor(() => expect(storage.getState().profile.id).toBe(account.id), { timeout: 30_000 });
+        await nextSync();
+        return await readChoices(account);
+    }
+    async function reopen(account: TestAccount) { await closeApp(); return await open(account); }
+
+    it.each([['nothing else to convert', settings], ['no Settings saved yet', null]] as const)('keeps it chosen with %s, until the person takes it back', async (_name, raw) => {
+        const account = await createAccount(mode);
+        await connectGithub(account, 'pat');
+        if (raw) await writeVersions(account, [raw]);
+        const first = await open(account);
+        expect(first).toMatchObject({ failure: null, bindings: [choice('pat')] });
+        expect(await reopen(account)).toEqual(first);
+
+        const context = await captureLazyActionAccountContext(connection!.serverId);
+        try { await mutateConnectedAccountPurposeDefaultsInContext(context, value => ({ purposeBindings: { ...value, bindings: [] } })); }
+        finally { context.dispose(); }
+        expect(await reopen(account)).toMatchObject({ failure: null, bindings: [] });
+    }, timeout);
+
+    const agentDefault = { ...settings, connectedServicesDefaultAuthByAgentIdV1: releasedSettings.connectedServicesDefaultAuthByAgentIdV1 };
+    it('moves it together with the accounts chosen for Agents, also when the Home gives no answer at first', async () => {
+        const account = await createAccount(mode);
+        await connectGithub(account, 'pat');
+        await writeVersions(account, [agentDefault]);
+        intercept = async path => path === '/v1/account/profile' ? new Response('{}', { status: 503 }) : null;
+        await openApp(account);
+        expect(await readChoices(account)).toMatchObject({ bindings: null });
+        intercept = null;
+        await nextSync();
+        const { bindings, failure } = await readChoices(account);
+        expect(failure).toBeNull();
+        expect(bindings).toContainEqual(choice('pat'));
+        expect(bindings!.length).toBeGreaterThan(1);
+    }, timeout);
+
+    it.each([
+        ['no account', []],
+        ['an account connected in 0.3', [['new', 'connected in 0.3']]],
+        ['an account that needs a new sign-in', [['old', 'expired']]],
+    ] as const)('chooses nothing with %s', async (_name, accounts) => {
+        const account = await createAccount(mode);
+        for (const [profileId, stored] of accounts) await connectGithub(account, profileId, stored);
+        await writeVersions(account, [settings]);
+        expect(await open(account)).toEqual({ failure: null, settingsVersion: 1, bindings: null });
+    }, timeout);
+
+    it('waits while an older choice for an Agent cannot be read', async () => {
+        const account = await createAccount(mode);
+        await connectGithub(account, 'pat');
+        const unknown = { ...settings, connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: { 'gone-agent':
+            { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } } } } };
+        await writeVersions(account, [unknown]);
+        expect(await open(account)).toMatchObject({ failure: null, bindings: null });
+        expect((await read(account)).current).toMatchObject(unknown);
+    }, timeout);
+
+    it('uses the one saved last of those that still work', async () => {
+        const account = await createAccount(mode);
+        await connectGithub(account, 'work', 'released', new Date('2026-12-03'));
+        await connectGithub(account, 'private', 'released', new Date('2026-12-02'));
+        await connectGithub(account, 'old', 'expired', new Date('2026-12-04'));
+        await writeVersions(account, [settings]);
+        expect(await open(account)).toMatchObject({ failure: null, bindings: [choice('work')] });
+    }, timeout);
+
+    it('asks the Home for it only while it is not stored', async () => {
+        const countOpenings = async (stored: 'none' | 'released') => {
+            const account = await createAccount(mode);
+            if (stored === 'released') await connectGithub(account, 'pat');
+            await writeVersions(account, [settings]);
+            const openings: Array<Record<string, number>> = [];
+            for (let opening = 0; opening < 3; opening++) {
+                const requests: Record<string, number> = {};
+                intercept = async (path, init) => { const key = `${init?.method ?? 'GET'} ${path}`; requests[key] = (requests[key] ?? 0) + 1; return null; };
+                await openApp(account);
+                await vi.waitFor(() => expect(storage.getState().profile.id).toBe(account.id), { timeout: 30_000 });
+                await nextSync();
+                intercept = null;
+                await closeApp();
+                openings.push(requests);
+            }
+            return openings;
+        };
+        const lookups = ['GET /v4/connect/qualified/accounts', 'GET /v1/account/entity-rows/connected-accounts/purposes', `POST ${promotePath}`];
+        const about = (requests: Record<string, number>) => lookups.map(key => requests[key] ?? 0);
+        const without = await countOpenings('none');
+        const withAccount = await countOpenings('released');
+        expect(without.map(about)).toEqual([[0, 0, 0], [0, 0, 0], [0, 0, 0]]);
+        expect(withAccount.map(about)).toEqual([[0, expect.any(Number), expect.any(Number)], [0, 0, 0], [0, 0, 0]]);
+        expect(withAccount[0]![`POST ${promotePath}`]).toBeGreaterThan(0);
+        expect(withAccount.map(requests => requests['GET /v1/account/profile'])).toEqual(without.map(requests => requests['GET /v1/account/profile']));
     }, timeout);
 });

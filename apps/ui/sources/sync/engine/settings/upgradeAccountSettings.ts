@@ -21,7 +21,9 @@ import { SessionAgentSpawnPolicyV1Schema } from '@happier-dev/protocol/account/s
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation } from '@happier-dev/protocol/account/settings/connectedServicesSettings';
 import { removeTransferredConnectedAccountCatalogSourcesV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
-import { CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, readRetainedConnectedAccountCatalogRecordV1,
+import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, emptyConnectedAccountCatalogRecordV1, readRetainedConnectedAccountCatalogRecordV1,
     openConnectedAccountCatalogContentV1, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decryptSecretValueForAccount, decryptSecretValueWithKeysV1, type SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
@@ -56,6 +58,7 @@ import { readNotificationChannelCatalogRowInContext } from '@/sync/api/account/a
 import { readProfileCatalogInContext } from '@/sync/api/account/apiProfileCatalog';
 import { readProviderCatalogRowInContext } from '@/sync/api/account/apiProviderCatalog';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { readAccountProfileForAdmission } from '@/sync/engine/account/syncAccount';
 import { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { completeLegacyVoiceSettings } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -81,6 +84,8 @@ type UpgradeSource = Readonly<{
     settingsSecretsReadKeys?: readonly (Uint8Array | null | undefined)[];
     encryption: Encryption | null;
     signal?: AbortSignal;
+    /** Pull requests go on with the GitHub account 0.2 used by itself; absent while the start-up profile named none. */
+    releasedGithubAccountId?: string;
     seal: (raw: Record<string, unknown>) => Promise<Readonly<{ content: AccountSettingsStoredContentEnvelope; sealedRaw: Record<string, unknown> }>>;
 }>;
 
@@ -222,6 +227,9 @@ export async function deleteRetainedAccountSettingsUpgradeItem(
     return true;
 }
 
+const githubPurpose = resolveScmHostingConnectedAccountPurposeV1(
+    { pluginId: GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId, localId: 'github' }, GITHUB_CONNECTED_ACCOUNT_SERVICE).purpose;
+
 /** One opened source, one Home transaction. A competing App's Settings CAS retires the same bytes. */
 export async function upgradeAccountSettings(input: UpgradeSource): Promise<
     | Readonly<{ status: 'applied'; version: number; raw: Record<string, unknown> }>
@@ -256,9 +264,12 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
     const preparedPurposes = retainedPurposes?.status === 'ready' && retainedPurposes.record.key === 'purposes'
         ? migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation({ settings: raw, purposeBindings: retainedPurposes.record.value,
             agents: getResolvedAgentCatalogEntries({ enabledAgentIds: AGENT_IDS }) }) : null;
-    const purposes = preparedPurposes?.status === 'ready'
+    let purposes = preparedPurposes?.status === 'ready'
         && (preparedPurposes.purposeBindings.bindings.length || preparedPurposes.purposeBindings.teamResourceSelections?.length)
         ? preparedPurposes.purposeBindings : null;
+    const hasAgentChoices = purposes !== null;
+    // Choices nobody can read yet move first: the row this starts would be the only one read afterwards.
+    const releasedGithubAccountId = !retainedPurposes || preparedPurposes?.status === 'ready' ? input.releasedGithubAccountId : undefined;
     const hasChannels = hasUnconvertedNotificationChannelSourceV1(raw);
     const voiceRequiresProvider = resolveLegacyVoiceOpenAiChatImportState(raw, raw)?.reason === 'provider_catalog_import_required';
     const parsedSecrets = new Set<unknown>(source.secrets);
@@ -302,7 +313,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         publishDiagnostics(input.version, raw);
         return { status: 'unchanged' as const };
     };
-    if (!carryAgentCount && !openedSecrets.length && !hasProfiles && !hasProfilePreferences && !hasMcp && !hasAcp && !purposes && !hasChannels
+    if (!carryAgentCount && !openedSecrets.length && !hasProfiles && !hasProfilePreferences && !hasMcp && !hasAcp && !purposes && !releasedGithubAccountId && !hasChannels
         && !voiceRequiresProvider && !openedVoiceCredentials.length && !source.inferenceCredential && !machineDriveReach
         && sameStrictJsonValue(completeVoiceSettings(carryNewerTerminalHosts(raw)), input.raw)) return unchanged();
     const captured = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
@@ -315,6 +326,16 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         } catch (error) { unanswered = true; throw error; }
     } };
     try {
+        // The row that starts with the choices for Agents is the only one read afterwards, so it asks for this account itself.
+        const githubAccountId = releasedGithubAccountId ?? (purposes
+            ? (await readAccountProfileForAdmission(context.credentials, context.request, signal, { includeRepairCandidates: true })).releasedGithubAccountId
+            : undefined);
+        const purposesBefore = purposes ?? emptyConnectedAccountCatalogRecordV1('purposes').value;
+        if (githubAccountId && 'bindings' in purposesBefore
+            && ![...purposesBefore.bindings, ...purposesBefore.teamResourceSelections ?? []].some(({ purpose }) => sameStrictJsonValue(purpose, githubPurpose))) {
+            purposes = { ...purposesBefore, bindings: [...purposesBefore.bindings, { purpose: githubPurpose,
+                target: { kind: 'account', account: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: githubAccountId } } }] };
+        }
         const custody = mode === 'plain' ? inspectUiDeploymentBrokerProfileCustody(scope.serverId, captured) : undefined;
         const canCreateSavedSecret = !custody || custody.kind === 'none' || !custody.cloud;
         const usesSecrets = openedSecrets.length > 0 || openedVoiceCredentials.length > 0 || source.inferenceCredential !== undefined
@@ -766,13 +787,14 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
             const merged = existing?.status === 'opened' && existing.record.key === 'purposes'
                 ? migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation({ settings: raw,
                     purposeBindings: existing.record.value, agents: getResolvedAgentCatalogEntries({ enabledAgentIds: AGENT_IDS }) }) : null;
-            const value = purposesRow.status === 'absent' ? purposes : merged?.status === 'ready' ? merged.purposeBindings : null;
+            // A row that is already there holds the person's own choices, also a GitHub account taken back.
+            const value = purposesRow.status === 'absent' ? purposes : hasAgentChoices && merged?.status === 'ready' ? merged.purposeBindings : null;
             if (value) {
                 catalogMutations.connectedPurposes = { expectedRevision: purposesRow.status === 'absent' ? 'absent' : purposesRow.revision,
                     ...(purposesRow.status === 'absent' ? { sourceSettingsVersion: input.version } : {}),
                     content: sealConnectedAccountCatalogContentV1({ ...input, material, writePolicy, record: { key: 'purposes', value }, randomBytes: getRandomBytes }),
                     ...capture([]) };
-                next = removeTransferredConnectedAccountCatalogSourcesV1(next, ['purposes']);
+                if (hasAgentChoices) next = removeTransferredConnectedAccountCatalogSourcesV1(next, ['purposes']);
             }
         }
         let notificationChannelMutation: AccountSettingsUpgradeInputV1['notificationChannelMutation'];

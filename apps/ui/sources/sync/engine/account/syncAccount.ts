@@ -452,8 +452,10 @@ async function parseAccountProfileResponse(response: Response, signal?: AbortSig
 }
 
 /** Admission reads have their own lifetime and never publish a background profile snapshot. */
-export async function readAccountProfileForAdmission(credentials: AuthCredentials, request: ServerFetch, signal?: AbortSignal): Promise<Profile> {
-    const response = await requestAccountProfile(request, credentials, ACCOUNT_PROFILE_PATH, signal);
+export async function readAccountProfileForAdmission(credentials: AuthCredentials, request: ServerFetch, signal?: AbortSignal,
+    options?: Readonly<{ includeRepairCandidates?: true }>): Promise<Profile> {
+    const path = options?.includeRepairCandidates ? `${ACCOUNT_PROFILE_PATH}?includeRepairCandidates=1` : ACCOUNT_PROFILE_PATH;
+    const response = await requestAccountProfile(request, credentials, path, signal);
     throwIfAborted(signal);
     return parseAccountProfileResponse(response, signal);
 }
