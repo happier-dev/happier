@@ -12322,6 +12322,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.returned.back": "結果已交回。",
   "plugins.triage.tasks.returned.by": "{agent} 已交回結果。",
   "plugins.triage.tasks.returned.changed": "你閱讀時內容有變化。請先再看一遍。",
+  "plugins.triage.tasks.returned.from": "來自 {agent}",
   "plugins.triage.tasks.returned.last": "這是 {phase} 的最後一項任務。",
   "plugins.triage.tasks.returned.look": "查看",
   "plugins.triage.tasks.returned.merged": "已合併，仍在等待你接受。",
