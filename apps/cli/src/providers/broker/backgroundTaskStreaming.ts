@@ -321,7 +321,13 @@ export function createBackgroundTaskStreaming(input: Readonly<{
     const { protocol, redaction } = input;
     const tools = projectTools(protocol, input.tools);
     const history: JsonObject[] = [];
-    let pendingTurn: { items: JsonObject[]; toolIds: Set<string>; completedResults?: JsonObject[] } | null = null;
+    let pendingTurn: {
+        inputItems: JsonObject[];
+        items: JsonObject[];
+        rejectedItems: JsonObject[];
+        toolIds: Set<string>;
+        completedResults?: JsonObject[];
+    } | null = null;
     const pairToolResults = (turn: ToolResultsInput) => {
         const ids = new Set(turn.toolResults.map(result => result.id));
         const pending = pendingTurn;
@@ -329,19 +335,28 @@ export function createBackgroundTaskStreaming(input: Readonly<{
             || [...ids].some(id => !pending.toolIds.has(id))) throw invalidStream();
         const results = pending.completedResults ?? projectTurnInput(protocol, turn);
         if (!turn.repair) pending.completedResults = results;
-        return [...pending.items, ...results];
+        return { pending, results };
     };
     let sending = false;
     return async turn => {
         if (sending) throw invalidStream();
+        const admitsToolResults = 'toolResults' in turn && !turn.repair;
         let next: JsonObject[];
+        let rejectedItems: JsonObject[] = [];
         if ('toolResults' in turn) {
-            next = pairToolResults(turn);
+            const { pending, results } = pairToolResults(turn);
+            next = pending.inputItems;
+            if (turn.repair) {
+                // A correction sees its rejected exchanges. Only accepted inputs enter history.
+                rejectedItems = [...pending.rejectedItems, ...pending.items, ...results];
+            } else {
+                next = [...next, ...pending.items, ...results];
+            }
         } else {
             if (turn.priorToolResults) pairToolResults({ toolResults: turn.priorToolResults });
             turn.signal.throwIfAborted();
             if (pendingTurn?.completedResults) {
-                history.push(...pendingTurn.items, ...pendingTurn.completedResults);
+                history.push(...pendingTurn.inputItems, ...pendingTurn.items, ...pendingTurn.completedResults);
             }
             pendingTurn = null;
             next = projectTurnInput(protocol, turn);
@@ -362,7 +377,7 @@ export function createBackgroundTaskStreaming(input: Readonly<{
                     });
                     return body([...history, ...next]);
                 })
-                : await input.post(body([...history, ...next]), turn.signal);
+                : await input.post(body([...history, ...next, ...rejectedItems]), turn.signal);
             const sanitizer = redaction?.createStreamingSanitizer();
             let text = '';
             const publish = (delta: string) => {
@@ -393,19 +408,19 @@ export function createBackgroundTaskStreaming(input: Readonly<{
             if (ids.size !== toolCalls.length || (silent && (!('toolResults' in turn) || !round.finishedAnswer))) {
                 throw invalidStream();
             }
-            if ('toolResults' in turn) history.push(...next);
-            const items = 'toolResults' in turn ? round.continueWith : [...next, ...round.continueWith];
+            const inputItems = admitsToolResults ? [] : next;
+            if (admitsToolResults) history.push(...next);
             if (ids.size) {
-                pendingTurn = { items, toolIds: ids };
+                pendingTurn = { inputItems, items: round.continueWith, rejectedItems, toolIds: ids };
             } else {
-                history.push(...items);
+                history.push(...inputItems, ...round.continueWith);
                 pendingTurn = null;
             }
             return { text: silent ? '' : text, toolCalls };
         } catch (error) {
             if ('toolResults' in turn && turn.signal.aborted) {
                 // Stop discards the unfinished answer but leaves completed effects in the conversation.
-                if (!turn.repair) history.push(...next);
+                history.push(...next);
                 pendingTurn = null;
             }
             throw error;

@@ -210,7 +210,7 @@ describe('Broker streaming generation', () => {
         });
     });
 
-    it.each(['identical', 'changed'] as const)(
+    it.each(['identical', 'changed', 'alternating'] as const)(
         'settles a rejected Action batch based on whether the next attempt is %s', async scenario => {
             const invalid = { t: 'listSessions', args: { limit: 'not-a-number', query: 'open' } };
             const next = { args: { query: 'open', limit: scenario === 'identical' ? 'not-a-number' : 'still-not-a-number' }, t: invalid.t };
@@ -223,7 +223,8 @@ describe('Broker streaming generation', () => {
                 if (requests.at(-1)?.messages.at(-1)?.content === 'Try something else.') {
                     res.end(sse(chat({ content: 'Ready again.' }, 'stop')) + sse('[DONE]'));
                 } else if (requests.length <= 6) {
-                    const action = requests.length === 1 ? invalid : next;
+                    const action = requests.length === 1 || (scenario === 'alternating' && requests.length % 2 === 1)
+                        ? invalid : next;
                     res.end([
                         chat({ tool_calls: [{ index: 0, id: `list-${requests.length}`, type: 'function', function: {
                             name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action),
@@ -260,7 +261,7 @@ describe('Broker streaming generation', () => {
         },
     );
 
-    it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'silent after send', 'stop during repair'] as const)(
+    it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'silent after send', 'stop during repair', 'spoken repair'] as const)(
         'handles a direct Voice batch through the manager and broker (%s)', async scenario => {
             const send = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please continue.' } };
             const list = { t: 'listSessions', args: { limit: 2 } };
@@ -280,6 +281,7 @@ describe('Broker streaming generation', () => {
                 '[DONE]' as const,
             ].map(sse).join('');
             const repairRequested = createDeferred<void>();
+            const releaseFirstClause = createDeferred<void>();
             const releaseRepair = createDeferred<void>();
             const requests: { messages: { role: string; tool_call_id?: string; content: string }[] }[] = [];
             await withUpstream(async (req, res) => {
@@ -288,13 +290,21 @@ describe('Broker streaming generation', () => {
                 requests.push(JSON.parse(Buffer.concat(bytes).toString()));
                 res.writeHead(200, { 'content-type': 'text/event-stream' });
                 if (requests.length === 1) {
-                    res.end(toolResponse(calls));
+                    if (scenario === 'spoken repair') {
+                        res.write(sse(chat({ content: 'Let me check, Sent' })));
+                        await releaseFirstClause.promise;
+                    }
+                    res.end(toolResponse(scenario === 'spoken repair' ? [invalidCall] : calls));
                 } else if (requests.length === 2 && scenario === 'silent after send') {
                     res.end(sse(chat({}, 'stop')) + sse('[DONE]'));
                 } else if (requests.length === 2 && scenario !== 'valid batch') {
                     repairRequested.resolve();
                     if (scenario === 'stop during repair') await releaseRepair.promise;
-                    res.end(toolResponse([{ id: 'repaired', action: scenario === 'invalid alone' ? list : send }]));
+                    if (scenario === 'spoken repair') {
+                        res.end(sse(chat({ content: 'it failed.' }, 'stop')) + sse('[DONE]'));
+                    } else {
+                        res.end(toolResponse([{ id: 'repaired', action: scenario === 'invalid alone' ? list : send }]));
+                    }
                 } else {
                     res.end(sse(chat({ content: 'Done.', }, 'stop')) + sse('[DONE]'));
                 }
@@ -330,6 +340,25 @@ describe('Broker streaming generation', () => {
                         chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
                         idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
                     });
+                    if (scenario === 'spoken repair') {
+                        const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Continue the work.' });
+                        let cursor = 0;
+                        const speech: string[] = [];
+                        let done = false;
+                        while (!done) {
+                            const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+                            cursor = page.nextCursor;
+                            done = page.done;
+                            for (const event of page.events) {
+                                if (event.t !== 'voice_output') continue;
+                                if (event.output.kind === 'speech_segment') speech.push(event.output.text);
+                                expect(event.output.kind).not.toBe('side_effect');
+                            }
+                            if (speech.length) releaseFirstClause.resolve();
+                        }
+                        expect(speech.join('')).toMatch(/^Let me check,\s*it failed\.$/);
+                        return;
+                    }
                     const answer = manager.sendTurn({ voiceAgentId, userText: 'Continue the work.' });
                     if (scenario === 'stop during repair') {
                         const first = await Promise.race([
@@ -366,12 +395,98 @@ describe('Broker streaming generation', () => {
                         expect(requests[2]?.messages).not.toContainEqual({ role: 'assistant', content: null });
                     }
                 } finally {
+                    releaseFirstClause.resolve();
                     releaseRepair.resolve();
                     await manager.dispose();
                 }
             });
         },
     );
+
+    it.each(['silent', 'canceled'] as const)('keeps completed effects across a %s Action repair', async outcome => {
+        const send = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please continue.' } };
+        const invalid = { t: 'listSessions', args: { limit: 'not-a-number' } };
+        const receipt = { ok: true, localId: 'original-send-receipt' };
+        const repairRequested = createDeferred<void>();
+        const releaseRepair = createDeferred<void>();
+        const requests: { messages: { role: string; tool_call_id?: string; content: string }[] }[] = [];
+        await withUpstream(async (req, res) => {
+            const bytes: Buffer[] = [];
+            for await (const chunk of req) bytes.push(chunk);
+            requests.push(JSON.parse(Buffer.concat(bytes).toString()));
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            const round = requests.length;
+            if (round <= 2 || (round === 3 && outcome === 'canceled')) {
+                const action = round === 1 ? send : round === 2 ? invalid : { ...invalid, args: { limit: 'still-invalid' } };
+                res.end(sse(chat({ tool_calls: [{ index: 0,
+                    id: round === 1 ? 'sent' : round === 2 ? 'rejected' : 'rejected-again', type: 'function', function: {
+                        name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action),
+                    },
+                }] }, 'tool_calls')) + sse('[DONE]'));
+            } else if (round === (outcome === 'canceled' ? 4 : 3)) {
+                repairRequested.resolve();
+                if (outcome === 'canceled') await releaseRepair.promise;
+                res.end(sse(chat({}, 'stop')) + sse('[DONE]'));
+            } else {
+                res.end(sse(chat({ content: 'Ready again.' }, 'stop')) + sse('[DONE]'));
+            }
+        }, async endpointUrl => {
+            const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+                route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+                modelId: 'selected-model',
+                request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+                tools,
+            }));
+            const manager = new VoiceAgentManager({
+                createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+                    throw new Error('Expected the direct Voice stream');
+                }, direct),
+            });
+            try {
+                const { voiceAgentId } = await manager.start({
+                    backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+                    chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+                    idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+                });
+                const first = await manager.sendTurn({ voiceAgentId, userText: 'Send the request.' });
+                expect(first.actions).toEqual([send]);
+                const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: formatVoiceToolResultsFollowUp({
+                    toolResults: first.actions!.map(action => ({ ...action, result: receipt })),
+                }) });
+                await repairRequested.promise;
+                if (outcome === 'canceled') {
+                    await expect(manager.cancelTurnStream({ voiceAgentId, streamId })).resolves.toEqual({ ok: true });
+                    releaseRepair.resolve();
+                } else {
+                    let cursor = 0;
+                    for (;;) {
+                        const page = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+                        if (page.done) {
+                            expect(page.terminalEvent).toMatchObject({ t: 'voice_output', output: { kind: 'turn_final' } });
+                            break;
+                        }
+                        cursor = page.nextCursor;
+                    }
+                }
+                await expect(manager.sendTurn({ voiceAgentId, userText: 'What happened earlier?' }))
+                    .resolves.toEqual({ assistantText: 'Ready again.' });
+                expect(requests).toHaveLength(outcome === 'canceled' ? 5 : 4);
+                const repair = requests.at(-2)!.messages;
+                expect(repair.filter(message => message.role === 'tool').map(message => message.tool_call_id)).toEqual(
+                    outcome === 'canceled' ? ['sent', 'rejected', 'rejected-again'] : ['sent', 'rejected'],
+                );
+                const next = requests.at(-1)!.messages;
+                expect(next.filter(message => message.role === 'tool')).toEqual([
+                    { role: 'tool', tool_call_id: 'sent', content: JSON.stringify(receipt) },
+                ]);
+                expect(JSON.stringify(next)).not.toContain('not-a-number');
+                expect(next).not.toContainEqual(repair.at(-1));
+            } finally {
+                releaseRepair.resolve();
+                await manager.dispose();
+            }
+        });
+    });
 
     it('sends fresh pictures only for a probed picture model across the attached Runner relay', async () => {
         const bodies: unknown[] = [];

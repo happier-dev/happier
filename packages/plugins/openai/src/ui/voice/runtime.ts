@@ -586,14 +586,19 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     encodePostBargeInControls: () => Object.freeze([
       encodeOpenAiRealtimeClientEvent({ type: 'response.create' }),
     ]),
-    encodeContextUpdate: (text) => Object.freeze([encodeOpenAiRealtimeClientEvent({
-      type: 'conversation.item.create',
-      item: {
+    encodeContextUpdate: (text, scope) => {
+      const item = {
         type: 'message',
         role: 'system',
         content: [{ type: 'input_text', text: `[Context update]\n${text}` }],
-      },
-    })]),
+      };
+      return Object.freeze([mode === 'hosted' && scope === 'turn'
+        ? encodeHostedVoiceVisualControl({
+          type: 'conversation.item.create',
+          item: { ...item, happier_continuation: true },
+        })
+        : encodeOpenAiRealtimeClientEvent({ type: 'conversation.item.create', item })]);
+    },
     readImageTurnDestination: () => activeImageRoute?.read()?.destination ?? null,
     ...(mode === 'hosted' ? {
       // Stop releases the local admission wait before writing the wire cancellation.

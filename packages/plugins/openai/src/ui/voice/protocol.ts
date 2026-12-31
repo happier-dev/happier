@@ -164,12 +164,13 @@ const OpenAiUserMessageItemShape = {
   role: zLiteral('user'),
   content: zArray(zUnion([OpenAiInputTextContentSchema, OpenAiInputImageContentSchema])).check(zMinLength(1)),
 };
+const OpenAiSystemMessageItemShape = {
+  type: zLiteral('message'),
+  role: zLiteral('system'),
+  content: zArray(OpenAiInputTextContentSchema).check(zMinLength(1)),
+};
 const OpenAiMessageItemSchema = zDiscriminatedUnion('role', [
-  zStrictObject({
-    type: zLiteral('message'),
-    role: zLiteral('system'),
-    content: zArray(OpenAiInputTextContentSchema).check(zMinLength(1)),
-  }),
+  zStrictObject(OpenAiSystemMessageItemShape),
   zStrictObject(OpenAiUserMessageItemShape),
   zStrictObject({
     type: zLiteral('message'),
@@ -193,7 +194,10 @@ const HostedVoiceVisualControlSchema = zUnion([
   zStrictObject({ type: zLiteral('conversation.image.clear') }),
   zStrictObject({
     ...OpenAiConversationItemCreateEventShape,
-    item: zStrictObject({ ...OpenAiUserMessageItemShape, happier_continuation: zLiteral(true) }),
+    item: zDiscriminatedUnion('role', [
+      zStrictObject({ ...OpenAiUserMessageItemShape, happier_continuation: zLiteral(true) }),
+      zStrictObject({ ...OpenAiSystemMessageItemShape, happier_continuation: zLiteral(true) }),
+    ]),
   }),
 ]);
 const OpenAiResponseCancelEventSchema = zStrictObject({

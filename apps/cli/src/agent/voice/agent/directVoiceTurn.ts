@@ -15,6 +15,7 @@ export type DirectVoiceTurn = ((input: Readonly<{
   images?: readonly ExecutionRunVoiceTurnImage[];
   signal: AbortSignal;
   onTextDelta?: (delta: string) => void;
+  onRejectedAttempt?: () => void;
 }>) => Promise<Readonly<{ text: string; actions: VoiceAssistantAction[]; sentPreparedPrompt: boolean }>>) & Readonly<{ imageDestination?: string }>;
 
 type PendingCall = Readonly<{ id: string; action: VoiceAssistantAction }>;
@@ -42,7 +43,7 @@ export function bindDirectVoiceTurn(
   const repairInstruction = 'To correct an invalid Voice Action, use the returned input issues to retry that same function with corrected arguments. Do not repeat successful Actions. If you cannot complete the request, explain that plainly.';
   const stream = createStreaming(tools);
   let pending: Readonly<{ firstEffectId?: string; calls: readonly PendingCall[] }> | undefined;
-  const send: DirectVoiceTurn = async ({ userText, prompt, firstEffectId, interruptedResults, signal, onTextDelta, images }) => {
+  const send: DirectVoiceTurn = async ({ userText, prompt, firstEffectId, interruptedResults, signal, onTextDelta, onRejectedAttempt, images }) => {
     let turn: Parameters<typeof stream>[0] = { text: prompt, signal, onTextDelta, ...(imageDestination ? { images } : {}) };
     const payload = parseVoiceToolResultsFollowUp(userText);
     // A new Run never made the call these results answer; it reads them as text.
@@ -62,7 +63,7 @@ export function bindDirectVoiceTurn(
       pending = undefined;
     }
     const sentPreparedPrompt = 'text' in turn;
-    let lastRejectedBatch: readonly { name: string; args: unknown }[] | undefined;
+    const rejectedBatches: { name: string; args: unknown }[][] = [];
     while (true) {
       const result = await stream(turn).catch(error => {
         if (signal.aborted) pending = undefined;
@@ -83,13 +84,14 @@ export function bindDirectVoiceTurn(
       // No Action of a refused answer reaches the App. Reply to every provider
       // call before allowing the model to send a repaired answer.
       pending = undefined;
+      onRejectedAttempt?.();
       // Provider call IDs can change even when a repair repeats the same inputs.
       const rejectedBatch = result.toolCalls.map(({ name, args }) => ({ name, args }));
-      if (isDeepStrictEqual(rejectedBatch, lastRejectedBatch)) {
+      if (rejectedBatches.some(previous => isDeepStrictEqual(rejectedBatch, previous))) {
         onTextDelta?.(decoded.assistantText);
         return { text: decoded.assistantText, actions: decoded.actions, sentPreparedPrompt };
       }
-      lastRejectedBatch = rejectedBatch;
+      rejectedBatches.push(rejectedBatch);
       const toolResults = result.toolCalls.map(({ id }, index) => ({
         id,
         output: JSON.stringify(decoded.callFailures[index] ?? {

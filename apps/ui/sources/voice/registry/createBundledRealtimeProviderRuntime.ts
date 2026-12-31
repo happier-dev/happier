@@ -1926,7 +1926,7 @@ export function createBundledRealtimeProviderRuntime(
       const reportUnavailable = async (code: string): Promise<boolean> => {
         noteOnLiveCall(code);
         // Add context to the original question before its ordinary reply is requested.
-        for (const event of config.encodeContextUpdate(SHARED_PICTURE_UNAVAILABLE_GUIDANCE)) {
+        for (const event of config.encodeContextUpdate(SHARED_PICTURE_UNAVAILABLE_GUIDANCE, 'turn')) {
           if (cancelled()) return true;
           await connection.sendControl(event);
         }

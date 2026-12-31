@@ -207,6 +207,12 @@ describe('OpenAI Realtime runtime contribution', () => {
         });
         const picture = { kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([9]) } as const;
         if (reason === 'initial') {
+          const contextFrame = once(socket, 'message');
+          const [pictureFailure] = leaf.encodeContextUpdate('Picture unavailable', 'turn');
+          await driver.sendControl(pictureFailure);
+          expect(JSON.parse(String((await contextFrame)[0]))).toMatchObject({
+            type: 'conversation.item.create', item: { role: 'system', happier_continuation: true },
+          });
           const [typedPicture] = leaf.encodeTextTurn('What is here?', [picture], { typedByPerson: true });
           const pictureFrame = once(socket, 'message');
           const refused = expect(driver.sendControl(typedPicture)).rejects.toMatchObject({

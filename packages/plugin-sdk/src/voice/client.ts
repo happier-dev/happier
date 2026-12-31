@@ -619,7 +619,8 @@ export type RealtimeVoiceProviderRuntime = Readonly<{
     dispose?(): Promise<void> | void;
     encodePostCancelControls?(playback?: Readonly<{ itemId: string; playedMs: number }>): readonly VoiceRealtimeJsonValue[];
     encodePostBargeInControls?(): readonly VoiceRealtimeJsonValue[];
-    encodeContextUpdate(text: string): readonly VoiceRealtimeJsonValue[];
+    /** Turn context applies to the current answer when supported by the provider. */
+    encodeContextUpdate(text: string, scope?: 'turn'): readonly VoiceRealtimeJsonValue[];
     /** Retire pictures from the previous shared source for future provider requests. */
     encodeClearSharedImage?(): VoiceRealtimeJsonValue;
     /**

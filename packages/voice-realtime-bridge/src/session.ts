@@ -13,8 +13,7 @@ import { accumulateLlmUsage, createProviderUsage, providerBudgetRefusal, usedPro
 
 export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
 type ToolMessage = Extract<Message, { role: 'tool' }>;
-type MediaMessage = Extract<Message, { role: 'user' | 'tool' }>;
-type TurnMedia = Map<MediaMessage, { bytes: number; attachedTextBytes: number; imageTokens: number; queued: boolean }>;
+type TurnMedia = Map<Message, { bytes: number; attachedTextBytes: number; imageTokens: number; queued: boolean }>;
 type Output = { id: string; message: Extract<Message, { role: 'assistant' }>; segments: { endMs?: number; text: string }[] };
 type Send = (type: string, fields?: object) => void;
 
@@ -174,7 +173,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     return true;
   }
 
-  function queueContextMessage(message: Message, attachedTextBytes = 0): boolean {
+  function queueContextMessage(message: Message, attachedTextBytes = 0, scope?: 'turn'): boolean {
     const attached = message.role === 'user' ? message.parts : message.role === 'tool' ? message.image : undefined;
     const mediaBytes = attached === undefined ? 0 : Buffer.byteLength(JSON.stringify(attached)) + (
       message.role === 'user' ? ',"parts":'.length : ',"image":'.length
@@ -194,9 +193,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       }
       pendingContextBytes = retainedBytes;
     }
-    if (attached && (message.role === 'user' || message.role === 'tool')) {
+    if (attached || scope === 'turn') {
       let imageTokens = 0;
-      for (const part of Array.isArray(attached) ? attached : [attached]) {
+      for (const part of Array.isArray(attached) ? attached : attached ? [attached] : []) {
         if (part.type === 'image') imageTokens += geminiHighImageResolution.tokens;
       }
       turnMedia.set(message, { bytes: mediaBytes, attachedTextBytes, imageTokens, queued: true });
@@ -208,7 +207,13 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     for (const [message, media] of turnMedia) {
       if (media.queued) pendingContextBytes -= media.bytes;
       if (message.role === 'tool') delete message.image;
-      else delete message.parts;
+      else if (message.role === 'user') delete message.parts;
+      else {
+        const previousBytes = media.queued ? messageJsonBytes(message) : 0;
+        message.content = '';
+        messageBytesCache.delete(message);
+        if (media.queued) pendingContextBytes -= previousBytes - messageJsonBytes(message);
+      }
     }
     turnMedia.clear();
     turnMedia = new Map();
@@ -323,14 +328,12 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     let firstMediaIndex = Infinity;
     for (let i = 0; i < history.length; i++) {
       const item = history[i]!;
-      if (item.role === 'user' || item.role === 'tool') {
-        const media = turnMedia.get(item);
-        if (media) {
-          mediaBytes += media.bytes;
-          attachedTextBytes += media.attachedTextBytes;
-          imageTokens += media.imageTokens;
-          firstMediaIndex = Math.min(firstMediaIndex, i);
-        }
+      const media = turnMedia.get(item);
+      if (media) {
+        mediaBytes += media.bytes;
+        attachedTextBytes += media.attachedTextBytes;
+        imageTokens += media.imageTokens;
+        firstMediaIndex = Math.min(firstMediaIndex, i);
       }
       if (pendingTools.has(item)) firstMediaIndex = Math.min(firstMediaIndex, i);
       const runningResult = runningResults.get(item);
@@ -833,7 +836,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
               });
             }
             if (freshQuestion) beginPersonQuestion(message);
-            if (!queueContextMessage(message, attachedTextBytes)) return;
+            const scope = item.role === 'system' && item.happier_continuation === true ? 'turn' : undefined;
+            if (!queueContextMessage(message, attachedTextBytes, scope)) return;
             if (item.role === 'user') responseReady = true;
             if (hasImage && clientEventId) send('conversation.item.created', { client_event_id: clientEventId });
           } else if (item.type === 'force_message' && providers.tts && !dictation) {

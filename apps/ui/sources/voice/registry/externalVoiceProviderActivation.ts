@@ -1066,7 +1066,7 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
       ? { encodePostBargeInControls: () => runtime.encodePostBargeInControls!() }
       : {}),
     ...microphoneConfig,
-    encodeContextUpdate: (text) => runtime.encodeContextUpdate(text),
+    encodeContextUpdate: runtime.encodeContextUpdate.bind(runtime),
     ...(runtime.encodeClearSharedImage ? { encodeClearSharedImage: runtime.encodeClearSharedImage.bind(runtime) } : {}),
     encodeTextTurn: runtime.encodeTextTurn.bind(runtime),
     ...(typeof runtime.readImageTurnDestination === 'function'

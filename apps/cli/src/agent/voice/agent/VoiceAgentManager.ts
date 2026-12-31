@@ -1396,6 +1396,7 @@ export class VoiceAgentManager {
               }),
               images: params.images,
               signal: stream.preparationAbortController.signal,
+              onRejectedAttempt: () => { stream.outputSpeechBuffer = ''; },
               onTextDelta: (delta) => {
                 if (stream.cancelled) return;
                 stream.traceFirstText?.({ phase: 'agent_first_text', source: 'delta' });

@@ -1501,6 +1501,34 @@ const mediaPrices = { inputPerMillionTokens: 1_000, cachedInputPerMillionTokens:
   outputPerMillionTokens: 0, sttPerMinute: 0, ttsPerMillionCharacters: 0 };
 const createText = { type: 'response.create', response: { output_modalities: ['text'] } };
 
+it('sends picture failure context only on the affected Hosted turn', async () => {
+  const f = await fixture();
+  const client = f.connect();
+  const diagnostic = 'The current shared picture is unavailable.';
+  const context = (text: string) => ({
+    ...user, item: { ...user.item, role: 'system', content: [{ type: 'input_text', text }] },
+  });
+  const retained = 'The workspace is Cedar.';
+  await client.event('session.created');
+  client.send(context(retained));
+  client.send(user);
+  const note = context(diagnostic);
+  client.send({ ...note, item: { ...note.item, happier_continuation: true } });
+  client.send(createText);
+  await client.event('response.output_text.delta');
+  f.release();
+  const first = await client.event('response.done');
+  client.send({ ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What next?' }] } });
+  client.send(createText);
+  await client.event('response.output_text.delta', event => event.response_id !== first.response.id);
+  f.release();
+  await client.event('response.done', event => event.response.id !== first.response.id);
+  expect(f.requests).toHaveLength(2);
+  expect(JSON.stringify(f.requests[0])).toContain(diagnostic);
+  expect(JSON.stringify(f.requests[1])).toContain(retained);
+  expect(JSON.stringify(f.requests[1])).not.toContain(diagnostic);
+});
+
 it('checks the remaining budget before repeating a media request', async () => {
   const requests: bridgeModule.Message[][] = [];
   const f = await fixture(10_000, false, {}, false, { maxDollars: 2, prices: mediaPrices }, undefined, false, {
