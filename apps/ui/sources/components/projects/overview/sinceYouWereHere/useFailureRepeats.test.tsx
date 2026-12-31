@@ -1,3 +1,4 @@
+import { ReviewListHttpBodyV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +12,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { storage } from '@/sync/domains/state/storageStore';
 import { workflowRunRowFromAutomationRun, workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createReviewListResponseFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { InboxWorkProjectionBoundary } from '@/hooks/inbox/useInboxWorkProjection';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -38,6 +40,8 @@ const requests: [string, Record<string, unknown>][] = [];
 let activeRuns: ReturnType<typeof createWorkflowRunSummaryFixture>[] = [];
 let attentionRuns: typeof activeRuns = [];
 let sessionRows: V2SessionRecord[] = [];
+let reviews: Parameters<typeof createReviewListResponseFixture>[0] = [];
+const reviewReads: ReviewListRequestV1[] = [];
 let workspaceRefs: NonNullable<Parameters<typeof applyProjectAccountRowsFixture>[1]>['workspaceRefs'];
 
 await initializeRealAppRuntimeForTests();
@@ -47,6 +51,8 @@ beforeEach(async () => {
     activeRuns = [];
     attentionRuns = [];
     sessionRows = [];
+    reviews = [];
+    reviewReads.length = 0;
     workspaceRefs = [];
     previousState = storage.getState();
     previousApplied = getAppliedActiveServerSnapshot();
@@ -69,6 +75,11 @@ beforeEach(async () => {
         if (pathname.endsWith('/run-now')) {
             requests.push([pathname, {}]);
             return json({ run: createAutomationRunFixture({ id: 'again', automationId: 'stock-list' }) });
+        }
+        if (pathname === '/v1/reviews/list') {
+            const read = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init?.body)));
+            reviewReads.push(read);
+            return json(createReviewListResponseFixture(reviews.filter(({ reviewId }) => read.reviewIds?.includes(reviewId) ?? true), 'nora'));
         }
         const operation = pathname.endsWith('/workflow-storage') ? JSON.parse(String(init?.body)) : null;
         if (operation?.operation !== 'read_state.set') return home(url, init);
@@ -235,5 +246,36 @@ describe('Do it now on what didn’t work', () => {
         expect(hook.getCurrent().repeatOf(theirs)).toBeUndefined();
         expect(requests).toEqual([]);
         await hook.unmount();
+    });
+});
+
+describe('What came back in a Project', () => {
+    it('shows the finished Reviews of its own conversations and opens only those', async () => {
+        const { serverId } = storage.getState().profileScope!;
+        const workspaceRef = { id: 'checkout', serverId, machineId: 'machine-1', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 };
+        workspaceRefs = [workspaceRef];
+        applyProjectAccountRowsFixture(storage, { workspaceRefs });
+        const rows = [['here', '/repo'], ['elsewhere', '/other']].map(([id, path]) => createSessionFixture({
+            id, serverId, ownerAccountId: 'nora', encryptionMode: 'plain', metadata: { path: path!, machineId: 'machine-1', host: 'dev', homeDir: '/home/dev' },
+        }));
+        sessionRows = rows.map(row => createPlainSessionByIdResponseFixture(row).session);
+        storage.setState({
+            isDataReady: true,
+            sessionListRowsByServerId: { [serverId]: Object.fromEntries(rows.map(row => [row.id, buildSessionListRenderableFromSession(row)])) },
+            ordinarySessionListMembershipByServerId: { [serverId]: rows.map(row => row.id) },
+        });
+        reviews = [
+            { reviewId: 'other-shop', sourceSessionId: 'elsewhere', rounds: [{ state: 'completed', finishedAt: 9 }] },
+            { reviewId: 'letter', sourceSessionId: 'here', rounds: [{ state: 'completed', finishedAt: 1 }, { state: 'completed', finishedAt: 3 }] },
+        ];
+        const { ProjectSinceYouWereHereWidgetBody } = await import('@/components/projects/widgets/ProjectSinceYouWereHereWidgetBody');
+        const page = await renderScreen(<ProjectSinceYouWereHereWidgetBody target={{ kind: 'project', projectKey: 'anchor', checkout: workspaceRef }} serverId={serverId} testID="since" />);
+        try {
+            await vi.waitFor(() => expect(page.findByTestId('since.cameBack.review:letter:2')).not.toBeNull());
+            expect(page.findByTestId('since.cameBack.review:letter:1')).not.toBeNull();
+            expect(page.findByTestId('since.cameBack.review:other-shop:1')).toBeNull();
+            // Only the Reviews that are shown are opened.
+            expect(reviewReads.filter(read => read.includeRoundEvidence !== undefined || read.reviewIds).map(read => read.reviewIds)).toEqual([['letter']]);
+        } finally { await page.unmount(); }
     });
 });

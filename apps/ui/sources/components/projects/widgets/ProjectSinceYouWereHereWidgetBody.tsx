@@ -21,7 +21,8 @@ import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
 import { useReturnedRunsRead } from '@/components/results/returnedRunName';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
-import { ResultSheet, ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
+import { ResultSheet, ReturnedResults } from '@/components/results/ReturnedResults';
+import { newestCameBack, useProjectFinishedReviews } from '@/components/results/useFinishedReviews';
 import { KeptPagesSection } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { useKeptPages } from '@/components/sessions/board/kept/useKeptPages';
 import { OverviewGroup, OverviewRowCard } from '@/components/sessions/companion/overview/OverviewGroup';
@@ -87,7 +88,9 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const navigate = React.useCallback((route: string) => { router.push(route as never); }, [router]);
     const shown = React.useMemo(() => results.rows.slice(0, GROUP_ROWS), [results.rows]);
     useReturnedRunsRead(shown, presented);
-    const items = React.useMemo(() => shown.map((row): ReturnedResultsItem => ({
+    const keptHere = React.useCallback((sessionId: string) => belongsToProject({ serverId, sessionId }), [belongsToProject, serverId]);
+    const reviews = useProjectFinishedReviews({ serverId, belongs: keptHere, enabled: presented, limit: GROUP_ROWS });
+    const items = React.useMemo(() => newestCameBack(shown.map(row => ({
         key: row.key,
         testID: `${testID}.cameBack.${row.key}`,
         reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
@@ -96,12 +99,20 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
             navigate(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }));
             return true;
         },
-    })), [navigate, shown, testID]);
-    const keptHere = React.useCallback((sessionId: string) => belongsToProject({ serverId, sessionId }), [belongsToProject, serverId]);
+    })), reviews.rounds.map(round => ({
+        key: round.key,
+        testID: `${testID}.cameBack.${round.key}`,
+        reference: round.reference,
+        cameBack: { at: round.at, to: { serverId, sessionId: round.sessionId } },
+        onOpen: () => {
+            navigate(round.route);
+            return true;
+        },
+    })), GROUP_ROWS), [navigate, reviews.rounds, serverId, shown, testID]);
     const kept = useKeptPages({ serverId, belongs: keptHere, enabled: presented });
-    const waiting = loading || !results.loaded || kept.loading;
+    const waiting = loading || !results.loaded || kept.loading || reviews.loading;
     useWidgetFrameResourceActivity(waiting);
-    const failed = failedSources.length > 0 || results.failed;
+    const failed = failedSources.length > 0 || results.failed || reviews.failed;
     const repeats = useFailureRepeats(didntWork, navigate, presented);
     const empty = needsYou.length + repeats.rows.length + kept.entries.length + items.length === 0;
     const lastVisit = useLastProjectVisit(scope, presented);
@@ -143,10 +154,10 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
             ) : null}
             {kept.entries.length > 0 ? <KeptPagesSection pages={kept.entries} pictures={pictures} testID={`${testID}.kept`} /> : null}
             {items.length > 0 ? (
-                <OverviewGroup testID={`${testID}.cameBack`} title={t('sessionCompanion.overview.cameBack')} all={{
+                <OverviewGroup testID={`${testID}.cameBack`} title={t('sessionCompanion.overview.cameBack')} all={shown.length > 0 ? {
                     testID: `${testID}.allResults`, label: t('sessionWork.allResults.title'),
                     onPress: () => navigate(allResultsRoute({ serverId, workspaceRefId: workspaceRef.id })),
-                }}>
+                } : undefined}>
                     <ReturnedResults items={items} serverId={serverId} layout="cards" pictures={pictures} />
                 </OverviewGroup>
             ) : null}
@@ -154,7 +165,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
                 // What could be read stays usable; only the rest is missing.
                 <View style={styles.failed}>
                     <SurfaceStateCard testID={`${testID}.failed`} size="line" kind="error" title={t('projects.widgets.sinceYouWereHerePartly')}
-                        action={{ label: t('common.retry'), onPress: () => { if (failedSources.length > 0) retry(); if (results.failed) results.retry(); } }} />
+                        action={{ label: t('common.retry'), onPress: () => { if (failedSources.length > 0) retry(); if (results.failed) results.retry(); if (reviews.failed) reviews.retry(); } }} />
                 </View>
             ) : null}
         </View>

@@ -17,12 +17,12 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { ResultPicture, type ResultPictureEntry, type ResultPictureSize } from './ResultPicture';
 import { describeResultChecks, ResultCheckLine } from './ResultChecks';
-import { presentReturnedResult, type ReturnedResultReference, type UnkeptStepFile } from './returnedResult';
+import { presentReturnedResult, type ReturnedResultReference, type ReturnedReviewReference, type UnkeptStepFile } from './returnedResult';
 
 export type ReturnedResultsItem = Readonly<{
     key: string;
     testID: string;
-    reference: WorkerDeliverableReferenceV1;
+    reference: WorkerDeliverableReferenceV1 | ReturnedReviewReference;
     /** Files a Workflow step returned: what is known of one without a kept entry. */
     stepFile?: UnkeptStepFile;
     /** When it came back, and to which conversation where several can be meant: they tell results of one name apart. */
@@ -90,7 +90,7 @@ function foldResults(results: readonly ReturnedItem[]): readonly ReturnedItem[] 
     return results.filter(item => shown.has(item));
 }
 
-type ReturnedItem = ReturnedResultsItem & Readonly<{ reference: ReturnedResultReference }>;
+type ReturnedItem = ReturnedResultsItem & Readonly<{ reference: ReturnedResultReference | ReturnedReviewReference }>;
 type ReturnedRowProps = Readonly<{ item: ReturnedItem; serverId: string | null | undefined; divided: boolean; layout: ReturnedResultsLayout; pictures?: ResultPictureSize }>;
 
 function DatedResultRow({ cameBack, ...row }: ReturnedRowProps & Readonly<{ cameBack: NonNullable<ReturnedResultsItem['cameBack']> }>) {

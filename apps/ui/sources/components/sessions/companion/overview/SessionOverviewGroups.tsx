@@ -11,7 +11,8 @@ import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
-import { ResultSheet, ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
+import { ResultSheet, ReturnedResults } from '@/components/results/ReturnedResults';
+import { newestCameBack, useSessionFinishedReviews } from '@/components/results/useFinishedReviews';
 import { KeptPagesGroup } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useSessionWorkSources, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
@@ -128,12 +129,13 @@ function useOverviewOpeners(address: SessionAddress, work: SessionWorkSources | 
     });
 }
 
-/** Kept results of this conversation, newest first, each opening at the edition that is kept. */
+/** Kept results and finished Reviews of this conversation, newest first, each opening the edition or round that is meant. */
 function CameBackGroup({ address, demanded, testID }: Readonly<{ address: SessionAddress; demanded: boolean; testID: string }>) {
     const router = useRouter();
     const scope = React.useMemo((): ReturnedResultsScope => ({ kind: 'session', ...address }), [address]);
     const { rows, failed, retry } = useReturnedResults(scope, { enabled: demanded, reuseCurrent: true });
-    const items = React.useMemo(() => rows.slice(0, CAME_BACK_ROWS).map((row): ReturnedResultsItem => ({
+    const reviews = useSessionFinishedReviews(address, { enabled: demanded, limit: CAME_BACK_ROWS });
+    const items = React.useMemo(() => newestCameBack(rows.slice(0, CAME_BACK_ROWS).map(row => ({
         key: row.key,
         testID: `${testID}:${row.key}`,
         reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
@@ -142,16 +144,26 @@ function CameBackGroup({ address, demanded, testID }: Readonly<{ address: Sessio
             router.push(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
             return true;
         },
-    })), [router, rows, testID]);
-    if (items.length === 0 && !failed) return null;
+    })), reviews.rounds.map(round => ({
+        key: round.key,
+        testID: `${testID}:${round.key}`,
+        reference: round.reference,
+        cameBack: { at: round.at },
+        onOpen: () => {
+            router.push(round.route as never);
+            return true;
+        },
+    })), CAME_BACK_ROWS), [reviews.rounds, router, rows, testID]);
+    const missing = failed || reviews.failed;
+    if (items.length === 0 && !missing) return null;
     return (
-        <OverviewGroup testID={testID} title={t('sessionCompanion.overview.cameBack')} all={items.length > 0 ? {
+        <OverviewGroup testID={testID} title={t('sessionCompanion.overview.cameBack')} all={rows.length > 0 ? {
             testID: `${testID}-all`, label: t('sessionWork.allResults.title'), onPress: () => router.push(allResultsRoute(address) as never),
         } : undefined}>
             {items.length > 0 ? <ReturnedResults items={items} serverId={address.serverId} layout="cards" pictures="small" /> : null}
-            {failed ? (
+            {missing ? (
                 <SurfaceStateCard testID={`${testID}-failed`} size="line" kind="error" title={t('sessionWork.allResults.failedTitle')}
-                    action={{ label: t('common.retry'), onPress: retry }} />
+                    action={{ label: t('common.retry'), onPress: () => { if (failed) retry(); if (reviews.failed) reviews.retry(); } }} />
             ) : null}
         </OverviewGroup>
     );

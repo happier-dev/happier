@@ -16,15 +16,17 @@ import {
     SessionAgentActivityHeadlineV1Schema,
 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 
+import { ReviewListHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import type { Message } from '@happier-dev/session-core/messages';
+import { createReviewListResponseFixture, type ReviewRoundsFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
@@ -76,6 +78,9 @@ let runListStatus = 200;
 let runListReads = 0;
 const exactRunReads: string[][] = [];
 let queuedRuns: WorkflowRunSummaryV1[] = [];
+let reviewRounds: Readonly<Record<string, ReviewRoundsFixture>> = {};
+const reviewReads: unknown[] = [];
+let reviewStatus = 200;
 let homeHelper: Session | null;
 let returned: Extract<DecryptedArtifact, { isDecrypted: true }> | null;
 let workflowReturns: readonly Extract<DecryptedArtifact, { isDecrypted: true }>[];
@@ -88,6 +93,12 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (homeHelper && url.pathname === `/v2/sessions/${homeHelper.id}`) {
             return Response.json(createPlainSessionByIdResponseFixture(homeHelper));
+        }
+        if (url.pathname === '/v1/reviews/list' && init?.body) {
+            const query = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init.body)));
+            reviewReads.push(query);
+            return reviewStatus === 200 ? Response.json(createReviewListResponseFixture(Object.entries(reviewRounds)
+                .map(([reviewId, rounds]) => ({ reviewId, sourceSessionId: leadId, rounds })), accountId)) : Response.json({ error: 'Forbidden' }, { status: reviewStatus });
         }
         if (url.pathname === '/v3/automations/runs/workflow-storage' && init?.body) {
             const body = JSON.parse(String(init.body));
@@ -128,6 +139,9 @@ beforeEach(() => {
     runListReads = 0;
     exactRunReads.length = 0;
     queuedRuns = [];
+    reviewRounds = {};
+    reviewReads.length = 0;
+    reviewStatus = 200;
     returned = null;
     workflowReturns = [];
     homeHelper = null;
@@ -432,6 +446,47 @@ describe('Session Overview groups', () => {
             await vi.waitFor(() => expect(screen.findByTestId(`overview-came-back:${workflowReturns[0]!.id}`)).not.toBeNull());
             await flushHookEffects();
             expect(exactRunReads.map(ids => ids.length)).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
+    it('shows each finished round of a Review once, among what was returned, and opens that round', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        heldReturn();
+        reviewRounds = {
+            letter: [{ state: 'completed', finishedAt: 1 }, { state: 'completed', finishedAt: 3 }],
+            prices: [{ state: 'completed', finishedAt: 4 }, { state: 'running', finishedAt: null }],
+            // Its reviewer is the reader: nothing came back yet, Needs you asks for it.
+            labels: [{ state: 'completed', finishedAt: 5, asksYou: true }],
+        };
+        const rows = ['review:prices:1', 'review:letter:2', returnedId, 'review:letter:1'].map(key => `overview-came-back:${key}`);
+        const frame = (demanded: boolean) => <runtime.Wrapper><Groups demanded={demanded} /></runtime.Wrapper>;
+        const screen = await renderScreen(frame(false));
+        try {
+            await flushHookEffects();
+            expect(reviewReads).toEqual([]);
+            await screen.update(frame(true));
+            await vi.waitFor(() => expect(testIdsInOrder(screen, [...rows, 'overview-came-back:review:prices:2', 'overview-came-back:review:labels:1'])).toEqual(rows));
+            expect(reviewReads).toMatchObject([{ sourceSessionId: leadId }]);
+            expect(screen.getTextContent(screen.findByTestId(rows[1]!)!)).toContain('Look at letter');
+            expect(screen.getTextContent(screen.findByTestId(rows[1]!)!)).toContain(t('reviewWalkthrough.detail.round', { round: 2 }));
+            await screen.pressByTestIdAsync(rows[3]!);
+            expect(router.push).toHaveBeenLastCalledWith(reviewViewRoute('letter', { serverId: runtime.serverId, roundOrdinal: 1 }));
+        } finally { await screen.unmount(); }
+    });
+
+    it('offers Retry when the Reviews could not be read and keeps what was returned', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        heldReturn();
+        reviewStatus = 403;
+        reviewRounds = { letter: [{ state: 'completed', finishedAt: 3 }] };
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('overview-came-back-failed-action')).not.toBeNull());
+            expect(screen.findByTestId(`overview-came-back:${returnedId}`)).not.toBeNull();
+            reviewStatus = 200;
+            await screen.pressByTestIdAsync('overview-came-back-failed-action');
+            await vi.waitFor(() => expect(screen.findByTestId('overview-came-back:review:letter:1')).not.toBeNull());
+            expect(screen.findByTestId('overview-came-back-failed-action')).toBeNull();
         } finally { await screen.unmount(); }
     });
 

@@ -8,6 +8,9 @@ import { t } from '@/text';
 /** Something that came back and can be looked at. A check of the whole report is a line of its own (`ResultCheckLine`). */
 export type ReturnedResultReference = Exclude<WorkerDeliverableReferenceV1, Readonly<{ kind: 'check_outcome' }>>;
 
+/** A finished round of a Review, which stands beside what was returned. Its own list says what it is and how it came out. */
+export type ReturnedReviewReference = Readonly<{ kind: 'review'; icon: IconName; title: string; fact: string | null }>;
+
 export type ReturnedResultPresentation = Readonly<{
     icon: IconName;
     title: string;
@@ -83,7 +86,7 @@ function readAddress(url: string): Readonly<{ host: string; pullRequest: Readonl
 export type UnkeptStepFile = 'settling' | 'not_kept';
 
 /** What one returned thing says in the small What came back. Everything comes from the report itself: no read. */
-export function presentReturnedResult(reference: ReturnedResultReference, stepFile?: UnkeptStepFile): ReturnedResultPresentation {
+export function presentReturnedResult(reference: ReturnedResultReference | ReturnedReviewReference, stepFile?: UnkeptStepFile): ReturnedResultPresentation {
     switch (reference.kind) {
         case 'artifact':
         case 'screenshot': {
@@ -105,6 +108,8 @@ export function presentReturnedResult(reference: ReturnedResultReference, stepFi
                 problem: stepFile === 'not_kept' ? t('sessionWork.cameBack.notKept.step')
                     : reference.notKept ? describeNotKept(reference.notKept.code) : null };
         }
+        case 'review':
+            return { icon: reference.icon, title: reference.title, fact: reference.fact, open: t('reviewWalkthrough.detail.openReview'), problem: null };
         case 'pull_request': {
             const { host, pullRequest } = readAddress(reference.url);
             return { icon: 'git-pull-request', title: pullRequest?.title ?? t('sessionWork.cameBack.kind.pullRequest'),

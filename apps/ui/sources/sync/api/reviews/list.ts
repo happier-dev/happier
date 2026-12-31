@@ -18,6 +18,8 @@ export type OpenedReviewListRow = Omit<ReviewListResponseV1['items'][number], 'r
         comparison: NonNullable<ReturnType<typeof readReviewRoundRangeV1>>;
     }>[];
     comparisonSubjectKind?: ReviewArtifactV1['comparisonSubjectKind'];
+    /** How each round of the opened Review ended. */
+    rounds?: readonly Pick<ReviewArtifactV1['rounds'][number], 'ordinal' | 'state' | 'finishedAt'>[];
 };
 export type OpenedReviewListPage = Omit<ReviewListResponseV1, 'items'> & {
     items: OpenedReviewListRow[];
@@ -74,7 +76,8 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
             evidence,
             ...(evidenceInput?.record?.rounds[0]?.comparisonCapture?.input.source.kind === 'pullRequest' ? { evidenceInput } : {}),
             ...(record
-                ? { openedTitle: record.title, comparisonSubjectKind: record.comparisonSubjectKind }
+                ? { openedTitle: record.title, comparisonSubjectKind: record.comparisonSubjectKind,
+                    rounds: record.rounds.map(({ ordinal, state, finishedAt }) => ({ ordinal, state, finishedAt })) }
                 : {}),
             ...(includeRoundComparisons && record ? {
                 roundComparisons: record.rounds.flatMap(round => {
