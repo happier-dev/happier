@@ -1,4 +1,4 @@
-import { isRecoveredHistoryTranscriptObservation, type Message, type TranscriptAccountActor } from '@happier-dev/session-core/messages';
+import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -99,8 +99,10 @@ export function projectRecoveredTranscriptTurnIds(
   let lastInterruption = -1;
   for (const id of messageIds) {
     const message = getMessageById(id);
+    // Cloud recovery stores a newly delivered answer as external; historical imports can also restore it.
     if (cloudFailures && message?.kind === 'agent-text' && !message.isThinking && message.localId
-      && isRecoveredHistoryTranscriptObservation(message)) {
+      && message.seq !== undefined
+      && (message.transcriptObservationProvenance?.source === 'external' || message.transcriptObservationProvenance?.source === 'history')) {
       const turnId = cloudFailures.get(message.localId);
       if (turnId) recovered.add(turnId);
     }

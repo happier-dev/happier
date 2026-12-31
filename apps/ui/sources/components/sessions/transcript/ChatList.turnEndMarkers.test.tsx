@@ -337,7 +337,7 @@ describe('Session open → settled turns and read cursor → transcript markers'
     cutOff: boolean;
     disconnected?: boolean;
     answerSaveFailed?: boolean;
-    answerRecovered?: boolean;
+    answerRun?: 'same' | 'other';
     poolScenario?: PoolScenario;
   }> = [
     { showTurnDuration: true, turnsAtOpen: true, cutOff: false },
@@ -351,7 +351,8 @@ describe('Session open → settled turns and read cursor → transcript markers'
     { showTurnDuration: true, turnsAtOpen: false, cutOff: true },
     { showTurnDuration: false, turnsAtOpen: true, cutOff: true, disconnected: true },
     { showTurnDuration: false, turnsAtOpen: true, cutOff: true, answerSaveFailed: true },
-    { showTurnDuration: false, turnsAtOpen: true, cutOff: true, answerSaveFailed: true, answerRecovered: true },
+    { showTurnDuration: false, turnsAtOpen: true, cutOff: true, answerSaveFailed: true, answerRun: 'same' },
+    { showTurnDuration: false, turnsAtOpen: true, cutOff: true, answerSaveFailed: true, answerRun: 'other' },
     ...([
       'answered continuation', 'reopened continuation', 'older page', 'successive moves',
       'waiting for the reset', 'unfinished continuation', 'completed without a reply', 'unrelated answer', 'intervening message', 'intervening Stop',
@@ -359,8 +360,8 @@ describe('Session open → settled turns and read cursor → transcript markers'
       .map(poolScenario => ({ showTurnDuration: true, turnsAtOpen: true, cutOff: false, disconnected: false, poolScenario })),
   ];
   it.each(cases)(
-    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff, cloud disconnected: $disconnected, answer save failed: $answerSaveFailed, answer recovered: $answerRecovered, pool: $poolScenario)',
-    async ({ showTurnDuration, turnsAtOpen, cutOff, disconnected, answerSaveFailed, answerRecovered, poolScenario }) => {
+    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff, cloud disconnected: $disconnected, answer save failed: $answerSaveFailed, stored answer run: $answerRun, pool: $poolScenario)',
+    async ({ showTurnDuration, turnsAtOpen, cutOff, disconnected, answerSaveFailed, answerRun, poolScenario }) => {
       const pool = poolScenario ? spentKeyRecovery(poolScenario) : null;
       const issue = answerSaveFailed ? SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE
         : disconnected ? SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE : SESSION_HOST_LOST_TURN_ISSUE_CODE;
@@ -379,12 +380,12 @@ describe('Session open → settled turns and read cursor → transcript markers'
       const http = createHomeHubArtifactHttpBoundary('reader');
       let turnReads = 0;
       const olderPage = poolScenario === 'older page';
-      const allMessages = answerRecovered ? [...messages, {
+      const allMessages = answerRun ? [...messages, {
         ...agentText(5, 'Image attachments now persist with the draft.'),
-        localId: 'cursor-run-b',
-        transcriptObservationProvenance: { kind: 'non_dependent', source: 'history' },
+        localId: answerRun === 'same' ? 'cursor-run-b' : 'cursor-run-other',
+        transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' },
       } satisfies SessionMessageV1] : pool?.recoveryMessages ?? messages;
-      const sessionRecord = pool || answerRecovered ? {
+      const sessionRecord = pool || answerRun ? {
         ...wireSession(sessionId),
         seq: allMessages.at(-1)!.seq,
         latestTurnId: turns.latestTurnId,
@@ -563,7 +564,7 @@ describe('Session open → settled turns and read cursor → transcript markers'
           | undefined,
       );
       const messageRows = rows.filter((row) => !row.startsWith('marker:'));
-      expect(messageRows).toHaveLength(answerRecovered ? 5 : 4);
+      expect(messageRows).toHaveLength(answerRun ? 5 : 4);
       expectTaskRightAboveTheFirstMessage(screen);
       // Message rows keep transcript order; seq N is the Nth message row.
       const at = (seq: number) => rows.indexOf(messageRows[seq - 1]!);
@@ -574,9 +575,12 @@ describe('Session open → settled turns and read cursor → transcript markers'
       const turnA = rows.indexOf('marker:transcript-marker:turn-end:turn-a');
       const turnB = rows.indexOf('marker:transcript-marker:turn-end:turn-b');
       if (cutOff) {
-        if (answerRecovered) {
+        if (answerRun) {
           expect(screen.getTextContent()).toContain('Image attachments now persist with the draft.');
+        }
+        if (answerRun === 'same') {
           expect(screen.getTextContent()).not.toContain("Happier couldn't save this answer");
+          expect(turnB).toBe(-1);
           expect(screen.findAllHostsByTestId('transcript-turn-failure-retry')).toHaveLength(0);
           return;
         }

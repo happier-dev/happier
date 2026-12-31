@@ -1,7 +1,12 @@
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { SESSION_MESSAGE_USER_ATTENTION_IMPACT } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { storedSessionMessageAttentionImpact } from '@happier-dev/session-core/messages';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev/protocol';
 import { createHash, randomUUID } from 'node:crypto';
@@ -133,6 +138,8 @@ import { registerSessionListingRoutes } from '../session/registerSessionListingR
 import { registerSessionPatchRoute } from '../session/registerSessionPatchRoute';
 import { plainPrivateLabel, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { connect } from '../../../../../../../packages/sdk/src/index.js';
+import { projectRecoveredTranscriptTurnIds, projectTranscriptTurnEnds } from '../../../../../../ui/sources/components/sessions/transcript/markers/transcriptMarkers';
+import { readStoredSessionRawRecord } from '../../../../../../ui/sources/sync/runtime/readStoredSessionContent';
 import { createWorkflowRunStorageClient } from '../../../../../../cli/src/daemon/workflows/workflowRunStorageClient';
 import { createProductionWorkflowRunCoordinator } from '../../../../../../cli/src/daemon/workflows/production';
 import { createAutomationClaimClient } from '../../../../../../cli/src/daemon/automation/automationClaimClient';
@@ -2346,6 +2353,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
     const cursorPublicationFailureCases = [
         { name: 'recovers the Cursor answer on reopen after only its pull request was saved', branch: 'answer_reopen' },
         { name: 'recovers the only Cursor answer on reopen after Home restarts', branch: 'answer_reopen_restart' },
+        { name: 'recovers the Cursor answer on refresh for an encrypted Account', branch: 'answer_refresh_encrypted' },
         { name: 'drains waiting Cursor inputs after the first answer save fails', branch: 'answer_queue' },
         { name: 'keeps a completed Cursor answer when its pull request save fails', branch: 'other_row_write' },
         { name: 'fails a streamed Cursor answer whose final row is refused and saves the next answer', branch: 'streamed_answer_write' },
@@ -2485,7 +2493,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
     async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number] | { branch: 'key_removed' | 'cancel_silent' | 'read_refused' | 'encrypted_rotation' | 'pictures' | 'pictures_limit' | 'pictures_send_as_new' | 'pictures_captionless' | 'encrypted_pictures' }) {
         const losesFirst = branch === 'pictures_send_as_new' || branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const answersQueued = branch === 'answer_queue';
-        const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart';
+        const refreshEncryptedAnswer = branch === 'answer_refresh_encrypted';
+        const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart' || refreshEncryptedAnswer;
         const otherRowFails = branch === 'other_row_write';
         const streamedAnswerFails = branch === 'streamed_answer_write';
         const streamedToolFails = branch === 'streamed_tool_write';
@@ -2547,7 +2556,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const takesUp = restartsDuringReply || restartsAfterTools || pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
-            ?? (rotatesDuringStream || encryptedPictures || branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' ? await createRotatedE2eeAccount() : null);
+            ?? (rotatesDuringStream || encryptedPictures || branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' || refreshEncryptedAnswer ? await createRotatedE2eeAccount() : null);
         const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const stamp = new Date();
         if (rotated) await db.account.update({ where: { id: owner.id }, data: {
@@ -4164,14 +4173,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(response.statusCode, response.body).toBe(200);
                     return response.json().turns;
                 };
-                const readReplyIds = async () => {
+                const readReplyMessages = async () => {
                     const response = await app.inject({
                         method: 'GET', url: `/v1/sessions/${sessionId}/messages?role=agent`,
                         headers: { ...startHeaders, ...currentAccountStoredContentCompatibilityHeaders },
                     });
                     expect(response.statusCode, response.body).toBe(200);
-                    return response.json().messages.map((message: { localId: string }) => message.localId).sort();
+                    return SessionMessagesPageV1Schema.parse(response.json()).messages;
                 };
+                const readReplyIds = async () => (await readReplyMessages()).map(message => message.localId).sort();
                 const observeTranscript = async () => {
                     const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
                         clientType: 'user-scoped', accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
@@ -4225,6 +4235,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     const savedResultIds = savesPullRequest ? [pullRequestLocalId] : [];
                     expect(await readReplyIds()).toEqual(savedResultIds);
                     expect(vendorSubmissions).toHaveLength(1);
+                    const beforeRecovery = projectTranscriptTurnEnds(await readTurns());
+                    expect(beforeRecovery.find(fact => fact.cutOff?.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE)).toBeDefined();
                     const stop = async () => {
                         const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
                         expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
@@ -4245,7 +4257,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         const emitUpdate = eventRouter.emitUpdate.bind(eventRouter);
                         const publication = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(update => {
                             const { body } = update.payload;
-                            if (!requested && update.userId === owner.id && body.t === 'update-session'
+                            if (!refreshEncryptedAnswer && !requested && update.userId === owner.id && body.t === 'update-session'
                                 && body.id === sessionId && body.active === true) {
                                 requested = true;
                                 void observeTranscript().then(
@@ -4257,16 +4269,46 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         });
                         try {
                             await reopen();
-                            await vi.waitFor(() => expect(requested).toBe(true));
-                            expect(await observation.promise).toEqual({ status: 'fulfilled', value: observed });
+                            if (refreshEncryptedAnswer) {
+                                await observe();
+                            } else {
+                                await vi.waitFor(() => expect(requested).toBe(true));
+                                expect(await observation.promise).toEqual({ status: 'fulfilled', value: observed });
+                            }
                         } finally {
                             publication.mockRestore();
                         }
                         expect.soft(vendorRequests.slice(beforeReopen).filter(path => path === agentPath + '/runs/' + lostRun))
                             .toHaveLength(1);
-                        expect.soft(await readReplyIds()).toEqual([...savedResultIds, lostRun]);
-                        expect.soft(await readTurns()).toContainEqual(failedAnswer);
+                        const rows = await readReplyMessages();
+                        expect.soft(rows.map(row => row.localId).sort()).toEqual([...savedResultIds, lostRun]);
+                        const turns = await readTurns();
+                        expect.soft(turns).toContainEqual(failedAnswer);
                         expect(vendorSubmissions).toHaveLength(1);
+
+                        const row = rows.find(message => message.localId === lostRun);
+                        if (!row) throw new Error('Expected the saved cloud answer on the transcript page');
+                        expect(row).toMatchObject({
+                            transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' },
+                            // Hosted Cloud sessions also use plain transcript storage on encrypted Accounts.
+                            content: { t: 'plain' },
+                        });
+                        expect(storedSessionMessageAttentionImpact(row)).toBe(SESSION_MESSAGE_USER_ATTENTION_IMPACT);
+                        const raw = await readStoredSessionRawRecord({ content: row.content });
+                        const normalized = normalizeRawMessage(row.id, row.localId, row.createdAt, raw, {
+                            seq: row.seq, messageRole: row.messageRole ?? undefined,
+                        });
+                        if (!normalized) throw new Error('Expected a readable cloud answer');
+                        const { messages } = reducer(createReducer(), [normalized], undefined, [row]);
+                        expect(messages).toContainEqual(expect.objectContaining({
+                            kind: 'agent-text', text: `reply from ${lostRun}`, localId: lostRun, seq: row.seq,
+                            transcriptObservationProvenance: row.transcriptObservationProvenance,
+                        }));
+                        const recovered = projectRecoveredTranscriptTurnIds(turns, messages.map(message => message.id),
+                            id => messages.find(message => message.id === id));
+                        expect.soft(projectTranscriptTurnEnds(turns, recovered).find(
+                            fact => fact.cutOff?.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE,
+                        )).toBeUndefined();
                     }
                     return;
                 }
