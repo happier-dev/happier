@@ -55,6 +55,58 @@ describe('Deployment wording versions through the Home', () => {
     }, 180_000);
     afterAll(async () => { if (sqlite) await sqlite.close(); });
 
+    it('answers parallel first visits consistently and keeps each test pin', async () => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, requestKey: randomUUID(), name: 'Checkout', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Project Source');
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.source.id, createdByAccountId: owner.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const startedAtMs = Date.now();
+            const endsAtMs = startedAtMs + 86_400_000;
+            const versions = [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                { id: 'b', value: { kind: 'text', text: 'Alternate' } }];
+            await db.deploymentVersion.createMany({ data: ['heading', 'button'].map(key => ({
+                key, environmentId: environment.id, revision: 2,
+                serving: { versions, originalVersionId: 'a', allowedOrigins: [origin],
+                    rules: [{ id: 'everyone', kind: 'everyone', versionId: 'a', off: true }],
+                    test: { id: `test-${key}`, ruleId: 'everyone', round: 1, allocationRevision: 2,
+                        startedAtMs, newVisitorsUntilMs: null, resultOnMs: endsAtMs, endsAtMs,
+                        shares: [{ versionId: 'a', percent: key === 'button' ? 50 : 0 },
+                            { versionId: 'b', percent: key === 'button' ? 50 : 100 }], state: 'running', endedAtMs: null, keptVersionId: null } },
+            })) });
+
+            const ask = async (input: DeploymentVersionAnswerInputV1) => {
+                const response = await app.inject({ method: 'POST',
+                    url: `/v1/deployments/environments/${environment.id}/versions/answer`,
+                    headers: { origin }, payload: input });
+                expect(response.statusCode, response.body).toBe(200);
+                return DeploymentVersionAnswerV1Schema.parse(response.json());
+            };
+            const visitor = { path: '/', consent: 'allowed' as const, visitorId: 'flag-visitor', pins: [] };
+            const [first, parallel] = await Promise.all([ask(visitor), ask(visitor)]);
+            expect(parallel).toEqual(first);
+            const pins = first.versions.flatMap(version => version.assignment ? [version.assignment] : []);
+            expect(first.visitorId).toBe(visitor.visitorId);
+            expect(pins.map(pin => pin.testId)).toEqual(['test-button', 'test-heading']);
+            expect(new Set([first.visitorId, ...pins.map(pin => pin.visitorId)]).size).toBe(3);
+            expect(await ask({ ...visitor, pins })).toEqual(first);
+
+            const legacyPin = { ...pins[0]!, visitorId: visitor.visitorId };
+            const another = await ask({ ...visitor, visitorId: 'another-visitor', pins });
+            expect(another.versions[1]?.assignment?.visitorId).not.toBe(pins[1]?.visitorId);
+            expect((await ask({ ...visitor, pins: [legacyPin] })).versions[0]?.assignment).toEqual(legacyPin);
+            const refused = await ask({ ...visitor, pins, consent: 'refused' });
+            expect(refused.visitorId).toBeUndefined();
+            expect(refused.versions.map(row => [row.versionId, row.assignment])).toEqual([['a', undefined], ['a', undefined]]);
+        });
+    });
+
     it('serves the admitted test scope through reweight, Stop, Keep, and another round', async () => {
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -343,8 +395,9 @@ describe('Deployment wording versions through the Home', () => {
             revision = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: revision, rules });
             const grouped = await start(50, 'group');
             expect(newSide(draw(grouped))).toEqual(before);
-            expect(decideDeploymentVersionV1(grouped, enrolled, Date.now(), { groups: [{ id: 'paid', name: 'Paid' }] }))
-                .toMatchObject({ assignment: { visitorId: enrolled.visitorId }, groupName: 'Paid' });
+            const groupedDecision = decideDeploymentVersionV1(grouped, enrolled, Date.now(), { groups: [{ id: 'paid', name: 'Paid' }] });
+            expect(groupedDecision).toMatchObject({ assignment: { visitorId: expect.any(String) }, groupName: 'Paid' });
+            expect(groupedDecision?.assignment?.visitorId).not.toBe(enrolled.visitorId);
             await stop();
             revision = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: revision, rules });
             await start(10);

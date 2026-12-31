@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRefusalsV1.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { CanvasArtifactRefV1Schema, CanvasDesignIdV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { DeploymentPageEditPayloadV1Schema, DeploymentPageEventRulePayloadV1Schema,
@@ -579,9 +580,12 @@ export function decideDeploymentVersionV1(
     }
     if (visitorId === undefined) return selected(ordinary, reason, groupName);
 
+    const testVisitorId = computeCanonicalDomainSeparatedDigest('happier-deployment-test-visitor-v1', [test.id, visitorId]);
+    const belongsToVisitor = (pin: DeploymentVersionPinV1) =>
+        pin.testId === test.id && (pin.visitorId === testVisitorId || pin.visitorId === visitorId);
     const firstAllocation = test.reweightedFromAllocationRevision;
     const retained = firstAllocation === undefined ? undefined : visitor.pins.find(pin =>
-        pin.testId === test.id && pin.visitorId === visitorId
+        belongsToVisitor(pin)
         && pin.allocationRevision >= firstAllocation && pin.allocationRevision < test.allocationRevision);
     if (retained) {
         const versionId = test.shares.some(share => share.versionId === retained.versionId && share.percent > 0)
@@ -602,14 +606,14 @@ export function decideDeploymentVersionV1(
         })?.versionId;
     }
     if (!versionId) return selected(ordinary, reason, groupName);
-    const pin = visitor.pins.find(pin => pin.testId === test.id && pin.visitorId === visitorId
+    const pin = visitor.pins.find(pin => belongsToVisitor(pin)
         && pin.allocationRevision === test.allocationRevision && pin.versionId === versionId);
     if (readingReached && pin) return selected(versionId, 'test', groupName, undefined, { ...pin, untilMs });
     if (!pin && (test.enrollmentPaused || deploymentVersionEnrollmentClosedV1(test, nowMs))) {
         return selected(test.fallbackVersionId ?? originalVersionId, 'test', groupName);
     }
     return selected(versionId, 'test', groupName, {
-        testId: test.id, visitorId, versionId, round: test.round,
+        testId: test.id, visitorId: pin?.visitorId ?? testVisitorId, versionId, round: test.round,
         allocationRevision: test.allocationRevision, untilMs,
     });
 }

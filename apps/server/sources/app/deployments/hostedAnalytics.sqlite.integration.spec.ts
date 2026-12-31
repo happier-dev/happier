@@ -1298,9 +1298,12 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             const beforeJobs = await scheduledCloses();
             expect((await write('start', request)).json()).toEqual(split);
             let pin: { visitorId: string; versionId: string; untilMs: number } | undefined;
+            let returningVisitorId = '';
             for (let index = 0; index < 32; index++) {
-                const candidate = (await answer(`returning-${index}`)).assignment;
+                const visitorId = `returning-${index}`;
+                const candidate = (await answer(visitorId)).assignment;
                 if (candidate?.versionId === 'b') {
+                    returningVisitorId = visitorId;
                     pin = candidate;
                     break;
                 }
@@ -1326,12 +1329,12 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(await scheduledCloses()).toBe(beforeJobs);
 
             vi.setSystemTime(request.resultOnMs);
-            expect(await answer(pin.visitorId, [pin])).toMatchObject({ versionId: 'b', retainedPin: pin });
+            expect(await answer(returningVisitorId, [pin])).toMatchObject({ versionId: 'b', retainedPin: pin });
             onAnalyticsRead = async () => new Response('');
             const closePending = finalAction === 'start before the scheduled reading runs';
             if (!closePending) await closeRound(3);
             if (!closePending) expect((await read()).countedResults).toMatchObject([{ result: { round: 1 } }]);
-            expect(await answer(pin.visitorId, [pin])).toMatchObject({ versionId: 'b', retainedPin: pin });
+            expect(await answer(returningVisitorId, [pin])).toMatchObject({ versionId: 'b', retainedPin: pin });
             expect(await answer('new')).toMatchObject({ versionId: 'a' });
             const firstReadingRevision = closePending ? 2 : 3;
             expect((await write('pause', { expectedRevision: firstReadingRevision, enrollmentPaused: true })).statusCode).toBe(400);
@@ -1356,7 +1359,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             const secondAllocation = firstReadingRevision + 1;
             expect(next.json()).toMatchObject({ testId: split.testId, round: 2, allocationRevision: secondAllocation, revision: secondAllocation });
             expect((await read()).countedResults).toMatchObject([{ result: { round: 1 } }]);
-            const second = (await answer(pin.visitorId, [pin])).assignment;
+            const second = (await answer(returningVisitorId, [pin])).assignment;
             expect(second).toMatchObject({ allocationRevision: secondAllocation, untilMs: endsAtMs });
             const staleStop = await write('stop', { expectedRevision: secondAllocation, allocationRevision: 2 });
             expect(staleStop.statusCode, staleStop.body).toBe(409);
@@ -1365,10 +1368,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect((await read()).revision).toBe(secondAllocation);
 
             vi.setSystemTime(endsAtMs - 1);
-            expect(await answer(second.visitorId, [second])).toMatchObject({ versionId: second.versionId, retainedPin: second });
+            expect(await answer(returningVisitorId, [second])).toMatchObject({ versionId: second.versionId, retainedPin: second });
             if (finalAction === 'keep after outer expiry' || closePending) {
                 vi.setSystemTime(endsAtMs);
-                expect(await answer(second.visitorId, [second])).toMatchObject({ versionId: 'a' });
+                expect(await answer(returningVisitorId, [second])).toMatchObject({ versionId: 'a' });
             }
             const closedRevision = secondAllocation + 1;
             await closeRound(closedRevision);
@@ -1378,7 +1381,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 const stopped = await write('stop', stopInput);
                 expect(stopped.statusCode, stopped.body).toBe(200);
                 expect(stopped.json()).toMatchObject({ revision: closedRevision + 1 });
-                expect(await answer(second.visitorId, [second])).toMatchObject({ versionId: 'a' });
+                expect(await answer(returningVisitorId, [second])).toMatchObject({ versionId: 'a' });
                 const stoppedRow = await read();
                 const stoppedHistory = (await history()).json();
                 const publications = () => db.accountChange.findMany({ where: { accountId: f.ownerId }, orderBy: { cursor: 'asc' } });
@@ -1547,7 +1550,9 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(before).toMatchObject({ versionId: 'b' });
             expect(before).not.toHaveProperty('assignment');
             vi.setSystemTime(startsAtMs);
-            expect(await answer()).toMatchObject({ assignment: { visitorId, allocationRevision: 3 } });
+            const enrolled = await answer();
+            expect(enrolled).toMatchObject({ assignment: { visitorId: expect.any(String), allocationRevision: 3 } });
+            expect(enrolled.assignment.visitorId).not.toBe(visitorId);
 
             const kept = await write('keep', { expectedRevision: 3, versionId: 'b' });
             expect(kept.statusCode, kept.body).toBe(200);
@@ -1704,12 +1709,18 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const answer = (visitorId: string, pins: readonly Assignment[] = []) => app.inject({ method: 'POST', url: `${base}/answer`,
             payload: { path: '/', consent: 'allowed', visitorId, pins } });
         const versions = new Map<string, Assignment[]>([['a', []], ['b', []]]);
+        const visitorIds = new Map<string, string>();
+        const revisit = (pin: Assignment) => answer(visitorIds.get(pin.visitorId)!, [pin]);
         for (let i = 0; i < 128 && [...versions.values()].some(list => list.length < visitorsPerVersion); i++) {
-            const read = await answer(`counted-${i}`);
+            const visitorId = `counted-${i}`;
+            const read = await answer(visitorId);
             expect(read.statusCode, read.body).toBe(200);
             const assignment = read.json().versions[0].assignment;
             const enrolled = versions.get(assignment.versionId);
-            if (enrolled && enrolled.length < visitorsPerVersion) enrolled.push(assignment);
+            if (enrolled && enrolled.length < visitorsPerVersion) {
+                visitorIds.set(assignment.visitorId, visitorId);
+                enrolled.push(assignment);
+            }
             expect(read.body).not.toContain('Private experiment');
             expect(read.body).not.toContain('purchase');
         }
@@ -1893,7 +1904,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     expect(legacy?.mayChange && legacy.countedResults?.[0]).not.toHaveProperty('operands');
                 }
                 expect(reads).toEqual(emptyPeriod || mode === 'stop with writes pending' ? [] : [cutoff]);
-                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                expect((await revisit(earlierB)).json().versions[0])
                     .toMatchObject({ versionId: keep ? 'b' : 'a' });
                 vi.setSystemTime(evidenceEndsAt + 1);
                 await pass();
@@ -1929,7 +1940,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 });
                 expect(changed.statusCode, changed.body).toBe(200);
                 for (const pin of enrolledVisitors) {
-                    const result = (await answer(pin.visitorId, [pin])).json().versions[0];
+                    const result = (await revisit(pin)).json().versions[0];
                     expect(result).toMatchObject({ versionId: pin.versionId, retainedPin: { allocationRevision: 2, untilMs: closeAt } });
                     expect(result).not.toHaveProperty('assignment');
                 }
@@ -1955,7 +1966,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 });
                 expect(newCapture.statusCode, newCapture.body).toBe(200);
                 vi.setSystemTime(evidenceEndsAt);
-                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0]).toMatchObject({
+                expect((await revisit(earlierB)).json().versions[0]).toMatchObject({
                     versionId: 'b', retainedPin: { untilMs: closeAt },
                 });
                 await pass();
@@ -1984,7 +1995,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     { allocationRevision: 2, cutoff: enrollmentEndsAt - 1 },
                     { allocationRevision: 3, cutoff: closeAt },
                 ]);
-                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                expect((await revisit(earlierB)).json().versions[0])
                     .toMatchObject({ versionId: 'a' });
                 return;
             }
@@ -2009,7 +2020,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 const unassigned = await fresh();
                 expect(unassigned).toMatchObject({ versionId: 'a', revision: 3 });
                 expect(unassigned).not.toHaveProperty('assignment');
-                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                expect((await revisit(earlierB)).json().versions[0])
                     .toMatchObject({ versionId: 'b', revision: 3, assignment: earlierB });
                 const stale = await setPause(2, false);
                 expect(stale.statusCode, stale.body).toBe(409);
@@ -2051,7 +2062,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(await claim('enrollment')).toBeNull();
             expect((await answer('new-visitor')).json().versions[0]).toMatchObject({ versionId: 'a' });
             expect((await answer('new-visitor')).json().versions[0]).not.toHaveProperty('assignment');
-            expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0]).toMatchObject({ versionId: 'b' });
+            expect((await revisit(earlierB)).json().versions[0]).toMatchObject({ versionId: 'b' });
 
             if (moved) {
                 vi.setSystemTime(evidenceEndsAt);
@@ -2178,7 +2189,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 const stored = await db.deploymentVersion.findUniqueOrThrow({ where: versionWhere });
                 expect(stored.countedResults).toBeNull();
                 expect(await db.deploymentVersionHistory.count({ where: { versionId: stored.id, kind: 'kept' } })).toBe(0);
-                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0]).toMatchObject({ versionId: 'a' });
+                expect((await revisit(earlierB)).json().versions[0]).toMatchObject({ versionId: 'a' });
             } else {
                 expect(item.countedResults).toMatchObject([{ choice: keepsWinner ? { kind: 'keep', versionId: 'b' } : autoKeep ? { kind: 'record' } : { kind: 'ask' }, result: {
                     round: 1, allocationRevision: 2, case: content || rollback ? 'missing-evidence' : autoKeep ? 'one-winner' : 'too-few',
@@ -2225,7 +2236,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                         kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) } })).toBe(1);
                     expect((await asking.ask()).json()).toEqual({ status: 'asked' });
                 }
-                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                expect((await revisit(earlierB)).json().versions[0])
                     .toMatchObject({ versionId: keepsWinner ? 'b' : 'a' });
             }
         } finally {
@@ -2997,7 +3008,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
 
         const endpointUrl = `${home}${path}/answer`;
         const scriptUrl = `${home}/v1/hosted/analytics/script.js`;
-        const visitors = new Map<string, string>();
+        const visitors = new Map<string, { visitorId: string; testVisitorId: string }>();
         // Pick identities through the real allocator, then give each browser just its own ID.
         for (let i = 0; i < 128 && visitors.size < 2; i++) {
             const visitorId = `browser-${i}`;
@@ -3005,7 +3016,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 payload: { path: '/', consent: 'allowed', visitorId, pins: [] } });
             expect(answer.statusCode, answer.body).toBe(200);
             const assignment = answer.json().versions[0].assignment;
-            visitors.set(assignment.versionId, visitorId);
+            visitors.set(assignment.versionId, { visitorId, testVisitorId: assignment.visitorId });
         }
         expect([...visitors.keys()].sort()).toEqual(['a', 'b']);
 
@@ -3013,7 +3024,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const browser = await chromium.launch({ executablePath: process.env.HAPPIER_TEST_CHROMIUM_EXECUTABLE, chromiumSandbox: true });
         let goalPage: import('playwright').Page | undefined;
         try {
-            for (const [version, visitorId] of visitors) {
+            for (const [version, { visitorId }] of visitors) {
                 // Use a normal visitor UA because analytics intentionally excludes headless bots.
                 const page = await browser.newPage({
                     userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36',
@@ -3083,7 +3094,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const purchases = stored.filter(row => row.name === 'purchase');
         expect(purchases).toHaveLength(1);
         expect(purchases[0]?.at).toBeGreaterThanOrEqual(enrollmentEndsAt);
-        expect(context(purchases[0]!)).toMatchObject({ version: 'b', visitorId: visitors.get('b') });
+        expect(context(purchases[0]!)).toMatchObject({ version: 'b', visitorId: visitors.get('b')?.testVisitorId });
 
         onAnalyticsRead = async (_signal, request) => {
             const partition = request.searchParams.get('param_partition');

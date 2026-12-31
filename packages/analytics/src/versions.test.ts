@@ -23,7 +23,7 @@ describe('Deployment version client', () => {
     it('keeps a serving-only pin across loads and consent changes', async () => {
         const { createDeploymentVersions } = Analytics;
         const endpoint = 'https://home.example.test/retained-pin';
-        const retainedPin = { testId: 'test', visitorId: 'visitor', round: 1, allocationRevision: 2, versionId: 'b', untilMs: null };
+        const retainedPin = { testId: 'test', visitorId: 'test-visitor', round: 1, allocationRevision: 2, versionId: 'b', untilMs: null };
         const answer = { visitorId: 'visitor', versions: [{ key: 'trial', revision: 3, versionId: 'b',
             value: { kind: 'text', text: 'Alternate' }, retainedPin }] };
         const storage = new Map<string, string>();
@@ -43,6 +43,9 @@ describe('Deployment version client', () => {
             const view = { path: '/', consent: 'allowed' } as const;
             expect((await client.load(view))?.versions[0]).not.toHaveProperty('assignment');
             expect(client.variant('trial')).toBe('Alternate');
+            expect(client.readVersionContext()).toEqual([{
+                kind: 'test', testId: 'test', visitorId: 'test-visitor', version: 'b', round: 1, allocationRevision: 2,
+            }]);
             const reopened = createDeploymentVersions({ endpoint, fetch });
             await reopened.load(view);
             await reopened.load(view);
@@ -177,7 +180,7 @@ it('uses the pinned version offline up to its deadline and replaces the stored p
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
         const endpoint = 'https://home.example.test/answer';
-        const first = { testId: 'trial', visitorId: 'visitor', versionId: 'b', allocationRevision: 2, untilMs: 30, round: 1 };
+        const first = { testId: 'trial', visitorId: 'first-test-visitor', versionId: 'b', allocationRevision: 2, untilMs: 30, round: 1 };
         const second = { ...first, allocationRevision: 4, round: 2, versionId: 'c', untilMs: 60 };
         const answer = (assignment: typeof first) => ({ visitorId: 'visitor', versions: [{ key: 'trial',
             revision: assignment.allocationRevision, value: { kind: 'text' as const, text: assignment.versionId },
@@ -185,14 +188,23 @@ it('uses the pinned version offline up to its deadline and replaces the stored p
         const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(answer(second)));
         const visit = { path: '/', consent: 'allowed' as const };
         vi.setSystemTime(20);
-        const offline = Analytics.createDeploymentVersions({ endpoint, initialAnswer: answer(first) });
-        const stalePage = Analytics.createDeploymentVersions({ endpoint, initialAnswer: answer(first) });
+        const server = Analytics.createServerDeploymentVersions({
+            endpoint, authorization: 'Bearer test', fetch: async () => Response.json(answer(first)),
+        });
+        const initialAnswer = await server.load(visit, {});
+        expect(initialAnswer).toEqual(answer(first));
+        const offline = Analytics.createDeploymentVersions({ endpoint, initialAnswer });
+        const stalePage = Analytics.createDeploymentVersions({ endpoint, initialAnswer });
         await offline.load(visit);
         expect(offline.variant('trial', 'original')).toBe('b');
+        expect(offline.readVersionContext()).toEqual([{
+            kind: 'test', testId: 'trial', visitorId: first.visitorId, version: 'b', round: 1, allocationRevision: 2,
+        }]);
         expect(JSON.parse(values.get(`happier-versions:${endpoint}`)!).pins).toEqual([first]);
         vi.setSystemTime(30);
+        expect.soft(offline.readVersionContext()).toEqual([]);
+        expect.soft(JSON.parse(values.get(`happier-versions:${endpoint}`)!)).toEqual({ visitorId: 'visitor', pins: [] });
         expect.soft(offline.variant('trial', 'original')).toBe('original');
-        expect.soft(JSON.parse(values.get(`happier-versions:${endpoint}`)!).pins).toEqual([]);
         const reopened = Analytics.createDeploymentVersions({ endpoint, fetch });
         await reopened.load(visit);
         expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).pins).toEqual([]);
