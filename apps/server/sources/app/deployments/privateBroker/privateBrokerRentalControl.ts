@@ -291,8 +291,8 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             const [current] = await readBrokerRentals(store.pool, rental.home_id, [rental.managed_id]);
             if (!current) return brokerUnavailable();
             const [entry] = await store.readEntries([current.entry_digest], { standingRental: true });
-            if ((input.command === 'wake' || input.command === 'extend' || input.command === 'repair') && (entry?.withdrawn
-                || current.renter_signing_public_key !== rental.renter_signing_public_key)) return brokerFailure('broker_credential_withdrawn');
+            if ((input.command === 'wake' || input.command === 'extend' || input.command === 'repair')
+                && current.renter_signing_public_key !== rental.renter_signing_public_key) return brokerFailure('broker_credential_withdrawn');
             return await effect(current, entry, input, signal);
         }) ?? brokerFailure('broker_rental_busy');
     }
@@ -300,6 +300,10 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
     async function effect(rental: BrokerRentalRow, entry: BrokerEntryRow | undefined, input: Command, signal: AbortSignal) {
         const success = (result: Record<string, unknown>) => ({ ok: true as const, result });
         const { command } = input;
+        const retentionCommand = command === 'due' || command === 'pause' || command === 'run-finished';
+        if (entry?.withdrawn && !retentionCommand && command !== 'delete' && command !== 'close' && command !== 'account-close') {
+            return brokerFailure('broker_credential_withdrawn');
+        }
         if (command === 'repair') {
             if (!rental.installation || !rental.home_descriptor || !rental.press_operation_id || rental.native_result?.kind !== 'bound') {
                 return brokerFailure(BROKER_SSH_CUSTODY_UNVERIFIED);
@@ -307,7 +311,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             if (rental.gone || rental.abandoned || rental.paused_at !== null || Date.now() >= Number(rental.ends_at)) {
                 return brokerFailure('target_unavailable');
             }
-            if (!entry?.envelope || entry.withdrawn) return brokerFailure('credential_unavailable');
+            if (!entry?.envelope) return brokerFailure('credential_unavailable');
             const provider = await open(settings, entry, rental.provider);
             if (!provider) return brokerFailure('credential_unavailable');
             return success(await restartBrokerRentalGuest(settings, provider, rental, signal));
@@ -322,9 +326,8 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             : pausedAt === null ? null : pausedAt + rental.retention.storageMs;
         if (command === 'account-close' && pausedAt !== null) return effect(rental, entry, { command: 'due' }, signal);
         const now = Date.now();
-        const withdrawnForDeletion = entry.withdrawn && !entry.account_close_withdrawal
-            && (command === 'due' || command === 'pause' || command === 'run-finished');
-        const dueDelete = withdrawnForDeletion || command === 'due' && (rental.deletion_operation !== null || deleteAt !== null && now >= deleteAt);
+        const dueDelete = (retentionCommand && entry.withdrawn && !entry.account_close_withdrawal)
+            || (command === 'due' && (rental.deletion_operation !== null || deleteAt !== null && now >= deleteAt));
         const paidThrough = Number(rental.ends_at);
         const lease = command === 'due' ? input.lease : undefined;
         if (lease && (lease.id !== rental.lease_id
@@ -354,7 +357,6 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         if (command === 'wake' && (input.lease.id !== rental.lease_id || input.lease.endsAt <= Date.now()
             || (rental.retention.kind === 'run' && input.lease.endsAt > rental.retention.endsAt)
             || (deleteAt !== null && Date.now() >= deleteAt))) return brokerFailure('lease_unavailable');
-        if (entry.withdrawn && !deleting && command !== 'account-close' && command !== 'due') return brokerFailure('broker_credential_withdrawn');
         const provider = await open(settings, entry, rental.provider);
         if (!provider) return brokerFailure('credential_unavailable');
         const { provisioner, invoke } = openManagedMachineProviderEffectHost({ ...provider, fetch: settings.fetchProvider ?? fetch, signal });

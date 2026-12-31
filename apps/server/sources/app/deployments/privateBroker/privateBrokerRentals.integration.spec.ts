@@ -86,7 +86,7 @@ import { createEphemeralTlsServerFixture } from '../../../../../../packages/test
 import { sweepHomeBrokerRentalLeases } from './homeBrokerRentalLifecycle';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
-import { BROKER_RENTAL_HOME_PATH_V1, brokerRentalOperandContext, type BrokerRentalStartV1 } from './privateBrokerRentalWire';
+import { BROKER_RENTAL_HOME_PATH_V1, brokerRentalOperandContext, type BrokerRentalStartV1, BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1 } from './privateBrokerRentalWire';
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { createSignedArm } from './privateProvisionBroker.testFixture';
@@ -1181,6 +1181,203 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             } });
         } finally { afterOwnerEnd.mockRestore(); }
         expect(deletionKeys.slice(beforeOwnerDeletion)).toEqual(['Bearer key-of-leaving-owner']);
+
+        const enrollTeamRental = async (owner: typeof renter, member: typeof renter, keyLabel: string) => {
+            const teamId = randomUUID();
+            const providerId = randomUUID();
+            const scope = { ...header, entryId: providerId, accountId: owner.accountId, ownerSigningPublicKey: owner.publicKey,
+                ref: { ...header.ref, accountId: providerId }, settings: { rentalTeamId: teamId, rental: { ...header.settings.rental,
+                    authority: 'team', provider: { ...header.settings.rental.provider, id: providerId } } } };
+            const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(scope, key.keyId),
+                { credentialValues: { token: keyLabel }, configurationValues: {} });
+            const entry = { ...scope, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
+            const signature = await owner.sign(createBrokerEntrySigningInputV1(entry));
+            const entryDigest = computeBrokerEntryDigestV1(entry);
+            const seed = randomBytes(32);
+            const now = Date.now();
+            const grant = {
+                v: 1 as const, homeId, brokerId, permissionId: randomUUID(), ownerAccountId: owner.accountId,
+                subject: { kind: 'person' as const, rule: 'entry_hosted_operations' as const, teamId, resourceId: providerId,
+                    accountId: member.accountId, signingPublicKey: member.publicKey },
+                entries: [{ entryDigest }], issuedAt: now, startsAt: now, computerStart: true as const,
+                withdrawalPublicKey: operator.publicKey,
+                receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'),
+            };
+            const sealedDelegate = await sealBrokerEntrySecret(key, createBrokerPermissionDelegateContextV1(grant, key.keyId),
+                { receiptSeed: encodeBase64(seed, 'base64url') });
+            seed.fill(0);
+            const permission = { ...grant, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate) };
+            const connected = await toBroker(BROKER_JOBS_PATH_V1, await signed(HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, {
+                kind: 'rental-entry-save', enrollment: { entry, sealedSecret, signature },
+                teamStartPermissions: [{ permission, signature: await owner.sign(createBrokerPermissionSigningInputV1(permission)), sealedDelegate }],
+            }, [entryDigest], owner));
+            expect(connected.status, await connected.clone().text()).toBe(200);
+            return {
+                entryDigest, signedEntry: { entry, signature },
+                launch: (storageMs?: number) => start(entryDigest, member, storageMs, undefined, 200, undefined, undefined, { teamId, providerId }),
+            };
+        };
+        const teamKeyOwner = await account(92);
+        const teamRenter = await account(93);
+        const { entryDigest: sharedKey, launch } = await enrollTeamRental(teamKeyOwner, teamRenter, 'key-of-closing-provider-owner');
+        const manuallyStopped = await launch(86_400_000);
+        const expiredWake = await launch(86_400_000);
+        const finishedRun = await launch();
+        const lifecycle = (command: 'pause' | 'run-finished' | 'due', managedId: string) =>
+            toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command, managedIds: [managedId] });
+        const power = async (target: typeof manuallyStopped, endsAt: number) => toBroker(BROKER_JOBS_PATH_V1,
+            await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
+                managedIds: [target.managedId], lease: { id: target.input.lease.id, endsAt } }, [sharedKey], teamRenter));
+        expect((await lifecycle('pause', expiredWake.managedId)).status).toBe(200);
+        const wakeEnd = Date.now() + 30_000;
+        expect((await power(expiredWake, wakeEnd)).status).toBe(200);
+        const closingKeyOwner = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
+            { operation: 'account.close', homeId, accountId: teamKeyOwner.accountId });
+        expect(closingKeyOwner.status).toBe(200);
+        // Advance the clock without stopping the Broker and provider's elapsed-time checks.
+        const wallClock = Date.now.bind(Date);
+        const at = (time: number) => {
+            const offset = time - wallClock();
+            return vi.spyOn(Date, 'now').mockImplementation(() => wallClock() + offset);
+        };
+        const stopCases = [
+            { rental: manuallyStopped, command: 'pause', reason: 'Stop' },
+            { rental: finishedRun, command: 'run-finished', reason: 'Run finished' },
+            { rental: expiredWake, command: 'pause', reason: 'Wake hold expired' },
+        ] as const;
+        const retentionEnds: { managedId: string; deleteAt: number }[] = [];
+        for (const { rental, command, reason } of stopCases) {
+            const clock = reason === 'Wake hold expired' ? at(wakeEnd + 1) : undefined;
+            try {
+                const response = await lifecycle(command, rental.managedId);
+                const result = await response.json();
+                expect.soft(response.status, reason).toBe(200);
+                expect.soft(result, reason).toMatchObject({ ok: true, result: { rentals: [
+                    { managedId: rental.managedId, power: 'stopped', deleteAt: expect.any(Number) },
+                ] } });
+                if (response.status === 200) {
+                    const { rentals } = z.object({ rentals: z.array(z.object({ managedId: z.uuid(), deleteAt: z.int() })) })
+                        .parse(BrokerJobSuccessV1Schema.parse(result).result);
+                    retentionEnds.push(...rentals);
+                }
+            } finally { clock?.mockRestore(); }
+        }
+        expect(await (await power(manuallyStopped, Date.now() + 30_000)).json()).toMatchObject({
+            ok: false, errorCode: 'broker_credential_withdrawn',
+        });
+        expect.soft(retentionEnds).toContainEqual(expect.objectContaining({
+            managedId: finishedRun.managedId, deleteAt: finishedRun.input.lease.endsAt,
+        }));
+        for (const { managedId, deleteAt } of retentionEnds) {
+            const clock = at(deleteAt);
+            try {
+                expect(await (await lifecycle('due', managedId)).json()).toMatchObject({ ok: true, result: {
+                    rentals: [{ managedId, availability: 'absent' }],
+                } });
+            } finally { clock.mockRestore(); }
+        }
+
+        // Provider admission belongs to the Home. Here "draining" is a running rental whose paid time
+        // has elapsed, and "paused" is a stopped rental with storage time remaining.
+        const rentalStates = [
+            { state: 'active', power: 'running', due: { nextAt: expect.any(Number) } },
+            { state: 'draining', power: 'running', due: { power: 'stopped' } },
+            { state: 'paused', power: 'stopped', due: { nextAt: expect.any(Number) } },
+            { state: 'withdrawn', power: null, due: { availability: 'absent' } },
+            { state: "owner's Account closed", power: null, due: { power: 'stopped' } },
+        ] as const;
+        for (const [index, { state, power: initialPower, due }] of rentalStates.entries()) {
+            const owner = await account(100 + index);
+            const tenant = await account(110 + index);
+            const { entryDigest: digest, signedEntry: { entry: rentalEntry }, launch } =
+                await enrollTeamRental(owner, tenant, 'key-of-matrix-provider');
+            const rental = await launch(86_400_000);
+            const scheduledRun = await launch();
+            const pauseRental = await launch(86_400_000);
+            const dueRental = await launch(86_400_000);
+            const closingRental = await launch(86_400_000);
+            const retainedRental = await launch(86_400_000);
+            const rentals = [rental, scheduledRun, pauseRental, dueRental, closingRental, retainedRental];
+            const retained = { power: 'stopped', deleteAt: expect.any(Number) };
+            const stoppedOrDeleted = state === 'withdrawn' ? { availability: 'absent' } : retained;
+            const result = (managedId: string, value: object) => ({ ok: true, result: { rentals: [{ managedId, ...value }] } });
+            const keyRefused = { ok: false, errorCode: 'broker_credential_withdrawn' };
+            if (state === 'paused') {
+                for (const { managedId } of rentals) {
+                    expect(await (await lifecycle('pause', managedId)).json()).toMatchObject(result(managedId, retained));
+                }
+            } else if (state === 'withdrawn') {
+                const issuedAt = Date.now();
+                const scope = { v: 1, brokerId, homeId, accountId: owner.accountId, entryId: rentalEntry.entryId, entryVersion: 1,
+                    entryDigest: digest, issuedAt, expiresAt: issuedAt + proofLifetimeMs } satisfies BrokerWithdrawalV1;
+                const request = { ...scope, answerKey: await signWithdrawalAnswerKey(scope) };
+                expect((await toBroker(BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1, {
+                    request, signature: await owner.sign(createBrokerWithdrawalSigningInputV1(request)),
+                })).status).toBe(200);
+            } else if (initialPower === null) {
+                expect((await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, {
+                    operation: 'account.close', accountId: owner.accountId, homeId,
+                })).status).toBe(200);
+            }
+            // An older rental without installation custody cannot be repaired.
+            await storage.database.query('UPDATE broker_rental SET installation = NULL WHERE managed_id = $1', [rental.managedId]);
+            const clock = state === 'draining' ? at(Math.max(...rentals.map(({ input }) => input.lease.endsAt)) + 1) : undefined;
+            try {
+                const press = async (target: typeof rental, command: string, action: BrokerPressV1['actionId'], extra: object = {}) =>
+                    signed(action, { kind: 'rental-control', command, managedIds: [target.managedId], ...extra }, [digest], tenant);
+                const run = async (target: typeof rental, command: string, action: BrokerPressV1['actionId'], extra?: object) =>
+                    toBroker(BROKER_JOBS_PATH_V1, await press(target, command, action, extra));
+                const present = initialPower === null ? keyRefused : result(rental.managedId, { availability: 'present', power: initialPower });
+                const lease = { id: rental.input.lease.id, endsAt: Date.now() + 30_000 };
+                const commands = [
+                    ['inspect', () => run(rental, 'inspect', MANAGED_INSPECT_ACTION_ID_V1), present],
+                    ['lookup', () => run(rental, 'lookup', MANAGED_INSPECT_ACTION_ID_V1), present],
+                    ['repair', () => run(rental, 'repair', MACHINE_REPAIR_ACTION_IDS_V1.restart), initialPower === null ? keyRefused
+                        : { ok: false, errorCode: 'broker_ssh_custody_unverified' }],
+                    ['extend', () => run(rental, 'extend', MANAGED_RETENTION_UPDATE_ACTION_ID_V1, { storageMs: 90_000_000 }),
+                        initialPower === null ? keyRefused : result(rental.managedId, { deleteAt: state === 'paused' ? expect.any(Number) : null })],
+                    ['wake', () => run(rental, 'wake', MANAGED_POWER_SET_ACTION_ID_V1, { lease }),
+                        initialPower === null ? keyRefused : result(rental.managedId, { power: 'running' })],
+                    ['pause', () => lifecycle('pause', pauseRental.managedId), result(pauseRental.managedId, stoppedOrDeleted)],
+                    ['run-finished', () => lifecycle('run-finished', scheduledRun.managedId), result(scheduledRun.managedId, stoppedOrDeleted)],
+                    ['due', () => lifecycle('due', dueRental.managedId), result(dueRental.managedId, due)],
+                    ['delete', () => run(rental, 'delete', MANAGED_DELETE_ACTION_ID_V1), result(rental.managedId, { availability: 'absent' })],
+                ] as const;
+                for (const [command, send, expected] of commands) {
+                    const before = provider.calls.length;
+                    const response = await send();
+                    expect.soft(await response.json(), `${state} / ${command}`).toMatchObject(expected);
+                    if (state === 'withdrawn' && command === 'due') {
+                        const effects = provider.calls.slice(before);
+                        const stop = effects.findIndex(call => /POST .*\/stop$/.test(call));
+                        const destroy = effects.findIndex(call => call.startsWith('DELETE '));
+                        expect.soft(stop, 'withdrawn / due stops compute').toBeGreaterThanOrEqual(0);
+                        expect.soft(destroy, 'withdrawn / due deletes only after the stop').toBeGreaterThan(stop);
+                        expect.soft(effects.slice(stop + 1, destroy).some(call => call.startsWith('GET ')),
+                            'withdrawn / due confirms the stop before deleting').toBe(true);
+                    }
+                }
+                const accountClose = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, {
+                    operation: 'account.close', accountId: tenant.accountId, homeId,
+                });
+                expect.soft(accountClose.status, `${state} / account-close`).toBe(200);
+                expect.soft(await accountClose.json(), `${state} / account-close`).toMatchObject({ ok: true, rentals: {
+                    ok: true, result: { rentals: expect.arrayContaining([expect.objectContaining({
+                        managedId: retainedRental.managedId, ...(state === 'paused' ? { deleteAt: expect.any(Number) } : retained),
+                    })]) },
+                } });
+                const acceptedClose = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, {
+                    operation: 'account.close', accountId: tenant.accountId, homeId,
+                    rentalPress: await press(closingRental, 'close', ACCOUNT_DELETE_ACTION_ID_V1),
+                });
+                expect.soft(acceptedClose.status, `${state} / close`).toBe(200);
+                expect.soft(await acceptedClose.json(), `${state} / close`).toMatchObject({
+                    ok: true, rentals: result(closingRental.managedId, { availability: 'absent' }),
+                });
+                expect.soft([...provider.sandboxes.values()].some(sandbox => sandbox.managedId === closingRental.managedId),
+                    `${state} / close deletes the named rental`).toBe(false);
+            } finally { clock?.mockRestore(); }
+        }
 
         // Exercise the existing rental rotation writer, then replay the original signed start.
         const store = await connectPrivateBrokerStore(storage.url);
