@@ -12,7 +12,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from './projectAccountRows.testkit';
 
 import { accountSettingsParse, createScmCapabilities } from '@happier-dev/protocol';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 const serverId = 'association-home';
@@ -150,7 +150,7 @@ function birthLookup(isCurrent = async () => true) {
   const operationContext = createInvocationSavedSecretOperationContextV1({
     credentials, serverHttpBaseUrl, isCurrent,
     snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
   });
   const lookup = createSessionBirthProjectLookup({ credentials, operationContext, serverId, machineId: 'machine' });
   return { lookup, credentials, operationContext };
