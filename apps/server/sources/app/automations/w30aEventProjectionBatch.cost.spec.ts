@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from "@happier-dev/protocol/dataViews/homeViewCheckV1";
+import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
 import type { Tx } from "@/storage/inTx";
 
 const mocks = vi.hoisted(() => ({
@@ -214,7 +215,7 @@ describe("W30-A Server Automation Event Status & Payload Schema Projection Dedup
                 kind: "pluginEvent",
                 eventRef,
                 observationTransport: { kind: "checkpointedPull" },
-                homeViewCheck: { automationId: "source-automation", triggerId: "source-trigger", viewId: "owner-view", viewRevision: 3 },
+                homeViewCheck: { automationId: "source-automation", triggerId: AutomationTriggerIdSchema.parse("source-trigger"), viewId: "owner-view", viewRevision: 3 },
             }],
         })).resolves.toEqual({ triggerEvents: [{ event: eventRef, payloadSchema: null }] });
         expect(mocks.materializationWhereCalls).toHaveLength(0);
