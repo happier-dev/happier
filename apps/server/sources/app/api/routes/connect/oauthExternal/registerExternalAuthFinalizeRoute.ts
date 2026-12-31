@@ -51,7 +51,7 @@ import {
     ensureSameServiceHomeEntryInTx,
     prepareSameServiceHomeEntry,
 } from "@/app/accountDirectory/accountDirectoryService";
-import { oauthExternalFinalizeErrorHandler } from "./oauthExternalFinalizeErrorHandler";
+import { ExternalOAuthTeamCapacityRefusalSchema, oauthExternalFinalizeErrorHandler } from "./oauthExternalFinalizeErrorHandler";
 import { refreshLinkedTeamIdentity } from "./refreshLinkedTeamIdentity";
 import {
     isTeamOwnedConnectionAdmission,
@@ -98,6 +98,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                 503: z.object({ error: z.literal("team_authentication_unavailable") }),
                 404: z.object({ error: z.literal("unsupported-provider") }),
                 409: z.union([
+                    ExternalOAuthTeamCapacityRefusalSchema,
                     z.object({ error: z.literal("auth_provider_configuration_changed") }),
                     AccountDirectoryRouteErrorResponseV1Schema,
                     z.object({ error: z.literal("username-taken") }),

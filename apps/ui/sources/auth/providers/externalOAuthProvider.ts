@@ -319,23 +319,13 @@ export function createExternalOAuthProvider(params: {
                 );
 
                 if (!response.ok) {
-                    if (response.status === 403 || response.status === 503) {
-                        // A Team-admission connect answers with the Home's typed Team
-                        // outcome; carry the code so the return route presents it.
+                    if (response.status === 403 || response.status === 409 || response.status === 503) {
+                        // The Home answers with a typed outcome, such as a Team-admission
+                        // refusal; carry the code so the return route presents it.
                         const json = await response.json().catch(() => ({}));
                         if (typeof json?.error === 'string' && json.error) {
                             throw new HappyError(json.error, false, { status: response.status, kind: 'auth' });
                         }
-                    }
-                    if (response.status === 409) {
-                        const json = await response.json().catch(() => ({}));
-                        if (json?.error === 'username-taken') {
-                            throw new HappyError('username-taken', false, { status: 409, kind: 'auth' });
-                        }
-                        if (json?.error === 'provider-already-linked') {
-                            throw new HappyError('provider-already-linked', false, { status: 409, kind: 'auth' });
-                        }
-                        throw new HappyError(`Failed to finalize ${providerName} connection`, false, { status: 409, kind: 'auth' });
                     }
                     if (response.status === 400) {
                         const json = await response.json().catch(() => ({}));

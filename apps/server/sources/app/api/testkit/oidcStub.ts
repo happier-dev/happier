@@ -2,9 +2,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { createSign, generateKeyPairSync } from "node:crypto";
 import * as privacyKit from "privacy-kit";
 
-type OidcCodeRecord = { nonce: string };
+type OidcCodeRecord = { nonce: string; claims: Record<string, unknown> };
 
 type StartOidcStubServerOptions = {
+    /** Advertised issuer when the test redirects HTTPS transport to this loopback listener. */
+    publicOrigin?: string;
+    authorizeClaims?: () => Record<string, unknown> | null;
     includeRefreshToken?: boolean;
     includeUserInfoEndpoint?: boolean;
     userInfoClaims?: Record<string, unknown>;
@@ -62,16 +65,17 @@ export async function startOidcStubServer(options: StartOidcStubServerOptions = 
 
     const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
         const url = new URL(req.url ?? "/", issuer);
+        const advertisedIssuer = options.publicOrigin ?? issuer;
 
         if (req.method === "GET" && url.pathname === "/.well-known/openid-configuration") {
             res.setHeader("content-type", "application/json");
             res.end(
                 JSON.stringify({
-                    issuer,
-                    authorization_endpoint: `${issuer}/authorize`,
-                    token_endpoint: `${issuer}/token`,
-                    jwks_uri: `${issuer}/jwks`,
-                    ...(options.includeUserInfoEndpoint ? { userinfo_endpoint: `${issuer}/userinfo` } : {}),
+                    issuer: advertisedIssuer,
+                    authorization_endpoint: `${advertisedIssuer}/authorize`,
+                    token_endpoint: `${advertisedIssuer}/token`,
+                    jwks_uri: `${advertisedIssuer}/jwks`,
+                    ...(options.includeUserInfoEndpoint ? { userinfo_endpoint: `${advertisedIssuer}/userinfo` } : {}),
                     response_types_supported: ["code"],
                     code_challenge_methods_supported: ["S256"],
                     subject_types_supported: ["public"],
@@ -92,10 +96,19 @@ export async function startOidcStubServer(options: StartOidcStubServerOptions = 
             const redirectUri = url.searchParams.get("redirect_uri") ?? "";
             const nonce = url.searchParams.get("nonce") ?? "";
             const code = `code_${Math.random().toString(16).slice(2)}`;
-            authCodes.set(code, { nonce });
-
+            const claims = options.authorizeClaims ? options.authorizeClaims() : {
+                sub: "user_1",
+                preferred_username: "acme_user",
+                email: "acme_user@example.test",
+                groups: ["eng"],
+            };
             const redirect = new URL(redirectUri);
-            redirect.searchParams.set("code", code);
+            if (claims === null) {
+                redirect.searchParams.set("error", "access_denied");
+            } else {
+                authCodes.set(code, { nonce, claims });
+                redirect.searchParams.set("code", code);
+            }
             if (state) {
                 redirect.searchParams.set("state", state);
             }
@@ -120,15 +133,12 @@ export async function startOidcStubServer(options: StartOidcStubServerOptions = 
             const idToken = signJwtRs256({
                 header: { typ: "JWT", alg: "RS256", kid },
                 payload: {
-                    iss: issuer,
+                    ...record.claims,
+                    iss: advertisedIssuer,
                     aud: "oidc_client",
-                    sub: "user_1",
                     nonce: record.nonce,
                     exp: Math.floor(Date.now() / 1000) + 600,
                     iat: Math.floor(Date.now() / 1000),
-                    preferred_username: "acme_user",
-                    email: "acme_user@example.test",
-                    groups: ["eng"],
                 },
                 privateKeyPem,
             });
@@ -207,7 +217,7 @@ export async function startOidcStubServer(options: StartOidcStubServerOptions = 
             const token = signJwtRs256({
                 header: { typ: "at+jwt", alg: "RS256", kid },
                 payload: {
-                    iss: issuer,
+                    iss: options.publicOrigin ?? issuer,
                     exp: Math.floor(Date.now() / 1000) + 600,
                     iat: Math.floor(Date.now() / 1000),
                     ...claims,
