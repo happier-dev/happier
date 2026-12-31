@@ -98,7 +98,7 @@ describe('sharing requests', () => {
         ['artifact.folders.shared.grants.set', { principal: person, accessLevel: 'view' }],
         ['artifact.folders.shared.grants.remove', { principal: person }],
         ['artifact.folders.shared.placement.set', { artifactId: documentId }],
-    ])('names the shared folder, never its id: %s', async (actionId, args) => {
+    ] as const)('names the shared folder, never its id: %s', async (actionId, args) => {
         const folders = [{ id: 'cmfolder0000000000000kitc', name: 'Kitchen plans', parentId: null, projectKey: null, ownerAccountId: 'viewer', access: 'owner' }];
         const named = await read(actionId, { ...args, folderId: folders[0].id }, undefined, undefined, folders);
         expect(named).toContain('Folder Kitchen plans');
@@ -111,7 +111,7 @@ describe('sharing requests', () => {
     it.each([
         ['takes a document out of its folder', 'artifact.folders.shared.placement.set', { artifactId: documentId, folderId: null }, 'Price list', 'Clears Folder'],
         ['moves a folder to the top level', 'artifact.folders.shared.reparent', { folderId: 'cmfolder0000000000000kitc', parentId: null }, 'Kitchen plans', 'Inside Top level'],
-    ])('says when a request %s', async (_name, actionId, args, subject, place) => {
+    ] as const)('says when a request %s', async (_name, actionId, args, subject, place) => {
         const text = await read(actionId, args, undefined, null,
             [{ id: 'cmfolder0000000000000kitc', name: 'Kitchen plans', parentId: null, projectKey: null, ownerAccountId: 'viewer', access: 'owner' }]);
         expect(text).toContain(subject);

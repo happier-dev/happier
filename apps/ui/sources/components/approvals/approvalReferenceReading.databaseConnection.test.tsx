@@ -77,9 +77,9 @@ function store(contract: typeof connections, value: Parameters<typeof encodePlug
     return { rowId, revision: 1, content, projection };
 }
 
-const storedConnection = () => store(connections, { ownerAccountId: 'person', connectionId, label: 'Shop reporting', engine: 'postgresql',
+const storedConnection = (): object => store(connections, { ownerAccountId: 'person', connectionId, label: 'Shop reporting', engine: 'postgresql',
     savedSecretRef: 'secret-1', placement: 'machine', agentAccess: 'read' });
-const storedQuery = () => store(queries, { rowId: connectionId, events: [], body: { ownerAccountId: 'person', rowId: connectionId, queryId: connectionId, revision: 1,
+const storedQuery = (): object => store(queries, { rowId: connectionId, events: [], body: { ownerAccountId: 'person', rowId: connectionId, queryId: connectionId, revision: 1,
     label: 'Orders per week', connectionRef: { ownerAccountId: 'person', connectionId: 'other' }, parameters: [], visibility: 'shared', sql: 'select 1' } });
 
 it('names a saved connection by the name its owner gave it', async () => {
@@ -90,7 +90,7 @@ it('names a saved connection by the name its owner gave it', async () => {
 it.each([
     ['a saved connection by name', connections, storedConnection, 'Shop reporting', 'Database connections'],
     ['a saved query by name', queries, storedQuery, 'Orders per week', 'Saved database queries'],
-    ['a saved query it can’t read as such', queries, () => null, 'Its name can’t be shown.', 'Saved database queries'],
+    ['a saved query it can’t read as such', queries, (): null => null, 'Its name can’t be shown.', 'Saved database queries'],
 ] as const)(
     'a request to share a plugin’s item says %s, what kind it is and which plugin it is from, never an id', async (_words, contract, row, expected, kind) => {
         const { pluginId, contractDigest } = contract;

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -66,7 +67,7 @@ describe('requests that name what they are about', () => {
             header: { title: 'Kitchen board', kind: WORK_BOARD_ARTIFACT_KIND_V1 }, headerVersion: 1, body: '', bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } as never]);
         const actionArgs = typeof args === 'function' ? args(home) : args;
         // A real request always stores its sentence; the card then says it in the reader's language.
-        const screen = await renderScreen(<ApprovalReviewFacts actionId={actionId} preview={{ actionId, actionArgs, summary: 'x.' }} status="open" serverId={home}
+        const screen = await renderScreen(<ApprovalReviewFacts actionId={ActionIdSchema.parse(actionId)} preview={{ actionId, actionArgs, summary: 'x.' }} status="open" serverId={home}
             testID="named-review" actionArgs={actionArgs} {...(askedBy ? { executionOriginV1: { caller: { kind: 'session', sessionId: askedBy } } as never } : {})} />);
         await flushHookEffects({ cycles: 25 });
         return screen;
