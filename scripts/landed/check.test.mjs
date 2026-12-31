@@ -354,6 +354,8 @@ test('Server, App, CLI, Protocol and the SDK each have a turn of their own', asy
     turns.push(started);
   }
   assert.deepEqual(turns, [...apps.map(folder => [folder]), [], ['packages/protocol'], ['packages/sdk']]);
+  // Before its types it builds two packages at a time, and the two compilers need more than a small run may use.
+  assert.deepEqual(readFileSync(join(repo, 'asked'), 'utf8').split('\n').filter(line => line.includes('--large')).map(line => line.match(/--cwd=(\S+)/u)[1]), ['packages/sdk']);
 });
 
 test('names a regular expression that the setup package refuses, with file, line and Lane, until it is escaped', async t => {

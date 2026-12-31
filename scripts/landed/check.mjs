@@ -359,7 +359,8 @@ export async function types({ entry, sha, tell, large }) {
   const started = Date.now();
   if (large) {
     tell({ now: due });
-    return finish(large, started, await launch(sha, large, 'pnpm --silent run typecheck', { minutes: 0, options: MEASURED }));
+    // The launcher gives the apps a large place itself. The SDK first has packages built, two at a time.
+    return finish(large, started, await launch(sha, large, 'pnpm --silent run typecheck', { minutes: 0, options: large === 'packages/sdk' ? `--large ${MEASURED}` : MEASURED }));
   }
   const starts = [];
   const { begun, peak, worker, reason } = await launchAll(sha, `--types ${due.join(' ')}`, { options: MEASURED,
