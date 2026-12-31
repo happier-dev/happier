@@ -1392,7 +1392,7 @@ it.each([
   const settlementFailure = 'settlementReply' in row && row.settlementReply ? pendingHttpRefusal(row.settlementReply) : null;
   const localId = 'failed-start-later-send';
   receiverMetadata = { lifecycleState: 'failed' };
-  const connectedAccountRefusal = 'connectedAccountFailure' in row
+  const connectedAccountRefusal = 'connectedAccountFailure' in row && row.connectedAccountFailure
     ? buildConnectedServiceCredentialRefreshSpawnErrorResult({
       agentId: 'claude',
       error: new ConnectedServiceSpawnCredentialRefreshError({
@@ -1498,14 +1498,14 @@ it.each([
     expect(SessionMessageSendResultV1Schema.parse(outcome.result)).toEqual(
       unsettled ? { status: 'accepted', localId, startFailure: errorDetail } : expectedFailure,
     );
-    if ('startupText' in row) {
+    if ('startupText' in row && row.startupText) {
       expect(await classifyActionCliResult(SESSION_MESSAGE_SEND_ACTION_ID_V1, outcome.result)).toMatchObject({
         errorCode: 'resume_failed',
         errorMessage: expect.stringMatching(row.startupText),
         details: { errorDetail },
       });
     }
-    if ('acceptedStartupText' in row) {
+    if ('acceptedStartupText' in row && row.acceptedStartupText) {
       const command = await findCompiledActionCliCommandAsync(['session', 'send']);
       const presentation = await loadActionCliPresentation(SESSION_MESSAGE_SEND_ACTION_ID_V1);
       if (!command || !presentation?.presentSuccess) throw new Error('Session Send presentation unavailable');
