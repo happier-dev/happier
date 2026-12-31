@@ -251,7 +251,8 @@ it('saves pending lines before Send and preserves the draft on a code request or
     } });
     const say = createPageEditorSay({ lifetime, readBrowser: () => browser,
         readNewSession: () => ({ agent: null, async submit({ structuredInput }) {
-            events.push(['send', structuredInput.pageEditorDraft?.versionId, structuredInput.pageEditorDraft?.revision]);
+            const { pageEditorDraft } = RawIngressStructuredInputV1Schema.parse(structuredInput);
+            events.push(['send', pageEditorDraft?.versionId, pageEditorDraft?.revision]);
             return { kind: 'sent', sessionId: 'draft-session' };
         } }),
         executeAction: async (_id, input) => {

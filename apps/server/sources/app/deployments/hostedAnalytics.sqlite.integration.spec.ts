@@ -434,7 +434,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         await app.register(cors, { origin: '*' });
         return registerHostedAnalyticsRoutes(app);
     }
-    function ingest(f: Fixture, headers: Record<string, string> = {}, events: readonly Readonly<{ name: string; actorId: string; id?: string; path?: string; referrer?: string; properties?: Record<string, unknown> }>[] = [{ name: 'purchase', actorId }]) {
+    function ingest(f: Fixture, headers: Record<string, string> = {}, events: readonly Readonly<{ name: string; actorId: string; id?: string; path?: string; referrer?: string; properties?: Record<string, unknown>; versionContext?: readonly object[] }>[] = [{ name: 'purchase', actorId }]) {
         return app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers, payload: { events } });
     }
     function query(f: Fixture, target = f, operation = 'trend') {
@@ -576,7 +576,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
             const action = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
                 { serverId, environmentId: f.environmentId, key, ...plan });
-            const saved = await app.inject({ method: action.method, url: action.path, payload: action.body as object,
+            const saved = await app.inject({ method: 'POST', url: action.path, payload: action.body as object,
                 headers: { authorization: `Bearer ${saverToken}` } });
             expect(saved.statusCode, saved.body).toBe(200);
             expect((await list(false))?.steps).toEqual({ ruleId: 'rollout', versionId: 'new', percents,

@@ -394,6 +394,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
             waitForHomeConnection: async () => {},
             runPendingInputWithAdmission,
             releaseUndeliveredInput: () => {},
+            returnInputForPreparation: async () => {},
             readDurableProviderInputAcceptanceV1: async (localId: string) => acceptedInputs.has(localId) ? 'accepted' as const : 'unknown' as const,
             dispose() {} };
         },

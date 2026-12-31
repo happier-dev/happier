@@ -47,6 +47,7 @@ it('renders the unchecked deployment address recovery for a terminal and an agen
   const failure = normalizeActionExecuteResult(refusal);
   const sentence = "This address isn't checked yet. Only an address that everybody can open by https can be checked. Add it under Domains of this Environment and check it there.";
   expect(failure).toMatchObject({ ok: false, errorMessage: sentence });
+  if (failure.ok) throw new Error('Expected a refusal');
   expect(formatCliActionFailureText(undefined, failure)).toContain(sentence);
   expect(projectCliActionFailure(failure)).toMatchObject({ code: 'deployment_access_denied', message: sentence,
     details: refusal.details });

@@ -247,11 +247,11 @@ it('looks for a counted part on the machine checkout when a newer checkout is a 
     const diagnostics: PageEditorHostInput['diagnostics'] = { preview: { loaderSource: '/* preview */',
         execute: async (_id, raw) => {
             if (typeof raw !== 'object' || raw === null || !('browserSessionId' in raw)) {
-                return { ok: false, errorCode: 'invalid_input' };
+                return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
             }
             const { browserSessionId: _browserSessionId, ...body } = raw;
             const input = BrowserDiagnosticsEvalRequestV1Schema.safeParse(body);
-            if (!input.success) return { ok: false, errorCode: 'invalid_input' };
+            if (!input.success) return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
             const { evalRequestId, viewId, navigationGeneration, expression } = input.data;
             const reply = expression.includes('"kind":"list"')
                 ? { kind: 'parts', parts: [{ kind: 'button', name: 'Buy', under: null }] }

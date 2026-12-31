@@ -1745,6 +1745,7 @@ describe('installed deployment storage and target composition', () => {
                             return { kind: 'none' };
                         }
                         expect(sessionId).toBe('building-session');
+                        if (sessionId !== 'building-session') return { kind: 'none' };
                         return { kind: 'unique', address: { serverId: 'home', sessionId } };
                     },
                     async scmActionExecute({ actionId: id, input, context }) {

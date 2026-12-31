@@ -79,7 +79,7 @@ describe('page editor record transport', () => {
         const unchecked = createPageEditorRecordTransport(target, actions, async () => ({
             ok: false, reason: 'addressNotChecked',
         }));
-        const inputs: PageEditorPublishInput = { audience: 'onlyUs', share: null, compareWithToday: false, name: draft.name };
+        const inputs: PageEditorPublishInput = { audience: 'onlyUs', share: null, compareWithToday: false, name: draft.name ?? '' };
         expect(await unchecked.publish(null, draft, 'a', inputs)).toEqual({ kind: 'refused', reason: 'addressNotChecked' });
         expect(storedDraft()).toBeUndefined();
 

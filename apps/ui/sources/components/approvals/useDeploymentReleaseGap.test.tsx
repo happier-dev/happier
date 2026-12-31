@@ -6,7 +6,7 @@ import {
     DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
-import type { DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionReadableItemV1, DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -21,7 +21,10 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
     const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
     return { ...original, createFrontDoorActionExecute: (...made: Parameters<typeof original.createFrontDoorActionExecute>) => {
         const real = original.createFrontDoorActionExecute(...made);
-        return ((...args) => frontDoor.execute ? frontDoor.execute(...args as never[]) : real(...args)) as typeof real;
+        const execute: typeof real = (...args) => frontDoor.execute
+            ? (frontDoor.execute as unknown as typeof real)(...args)
+            : real(...args);
+        return execute;
     } };
 });
 installApprovalCommonModuleMocks({
@@ -97,7 +100,7 @@ async function home(rows: readonly Row[]): Promise<ServerAccountScopeLifetime> {
         accountId, currentAccount: true, accountEncryptionMode: 'plain',
     });
     const writer = await captureLazyActionAccountContext(serverId);
-    const items = [];
+    const items: DeploymentVersionReadableItemV1[] = [];
     try {
         for (const row of rows) {
             const id = row.otherEnvironment ? 'preview' : environmentId;
@@ -232,7 +235,7 @@ describe('what a person reads before an older release goes back online', () => {
         standardCleanup();
     });
 
-    const request = { actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, actionArgs: { environmentId, deploymentId: 'older' }, preview: { deploymentReview: source } };
+    const request = { actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, actionArgs: { environmentId, deploymentId: 'older' }, preview: { deploymentReview: source } } as const;
     const block = 'approvals.deployment-review.releaseGap';
     async function page(rows: readonly Row[], execute: Execute, decided = false) {
         const lifetime = await home(rows);
