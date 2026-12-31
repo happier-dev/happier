@@ -25,7 +25,6 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 it('consumes template Environment approval through the committed authored Action runtime', async () => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const action = { pluginId: 'example.environment-approval', localId: 'publish' };
     const actionId = formatQualifiedPluginActionId(action);
     const template = createDeploymentEnvironmentHeaderV1({ serverId: 'srv_home' });
@@ -74,11 +73,8 @@ it('consumes template Environment approval through the committed authored Action
         const scope = { kind: 'environment', environmentId: template.id } as const;
         let actionsSettings = normalizeActionsSettingsV1({ v: 1, scopedApprovalPreferences: [{ actionId, scope,
             approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['cli'] }] });
-        const invoke = () => {
-            vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(actionsSettings));
-            return executor.execute('action.invoke', { action, input: { serverId: 'srv_home', environmentId: environment.id } },
+        const invoke = () => executor.execute('action.invoke', { action, input: { serverId: 'srv_home', environmentId: environment.id } },
                 { surface: 'cli', serverId: configuration.activeServerId, serverIdentityId: 'srv_home', authority: 'present_user', actionCaller: { kind: 'host' }, actionsSettings });
-        };
         expect(await invoke()).toEqual({ ok: true, result: { published: true } });
         expect(effects).toBe(1);
         expect(prompts).toBe(0);

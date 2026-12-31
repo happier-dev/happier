@@ -29,7 +29,6 @@ import { createRoleActionExecutor } from '@/session/actions/roleActions';
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
-import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
 import { applyRegisteredSessionStateFieldMutationToMetadata } from '@/api/session/client/transport/mutations/applyRegisteredSessionStateFieldMutation';
@@ -10307,7 +10306,6 @@ describe('native Agent session host adapter', () => {
     });
 
     it('refreshes memory write exposure from the live host Session metadata', async () => {
-        const actionsEnvironment = createEnvKeyScope(['HAPPIER_ACTIONS_SETTINGS_V1']);
         const session = createMutableApiSessionClientFixture({ sessionId: 'tools-memory-session',
             metadata: createTestMetadata({ work: { memoryEnabled: true } }) });
         const publications = createNativeAgentSessionPublications({ agentId: 'acme-tools-memory-agent',
@@ -10328,7 +10326,6 @@ describe('native Agent session host adapter', () => {
         });
         const names = async () => (await services.happierTools?.resolveNativeBridge({ systemPrompt: '' }))?.tools.map(tool => tool.name) ?? [];
         try {
-            actionsEnvironment.patch({ HAPPIER_ACTIONS_SETTINGS_V1: undefined });
             expect(await names()).toEqual(expect.arrayContaining(['memory_remember', 'memory_update', 'memory_forget']));
             await session.updateMetadata(metadata => ({ ...metadata, work: { ...metadata.work, memoryEnabled: false } }));
             for (const name of ['memory_remember', 'memory_update', 'memory_forget']) expect(await names()).not.toContain(name);
@@ -10336,15 +10333,11 @@ describe('native Agent session host adapter', () => {
             await session.updateMetadata(metadata => ({ ...metadata, work: { ...metadata.work, memoryEnabled: true } }));
             expect(await names()).toContain('memory_remember');
         } finally {
-            try { await publications.dispose(); }
-            finally { actionsEnvironment.restore(); }
+            await publications.dispose();
         }
     });
 
     it.each([false, true])('advertises direct Board reads only when the Session profile allows them (allowed: %s)', async allowed => {
-        const actionsEnvironment = createEnvKeyScope(['HAPPIER_ACTIONS_SETTINGS_V1']);
-        actionsEnvironment.patch({ HAPPIER_ACTIONS_SETTINGS_V1: undefined });
-        onTestFinished(() => actionsEnvironment.restore());
         const baseOwners = createSessionHostServiceOwners();
         const accountSettings = accountSettingsParse({
             actionsSettingsV1: { v: 1, actions: {

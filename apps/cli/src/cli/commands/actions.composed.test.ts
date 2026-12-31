@@ -1283,7 +1283,7 @@ describe('actions root command', () => {
         checkDaemonOrigin: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials: stored,
           machineId: 'pool-machine', serverId: 'home-1', serverApiUrl: sockets.serverUrl }),
       }),
-      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings, allowEnvironmentOverride: false }),
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
       accountServerActionDeps: createAccountServerActionDeps({ token: stored.token, credentials: stored,
         serverId: 'home-1', serverIdentityId: 'srv_pool-home', serverHttpBaseUrl: sockets.serverUrl }) });
     const executor = createExecutor();

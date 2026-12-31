@@ -34,7 +34,7 @@ it('publishes installed health kinds through the real registry catalog Action', 
         runtimeOptions: { resolveCurrentMachineId: () => machineId,
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'health-catalog-home', machineId }),
             scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({
-                getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false }) } },
+                getAccountSettings: () => accountSettingsParse({}) }) } },
     });
     try {
         await fixture.registry.activateContributionsOnDemand([{ pluginId, family: 'actions', localId: 'health/kinds' }]);

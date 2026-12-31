@@ -1232,7 +1232,7 @@ export function registerSessionClientRuntimeHandlers(
             // A live runner already prepared this Account through its Role holder;
             // do not read the registrar's unused, independent settings holder.
             actionsSettingsProvider: params.actionsSettingsProvider ?? createActionSettingsProvider({
-                scopeKey: roleAccountScopeKey, allowEnvironmentOverride: false,
+                scopeKey: roleAccountScopeKey,
                 getAccountSettings: () => operationContext.readSnapshot()?.settings ?? null,
             }),
             ...(sessionRoles ? { getSessionRoleContext: () => sessionRoles, getCurrentWorkspaceWrites: sessionRoles.readWorkspaceWrites } : {}),

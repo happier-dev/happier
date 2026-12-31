@@ -639,7 +639,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
           return snapshot;
         }, scopedSecretOperationContext)
       : deps.createActionSettingsProvider({
-          scopeKey: resolveAccountSettingsScopeKey(params.credentials), allowEnvironmentOverride: false,
+          scopeKey: resolveAccountSettingsScopeKey(params.credentials),
           // An encrypted guest's own Off and Ask, as their App last sent them.
           ...(params.credentials.heldWorkflowRun && readRequesterActionChoices(readAccountIdFromToken(params.credentials.token) ?? '')
             ? { getAccountSettings: () => createWithheldRequesterAccountSettings(params.credentials, 0).settings } : {}),

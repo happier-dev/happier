@@ -44,7 +44,6 @@ it('reaches the admitted Design cutout handler and preserves its typed unavailab
         settings = setActionApprovalOverride({ settings, actionId, surface, approvalRequired: false });
     }
     // The daemon ingress reads the same Account Action settings as the scoped runtime.
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(settings));
     onTestFinished(() => vi.unstubAllEnvs());
     // No inference result or Action response is supplied. The actual Design
     // handler produces its unavailable refusal on a host without that service.

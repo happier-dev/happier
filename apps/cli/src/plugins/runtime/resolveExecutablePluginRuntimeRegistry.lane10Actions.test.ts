@@ -59,7 +59,6 @@ describe('installed external plugin Lane 10 Actions', () => {
         const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
         let registry: ResolvedExecutablePluginRuntimeRegistry | null = null;
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
 
         try {
             await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });

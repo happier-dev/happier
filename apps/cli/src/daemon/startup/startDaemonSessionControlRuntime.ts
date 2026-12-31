@@ -16859,7 +16859,6 @@ export async function startDaemonSessionControlRuntime(
                   if (!custody) return unavailable;
                   const settings = createActionSettingsProvider({
                     scopeKey: resolveForegroundAccountSettingsScopeKey(custody.credentials),
-                    allowEnvironmentOverride: false,
                   }).getAccountSettings();
                   if (!settings) return unavailable;
                   const machineDriveReach = await reach;

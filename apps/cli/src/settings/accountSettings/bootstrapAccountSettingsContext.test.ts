@@ -168,8 +168,7 @@ describe('bootstrapAccountSettingsContext', () => {
   });
 
   it('projects refreshed Account defaults into each hosted Session while preserving explicit overrides and host defaults', async () => {
-    const keys = ['HAPPIER_SCM_INCLUDE_CO_AUTHORED_BY', 'HAPPIER_ACTIONS_SETTINGS_V1',
-      'HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON'] as const;
+    const keys = ['HAPPIER_SCM_INCLUDE_CO_AUTHORED_BY', 'HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON'] as const;
     const previous = keys.map(key => [key, process.env[key]] as const);
     for (const key of keys) delete process.env[key];
     __resetApplyAccountSettingsToProcessEnvStateForTests();
@@ -190,12 +189,11 @@ describe('bootstrapAccountSettingsContext', () => {
         readCache: async () => null, writeCache: async () => {}, fetchFromServer } });
     const readProjection = () => keys.map(key => sessionProcessEnvironment()[key]);
     const expectedProjection = (context: AccountSettingsContext) => [
-      context.settings.scmIncludeCoAuthoredBy ? '1' : '0', undefined,
+      context.settings.scmIncludeCoAuthoredBy ? '1' : '0',
       JSON.stringify(context.settings.backendCliSourcePreferenceByTargetKey),
     ];
     const defaultsEnvironment = { ...process.env };
-    const explicitValues = ['0', JSON.stringify(rawSettings(false).actionsSettingsV1),
-      JSON.stringify(rawSettings(false).backendCliSourcePreferenceByTargetKey)];
+    const explicitValues = ['0', JSON.stringify(rawSettings(false).backendCliSourcePreferenceByTargetKey)];
     const explicitEnvironment = { ...process.env, ...Object.fromEntries(keys.map((key, index) => [key, explicitValues[index]])) };
     try {
       await runAddedHostedSession({ environment: defaultsEnvironment, workingDirectory: '/session/defaults', end() {} }, async () => {
@@ -213,10 +211,10 @@ describe('bootstrapAccountSettingsContext', () => {
         settingsVersion = 3;
         settings = {};
         await bootstrap();
-        expect(readProjection()).toEqual([undefined, undefined, undefined]);
+        expect(readProjection()).toEqual([undefined, undefined]);
       });
       expect(keys.map(key => explicitEnvironment[key])).toEqual(explicitValues);
-      expect(keys.map(key => process.env[key])).toEqual([undefined, undefined, undefined]);
+      expect(keys.map(key => process.env[key])).toEqual([undefined, undefined]);
       settingsVersion = 4;
       settings = rawSettings(true);
       const host = await bootstrap();
@@ -262,8 +260,8 @@ describe('bootstrapAccountSettingsContext', () => {
       // A shell value in the fresh host remains deliberate, even when it equals
       // an earlier Account default from the daemon process.
       process.env[keys[0]] = '1';
-      const shellActionsOverride = JSON.stringify(rawSettings(true).actionsSettingsV1);
-      process.env[keys[1]] = shellActionsOverride;
+      const shellBackendPreference = JSON.stringify(rawSettings(true).backendCliSourcePreferenceByTargetKey);
+      process.env[keys[1]] = shellBackendPreference;
       settingsVersion = 7;
       settings = rawSettings(false);
       await bootstrap();
@@ -271,9 +269,10 @@ describe('bootstrapAccountSettingsContext', () => {
       expect(parseExplicitSpawnEnvKeysFromProcessEnv(shellOverrideChild)).toContain(keys[1]);
       settingsVersion = 8;
       await runAddedHostedSession({ environment: shellOverrideChild, workingDirectory: '/session/shell', end() {} }, async () => {
-        await bootstrap();
+        const refreshed = await bootstrap();
         expect(sessionProcessEnvironment()[keys[0]]).toBe('1');
-        expect(sessionProcessEnvironment()[keys[1]]).toBe(shellActionsOverride);
+        expect(sessionProcessEnvironment()[keys[1]]).toBe(shellBackendPreference);
+        expect(getActiveAccountSettingsSnapshot()?.settings.actionsSettingsV1).toEqual(refreshed.settings.actionsSettingsV1);
       });
       // One admitted forced bootstrap performs one server read, with no Session fan-out.
       expect(fetchFromServer).toHaveBeenCalledTimes(11);

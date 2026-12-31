@@ -1,3 +1,5 @@
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -197,13 +199,17 @@ describe('signed root Action lifetime', () => {
     const address = upstream.address();
     if (!address || typeof address === 'string') throw new Error('Missing Account Home address');
     const endpoint = `http://127.0.0.1:${address.port}`;
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {},
-      approvalWaivedSurfaces: { 'machines.managed.power.set': ['mcp'] } }));
-    const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
-      credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`,
-        encryption: null, credentialProvenance: 'stored_session' }, daemonControlTarget: null,
-      serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: { machines: { enabled: true } },
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }) } }));
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'stored_session' as const };
+    const { mcp } = runWithServerHttpBaseUrl(endpoint, () => {
+      publishAccountActionSettings(credentials.token, { v: 1, actions: {},
+        approvalWaivedSurfaces: { 'machines.managed.power.set': ['mcp'] } });
+      return createExternalMcpServer({
+        credentials, daemonControlTarget: null,
+        serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: { machines: { enabled: true } },
+          capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }) },
+      });
+    });
     const client = new Client({ name: 'controllerless-power', version: '1' });
     const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
     await mcp.connect(serverTransport); await client.connect(clientTransport);
@@ -218,6 +224,7 @@ describe('signed root Action lifetime', () => {
       expect(paths).toContain('/v1/machines/managed/actions/get');
       expect(paths.some(path => path.startsWith('/v1/actions/'))).toBe(false);
     } finally {
+      resetActiveAccountSettingsSnapshotForTests();
       await client.close(); await mcp.close(); upstream.closeAllConnections();
       await new Promise<void>(resolve => upstream.close(() => resolve()));
     }

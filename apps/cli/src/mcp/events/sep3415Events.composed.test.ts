@@ -3047,7 +3047,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         resolveCurrentMachineId: () => machineId, resolveAuthenticatedAccountId: async () => accountId, stableEventsBroker: broker,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: 'fixture-home' }),
         scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({
-          getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false,
+          getAccountSettings: () => accountSettingsParse({}),
         }) },
         async connectMcpEventServer(serverId) {
           expect(serverId).toBe(sourceConfig.serverId);

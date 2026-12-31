@@ -1,3 +1,4 @@
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
@@ -145,9 +146,14 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
   enrolled?: true | 'full guest' }>) {
   let outcome: Readonly<{ result: unknown; stored?: Readonly<{ asked: string | null; writesBeforeAnswer: number; decided?: unknown }>; questions: unknown[]; claims: unknown[]; claimResults: unknown[]; reviews: unknown[]; writes: number }> | undefined;
   // Unless the test answers the step's question, the person saved Allow for the publish Action in their Workflows.
-  await withConfiguredDaemonTestHome({ prefix: 'workflow-review-publication-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
-    HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify({ v: 1, ...((input.approvedBy && input.approvedBy !== 'nobody') || input.stored || input.token ? {} : { approvalWaivedSurfaces: { [actionId]: ['agent'] },
-      ...(input.savedAsk ? { actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } } : {}) }) }) } }, async () => {
+  const settings = accountSettingsParse({ actionsSettingsV1: {
+    v: 1,
+    ...((input.approvedBy && input.approvedBy !== 'nobody') || input.stored || input.token ? {} : {
+      approvalWaivedSurfaces: { [actionId]: ['agent'] },
+      ...(input.savedAsk ? { actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } } : {}),
+    }),
+  } });
+  await withConfiguredDaemonTestHome({ prefix: 'workflow-review-publication-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' } }, async () => {
     const home = 'https://workflow-review-publication.example.invalid';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
@@ -169,7 +175,6 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
     const creationKey = `workflow:${RUN_ID}:publish-step`;
     const app = Fastify();
     const socket = await createRequesterCurrentnessSocketHarness();
-    const settings = accountSettingsParse({});
     const features = registerAccountHomeHttp(app, { accountId: 'owner', serverId: 'srv_home', settings });
     registerPlainArtifactRoutes(app, 'owner');
     app.get('/v1/account/security', async () => ({ v: 1, encryptionMode: 'plain', nativeEmail: null,
@@ -208,7 +213,7 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
     vi.stubGlobal('fetch', async () => Response.json(features));
     const executor = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials,
       serverId: 'home', serverIdentityId: 'srv_home', serverApiUrl: home, machineId: 'machine-local', pluginActionExecutionOwner: 'current_process',
-      actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => settings, allowEnvironmentOverride: false }) });
+      actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => settings }) });
     const materialization = createPluginActionCallerMaterializationFixture(GITHUB_PLUGIN_ID, { machineId: 'machine-local' });
     const reviews: unknown[] = [];
     let seed: PluginActionsServiceSeed | undefined;
@@ -273,6 +278,7 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
         triggerRevision: 1, occurredAt: 2_000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2_000 } }),
     }, { serverId: 'srv_home', accountId: requester, installationId: 'installation-1', machineId: 'machine-local' } as never);
     try {
+      publishAccountActionSettings(credentials.token, settings.actionsSettingsV1);
       // A token's call reaches the computer through its own host, so it goes through the real one here.
       const executionContext = { ...(input.token ? namedPublishToken : context), serverId: run ? 'server-external' : 'home',
         serverIdentityId: 'srv_home', runtimeAccountId: 'owner', executionRunTargetMachineId: machineId };

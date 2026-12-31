@@ -178,7 +178,7 @@ describe('managed continuation through the ordinary public Action transport', ()
         const askRequests: unknown[] = [];
         const executor = createCliActionExecutorHarness({ token: credentials.token, credentials, mode: 'plain', ctx: null,
             sessionId: '', serverId: 'home-profile', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example',
-            actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false, accountSettings: AccountSettingsSchema.parse({
+            actionsSettingsProvider: createActionSettingsProvider({ accountSettings: AccountSettingsSchema.parse({
                 actionsSettingsV1: { v: 1, actions: { 'machines.setup.plan': { approvalRequiredSurfaces: ['ui'] } } },
             }) }),
         }, { machineSetupPlan: createMachineSetupPlanAction({ apiMachine: machine, homeId: 'srv_home', machineId: 'guest' }),
@@ -321,7 +321,7 @@ describe('managed continuation through the ordinary public Action transport', ()
         const installs: string[] = [];
         const spawnExecutor = createCliActionExecutorHarness({ token: credentials.token, credentials,
             ...(presetSurface ? { actionsSettingsProvider: createActionSettingsProvider({
-                allowEnvironmentOverride: false, accountSettings: AccountSettingsSchema.parse({
+                accountSettings: AccountSettingsSchema.parse({
                     actionsSettingsV1: { v: 1,
                         actions: missingAgent
                             ? { [installAction]: { approvalRequiredSurfaces: ['ui'] } }
@@ -532,7 +532,7 @@ describe('managed continuation through the ordinary public Action transport', ()
                 ...createUnavailableActionTransportDeps(),
                 actionAutomations: createEmptyActionAutomationPort('account'),
                 readActionsSettings: () => createActionSettingsProvider({
-                    allowEnvironmentOverride: false, accountSettings: AccountSettingsSchema.parse(presetSurface === 'ui' ? {} : {
+                    accountSettings: AccountSettingsSchema.parse(presetSurface === 'ui' ? {} : {
                         actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
                             'machines.managed.acquire': ['cli', 'mcp', 'agent'], 'session.spawn_new': ['cli', 'mcp', 'agent'],
                         } },

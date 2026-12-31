@@ -214,7 +214,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     prepareBetween: async () => { throw new Error('No worker routing expected'); },
     resolveCurrentMachineExecutionOriginContext: options.resolveCurrentMachineExecutionOriginContext ?? (async () => null) });
   const actionsSettingsProvider = options.accountActionCredentials
-    ? createActionSettingsProvider({ allowEnvironmentOverride: false,
+    ? createActionSettingsProvider({
       scopeKey: accountActionSettings?.scopeKey,
       getAccountSettings: () => accountActionSettings?.settings ?? null }) : undefined;
   const createMachine = () => {

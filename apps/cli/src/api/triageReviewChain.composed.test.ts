@@ -396,7 +396,6 @@ it(
         });
         publishAccountSettings();
         const actionsSettingsProvider = createActionSettingsProvider({
-          allowEnvironmentOverride: false,
           getAccountSettings: () => accountSettings,
         });
         const homeFeatures = registerAccountHomeHttp(app, {

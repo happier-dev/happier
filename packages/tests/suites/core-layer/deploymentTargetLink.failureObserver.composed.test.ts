@@ -108,7 +108,7 @@ it('enrolls generic failure and success observers after a real Home-admitted Clo
     if (!cloudflareDaemonEntry || !machineServicesDaemonEntry) throw new Error('Both fixture plugins require a daemon entry');
     const mounted = await runWithServerHttpBaseUrl(server.baseUrl, async () => createAuthoredAdmittedPluginRuntimeFixture({
         runtimeOptions: {
-            scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }) },
+            scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() },
             externalActionHomeBinding: { serverId, serverIdentityId: server.homeId },
             resolveCurrentMachineId: () => machine.id,
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: server.homeId, machineId: machine.id }),

@@ -901,7 +901,6 @@ describe('createCliActionExecutor', () => {
       throw new Error(`Unexpected Account fixture request: POST ${path}`);
     });
     process.env = { ...env };
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     setAccountSettingsBoundary({ settings: {}, source: 'network', settingsVersion: 1,
       loadedAtMs: Date.now(), settingsSecretsReadKeys: [], whenRefreshed: null });
   });

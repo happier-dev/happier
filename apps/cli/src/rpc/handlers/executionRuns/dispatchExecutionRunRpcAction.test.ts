@@ -560,11 +560,11 @@ describe('execution-run RPC Action settings provider', () => {
     expect(approvalsCreate).toHaveBeenCalledOnce();
   });
 
-  it('retains environment overrides through the ordinary Account settings provider', async () => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({
+  it('honours the Account policy through the ordinary settings provider', async () => {
+    const accountSettings = accountSettingsParse({ actionsSettingsV1: {
       v: 1,
       actions: { 'execution.run.list': { enabled: false } },
-    }));
+    } });
     const listPublicForRequest = vi.fn(() => ({ runs: [] }));
     const params = {
       manager: createExecutionRunBridgeWithRun({ listPublicForRequest }),
@@ -577,7 +577,7 @@ describe('execution-run RPC Action settings provider', () => {
         },
       }),
       isExecutionRunsEnabled: () => true,
-      actionsSettingsProvider: createActionSettingsProvider(),
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
     };
     const executor = createExecutionRunRpcActionExecutor(params);
 
@@ -1204,7 +1204,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     });
     const tools = createHappierMcpToolExecutor(session, {
       authorityScope: 'session', sessionCredentials: { token: 'session-only-fixture', encryption: null },
-      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+      actionsSettingsProvider: createActionSettingsProvider({
         accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
           approvalWaivedSurfaces: { 'execution.run.action': ['agent'], 'review.new_round': ['agent'] },
         } }),
@@ -2977,7 +2977,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
         reviewBoundedTimeoutMs: null, maxTurns: null } }),
       isExecutionRunsEnabled: () => true,
       actionsSettingsProvider: (() => {
-        const provider = createActionSettingsProvider({ allowEnvironmentOverride: false,
+        const provider = createActionSettingsProvider({
           accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {} } }) });
         const profile = ApprovalProfileV1Schema.parse({ id: 'ask-diagnostics', name: 'Ask before diagnostics',
           actions: { 'browser.diagnostics.snapshot': {

@@ -11,7 +11,6 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from './secrets/savedSecretOperationContext';
 
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, readActiveAccountRoleOverrides, readAccountRoleOverridesFromSnapshot, type ActiveAccountSettingsSnapshot } from './accountSettings/activeAccountSettingsSnapshot';
-import { readActionsSettingsOverrideFromEnv } from './actionsSettingsOverride';
 
 type ApprovalPolicyRows = readonly Pick<ReadableApprovalProfileV1, 'id' | 'profile'>[];
 
@@ -113,17 +112,14 @@ function readAccountSettingsSafely(getAccountSettings?: (() => AccountSettings |
 }
 
 /**
- * Credential-scoped runtimes consume only their bound Account policy. Unscoped
- * ordinary CLI consumers retain the explicit environment override, then the
- * live/injected Account snapshot and defaults.
+ * Credential-scoped runtimes consume their bound Account policy. Unscoped
+ * consumers read the active or explicitly supplied Account snapshot.
  */
 export function createActionSettingsProvider(params: Readonly<{
   accountSettings?: AccountSettings | null;
   getAccountSettings?: (() => AccountSettings | null) | null;
   /** Credential-derived Account scope for long-lived runtime policy. */
   scopeKey?: string | null;
-  /** Session ingress retains host policy rather than standalone CLI environment policy. */
-  allowEnvironmentOverride?: boolean;
   credentials?: StoredCredentials | null;
   /** The selected policy came with this Session's start. */
   admittedApprovalProfiles?: ApprovalPolicyRows;
@@ -174,11 +170,10 @@ export function createActionSettingsProvider(params: Readonly<{
   };
   const admittedApprovalProfiles = params.admittedApprovalProfiles;
   const credentials = admittedApprovalProfiles === undefined ? params.credentials : undefined;
-  const readOverride = () => !scopeKey && params.allowEnvironmentOverride !== false ? readActionsSettingsOverrideFromEnv() : null;
   return {
     getAccountSettings,
     areAccountSettingsUnread: () => {
-      if (getAccountSettings() !== null || readOverride()) return false;
+      if (getAccountSettings() !== null) return false;
       const current = getActiveAccountSettingsSnapshot();
       return current?.source === 'none' && (!scopeKey || current.scopeKey === scopeKey);
     },
@@ -216,7 +211,7 @@ export function createActionSettingsProvider(params: Readonly<{
       const accountSettings = getAccountSettings();
       // AccountSettings was admitted by the Account source. Re-read its current
       // projection without re-parsing and rebuilding the whole policy per check.
-      return readOverride() ?? accountSettings?.actionsSettingsV1 ?? normalizeActionsSettingsV1(undefined);
+      return accountSettings?.actionsSettingsV1 ?? normalizeActionsSettingsV1(undefined);
     },
   };
 }

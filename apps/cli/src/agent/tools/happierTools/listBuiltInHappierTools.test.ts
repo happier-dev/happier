@@ -129,14 +129,14 @@ describe('listBuiltInHappierTools', () => {
   beforeEach(() => {
     vi.resetModules();
     process.env = { ...env };
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     activeRuntimeRegistryState.registry = null;
     activeRuntimeRegistryState.catalogPolicyOutcome = 'visible';
     activeRuntimeRegistryState.current = true;
   });
 
   it('filters action-backed tools dynamically using current CLI action settings', async () => {
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    const { publishAccountActionSettings } = await import('@/testkit/accountActionSettings');
+    publishAccountActionSettings('policy-fixture', {
       v: 1,
       actions: {
         'review.start': { enabled: true, disabledSurfaces: ['cli'], disabledPlacements: [] },

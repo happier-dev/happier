@@ -2947,7 +2947,7 @@ describe('server-stored combined Workflow approval across two receiving Action f
                 serverHttpBaseUrl: server.baseUrl, externalActionMachineInstallationId: machine.installationId,
                 externalActionMachineRequestPrivateKey: machine.keys.secretKey,
                 ...(requester ? { savedSecretOperationContext: requester.savedSecretOperationContext } : {}),
-                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings, allowEnvironmentOverride: false }),
+                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
                 machineActionDirectTargetTransport: { machineId: machine.id, invoke: async () => {
                     nativeEffects += 1;
                     throw new Error('A held Prepare cannot perform a Session effect');

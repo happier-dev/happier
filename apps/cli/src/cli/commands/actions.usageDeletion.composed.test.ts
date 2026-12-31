@@ -66,7 +66,7 @@ it.each([
         ...createCliActionExecutor({ ...params, token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
           serverId: 'home', serverHttpBaseUrl, serverIdentityId: 'srv_usage_deletion', runtimeActionMachineId: 'machine',
           isApprovalExecutionOriginCurrent: async () => true,
-          actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false, accountSettings: AccountSettingsSchema.parse({}) }) }),
+          actionsSettingsProvider: createActionSettingsProvider({ accountSettings: AccountSettingsSchema.parse({}) }) }),
         resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); },
       }),
     });

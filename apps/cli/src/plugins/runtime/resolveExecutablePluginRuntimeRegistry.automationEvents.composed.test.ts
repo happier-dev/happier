@@ -55,7 +55,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('admitted Automation Event background caller composition', () => {
     it('retains one explicitly required external-source health approval across wakes until the report executes', () => withConfiguredDaemonTestHome({
-        prefix: 'event-source-approval-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined },
+        prefix: 'event-source-approval-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' },
     }, async () => {
         const socket = await createRequesterCurrentnessSocketHarness();
         const externalPluginId = 'example.pending-event-source';
@@ -168,7 +168,7 @@ describe('admitted Automation Event background caller composition', () => {
             runtimeOptions: { scopedActionRuntime: { credentials,
                 actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({
                     actionsSettingsV1: { v: 1, actions: { 'automation.event.source.status.report': { approvalRequiredSurfaces: ['plugin'] } } },
-                }), allowEnvironmentOverride: false }) }, resolveCurrentMachineId: () => currentMachineId,
+                }) }) }, resolveCurrentMachineId: () => currentMachineId,
                 resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: currentMachineId }) },
         });
         const pending: Promise<void>[] = [];
@@ -178,7 +178,7 @@ describe('admitted Automation Event background caller composition', () => {
         const decisionExecutor = createCliActionExecutorHarness({ credentials, token: credentials.token,
             sessionId: 'cli-global', mode: 'plain', ctx: null,
             serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl,
-            actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false }),
+            actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}) }),
         }, {
             // The daemon that keeps the waiting call decides it.
             admitOpenApprovalDecision: ({ request }) => resolveCliApprovalDecisionPlacement({
@@ -308,7 +308,7 @@ describe('admitted Automation Event background caller composition', () => {
                 runtimeOptions: {
                     scopedActionRuntime: { credentials: { token: 'fixture-conversation-token', encryption: null },
                         actionsSettingsProvider: createActionSettingsProvider({
-                            getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false,
+                            getAccountSettings: () => accountSettingsParse({}),
                         }) },
                     resolveCurrentMachineId: () => machineId,
                     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'server-observer', machineId }),
@@ -455,7 +455,6 @@ describe('admitted Automation Event background caller composition', () => {
                         credentials: { token: 'fixture-account-token', encryption: null },
                         actionsSettingsProvider: createActionSettingsProvider({
                             getAccountSettings: () => accountSettings,
-                            allowEnvironmentOverride: false,
                         }),
                     },
                     resolveCurrentMachineId: () => machineId,

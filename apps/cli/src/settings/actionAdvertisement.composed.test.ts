@@ -20,10 +20,11 @@ function publish(enabled: boolean) {
 }
 
 describe('Action advertisement consumes Account execution policy', () => {
-  beforeEach(() => { vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', ''); resetActiveAccountSettingsSnapshotForTests(); publish(false); });
+  beforeEach(() => { resetActiveAccountSettingsSnapshotForTests(); publish(false); });
   afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.unstubAllEnvs(); });
 
   it('omits Account Off from CLI list and describe, then observes a policy replacement', async () => {
+    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: { 'review.start': { enabled: true } } }));
     const output = captureConsoleJsonOutput();
     try {
       await cmdSessionActionsList(['actions', 'list', '--json']);

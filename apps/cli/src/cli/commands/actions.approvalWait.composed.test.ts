@@ -54,7 +54,7 @@ it('shows ordinary-result approval before remote denial and prints its typed res
           token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
           hostActionApprovalLifetime: { actionId: 'account.apiTokens.revoke', surface: 'cli', signal },
           serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.test',
-          actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+          actionsSettingsProvider: createActionSettingsProvider({
             accountSettings: AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {
               'account.apiTokens.revoke': { approvalRequiredSurfaces: ['cli'] },
             } } }) }),

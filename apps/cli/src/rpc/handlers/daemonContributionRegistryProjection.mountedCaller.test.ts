@@ -706,8 +706,6 @@ describe('mounted caller admission through the real contributed Action RPC', () 
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_account-caller', machineId: 'reading-machine' }) } })
             .catch(async error => { restore(); await app.close(); throw error; });
         try {
-            // Keep the Account policy fixture independent of the developer's CLI override.
-            vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
             const handlers = new Map<string, RpcHandler>();
             registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
                 resolveRuntimeRegistry: async () => fixture.registry, resolveInstalledPackages: async () => [],

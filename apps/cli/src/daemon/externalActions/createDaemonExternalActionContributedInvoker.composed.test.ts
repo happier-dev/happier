@@ -1,3 +1,5 @@
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -523,7 +525,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
 
   it.each(['same-account', 'foreign-executor', 'unverified-source'] as const)(
     'uses only the admitted Session Account for a replayed Review publication (%s)', scenario =>
-    withConfiguredDaemonTestHome({ prefix: 'review-publication-replay-', env: { HAPPIER_ACTIONS_SETTINGS_V1: undefined } }, async () => {
+    withConfiguredDaemonTestHome({ prefix: 'review-publication-replay-', env: {} }, async () => {
       await updateMachineRegistration(() => ({ machineId: 'machine-local' }));
       const source = createSharedBotContributedContext('session');
       const makeCredentials = (accountId: string) => ({
@@ -566,7 +568,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         serverIdentityId: 'server-external', pluginActionExecutionOwner: 'current_process',
         externalActionMachineInstallationId: 'bot-installation',
         externalActionMachineRequestPrivateKey: Buffer.from(source.readInstallationIdentity().privateKey, 'base64url'),
-        actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => settings, allowEnvironmentOverride: false }),
+        actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => settings }),
         onApprovalRequested: async (_artifactId, _signal, decide) => decide('approve'),
       });
       let seed: PluginActionsServiceSeed | undefined;
@@ -648,8 +650,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       }
     }));
   it.each(['admitted', 'missing', 'other-account'] as const)('retains admitted Session targets through durable replay and nested child admission (%s)', async scenario => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({ v: 1, actions: {
+    publishAccountActionSettings('daemon-token', { v: 1, actions: {
       'acme.managed/actions/inspect': { approvalRequiredSurfaces: ['cli'] },
     } });
     const address = { serverId: 'server-external', sessionId: 'admitted-session' };
@@ -747,8 +748,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       expect(childCalls).toBe(scenario === 'admitted' ? 1 : 0);
     } finally {
       await runtime.dispose();
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
@@ -1565,8 +1565,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     { dangerLevel: 'writesRemote', waive: false, readArm: false, sourceKind: 'pat', cancel: true },
   ] as const)('binds a shared requester to the contributed effect (effect=$dangerLevel, waive=$waive, read=$readArm, source=$sourceKind, cancel=$cancel, writes=$workspaceWrites)', async scenario => {
     const { dangerLevel, waive, readArm, sourceKind, cancel } = scenario;
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({ v: 1,
+    publishAccountActionSettings('daemon-token', { v: 1,
       ...(waive ? { approvalWaivedSurfaces: { 'acme.external/actions/inspect': ['agent'] } } : {}),
     });
     try {
@@ -1661,8 +1660,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         .resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(effects).toBe(1);
     } finally {
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
@@ -2231,9 +2229,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   });
 
   it.each(['cli', 'mcp', 'agent'] as const)('preserves %s approval custody and user waivers through public action.invoke', async surface => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     const actionId = 'acme.external/actions/inspect';
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({ v: 1, actions: {} });
+    publishAccountActionSettings('daemon-token', { v: 1, actions: {} });
     let invocationCount = 0;
     let stored: TargetActionApprovalRequestV1 | undefined;
     const runtime = createExternalActionRuntime('global', 'acme.external', () => { invocationCount += 1; },
@@ -2307,17 +2304,16 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
       expect(invocationCount).toBe(1);
 
-      process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify(setActionApprovalOverride({
+      publishAccountActionSettings('daemon-token', setActionApprovalOverride({
         settings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }), actionId, surface, approvalRequired: false,
-      }));
+      }), 2);
       await expect(execute()).resolves.toMatchObject({ ok: true, result: { surface, caller: null } });
       expect(create).toHaveBeenCalledOnce();
       expect(invocationCount).toBe(2);
     } finally {
       await app.close();
       await runtime.dispose();
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
@@ -2341,8 +2337,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   });
 
   it.each(['host', 'host_waived', 'session', 'retired'] as const)('preserves the accepted workflow caller and canonical approval gate (%s)', async origin => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    if (origin === 'host_waived') process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify(setActionApprovalOverride({
+    if (origin === 'host_waived') publishAccountActionSettings('daemon-token', setActionApprovalOverride({
       settings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }),
       actionId: 'acme.external/actions/inspect', surface: 'agent', approvalRequired: false,
     }));
@@ -2388,8 +2383,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       }
     } finally {
       await runtime.dispose();
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
@@ -3097,8 +3091,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   });
 
   it('runs a parsed external manifest Action through settings-required approve and reject intent decisions', async () => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('daemon-token', {
       v: 1,
       actions: {
         'acme.external/actions/inspect': {
@@ -3167,8 +3160,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       });
       expect(reject).toHaveBeenCalledOnce();
     } finally {
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
@@ -3332,7 +3324,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
 
   it.each(['pat', 'pat-e2ee', 'pat-no-read', 'pat-foreign-account', 'session', 'session-without-requester-access'] as const)(
     'replays Database Workbench Stats Enable using the admitted requester for shared connection access (%s)', scenario =>
-    withConfiguredDaemonTestHome({ prefix: 'database-stats-replay-', env: { HAPPIER_ACTIONS_SETTINGS_V1: undefined } }, async ({ homeDir }) => {
+    withConfiguredDaemonTestHome({ prefix: 'database-stats-replay-', env: {} }, async ({ homeDir }) => {
       const session = scenario.startsWith('session');
       const foreign = scenario === 'session-without-requester-access';
       const wrongAccount = scenario === 'pat-foreign-account';
@@ -3572,7 +3564,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     }));
 
   it.each(['missing', 'encrypted'] as const)('replays stored Home MCP approval without installed content custody (%s)', scenario =>
-    withConfiguredDaemonTestHome({ prefix: 'home-mcp-replay-', env: { HAPPIER_ACTIONS_SETTINGS_V1: undefined } }, async () => {
+    withConfiguredDaemonTestHome({ prefix: 'home-mcp-replay-', env: {} }, async () => {
       const source = createSharedBotContributedContext('pat');
       const installation = source.readInstallationIdentity();
       await writeFile(configuration.installationIdentityFile, JSON.stringify(installation), { mode: 0o600 });
@@ -3746,8 +3738,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   });
 
   it('returns a deferred generic approval artifact for an API Ask-first contributed Action', async () => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('daemon-token', {
       v: 1,
       actions: {
         'acme.external/actions/inspect': {
@@ -3836,8 +3827,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       }));
       expect(executionOriginReads).toBe(0);
     } finally {
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
@@ -3922,9 +3912,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   });
 
   it('defers and replays a materializationless bundled API Action with its admitting Workflow starter at its exact daemon placement', async () => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     let serviceOwners: ReturnType<typeof createProductionPluginInvocationServiceOwners> | undefined;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('daemon-token', {
       v: 1,
       actions: {
         'happier.channels/actions/inspect': {
@@ -4081,8 +4070,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       expect(actionInvocations).toBe(1);
     } finally {
       await serviceOwners?.dispose();
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
@@ -4166,8 +4154,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   });
 
   it.each(['typed', 'native', 'unknown_code'] as const)('retains the provider cause when approved replay registry acquisition throws (%s)', async kind => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({ v: 1, actions: {
+    publishAccountActionSettings('daemon-token', { v: 1, actions: {
       'acme.managed/actions/inspect': { approvalRequiredSurfaces: ['api'] },
     } });
     const runtime = createExternalActionRuntime('global', 'acme.managed');
@@ -4217,8 +4204,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     } finally {
       diagnostic.mockRestore();
       await runtime.dispose();
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
@@ -4231,8 +4217,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     { surface: 'agent', authority: 'account_automation', changedAuthority: false, localId: 'inspect' },
     { surface: 'cli', authority: 'present_user', changedAuthority: true, localId: 'inspect' },
   ] as const)('replays a managed $surface $localId target-action artifact with $authority authority exactly once at its stamped daemon (changed authority: $changedAuthority)', async ({ surface, authority, changedAuthority, localId }) => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('daemon-token', {
       v: 1,
       actions: {
         [`acme.managed/actions/${localId}`]: {
@@ -4381,14 +4366,12 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       });
       expect(actionInvocations).toBe(1);
     } finally {
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
   it('reconstructs an immutable PAT context and installation-key signer for contributed-Action replay', async () => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('daemon-token', {
       v: 1,
       actions: {
         'acme.external/actions/inspect': {
@@ -4553,8 +4536,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       signature,
     })).toBe(true);
     } finally {
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
@@ -4564,8 +4546,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const homeRefusal = { phase: 'home.authorization.source_after_principal', errorClass: 'HttpStatusError' as const,
       errorCode: 'credential_scope_denied', httpStatus: 403 };
     const endsAsk = scenario !== 'unavailable' && scenario !== 'transport-unavailable';
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('daemon-token', {
       v: 1,
       actions: {
         'acme.external/actions/inspect': {
@@ -4670,14 +4651,12 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       expect(persisted).toMatchObject({ status: 'executed' });
       expect(actionInvocations).toBe(1);
     } finally {
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
   it.each([false, true])('admits one target effect across independent concurrent executors (unknown write fails: %s)', async unknownWriteFails => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('daemon-token', {
       v: 1,
       actions: {
         'acme.external/actions/inspect': {
@@ -4794,14 +4773,12 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       expect(actionInvocations).toBe(2);
     } finally {
       releaseActionInvocation();
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
   it('evaluates a conflicting concurrent rejection after the in-flight approval settles', async () => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('daemon-token', {
       v: 1,
       actions: {
         'acme.external/actions/inspect': {
@@ -4892,15 +4869,13 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       });
     } finally {
       releaseActionInvocation();
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
   it.each(['policy', 'version', 'readoption', 'input declaration', 'result declaration', 'origin', 'transport_unknown'] as const)(
     'executes approved operands once after plugin metadata changes: %s', async change => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('daemon-token', {
       v: 1,
       actions: {
         'acme.external/actions/inspect': {
@@ -4965,7 +4940,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
 
       if (change === 'policy') {
         // Changing future admission policy does not withdraw settled consent.
-        process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({ v: 1, actions: {} });
+        publishAccountActionSettings('daemon-token', { v: 1, actions: {} }, 2);
       } else {
         runtime.targetActionInvocations?.dispose();
         // A new daemon epoch can allocate the same occurrence spelling and root.
@@ -5013,8 +4988,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         return;
       }
     } finally {
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 

@@ -46,7 +46,7 @@ function runtimeOptions() {
                 encryption: null,
                 credentialProvenance: 'stored_session' as const,
             },
-            actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null, allowEnvironmentOverride: false }),
+            actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null }),
         },
     };
 }
@@ -64,7 +64,6 @@ async function invokeSetup(runtime: Awaited<ReturnType<typeof createAdmittedPlug
 
 it('exposes saved health setup through the actual bundled daemon catalog', async () => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { ...runtimeOptions(), pluginIds: [plugin.manifest.id] } });
     try {
         const result = await invokeSetup(runtime);
@@ -76,7 +75,6 @@ it('exposes saved health setup through the actual bundled daemon catalog', async
 
 it('admits API setup at the authored Action surface once its physical plugin is installed', async () => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
         plugins: [{
             manifest: plugin.manifest,
@@ -100,7 +98,6 @@ it('admits API setup at the authored Action surface once its physical plugin is 
 
 
 it('loads default alerts through the actual mounted Health Event Action RPC', async () => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     // Home HTTP is the boundary: preserve source selection, defaults bootstrap,
     // installed plugin activation, mounted admission and Action execution.
     vi.spyOn(axios, 'get').mockImplementation(async url => {

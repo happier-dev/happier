@@ -25,7 +25,6 @@ const env = process.env;
 describe('createExternalMcpServer', () => {
   beforeEach(() => {
     process.env = { ...env };
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     resetActiveAccountSettingsSnapshotForTests();
   });
   afterEach(() => resetActiveAccountSettingsSnapshotForTests());

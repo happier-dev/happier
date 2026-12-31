@@ -112,7 +112,7 @@ it.skipIf(process.platform !== 'linux').each(['e2ee', 'plain'] as const)('%s: re
                 externalActionHomeBinding: { serverId: home.serverId, serverIdentityId: home.serverId },
                 resolveCurrentMachineExecutionOriginContext: async () => origin,
                 scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({
-                    getAccountSettings: () => null, allowEnvironmentOverride: false }) },
+                    getAccountSettings: () => null }) },
             } }));
             runtime = await startRuntime();
             const registry = runtime.registry;

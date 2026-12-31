@@ -576,7 +576,6 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
           const actionsSettingsProvider = createActionSettingsProvider({
             scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
             getAccountSettings: () => admittedMcp?.accountSettingsContext!.settings ?? null,
-            allowEnvironmentOverride: false,
           });
           const requesterInventory = createCliActionExecutorFromCredentials({ credentials, actionsSettingsProvider,
             serverId, serverIdentityId: serverId, serverApiUrl: serverHttpBaseUrl, machineId });

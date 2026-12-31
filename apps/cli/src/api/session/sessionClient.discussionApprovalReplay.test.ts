@@ -522,7 +522,7 @@ it.each([
           await createDiscussionReplyReturnPublisher({ credentials, machineId, serverId, serverHttpBaseUrl: serverUrl,
             signal: new AbortController().signal, isCurrent: async () => true,
             actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings,
-              allowEnvironmentOverride: false }) })({ serverId, requestSessionId: sessionId,
+              }) })({ serverId, requestSessionId: sessionId,
             requestLocalId: source.sourceInputId, acceptedTurnId: source.sourceTurnId,
             discussion: source.discussionAddressing, outcome: hostAnswerPost ? completedOutcome : { kind: 'failed' }, message: privateContent.parts[0]!.text });
         } else {
@@ -530,7 +530,7 @@ it.each([
           const draftExecutor = createCliActionExecutor({ credentials, token, sessionId, serverId,
             serverIdentityId: 'srv_fixture_home', serverHttpBaseUrl: serverUrl, mode: 'plain', ctx: null,
             actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings,
-              allowEnvironmentOverride: false }) });
+              }) });
           const draft = await draftExecutor.execute('discussion.reply', { discussionId: summary.id,
             localId: 'private-post', content: privateContent, replyTarget: { kind: 'message', messageId: 'question-1' } }, {
             serverId, serverIdentityId: 'srv_fixture_home', surface: 'agent', authority: 'account_automation',
@@ -832,7 +832,7 @@ it.each([
         phase = 'pending explicit approval and final fallback share original custody';
         const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
         const policy = createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}),
-          allowEnvironmentOverride: false });
+          });
         const explicit = createCliActionExecutor({ credentials, token, sessionId, mode: 'plain', ctx: null,
           serverId, serverIdentityId: 'srv_fixture_home', serverHttpBaseUrl: serverUrl, actionsSettingsProvider: policy });
         const original = { serverId, requestSessionId: sessionId, requestLocalId: 'pending-original',
@@ -873,7 +873,7 @@ it.each([
         const publish = createDiscussionReplyReturnPublisher({ credentials, machineId, serverId,
           serverHttpBaseUrl: serverUrl, signal: lifetime.signal, isCurrent: async () => true,
           actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}),
-            allowEnvironmentOverride: false }),
+            }),
         });
         // Recovery captured this terminal result before the explicit append
         // committed. The actual Home read now reports that same original as
@@ -977,7 +977,7 @@ it.each([
           const publish = createDiscussionReplyReturnPublisher({ credentials, machineId, serverId,
             serverHttpBaseUrl: serverUrl, signal: lifetime.signal, isCurrent: async () => true,
             actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}),
-              allowEnvironmentOverride: false }),
+              }),
           });
           const original = { serverId, requestSessionId: sessionId, requestLocalId: 'native-draft-input',
             acceptedTurnId: 'native-draft-turn', discussion: { discussionId: summary.id, messageId: 'question-1',
@@ -1022,7 +1022,7 @@ it.each([
             serverHttpBaseUrl: serverUrl, signal, isCurrent: async () => true,
             actionsSettingsProvider: settingsPending ? {
               getAccountSettings: () => null, getActionsSettings: () => normalizeActionsSettingsV1(undefined),
-            } : createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings, allowEnvironmentOverride: false }),
+            } : createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings }),
           }));
           await recoverSessionMessageRepliesForMachine({ credentials, machineId, serverId, signal,
             isCurrent: async () => true, retryFailedPublications: true, publishDiscussionReply: publish,
@@ -1070,7 +1070,7 @@ it.each([
           // Use the same Account-backed policy owner as daemon recovery.
           // A runtime-only policy deliberately has no private Artifact authority.
           actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings,
-            allowEnvironmentOverride: false }),
+            }),
         });
         const original = { serverId, requestSessionId: sessionId, requestLocalId: 'native-draft-input',
           acceptedTurnId: 'native-draft-turn', discussion: { discussionId: summary.id, messageId: 'question-1',

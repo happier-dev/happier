@@ -440,7 +440,7 @@ describe('detached execution-run Machine composition', () => {
     const actionOperations = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'requester',
       custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } });
     const actionsSettingsProvider = createActionSettingsProvider({ getAccountSettings: () => readSnapshot().settings,
-      scopeKey: readSnapshot().scopeKey, allowEnvironmentOverride: false });
+      scopeKey: readSnapshot().scopeKey });
     const filesystemEffectAdmission = createFilesystemEffectAdmission({
       readAgentIsolation: agentIsolation.read, resolveHomeServerIdentityId: async () => 'srv_session_home',
       resolveHostIdentity: async () => ({ machineId: 'machine', installationId: f.installation.installationId, custodianAccountId }),

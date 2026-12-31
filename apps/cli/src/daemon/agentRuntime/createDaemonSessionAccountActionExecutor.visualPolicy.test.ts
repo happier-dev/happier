@@ -39,7 +39,7 @@ describe('daemon Session visual Account-policy admission', () => {
     const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials));
     setActiveAccountSettingsSnapshot({ source: 'network', settings: stale, rawSettings: stale,
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
-    const policy = createActionSettingsProvider({ scopeKey, allowEnvironmentOverride: false });
+    const policy = createActionSettingsProvider({ scopeKey });
     let settingsReads = 0;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;

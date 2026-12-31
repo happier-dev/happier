@@ -189,7 +189,6 @@ export async function startHappyServer(
         accountSettings: opts?.accountSettings ?? null,
         getAccountSettings: opts?.getAccountSettings ?? null,
         credentials: opts?.credentials,
-        sessionCredentials: opts?.sessionCredentials,
         authorityScope: opts?.authorityScope,
     });
     const requiredDirectActionIds = resolveSessionMcpRequiredDirectActionIds(client, opts?.requiredDirectActionIds, opts?.credentials);

@@ -339,7 +339,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       } },
     });
     const actionsSettingsProvider = createActionSettingsProvider({ getAccountSettings: () => accountSettings,
-      allowEnvironmentOverride: false });
+      });
     const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {},
       authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId,
         resolveHomeServerIdentityId: async () => 'srv_review_home',

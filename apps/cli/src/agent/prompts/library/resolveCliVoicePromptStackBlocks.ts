@@ -393,7 +393,7 @@ export async function resolveCliVoicePromptPreparation(args?: CliVoicePromptStac
       return snapshot;
     }, operation) : createActionSettingsProvider({
       ...(input?.credentials ? { scopeKey: resolveAccountSettingsScopeKey(input.credentials) } : {}),
-      ...(preparedSettings ? { getAccountSettings: () => preparedSettings, allowEnvironmentOverride: false } : {}),
+      ...(preparedSettings ? { getAccountSettings: () => preparedSettings } : {}),
     });
     const memoryRecallGuidanceEnabled = memoryEnabled && await observePreparation('memory', () => resolveCliMemoryRecallGuidanceEnabled({ surfaces: ['voice'], actionsSettingsProvider }));
     const preparedHomeIdentity = hasSession && input?.sessionId

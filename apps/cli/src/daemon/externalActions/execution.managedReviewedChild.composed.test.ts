@@ -142,7 +142,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   const harness = createCliActionExecutorHarness({ token, credentials, mode, ctx: null,
     sessionId: '', serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: guestServerUrl,
     externalActionMachineInstallationId: guest.installationId, externalActionMachineRequestPrivateKey: guestKeys.secretKey,
-    actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+    actionsSettingsProvider: createActionSettingsProvider({
       accountSettings: AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1,
         actions: { 'machines.setup.adminAccess.set': { approvalRequiredSurfaces: [surface] } } } }) }),
     // The physical guest Machine RPC is the effect boundary, after real Action policy.

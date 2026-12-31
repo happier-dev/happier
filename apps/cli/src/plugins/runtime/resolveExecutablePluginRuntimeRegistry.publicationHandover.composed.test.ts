@@ -51,7 +51,7 @@ type HandoverScenario = { decision?: 'approve' | 'reject'; withdraw?: boolean; c
 
 async function handover(scenario: HandoverScenario) {
     return withConfiguredDaemonTestHome({ prefix: 'publication-handover-', env: {
-        HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
+        HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
     } }, () => runHandover(scenario));
 }
 
@@ -142,7 +142,7 @@ async function runHandover(scenario: HandoverScenario) {
     const approvals = createCliApprovalsArtifactStore({ credentials });
     const decisionExecutor = createCliActionExecutorHarness({ credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
         serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl,
-        actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettings, allowEnvironmentOverride: false }),
+        actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettings }),
     }, {
         // The daemon that keeps the waiting plugin call decides here instead of forwarding the decision.
         admitOpenApprovalDecision: ({ request }) => resolveCliApprovalDecisionPlacement({
@@ -175,7 +175,7 @@ export function activate(api) { api.backgroundServices.register('router', async 
             async resolveContributes(happyHomeDir) { return createResolvedContributionRegistry(projectLoadedPluginContributes({
                 loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })); },
             runtimeOptions: { scopedActionRuntime: { credentials,
-                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettings, allowEnvironmentOverride: false }) },
+                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettings }) },
                 resolveCurrentMachineId: () => machineId,
                 resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId, machineId }) },
         });

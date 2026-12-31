@@ -369,7 +369,6 @@ async function withTitleHost(
 
 function resetEnvironment() {
   process.env = { ...env };
-  delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
   resetActiveAccountSettingsSnapshotForTests();
 }
 
@@ -2354,7 +2353,7 @@ describe('createHappierMcpServer real host admission', () => {
     });
     const runtime = createHappierMcpServer(session, {
       authorityScope: 'session', sessionCredentials: { token: 'session-token', encryption: null },
-      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+      actionsSettingsProvider: createActionSettingsProvider({
         accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
           approvalWaivedSurfaces: { 'session.update.post': ['agent'] } } }),
       }),
@@ -2414,7 +2413,7 @@ describe('createHappierMcpServer real host admission', () => {
             });
             await withMcpClient(createHappierMcpServer(runner, {
               authorityScope: 'account', credentials: stored.credentials,
-              actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+              actionsSettingsProvider: createActionSettingsProvider({
                 accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
                   approvalWaivedSurfaces: { [SESSION_UPDATE_POST_ACTION_ID_V1]: ['agent'] } } }),
               }),
@@ -2485,7 +2484,7 @@ describe('createHappierMcpServer real host admission', () => {
     });
     const runtime = createHappierMcpServer(session, {
       authorityScope: 'session', sessionCredentials: { token: 'session-token', encryption: null },
-      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+      actionsSettingsProvider: createActionSettingsProvider({
         accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions,
           ...(waived ? { approvalWaivedSurfaces: { 'session.update.post': ['agent'] } } : {}) } }),
       }),
@@ -3093,12 +3092,12 @@ describe('createHappierMcpServer', () => {
   });
 
   it('returns toolNames aligned with current MCP action settings', async () => {
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    const accountSettings = accountSettingsParse({ actionsSettingsV1: {
       v: 1,
       actions: {
         'review.start': { enabled: true, disabledSurfaces: ['agent'], disabledPlacements: [] },
       },
-    });
+    } });
 
     const { createHappierMcpServer } = await import('@/mcp/createHappierMcpServer');
 
@@ -3109,7 +3108,7 @@ describe('createHappierMcpServer', () => {
       updateMetadata: () => {},
     } as any;
 
-    const { toolNames } = createHappierMcpServer(fakeClient);
+    const { toolNames } = createHappierMcpServer(fakeClient, { accountSettings });
     expect(toolNames).not.toContain('review_start');
     expect(toolNames).not.toContain('subagents_plan_start');
     expect(toolNames).toContain('action_spec_search');

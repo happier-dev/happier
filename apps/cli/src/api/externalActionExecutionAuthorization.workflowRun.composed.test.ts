@@ -215,7 +215,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
       executionCredentials: StoredCredentials = installedCredentials) => createCliActionExecutorHarness({
       token: executionCredentials.token, credentials: executionCredentials, mode, ctx: null,
       sessionId: '', serverId: 'home-profile', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example',
-      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+      actionsSettingsProvider: createActionSettingsProvider({
         accountSettings: AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
           approvalWaivedSurfaces: { 'workflow.run.start': ['cli'], 'machines.command.run': ['cli'], 'session.spawn_new': ['cli'],
             'machines.managed.acquire': ['cli'] },

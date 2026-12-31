@@ -49,7 +49,7 @@ export async function captureNativePublicProfileRefresh(params: Readonly<{
   const unsubscribe = subscribeActiveAccountSettingsKeys({}, observeLifetime);
   signal.addEventListener('abort', unsubscribe, { once: true });
   observeLifetime();
-  const provider = createActionSettingsProvider({ scopeKey, allowEnvironmentOverride: false });
+  const provider = createActionSettingsProvider({ scopeKey });
   try {
     const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
     const createExecutor = () => createCliActionExecutorFromCredentials({

@@ -107,7 +107,6 @@ async function runWorkflowReplayExecutionRunStart(scenario: Readonly<{
                 actionsSettingsProvider: createActionSettingsProvider({
                     getAccountSettings: () => ({ actionsSettingsV1: { v: 1, actions: {},
                         approvalWaivedSurfaces: { 'execution.run.start': ['plugin'] } } }),
-                    allowEnvironmentOverride: false,
                 }),
             },
             resolveCurrentMachineId: () => machineId,

@@ -59,7 +59,7 @@ describe('trigger-started Event admission approval', () => {
         { title: 'publishes no health notice when an observation-only occurrence is rejected', retries: 1, requireApproval: true, rejected: true },
         { title: 'keeps one pending Ask per occurrence across explicitly required approval retries', retries: 6, requireApproval: true, rejected: false },
     ])('$title', ({ retries, requireApproval, rejected }) => withConfiguredDaemonTestHome({
-        prefix: 'event-admission-approval-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined },
+        prefix: 'event-admission-approval-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' },
     }, async () => {
         const socket = await createRequesterCurrentnessSocketHarness();
         const pluginId = 'example.event-admission';
@@ -215,14 +215,14 @@ describe('trigger-started Event admission approval', () => {
                 actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({
                     actionsSettingsV1: { v: 1, actions: requireApproval
                         ? { 'automation.event.admit': { approvalRequiredSurfaces: ['plugin'] } } : {} },
-                }), allowEnvironmentOverride: false }) }, resolveCurrentMachineId: () => machineId,
+                }) }) }, resolveCurrentMachineId: () => machineId,
                 resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }) },
         });
         const approvals = createCliApprovalsArtifactStore({ credentials });
         const decisionExecutor = createCliActionExecutorHarness({ credentials, token: credentials.token,
             sessionId: 'cli-global', mode: 'plain', ctx: null,
             serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl,
-            actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false }),
+            actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}) }),
         }, { // The daemon that keeps the waiting call decides it.
             admitOpenApprovalDecision: ({ request }) => resolveCliApprovalDecisionPlacement({
                 request, hostsMachineExecution: true, hasClientPort: false }).kind === 'local' ? { kind: 'local' } : null,

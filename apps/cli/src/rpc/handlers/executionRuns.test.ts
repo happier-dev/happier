@@ -1,3 +1,5 @@
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { isRecord } from '@/plugins/runtime/lifecycle/utils';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1040,8 +1042,7 @@ describe('executionRuns session RPC handlers', () => {
   });
 
   it('honors canonical action policy when dispatching public execution-run RPC calls', async () => {
-    const previousActionsSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('policy-fixture', {
       v: 1,
       actions: {
         'execution.run.list': { enabled: true, disabledSurfaces: ['rpc'], disabledPlacements: [] },
@@ -1066,17 +1067,12 @@ describe('executionRuns session RPC handlers', () => {
 
       expect(listed).toMatchObject({ ok: false, errorCode: 'action_disabled' });
     } finally {
-      if (previousActionsSettings === undefined) {
-        delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      } else {
-        process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousActionsSettings;
-      }
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
   it('returns retained approval identity for result-bearing execution-run RPC reads without waiting', async () => {
-    const previousActionsSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('policy-fixture', {
       v: 1,
       actions: {
         'execution.run.list': { enabled: true, disabledSurfaces: [], disabledPlacements: [], approvalRequiredSurfaces: ['rpc'] },
@@ -1144,17 +1140,12 @@ describe('executionRuns session RPC handlers', () => {
       expect(approvalsWaitForDecision).not.toHaveBeenCalled();
       expect(approvalsUpdate).not.toHaveBeenCalled();
     } finally {
-      if (previousActionsSettings === undefined) {
-        delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      } else {
-        process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousActionsSettings;
-      }
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
   it('fails a blocking execution-run RPC approval closed without a stable Home binding', async () => {
-    const previousActionsSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('policy-fixture', {
       v: 1,
       actions: {
         'execution.run.list': { enabled: true, disabledSurfaces: [], disabledPlacements: [], approvalRequiredSurfaces: ['rpc'] },
@@ -1184,11 +1175,7 @@ describe('executionRuns session RPC handlers', () => {
         .resolves.toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable' });
       expect(approvalsCreate).not.toHaveBeenCalled();
     } finally {
-      if (previousActionsSettings === undefined) {
-        delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      } else {
-        process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousActionsSettings;
-      }
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 

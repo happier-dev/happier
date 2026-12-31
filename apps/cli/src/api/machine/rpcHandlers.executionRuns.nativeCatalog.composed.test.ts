@@ -176,7 +176,7 @@ it.each([
   };
   if (guest) setActiveAccountSettingsSnapshot({ ...readSnapshot(), scopeKey: resolveAccountSettingsScopeKey(computerOwner) });
   const actionsSettingsProvider = createActionSettingsProvider({ getAccountSettings: () => readSnapshot().settings,
-    scopeKey: readSnapshot().scopeKey, allowEnvironmentOverride: false });
+    scopeKey: readSnapshot().scopeKey });
   const readRunSnapshot = Reflect.get(machine, 'executionRunAccountSnapshots') as AccountSettingsSnapshotResolver | undefined;
   if (!readRunSnapshot) throw new Error('Missing installed Machine Account snapshot owner');
   const resolveHostHomeServerIdentityId = async () => f.bootstrap.homeServerIdentityId;
@@ -271,7 +271,7 @@ it.each([
     return snapshot;
   };
   const actionsSettingsProvider = createActionSettingsProvider({ getAccountSettings: () => readSnapshot().settings,
-    scopeKey: readSnapshot().scopeKey, allowEnvironmentOverride: false });
+    scopeKey: readSnapshot().scopeKey });
   const features = FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } });
   const deps = {
     currentMachineId: 'machine', currentServerId: 'session-home', workingDirectory: h.directory,
@@ -379,7 +379,7 @@ it('uses admitted requester credentials and purpose ports for detached native st
     return snapshot;
   };
   const actionsSettingsProvider = createActionSettingsProvider({ getAccountSettings: () => readSnapshot().settings,
-    scopeKey: readSnapshot().scopeKey, allowEnvironmentOverride: false });
+    scopeKey: readSnapshot().scopeKey });
   // Consume the installed ApiMachine resolver, including its requester role
   // context, rather than supplying only the saved-secret settings projection.
   const readRunSnapshot = Reflect.get(installed.machine, 'executionRunAccountSnapshots') as AccountSettingsSnapshotResolver | undefined;
@@ -523,7 +523,7 @@ it.each(['person', 'agent Session'] as const)('dispatches a signed brokered deta
         readMemberFolderOwner: path => machine.readMemberFolderOwner(path) },
       executionRunAccountSettings: { serverUrl, resolveAccountSettingsSnapshot: resolveRunSnapshot,
         resolveAccountSettings: () => null,
-        actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }) },
+        actionsSettingsProvider: createActionSettingsProvider() },
       getServerFeaturesSnapshot: () => ({ status: 'ready',
         features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } },
           capabilities: { serverIdentity: { serverIdentityId: 'srv_session_home' } } }) }),
@@ -690,7 +690,7 @@ it.each(['own resource', 'foreign resource', 'wrong installation'] as const)(
         executionRunRuntimeAccountId: 'custodian', createProjectFiniteRuntime: finite,
         executionRunAccountSettings: { serverUrl: home, resolveAccountSettingsSnapshot: resolver,
           resolveAccountSettings: () => null,
-          actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }) },
+          actionsSettingsProvider: createActionSettingsProvider() },
         getServerFeaturesSnapshot: () => ({ status: 'ready',
           features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }) }),
         actionOperations: createHostActionOperationRuntime({ machineId: 'machine',

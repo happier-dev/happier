@@ -2644,9 +2644,6 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
   });
 
   it.each(['native', 'http'] as const)('settles a %s Browser tool when the real host Stop cancels its containing turn', async entrypoint => {
-    // Session policy must retain its reviewed waiver despite the launching
-    // process's standalone CLI policy.
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {} }));
     const lease = await pluginReloadController.acquireRuntimeRegistry({
       resolveRuntimeRegistry: async () => await resolveExecutablePluginRuntimeRegistry({
         contributes: getResolvedContributionRegistry(), pluginIds: [],

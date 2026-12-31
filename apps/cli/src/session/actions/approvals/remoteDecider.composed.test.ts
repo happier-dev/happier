@@ -323,7 +323,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
     return await withConfiguredDaemonTestHome({ prefix: 'happier-remote-decider-', env: {
       HAPPIER_SERVER_URL: 'https://approval.test', HAPPIER_WEBAPP_URL: 'https://approval.test',
       HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
-      HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
+      HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
     } }, async () => {
       const serverId = configuration.activeServerId;
       const requesterAccountId = scenario === 'target_live' && !externalActionClient ? 'guest' : 'owner';

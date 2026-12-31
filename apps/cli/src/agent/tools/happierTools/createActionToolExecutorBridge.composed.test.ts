@@ -246,7 +246,7 @@ describe('createActionToolExecutorBridge composed host policy', () => {
       // A running Session knows the model it applied; a child on the same Agent inherits it.
       getCurrentAppliedChildSelection: () => ({ status: 'applied', modelId: 'live-model', connectedServices: null,
         backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }),
-      actionsSettingsProvider: createActionSettingsProvider({ accountSettings, allowEnvironmentOverride: false }),
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
       readRoleSources: createRoleSourceReaderV1({}),
       sessionSpawnDirectTargetTransport: { machineId: 'live-machine',
         prepare: async () => ({ ok: true, directory: '/repo/child', directoryKind: 'path', directoryCreationRequired: false, checkout: null }),

@@ -2277,7 +2277,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return {
             systemAppendBlocks: [...prompts?.inheritedBlocks ?? [], ...prompts?.sessionBlocks ?? []],
             disabledActionIds: listDisabledActionIdsForSurface('voice', createActionSettingsProvider({
-              scopeKey, getAccountSettings: () => settings, allowEnvironmentOverride: false,
+              scopeKey, getAccountSettings: () => settings,
             })),
             memoryRecallGuidanceEnabled: false,
           };

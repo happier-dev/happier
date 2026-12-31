@@ -309,7 +309,6 @@ function createHappierMcpToolRuntime(
     accountSettings: opts?.accountSettings ?? null,
     getAccountSettings: opts?.getAccountSettings ?? null,
     credentials,
-    sessionCredentials,
   });
   const sessionActionSettings = createSessionActionSettingsView(actionSettingsProvider,
     () => client.getMetadataSnapshot?.(), toolSurface, client.readCodingPromptBehavior);

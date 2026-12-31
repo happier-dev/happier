@@ -425,7 +425,7 @@ it.each(['native_refusal', 'raw_rpc', 'raw_rpc_text', 'requester_home', 'request
           checkDaemonOrigin: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials,
             machineId: 'machine', serverId: 'home', serverApiUrl: endpoint }),
         }),
-        actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings, allowEnvironmentOverride: false }),
+        actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
         // Artifact HTTP and native RPC are the substituted external boundaries.
         accountServerActionDeps: {
     homeDomainAction: async ({ actionId }) => {

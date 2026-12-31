@@ -287,7 +287,7 @@ it.each([false, true])('resolves the captured partial draft through Account plac
         await readFile(new URL(`../../../../packages/plugins/deploy-vercel/${resource.path}`, import.meta.url))])));
     const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
         runtimeOptions: { scopedActionRuntime: { credentials, savedSecretOperationContext: operationContext,
-            actionsSettingsProvider: createActionSettingsProvider({ accountSettings: snapshot.settings, allowEnvironmentOverride: false }) },
+            actionsSettingsProvider: createActionSettingsProvider({ accountSettings: snapshot.settings }) },
             externalActionHomeBinding: { serverId, serverIdentityId: serverId }, resolveCurrentMachineId: () => machineId },
         plugins: [{ manifest: vercel.manifest, files: { ...assetFiles, [requireDaemonEntrypoint(vercel.manifest)]: 'export function activate() {}' },
             instantiateCommittedModule: () => ({ activate: vercel.activate }) }],

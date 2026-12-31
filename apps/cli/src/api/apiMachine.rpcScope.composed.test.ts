@@ -623,7 +623,7 @@ describe('installed Machine filesystem requester custody', () => {
             sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: f.serverId,
             serverIdentityId: f.homeServerIdentityId, serverHttpBaseUrl: f.serverHttpBaseUrl,
             actionsSettingsProvider: createActionSettingsProvider({
-                accountSettings: accountSettingsParse({ actionsSettingsV1: actionsSettings }), allowEnvironmentOverride: false,
+                accountSettings: accountSettingsParse({ actionsSettingsV1: actionsSettings }),
             }),
             filesystemActionExecute: f.machine.createFilesystemActionExecutor(f.serverId) });
         f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },

@@ -1,17 +1,7 @@
-import { normalizeActionsSettingsV1, isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ActionId, ActionSettingsActionId, ActionSurfaces, ActionUiPlacement, ActionsSettingsV1 } from '@happier-dev/protocol';
+import type { ActionId, ActionSettingsActionId, ActionSurfaces, ActionUiPlacement } from '@happier-dev/protocol';
 import { createActionSettingsProvider, type RuntimeActionSettingsProvider } from './actionsSettingsProvider';
-import { readActionsSettingsOverrideFromEnv } from './actionsSettingsOverride';
-export { readActionsSettingsOverrideFromEnv } from './actionsSettingsOverride';
-
-export function resolveActionsSettingsWithEnvironmentOverride(
-  accountSettings: Readonly<Record<string, unknown>>,
-): ActionsSettingsV1 {
-  const environmentOverride = readActionsSettingsOverrideFromEnv();
-  if (environmentOverride) return environmentOverride;
-  return normalizeActionsSettingsV1(accountSettings.actionsSettingsV1);
-}
 
 export function isActionEnabled(
   actionId: ActionSettingsActionId,

@@ -382,7 +382,7 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
     const guest = createCliActionExecutorHarness({ token, credentials, mode: 'plain', ctx: null, sessionId: '', serverId: homeId,
         serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.example', externalActionMachineInstallationId: guestRow.installationId,
         externalActionMachineRequestPrivateKey: guestKeys.secretKey,
-        actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false, accountSettings: AccountSettingsSchema.parse({
+        actionsSettingsProvider: createActionSettingsProvider({ accountSettings: AccountSettingsSchema.parse({
             actionsSettingsV1: { v: 1, actions: { 'machines.setup.adminAccess.set': { approvalRequiredSurfaces: ['cli', 'ui'] },
                 'machines.agentIsolation.set': { approvalRequiredSurfaces: ['cli', 'ui'] } } },
         }) }),

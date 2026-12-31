@@ -213,7 +213,7 @@ async function createEventDemandFixture(params: Readonly<{
             ...(params.accountStorageDependencies ? { accountStorageDependencies: params.accountStorageDependencies } : {}),
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'server-event-demand', machineId }),
             ...(!params.unscoped ? { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({
-                getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false,
+                getAccountSettings: () => accountSettingsParse({}),
             }) } } : {}) },
     });
     observed.activeBeforeConfiguration = fixture.registry.activatedPluginIds.has(pluginId);

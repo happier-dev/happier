@@ -44,7 +44,6 @@ async function harness(durableApproval = false, observations?: Readonly<{
     readManifestActions(): void;
 }>) {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     let workers = ['a'];
     const effects: unknown[] = [];
     const reads: Array<Readonly<{ actionId?: string; sessionId?: string }>> = [];

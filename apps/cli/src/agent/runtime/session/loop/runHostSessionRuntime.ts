@@ -3338,7 +3338,6 @@ async function runHostedSessionRuntime(
   const nativeToolActionSettingsProvider = agentToolsDelivery === 'native_extension' || agentToolsDelivery === 'shell_bridge'
     ? agentActionSettingsProvider ?? (runtimeAuthority.accountCredentials ? createMcpActionSettingsProvider({
       credentials: runtimeAuthority.accountCredentials,
-      sessionCredentials: runtimeAuthority.sessionCredentials,
       authorityScope: runtimeAuthority.scope,
       accountSettings: effectiveRunnerMcpAccountSettings,
     }) : undefined)

@@ -187,7 +187,6 @@ describe('startHappyServer (MCP integration)', () => {
 
   beforeEach(() => {
     process.env = { ...env };
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     delete process.env.HAPPIER_MCP_SSE_KEEPALIVE_INTERVAL_MS;
     reloadConfiguration();
   });
@@ -364,13 +363,12 @@ describe('startHappyServer (MCP integration)', () => {
   });
 
   it('hides session-agent-disabled action-spec tools and rejects action_spec_get for disabled actions', async () => {
-    const prev = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    const accountSettings = accountSettingsParse({ actionsSettingsV1: {
       v: 1,
       actions: {
         'review.start': { enabled: true, disabledSurfaces: ['agent'], disabledPlacements: [] },
       },
-    });
+    } });
 
     const rpcHandlerManager = new RpcHandlerManager({
       scopePrefix: 'sess_mcp_disabled_1',
@@ -393,7 +391,7 @@ describe('startHappyServer (MCP integration)', () => {
       updateMetadata: () => {},
     };
 
-    const server = await startHappyServer(fakeClient);
+    const server = await startHappyServer(fakeClient, { accountSettings });
     let client: Client | null = null;
     try {
       client = new Client({ name: 'mcp-test-disabled', version: '1.0.0' }, { capabilities: {} });
@@ -413,8 +411,6 @@ describe('startHappyServer (MCP integration)', () => {
     } finally {
       await (client as any)?.close?.();
       server.stop();
-      if (prev === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = prev;
     }
   });
 

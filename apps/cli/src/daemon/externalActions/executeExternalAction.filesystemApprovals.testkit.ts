@@ -1,3 +1,4 @@
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -272,8 +273,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         source: { kind: 'command', command: `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 1000)"` } } } }));
   }
   await writeFile(join(directory, 'outside'), 'outside unchanged');
-  const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_MACHINE_RPC_WORKING_DIRECTORY',
-    'HAPPIER_ACTIONS_SETTINGS_V1']);
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_MACHINE_RPC_WORKING_DIRECTORY']);
   env.patch({ HAPPIER_HOME_DIR: join(directory, 'srv_n2'), HAPPIER_ACTIVE_SERVER_ID: 'srv_n2',
     HAPPIER_SERVER_URL: 'https://home.example.test',
     // A Machine-only shell uses the host's default directory, outside the
@@ -1192,7 +1192,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   });
   const resolveTarget = createDaemonExternalActionTargetResolver({ credentials });
   const settings = createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse(accountSettings),
-    allowEnvironmentOverride: false });
+    });
   const params = { token, credentials, sessionId: '', mode: 'plain' as const, ctx: null, serverId: 'srv_n2', serverIdentityId: homeId,
     serverHttpBaseUrl: 'https://home.example.test', actionsSettingsProvider: settings,
     externalActionMachineInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: privateKey };
@@ -1817,13 +1817,14 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       const serverFeaturesSnapshot = features ?? await api.getServerFeaturesSnapshot({ refresh: true });
       writeDaemonState({ pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test',
         httpPort: runtime.controlPort, controlToken: runtime.controlToken, machineId: target.machineId, accountId: 'account' });
-      // Standalone MCP receives its presentation policy through the command's environment snapshot.
-      env.patch({ HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify(accountSettings.actionsSettingsV1) });
-      const { mcp } = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => createExternalMcpServer({
-        credentials: cliCredentials, machineId: target.machineId,
-        ...(installedDaemon ? {} : { daemonControlTarget: null }),
-        serverFeaturesSnapshot,
-      }));
+      const { mcp } = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => {
+        publishAccountActionSettings(cliCredentials.token, settings.getActionsSettings());
+        return createExternalMcpServer({
+          credentials: cliCredentials, machineId: target.machineId,
+          ...(installedDaemon ? {} : { daemonControlTarget: null }),
+          serverFeaturesSnapshot,
+        });
+      });
       const client = new Client({ name: 'managed-service-stop', version: '1' });
       const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
       await mcp.connect(serverTransport); await client.connect(clientTransport);

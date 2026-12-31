@@ -596,7 +596,7 @@ describe('resolveEffectiveCodingPromptText', () => {
     { agentId: 'pi', toolDelivery: 'native_extension' },
     { agentId: 'claude', toolDelivery: 'native_mcp' },
   ] as const)('uses the Agent memory Action policy in $agentId Session instructions', async ({ agentId, toolDelivery }) => {
-    await withConfiguredDaemonTestHome({ prefix: 'coding-memory-policy-', env: { HAPPIER_ACTIONS_SETTINGS_V1: undefined } }, async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'coding-memory-policy-' }, async () => {
       try {
         await writeMemorySettingsToDisk({ enabled: true });
         for (const disabledSurface of ['agent', 'mcp'] as const) {

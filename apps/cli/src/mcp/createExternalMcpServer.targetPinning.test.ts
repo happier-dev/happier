@@ -110,8 +110,7 @@ describe('createExternalMcpServer target pinning', () => {
       const attacker = await startActionServer(attackerRequests);
       const updates = await createRequesterCurrentnessSocketHarness();
       process.env = { ...originalEnv, HAPPIER_HOME_DIR: homeDir,
-        HAPPIER_SERVER_URL: endpoint, HAPPIER_WEBAPP_URL: endpoint,
-        HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify({ v: 1, actions: { 'action.invoke': { enabled: true } } }) };
+        HAPPIER_SERVER_URL: endpoint, HAPPIER_WEBAPP_URL: endpoint };
       reloadConfiguration();
       const capturedServerId = configuration.activeServerId;
       await writeStoredCredentialsForServerId(capturedServerId, credentials);

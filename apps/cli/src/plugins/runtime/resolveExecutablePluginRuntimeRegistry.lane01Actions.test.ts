@@ -89,7 +89,6 @@ describe('installed external plugin Lane 01 Actions', () => {
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
         // Credential-scoped runtimes must ignore this unscoped environment
         // policy and consume the matching Account snapshot below.
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {} }));
         setActiveAccountSettingsSnapshot({
             source: 'network',
             settings: accountSettingsParse({

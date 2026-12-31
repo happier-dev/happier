@@ -247,7 +247,7 @@ describe('setSessionArchivedState', () => {
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({ actionsSettingsV1: {
         v: 1, actions: { 'session.archive': { enabled: true, disabledSurfaces: [] } },
         approvalWaivedSurfaces: { 'session.archive': ['agent'] },
-      } }), allowEnvironmentOverride: false }),
+      } }) }),
     }, {
       // Preserve the real archive -> Stop service path. Only its outbound
       // HTTP/Machine RPC boundaries above are substituted.

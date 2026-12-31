@@ -820,7 +820,7 @@ describe('deployment receipt Events through canonical admission', () => {
                     encryption: null,
                     credentialProvenance: 'stored_session',
                 },
-                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null, allowEnvironmentOverride: false }),
+                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null }),
             },
         } });
         try {

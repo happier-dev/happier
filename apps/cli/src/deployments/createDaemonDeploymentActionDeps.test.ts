@@ -1128,7 +1128,7 @@ describe('installed deployment storage and target composition', () => {
         const receiver = createCliActionExecutorFromCredentials({ credentials: receiverCredentials, machineId: 'machine-a',
             serverId: 'home', serverIdentityId: 'home', serverApiUrl: 'https://home.test', deploymentAction: deps.deploymentAction,
             pluginActionExecutionOwner: 'current_process', actionsSettingsProvider: createActionSettingsProvider({
-                accountSettings: accountSettingsParse({ actionsSettingsV1: settings }), allowEnvironmentOverride: false }) });
+                accountSettings: accountSettingsParse({ actionsSettingsV1: settings }) }) });
         const previousFetch = globalThis.fetch;
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
             String(input) === 'https://home.test/v1/features'
@@ -2044,7 +2044,7 @@ describe('installed deployment storage and target composition', () => {
                 ...(rootApproval ? { readDaemonRequesterWorkAttribution: () => projectDaemonRequesterWorkAttribution({
                     serverId: 'profile-home', custodianAccountId: 'owner', machineId: 'machine-a', installationId: 'installation-a' }, rootApprovalHomeUnavailable ? null : 'home') } : {}),
                 ...(sdkBackgroundObservation ? { scopedActionRuntime: { credentials,
-                    actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }) },
+                    actionsSettingsProvider: createActionSettingsProvider() },
                     externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'home' },
                     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine-a' }) } : {}),
                 actionFormConnectedAccounts: connectedAccounts }, plugins: [{
@@ -3987,7 +3987,7 @@ describe('installed deployment storage and target composition', () => {
                         happyHomeDir: runtime.happyHomeDir,
                         serverId: 'home', serverApiUrl: 'https://platform.test', serverIdentityId: 'home', machineId: 'machine-a',
                         pluginActionExecutionOwner: 'current_process',
-                        actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }),
+                        actionsSettingsProvider: createActionSettingsProvider(),
                         listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(runtime.registry, selection),
                         invokeContributedAction: invoke });
                     const machine = { id: 'machine-a', active: true, kind: 'persistent', revokedAt: null,

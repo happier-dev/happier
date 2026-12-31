@@ -972,7 +972,6 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
         });
         let registry: ResolvedExecutablePluginRuntimeRegistry | null = null;
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
         resetInMemoryAccountSettingsContextForTests();
         externalSessionsBoundary.readStoredCredentials.mockResolvedValue(
             credentials,

@@ -234,7 +234,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
       });
     }` } }],
     runtimeOptions: { ...(postDownloadRead ? { scopedActionRuntime: { credentials,
-      actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse(settings), allowEnvironmentOverride: false }) } } : {}),
+      actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse(settings) }) } } : {}),
       resolveCurrentMachineId: () => 'machine',
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeId }) },
   }) : null;

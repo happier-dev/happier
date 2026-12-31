@@ -67,13 +67,13 @@ describe('confidential continuation Artifact custody', () => {
   ] satisfies readonly { registrationKind: string; settlement: SecretFillSettlementV1 }[])(
     'retains $settlement.code through Action → Ask → $registrationKind continuation → Artifact read', async ({ registrationKind, settlement: targetSettlement }) => {
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_TOKEN',
-      'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', 'HAPPIER_ACCOUNT_SETTINGS_MODE', 'HAPPIER_ACTIONS_SETTINGS_V1']);
+      'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', 'HAPPIER_ACCOUNT_SETTINGS_MODE']);
     try {
       await withTempDir('happier-private-approval-production-', async homeDir => {
         const endpoint = 'https://private-approval-home.example.test';
         env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: endpoint, HAPPIER_WEBAPP_URL: endpoint,
           HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
-          HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined });
+          HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' });
         reloadConfiguration();
         const serverId = configuration.activeServerId;
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'alice',

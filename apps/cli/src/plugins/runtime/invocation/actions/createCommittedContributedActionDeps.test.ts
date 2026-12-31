@@ -1,3 +1,4 @@
+import { accountSettingsParse } from '@happier-dev/protocol';
 import { afterEach, expect, it, vi } from 'vitest';
 import { definePlugin, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
@@ -78,7 +79,6 @@ it('carries an admitted Automation Workflow through the committed plugin bridge'
 
 it.each([false, true])('keeps input-sensitive plugin effects discoverable and settles only mutation inputs (Session bound: %s)', async sessionBound => {
   vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-  vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
   const common = { title: 'Catalog effect fixture', dangerLevel: 'safe', scopes: ['global'],
     surfaces: ['cli'], inputSchema: { type: 'object', properties: { mode: { type: 'string' } },
       additionalProperties: false }, run: (input: JsonValue): JsonValue => {
@@ -224,9 +224,11 @@ it.each([
   { state: 'failed', human: true }, { state: 'succeeded', human: true },
 ] as const)('settles its admitted before-wait before entering a contributed handler: $state, human=$human', async ({ state, human }) => {
   vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-  vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', human ? JSON.stringify({ v: 1, actions: {
-    [formatQualifiedPluginActionId({ pluginId: 'example.committed-before', localId: 'effect' })]: { approvalRequiredSurfaces: ['cli'] },
-  } }) : '');
+  const settings = createActionSettingsProvider({ accountSettings: accountSettingsParse({
+    actionsSettingsV1: { v: 1, actions: human ? {
+      [formatQualifiedPluginActionId({ pluginId: 'example.committed-before', localId: 'effect' })]: { approvalRequiredSurfaces: ['cli'] },
+    } : {} },
+  }) }).getActionsSettings();
   let effects = 0;
   const authored = definePlugin({ id: 'example.committed-before', version: '1.0.0',
     entrypoints: { daemon: './daemon.mjs' }, actions: { effect: { title: 'Effect', dangerLevel: 'safe',
@@ -240,9 +242,7 @@ it.each([
       const loadResult = await loadInstalledPlugins({ happyHomeDir });
       return createResolvedContributionRegistry(projectLoadedPluginContributes({ loadResult, provenance: 'external',
         referenceGraph: admitPluginContributionGraph({ loadedPlugins: loadResult.loadedPlugins }) }));
-    }, runtimeOptions: { externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'home' },
-      scopedActionRuntime: { credentials: { token: 'fixture-plugin-before-token', encryption: null },
-        actionsSettingsProvider: createActionSettingsProvider() } },
+    }, runtimeOptions: { externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'home' } },
   }));
   const actionId = formatQualifiedPluginActionId({ pluginId: authored.manifest.id, localId: 'effect' });
   const skippedNotice = { code: 'action_automation_skipped', reason: 'machine_required',
@@ -290,6 +290,7 @@ it.each([
       action: { pluginId: authored.manifest.id, localId: 'effect' }, input: {},
     }, { surface: 'cli', authority: human ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' },
       actionRequestId: 'contributed-before', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
+      actionsSettings: settings,
       defaultSessionMachineId: 'machine' });
     expect(effects).toBe(state === 'failed' ? 0 : 1);
     expect(result).toMatchObject(state === 'failed'
@@ -303,7 +304,6 @@ it.each(['provider_request_failed', 'plugin_disabled', 'authentication_required'
   'admission_unavailable', 'approval_execution_outcome_unknown', 'action_failed'])(
   'preserves only the canonical published PluginError envelope across committed Action normalization (%s)', async code => {
   vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-  vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
   const reviewStartRefusal = code === 'action_failed';
   const causeCode = reviewStartRefusal ? 'target_missing'
     : code === 'approval_execution_outcome_unknown' ? 'present_user_required' : code;

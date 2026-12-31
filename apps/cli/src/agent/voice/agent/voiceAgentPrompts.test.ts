@@ -1,3 +1,5 @@
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { describe, expect, it } from 'vitest';
 import { buildVoiceAgentBootstrapPrompt, buildVoiceAgentSeededUserTurnPrompt, buildVoiceAgentUserTurnPrompt } from './voiceAgentPrompts';
 
@@ -53,8 +55,7 @@ describe('voiceAgentPrompts', () => {
   });
 
   it('filters disabled actions out of the embedded local voice system prompt', async () => {
-    const prev = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('policy-fixture', {
       v: 1,
       actions: {
         'review.start': { enabled: true, disabledSurfaces: ['voice'], disabledPlacements: [] },
@@ -68,8 +69,7 @@ describe('voiceAgentPrompts', () => {
       });
       expect(prompt).not.toContain('startReview');
     } finally {
-      if (prev === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = prev;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   }, 15_000);
 

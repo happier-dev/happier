@@ -229,7 +229,6 @@ describe('runtime Actions policy binding', () => {
   });
 
   it('keeps the native Agent bridge bound across separately dispatched tool calls', async () => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const publishToolPolicy = (scopeKey: string, enabled: boolean, settingsVersion = 1) => setActiveAccountSettingsSnapshot({
       scopeKey, settingsVersion, source: 'network', loadedAtMs: 1, settingsSecretsReadKeys: [],
       settings: accountSettingsParse({ actionsSettingsV1: {
@@ -275,7 +274,6 @@ describe('runtime Actions policy binding', () => {
   });
 
   it('refreshes the bound Account without adopting another active Account', () => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     publish('alice', 1, true);
     const provider = createActionSettingsProvider({ scopeKey: 'alice' });
     publish('alice', 2, false);
@@ -286,7 +284,6 @@ describe('runtime Actions policy binding', () => {
   });
 
   it('preserves callback precedence for callers without an Account scope', () => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     publish('alice', 1, false);
     let callbackSettings = accountSettingsParse({ actionsSettingsV1: {
       v: 1, actions: { 'session.message.send': { enabled: true } },

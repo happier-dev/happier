@@ -113,7 +113,6 @@ it.each(['ready', 'account-ready', 'mcp-ready', 'unavailable', 'bound', 'denied'
         actionsSettingsProvider: { getActionsSettings: () => settings,
             getAccountSettings: () => accountSettingsParse({}) } });
     const result = mcp ? await (async () => {
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(settings));
         const { mcp } = runWithServerHttpBaseUrl('https://pool-home.example.test', () => createExternalMcpServer({
             credentials, daemonControlTarget: null,
             serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},

@@ -1,3 +1,4 @@
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
@@ -292,8 +293,7 @@ async function createExecutableRegistry(params: Readonly<{
 
 describe('executeContributedAction', () => {
   it('fails closed before activation for disabled external and bundled contributed Actions', async () => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('contributed-action-settings-fixture', {
       v: 1,
       actions: {
         'acme.action.plugin/actions/disabled-action': { enabled: false },
@@ -332,14 +332,11 @@ describe('executeContributedAction', () => {
         expect(activateContributionsOnDemand).not.toHaveBeenCalled();
       }
     } finally {
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 
   it('enforces live API settings for a qualified contributed Action', async () => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     setActiveAccountSettingsSnapshot({
       source: 'network',
       settings: accountSettingsParse({
@@ -463,16 +460,12 @@ describe('executeContributedAction', () => {
       expect(handler).not.toHaveBeenCalled();
     } finally {
       resetActiveAccountSettingsSnapshotForTests();
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
     }
   });
 
   it('applies Off, Ask first, and Allowed settings to one running contributed Action', async () => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     // With no explicit environment override, each later Account revision is
     // consumed through the one active Account settings owner.
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     const publishActionsSettings = (actionsSettingsV1: unknown, settingsVersion: number): void => {
       setActiveAccountSettingsSnapshot({
         source: 'network',
@@ -579,14 +572,10 @@ describe('executeContributedAction', () => {
       expect(handler).toHaveBeenCalledOnce();
     } finally {
       resetActiveAccountSettingsSnapshotForTests();
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
     }
   });
 
   it.each(['agent', 'mcp', 'ui'] as const)('applies Off, Ask and Allowed to the real Channels setup remediation from %s', async (surface) => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     const qualifiedId = 'happier.channels/actions/connection/setup-remediate-v1';
     const publish = (settings: unknown, settingsVersion: number) => setActiveAccountSettingsSnapshot({
       source: 'network', settings: accountSettingsParse({ actionsSettingsV1: settings }), settingsVersion,
@@ -671,14 +660,11 @@ describe('executeContributedAction', () => {
       expect(await prepare()).toMatchObject({ result: { ok: true, result: { kind: 'ready' } } });
     } finally {
       await core.dispose(); await telegram.dispose(); resetActiveAccountSettingsSnapshotForTests();
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
     }
   });
 
   it('requires current intent for a safe contributed Action when Action settings require approval', async () => {
-    const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('contributed-action-settings-fixture', {
       v: 1,
       actions: {
         'acme.action.plugin/actions/settings-approval': { approvalRequiredSurfaces: ['cli'] },
@@ -723,8 +709,7 @@ describe('executeContributedAction', () => {
       });
       expect(handler).toHaveBeenCalledOnce();
     } finally {
-      if (previousSettings === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previousSettings;
+      resetActiveAccountSettingsSnapshotForTests();
     }
   });
 

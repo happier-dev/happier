@@ -137,7 +137,7 @@ it.each(['controller', 'alternate'] as const)('serves Environment alert-defaults
             externalActionHomeBinding: { serverId: profileId, serverIdentityId: 'srv_home' },
             resolveCurrentMachineId: () => machineId, resolveCurrentMachineExecutionOriginContext: async () => origin,
             scopedActionRuntime: { credentials, savedSecretOperationContext: operationContext, actionsSettingsProvider: createActionSettingsProvider({
-                getAccountSettings: () => null, allowEnvironmentOverride: false }) },
+                getAccountSettings: () => null }) },
         } });
         try {
             const handlers = new Map<string, RpcHandler>();

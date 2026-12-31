@@ -82,16 +82,15 @@ describe('Lane 10 Action feature availability', () => {
       settings: accountSettingsParse(rawSettings), rawSettings, settingsSecretsReadKeys: [], loadedAtMs: 1,
       promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
     try {
-      const provider = createMcpActionSettingsProvider({ sessionCredentials: { token: 'session-policy-fixture' } });
+      const provider = createMcpActionSettingsProvider({ authorityScope: 'session' });
       expect(provider.getAccountRoleOverrides()).toEqual({ status: 'ready',
         overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny' } } });
     } finally { resetActiveAccountSettingsSnapshotForTests(); }
   });
 
   it('retains a Session-only runtime approval waiver over ambient standalone CLI policy', () => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {} }));
     const params = {
-      sessionCredentials: { token: 'session-policy-fixture' },
+      authorityScope: 'session' as const,
       accountSettings: accountSettingsParse({ actionsSettingsV1: {
         v: 1, approvalWaivedSurfaces: { 'browser.view.open': ['agent'] },
       } }),

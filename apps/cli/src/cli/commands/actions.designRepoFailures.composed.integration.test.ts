@@ -246,7 +246,6 @@ it.each(['yes', 'no', 'headless', 'json'] as const)('presents the Design work cr
 });
 
 it('preserves repo failures and admits retained Explore and Keep best through public Design Actions and CLI JSON', async () => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', undefined);
     onTestFinished(() => {
         vi.unstubAllEnvs();
     });

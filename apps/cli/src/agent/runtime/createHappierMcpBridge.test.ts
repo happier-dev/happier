@@ -36,7 +36,6 @@ vi.mock('@/mcp/startHappyServer', () => ({
   startHappyServer: startHappyServerMock,
 }))
 
-const originalActionSettingsEnv = process.env.HAPPIER_ACTIONS_SETTINGS_V1
 const toolEnvironmentScope = createEnvKeyScope(['AGENT_BROWSER_IDLE_TIMEOUT_MS', 'PRIVATE_BRIDGE_ENV', 'HAPPIER_CLAUDE_MCP_DIRECT_HTTP'])
 
 describe('createHappierMcpBridge', () => {
@@ -51,7 +50,6 @@ describe('createHappierMcpBridge', () => {
   })
 
   beforeEach(() => {
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1
     toolEnvironmentScope.patch({ AGENT_BROWSER_IDLE_TIMEOUT_MS: undefined, PRIVATE_BRIDGE_ENV: undefined })
     vi.mocked(existsSync).mockReset()
     // The shipped holder is present (filesystem boundary); nothing else is.
@@ -62,11 +60,6 @@ describe('createHappierMcpBridge', () => {
 
   afterAll(() => {
     toolEnvironmentScope.restore()
-    if (originalActionSettingsEnv === undefined) {
-      delete process.env.HAPPIER_ACTIONS_SETTINGS_V1
-    } else {
-      process.env.HAPPIER_ACTIONS_SETTINGS_V1 = originalActionSettingsEnv
-    }
   })
 
   it('binds the Run absolute depth without borrowing its parent Session depth', async () => {

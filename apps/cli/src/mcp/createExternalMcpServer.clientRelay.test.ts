@@ -327,7 +327,6 @@ describe('standalone MCP client Action admission', () => {
     const artifactId = 'mcp-shareable-artifact';
     const settings = normalizeActionsSettingsV1({ v: 1, actions: {},
       approvalWaivedSurfaces: { 'artifact.public_link.create': ['mcp'] } });
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(settings));
     const publicShare = { id: 'mcp-public-share', subject: { kind: 'artifact', id: artifactId },
       expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
       createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
@@ -803,7 +802,6 @@ describe('standalone MCP client Action admission', () => {
     } });
     const waivedSettings = normalizeActionsSettingsV1(accountSettings.actionsSettingsV1);
     let reviewedSettings = normalizeActionsSettingsV1({ v: 1, actions: { 'usage.coach.dismiss': { approvalRequiredSurfaces: ['mcp'] } } });
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(waivedSettings));
     if (!SignedRootActionIdSchema.safeParse('usage.coach.dismiss').success) {
       throw new Error('Coach dismissal is not admitted by the existing signed Account vocabulary');
     }
@@ -1183,7 +1181,6 @@ describe('standalone MCP client Action admission', () => {
     daemon.listen(0, '127.0.0.1'); await once(daemon, 'listening');
     const address = daemon.address();
     if (!address || typeof address === 'string') throw new Error('Missing daemon address');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(normalizeActionsSettingsV1({ v: 1 })));
     const { mcp } = createExternalMcpServer({ credentials, machineId: 'controller',
       daemonControlTarget: { pid: process.pid, httpPort: address.port, controlToken: 'readiness-control' } });
     const client = new Client({ name: 'standalone-readiness', version: '1' });
@@ -1249,7 +1246,6 @@ describe('standalone MCP client Action admission', () => {
     home.listen(0, '127.0.0.1'); await once(home, 'listening');
     const address = home.address();
     if (!address || typeof address === 'string') throw new Error('Missing Home address');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(normalizeActionsSettingsV1({ v: 1 })));
     const { mcp } = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => createExternalMcpServer({
       credentials, machineId: 'controller', daemonControlTarget: null,
       serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) },

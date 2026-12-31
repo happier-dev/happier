@@ -820,7 +820,7 @@ describe('plugin install approval Artifact rejoin', () => {
             externalActionMachineInstallationId: receivingInstallation.installationId,
             isApprovalExecutionOriginCurrent, pluginActionExecutionOwner: 'current_process',
             actionsSettingsProvider: createActionSettingsProvider({
-              getAccountSettings: () => admitted.accountSettingsContext!.settings, allowEnvironmentOverride: false,
+              getAccountSettings: () => admitted.accountSettingsContext!.settings,
             }),
           }),
         });

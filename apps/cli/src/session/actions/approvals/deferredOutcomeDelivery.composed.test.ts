@@ -64,7 +64,7 @@ it.each(([
   await withConfiguredDaemonTestHome({ prefix: 'approval-result-delivery-', env: {
     HAPPIER_SERVER_URL: 'https://approval-home.test', HAPPIER_WEBAPP_URL: 'https://approval-home.test',
     HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
-    HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
+    HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
   } }, async () => {
   const { actionId, actionArgs, failed } = scenario;
   const actionResult = 'actionResult' in scenario ? DeploymentTeardownResultV1Schema.parse(scenario.actionResult) : { ok: true };
@@ -742,7 +742,7 @@ it('sends a result the computer could not hand over while its own connection was
   await withConfiguredDaemonTestHome({ prefix: 'approval-result-reconnect-', env: {
     HAPPIER_SERVER_URL: 'https://approval-home.test', HAPPIER_WEBAPP_URL: 'https://approval-home.test',
     HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
-    HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
+    HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
   } }, async () => {
     const { enqueueSessionPendingByMachineOnSocket } = await import('@/api/machine/enqueueSessionPendingByMachine');
     const serverId = configuration.activeServerId;

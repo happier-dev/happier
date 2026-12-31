@@ -58,9 +58,9 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
     resetInMemoryAccountSettingsContextForTests();
     __resetApplyAccountSettingsToProcessEnvStateForTests();
     envScope = createEnvKeyScope(['HAPPIER_ACCOUNT_SETTINGS_MODE', 'HAPPIER_SCM_INCLUDE_CO_AUTHORED_BY',
-      'HAPPIER_ACTIONS_SETTINGS_V1', 'HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON']);
+      'HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON']);
     envScope.patch({ HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_SCM_INCLUDE_CO_AUTHORED_BY: undefined,
-      HAPPIER_ACTIONS_SETTINGS_V1: undefined, HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON: undefined });
+      HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON: undefined });
   });
 
   afterEach(async () => {

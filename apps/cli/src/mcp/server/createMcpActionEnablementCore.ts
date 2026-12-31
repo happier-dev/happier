@@ -23,10 +23,9 @@ import {
 /** @deprecated Use the settings-owned ActionSettingsProvider outside MCP. */
 export type McpActionSettingsProvider = ActionSettingsProvider;
 
-/** Bind Session ingress to its admitted policy; standalone callers retain CLI precedence. */
+/** Bind MCP ingress to its Account or admitted Session policy. */
 export function createMcpActionSettingsProvider(params: NonNullable<Parameters<typeof createActionSettingsProvider>[0]> & Readonly<{
   credentials?: StoredCredentials | null;
-  sessionCredentials?: Pick<StoredCredentials, 'token'> | null;
   authorityScope?: 'account' | 'session';
 }> = {}): ActionSettingsProvider {
   const credentials = params.authorityScope === 'session' ? null : params.credentials;
@@ -38,8 +37,6 @@ export function createMcpActionSettingsProvider(params: NonNullable<Parameters<t
     // explicitly scoped invocation getters retain their admitted authority.
     getAccountSettings: credentials && !params.scopeKey ? undefined : params.getAccountSettings,
     scopeKey: params.scopeKey ?? (credentials ? resolveAccountSettingsScopeKeyForToken(credentials.token) : null),
-    allowEnvironmentOverride: params.sessionCredentials || params.credentials
-      ? false : params.allowEnvironmentOverride,
   });
 }
 

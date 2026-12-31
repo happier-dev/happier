@@ -48,7 +48,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
     'HAPPIER_WEBAPP_URL',
     'HAPPIER_TOKEN',
     'HAPPIER_ACCOUNT_SETTINGS_MODE',
-    'HAPPIER_ACTIONS_SETTINGS_V1',
   ]);
   let home = '';
   beforeEach(async () => {
@@ -61,7 +60,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
       HAPPIER_WEBAPP_URL: 'http://account.localhost',
       HAPPIER_TOKEN: undefined,
       HAPPIER_ACCOUNT_SETTINGS_MODE: 'never',
-      HAPPIER_ACTIONS_SETTINGS_V1: undefined,
     });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       features: {},

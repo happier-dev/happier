@@ -24,12 +24,9 @@ export function __resetApplyAccountSettingsToProcessEnvStateForTests(): void {
 
 export function readAccountSettingsEnvironmentOverrideKeys(environment: NodeJS.ProcessEnv): readonly string[] {
   const projection = projectionByEnvironment.get(environment);
-  return [
-    ...accountSettingsEnvironmentFields.flatMap(([field, key]) => (
-      typeof environment[key] === 'string' && environment[key] !== projection?.[field] ? [key] : []
-    )),
-    ...(typeof environment.HAPPIER_ACTIONS_SETTINGS_V1 === 'string' ? ['HAPPIER_ACTIONS_SETTINGS_V1'] : []),
-  ];
+  return accountSettingsEnvironmentFields.flatMap(([field, key]) => (
+    typeof environment[key] === 'string' && environment[key] !== projection?.[field] ? [key] : []
+  ));
 }
 
 export function applyAccountSettingsToProcessEnv(params: Readonly<{
