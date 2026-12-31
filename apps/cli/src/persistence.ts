@@ -1954,7 +1954,8 @@ async function updateAccountChangesCursors(updater: (current: AccountChangesCurs
   // Reuse the settings persistence owner's existing 5s lock admission / 10s stale
   // contract. CLI commands and session/daemon processes can update different scopes.
   return await withJsonOwnerFileLock({ lockPath: `${path}.lock`, timeoutMs: PERSISTENCE_LOCK_TIMEOUT_MS,
-    staleAfterMs: PERSISTENCE_STALE_LOCK_TIMEOUT_MS, errorCode: 'changes_cursor_lock_timeout' }, async () => {
+    staleAfterMs: PERSISTENCE_STALE_LOCK_TIMEOUT_MS, queueInProcess: true,
+    errorCode: 'changes_cursor_lock_timeout' }, async () => {
     const stored = readAccountChangesCursorsFile();
     const current = stored ?? readLegacyAccountChangesCursors();
     const next = updater(current);
