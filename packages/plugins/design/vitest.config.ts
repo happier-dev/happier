@@ -42,6 +42,6 @@ const merged = mergeConfig(rootConfig, defineConfig({
     },
 }));
 if (merged.test) {
-    merged.test.setupFiles = [];
+    merged.test.setupFiles = [fileURLToPath(new URL('./src/testkit/sandboxedFormSubmission.ts', import.meta.url))];
 }
 export default merged;

@@ -12,7 +12,6 @@ import {
 } from '../../testkit/designResults.js';
 import { insertChoice, openInsertPanel } from '../../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../../testkit/pricingWork.js';
-import { blockSandboxedFormSubmission } from '../../testkit/sandboxedFormSubmission.js';
 import german from '../../i18n/de.json';
 import { setDesignTranslations } from '../designText.js';
 import {
@@ -1667,7 +1666,6 @@ mix-blend-mode: ;`);
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(value(name), next);
       value(name).dispatchEvent(new Event('input', { bubbles: true }));
     });
-    const sandbox = blockSandboxedFormSubmission();
     try {
       await act(async () => row().click());
       expect(value('Dark').value).toBe('#9fd3b8');
@@ -1693,7 +1691,6 @@ mix-blend-mode: ;`);
         { modeId: 'dark', tokens: { '--sc-primary': '#a0b0c0' } },
       ]);
     } finally {
-      sandbox.dispose();
       await editor.unmount();
     }
   });
@@ -3276,7 +3273,6 @@ describe('Studio visible controls', () => {
     const onAddDarkMode = vi.fn();
     const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetTokens,
       place: { listProjects: async () => ({ projects: [], complete: true }), onRename: vi.fn(), onPlace: vi.fn(), onAddDarkMode } });
-    const sandbox = blockSandboxedFormSubmission();
     try {
       const head = editor.container.querySelector('.dce-rail.r .dce-ih .x')!;
       expect(head.querySelector('b')?.textContent).toBe('Pricing hero');
@@ -3298,7 +3294,7 @@ describe('Studio visible controls', () => {
         [{ modeId: 'light', tokens: { '--sc-brand-glow': '#808080' } }],
         { token: '--sc-brand-glow', modeId: 'light' },
       );
-    } finally { sandbox.dispose(); await editor.unmount(); }
+    } finally { await editor.unmount(); }
   });
 
   it('orders the Details foot like the card and lets a viewer draw only where the drawing reaches an agent', async () => {

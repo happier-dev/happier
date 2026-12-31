@@ -510,8 +510,6 @@ describe('Studio component library', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
     const dialog = host.querySelector(librarySheet)!;
-    // The hosted sandbox blocks the browser's native submit before React receives it.
-    dialog.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true });
     const save = button(dialog, 'Save to library');
     expect(save?.getAttribute('aria-disabled')).not.toBe('true');
     await act(async () => save!.click());
