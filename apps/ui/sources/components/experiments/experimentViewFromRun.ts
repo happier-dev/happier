@@ -21,6 +21,8 @@ const ruleSchema = z.object({
     conditions: z.array(conditionSchema), goodEnough: z.nullable(conditionSchema), aimFor: z.string(), repeats: z.number(), differentBeginning: z.boolean(),
     baseRevision: z.optional(z.string()),
     previous: z.nullish(z.object({ incumbent: z.optional(z.object({ round: z.optional(z.number()) })) })),
+    round: z.optional(z.number()),
+    leftOut: z.optional(z.object({ round: z.number(), reason: z.string() })),
 });
 const buildSchema = z.object({ idea: z.string(), change: z.string(), lesson: z.string() });
 /** Versions side by side have one rule, on the evaluation itself; a path admits its rule anew for every try. */
@@ -228,10 +230,16 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const chosen = comparison?.keepVersion !== undefined;
     const keptAttempt = keptVersion.status === 'kept' ? findAddressedAttempt(run, keptVersion.revision, run.best) : undefined;
     const checkedAttempt = findAddressedAttempt(run, checkedRevision, confirmation?.chosen?.source.invocation);
+    const leftOutRounds = new Set(run.attempts.flatMap((attempt) => {
+        const leftOut = read(ruleSchema, attempt.rule)?.leftOut;
+        if (leftOut) return [leftOut.round];
+        return attempt.question?.result === 'leave_out' ? [attempt.scope.index] : [];
+    }));
     // The best one so far is the choice while the evaluator's final result is still pending, and stays so for a person who ended the tries.
     const provisional = confirmed !== 'did_not_hold' && ((keptVersion.status === 'pending' && !isTerminalAutomationRunStateV3(run.state)) || (keptVersion.status !== 'kept' && isEndedByPerson(run)))
         ? compared ? run.attempts.find((attempt) => attempt.scope.index === comparison?.selectedIndex)
-            : findLast(run.attempts, (attempt) => read(evaluationSchema, attempt.evaluation)?.outcome === 'gain')
+            : findLast(run.attempts, (attempt) => read(evaluationSchema, attempt.evaluation)?.outcome === 'gain'
+                && !leftOutRounds.has(attempt.scope.index))
         : undefined;
     const best = keptAttempt ?? provisional;
     const bestId = best ? readExperimentAttemptId(best) : null;
@@ -254,6 +262,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const id = readExperimentAttemptId(attempt);
         const order = position + 1;
         const admitted = read(ruleSchema, attempt.rule);
+        const leftOut = leftOutRounds.has(attempt.scope.index);
         const build = read(buildSchema, attempt.build);
         const incumbent = admitted?.previous?.incumbent;
         const baseId = incumbent?.round === undefined ? null : byRound.get(incumbent.round) ?? null;
@@ -298,7 +307,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const kept = best === attempt;
         const didNotHold = isChecked && confirmed === 'did_not_hold';
         const unanswered = isChecked && confirmed === 'not_known' && keptVersion.status !== 'pending';
-        const outcome = didNotHold || (!kept && unanswered) ? 'not_confirmed'
+        const outcome = leftOut ? 'left_out'
+            : didNotHold || (!kept && unanswered) ? 'not_confirmed'
             : readOutcome(candidate, kept || (!compared && gain), value, baseValue, compared);
         const improved = compared ? candidate?.comparison === 'better' : gain;
         const conditionStatus = (id: string) => {

@@ -72,7 +72,7 @@ const readingReport = ({ value, revision, condition = latencyCondition }: Experi
 
 async function runExperimentCorrection(options: {
   inputs?: Record<string, WorkflowJsonValue>;
-  answerAfterRound?: 'continue' | 'finish';
+  answerAfterRound?: 'continue' | 'leave_out' | 'finish';
   runId?: string;
   samples: readonly ExperimentSample[];
   baselineCommand?: { exitCode: number; stdout: string };
@@ -264,11 +264,31 @@ describe('workflow loop outcomes', () => {
       .resolves.toMatchObject({ state: 'succeeded' });
     expect(ran).toEqual(['judge', 'matched']);
   });
+  it('leaves out the first better try and restarts the next builder from its admitted base', async () => {
+    const { result, projected, records, workspaces, builderInputs } = await runExperimentCorrection({
+      inputs: { maxTries: 2, afterRound: 'ask_me', boldness: 'careful' }, answerAfterRound: 'leave_out',
+      samples: [{ value: 3.4, revision: originalRevision },
+        { value: 1.8, revision: candidateRevision }, { value: 2.8, revision: 'c'.repeat(40) },
+        { value: 2.7, revision: 'c'.repeat(40) }],
+    });
+    expect(result.state).toBe('succeeded');
+    const gitWorkspaces = workspaces.filter(intent => intent.kind === 'git_worktree');
+    expect(gitWorkspaces.slice(0, 3)).toEqual([
+      expect.objectContaining({ baseRef: originalRevision }), expect.objectContaining({ baseRef: originalRevision }),
+      expect.objectContaining({ baseRef: originalRevision }),
+    ]);
+    expect(builderInputs[1]).not.toContain(candidateRevision);
+    expect(records.find(row => row.blockId === 'ask-me')).toMatchObject({ result: 'leave_out' });
+    expect(projected.attempts[0]?.rule?.result).not.toHaveProperty('leftOut');
+    expect(projected.attempts[1]?.rule?.result).toMatchObject({ leftOut: { round: 0 } });
+    expect(projected.best).toEqual(projected.attempts[1]?.readings[0]?.source.invocation);
+  });
+
   it.each(['continue', 'finish'] as const)('reopens an experiment parked after a round and honors %s', async (answerAfterRound) => {
     const { result, records, agentTurns } = await runExperimentCorrection({
       inputs: { maxTries: 2, afterRound: 'ask_me', boldness: 'careful' }, answerAfterRound,
       samples: [{ value: 3.4, revision: originalRevision },
-        { value: 4, revision: candidateRevision }, { value: 4.1, revision: 'c'.repeat(40) }],
+        { value: 1.8, revision: candidateRevision }, { value: 1.7, revision: 'c'.repeat(40) }],
     });
     expect(result.state).toBe('succeeded');
     expect(agentTurns).toEqual(answerAfterRound === 'continue' ? ['build', 'build'] : ['build']);

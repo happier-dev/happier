@@ -125,6 +125,7 @@ const workspaceVersion = lazyZodSchema(() => z.strictObject({
 }));
 const build = z.strictObject({ idea: z.string(), change: z.string(), lesson });
 const lessonFields = { recentLessons: z.array(lesson), olderLessons: lesson };
+const leftOut = z.strictObject({ round: count, reason: z.string() });
 const lessonsSchema = z.object(lessonFields);
 const earlier = lazyZodSchema(() => z.optional(z.nullable(z.object({
   incumbent: z.optional(workspaceVersion),
@@ -136,7 +137,9 @@ const admittedRuleSchema = lazyZodSchema(() => z.strictObject({
   beginning: z.enum(['careful', 'big_steps', 'from_scratch']),
   baseRevision: z.optional(z.string()),
   differentBeginning: z.boolean(),
+  round: z.optional(count),
   previous: earlier,
+  leftOut: z.optional(leftOut),
   note: z.optional(z.string()),
 }));
 
@@ -181,7 +184,8 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
   WorkflowVisitorReadInputV1Schema, WorkflowVisitorQuestionInputV1Schema, WorkflowVisitorDecisionInputV1Schema,
   WorkflowVisitorPermissionInputV1Schema, WorkflowVisitorRecordInputV1Schema, WorkflowVisitorFinishInputV1Schema,
   z.strictObject({
-    phase: z.literal('rule'), ...recipe(), previous: earlier, starting: earlier, misses: count, strikes: positive,
+    phase: z.literal('rule'), ...recipe(), previous: earlier, starting: earlier, priorRule: z.optional(admittedRuleSchema),
+    answer: z.optional(z.enum(['continue', 'leave_out', 'finish'])), round: z.optional(count), misses: count, strikes: positive,
     boldness: z.enum(['careful', 'big_steps', 'from_scratch']), note: z.optional(z.string()),
   }),
   z.strictObject({
@@ -459,9 +463,21 @@ export async function executeWorkflowExperimentV1(
   }
   if (input.phase === 'compare_index') return { index: input.index, revision: input.revision };
   if (input.phase === 'rule') {
-    const { phase: _phase, boldness, misses, strikes, previous, starting, ...recipe } = input;
-    const prior = previous === undefined ? starting : previous;
-    const admitted = { ...recipe, ...(prior === undefined ? {} : { previous: prior }) };
+    const { phase: _phase, boldness, misses, strikes, previous, starting, priorRule, answer, round, ...recipe } = input;
+    // The person didn't want to build on the last try: go on from the version it started from itself, with every lesson.
+    const leftOut = answer === 'leave_out' && priorRule?.round !== undefined ? {
+      round: priorRule.round,
+      reason: `The person looked at try ${priorRule.round + 1} and chose not to build on it, although it measured better.`,
+    } : undefined;
+    const latest = previous === undefined ? starting : previous;
+    const prior = leftOut ? {
+      ...(priorRule?.previous?.incumbent ? { incumbent: priorRule.previous.incumbent } : {}),
+      recentLessons: [...(latest?.recentLessons ?? []), leftOut.reason], olderLessons: latest?.olderLessons ?? '',
+    } : latest;
+    const admitted = { ...recipe, ...(prior === undefined ? {} : { previous: prior }),
+      ...(leftOut ? { leftOut } : {}),
+      ...(round === undefined ? {} : { round }),
+    };
     const differentBeginning = boldness === 'big_steps' && misses >= strikes;
     const baseRevision = differentBeginning || boldness === 'from_scratch' && !admitted.previous
       ? undefined : primaryReading(admitted.conditions, admitted.previous?.incumbent?.readings ?? [])?.source.revision;
@@ -485,7 +501,21 @@ export async function executeWorkflowExperimentV1(
         verdict: chosen.verdict?.absolute ?? { revision: 'admitted-experiment-rule', status: 'not_known', conditions: [] },
       }, compared.data.find(row => row.index === 0)?.readings ?? [], chosenRevision);
     }
-    const trial = input.trials?.at(-1);
+    const latest = input.trials?.at(-1);
+    const leftOutRounds = new Set((input.trials ?? []).flatMap(trial => {
+      if (!isObject(trial)) return [];
+      const rule = admittedRuleSchema.safeParse(trial['what-counts-now']).data;
+      return rule?.leftOut ? [rule.leftOut.round] : [];
+    }));
+    if (isObject(latest) && latest['ask-me'] === 'leave_out') {
+      const rule = admittedRuleSchema.safeParse(latest['what-counts-now']).data;
+      if (rule?.round !== undefined) leftOutRounds.add(rule.round);
+    }
+    const trial = [...(input.trials ?? [])].reverse().find(candidate => {
+      if (!isObject(candidate)) return false;
+      const rule = admittedRuleSchema.safeParse(candidate['what-counts-now']).data;
+      return rule?.round === undefined || !leftOutRounds.has(rule.round);
+    });
     if (!isObject(trial) || !isObject(trial.evaluate)) return {};
     const selected = admittedRuleSchema.safeParse(trial['what-counts-now']);
     const kept = workspaceVersion.safeParse(trial.evaluate.incumbent);

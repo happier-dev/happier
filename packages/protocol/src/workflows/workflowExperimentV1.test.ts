@@ -68,6 +68,67 @@ function experiment(input: unknown) {
 }
 
 describe('Experiment choice', () => {
+  it('restarts from the admitted base when the person leaves out a better try', async () => {
+    const base = comparisonVersion(0, 3.4);
+    const better = comparisonVersion(1, 1.8);
+    const rule = await experiment({ phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      misses: 0, strikes: 3, boldness: 'careful', round: 0, starting: {
+        recentLessons: [], olderLessons: '', incumbent: { readings: base.readings, round: 0, verdict: { revision: base.revision, status: 'not_met', conditions: [] } },
+      } });
+    const admitted = await experiment({ phase: 'evaluate', rule, round: 0, baseline: base.readings,
+      measurements: [{ results: { 'measure-evidence': better.readings[0] } }],
+      build: { idea: 'faster', change: 'faster', lesson: 'first lesson' } });
+    const nextRule = await experiment({ phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      misses: 0, strikes: 3, boldness: 'careful', round: 1, previous: admitted, priorRule: rule, answer: 'leave_out' });
+    expect(nextRule).toMatchObject({ previous: { incumbent: { readings: base.readings } }, leftOut: { round: 0 } });
+    expect(nextRule).not.toHaveProperty('previous.incumbent.readings.0.reading.value', 1.8);
+    expect(nextRule.previous.recentLessons).toEqual(['first lesson', nextRule.leftOut.reason]);
+
+    const second = comparisonVersion(2, 2.8);
+    const secondEvaluation = await experiment({ phase: 'evaluate', rule: nextRule, round: 1, baseline: base.readings,
+      measurements: [{ results: { 'measure-evidence': second.readings[0] } }],
+      build: { idea: 'steady', change: 'steady', lesson: 'second lesson' } });
+    expect(secondEvaluation).toMatchObject({ outcome: 'gain', strike: 'gain', incumbent: { readings: second.readings } });
+    const thirdRule = await experiment({ phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      misses: 0, strikes: 3, boldness: 'careful', round: 2, previous: secondEvaluation, priorRule: nextRule, answer: 'leave_out' });
+    const third = comparisonVersion(3, 3.0);
+    const thirdEvaluation = await experiment({ phase: 'evaluate', rule: thirdRule, round: 2, baseline: base.readings,
+      measurements: [{ results: { 'measure-evidence': third.readings[0] } }],
+      build: { idea: 'balanced', change: 'balanced', lesson: 'third lesson' } });
+    expect(thirdRule).toMatchObject({ previous: { incumbent: { readings: base.readings } }, leftOut: { round: 1 } });
+    expect(thirdEvaluation).toMatchObject({ outcome: 'gain', strike: 'gain', incumbent: { readings: third.readings },
+      comparison: { candidates: [{ comparison: 'better' }] } });
+  });
+
+  it('does not select a better try after the person leaves it out at the limit', async () => {
+    const base = comparisonVersion(0, 3.4);
+    const better = comparisonVersion(1, 1.8);
+    const rule = await experiment({ phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      misses: 0, strikes: 3, boldness: 'careful', round: 0 });
+    const evaluated = await experiment({ phase: 'evaluate', rule, round: 0, baseline: base.readings,
+      measurements: [{ results: { 'measure-evidence': better.readings[0] } }],
+      build: { idea: 'faster', change: 'faster', lesson: 'first lesson' } });
+    await expect(experiment({ phase: 'select', baseline: base.readings,
+      trials: [{ 'what-counts-now': rule, evaluate: evaluated, 'ask-me': 'leave_out' }] })).resolves.toEqual({});
+  });
+  it('carries the leave-out lesson when there was no earlier incumbent', async () => {
+    const better = comparisonVersion(1, 1.8);
+    const rule = await experiment({ phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      misses: 0, strikes: 3, boldness: 'careful', round: 0 });
+    const evaluated = await experiment({ phase: 'evaluate', rule, round: 0, baseline: [],
+      measurements: [{ results: { 'measure-evidence': better.readings[0] } }],
+      build: { idea: 'faster', change: 'faster', lesson: 'first lesson' } });
+    const nextRule = await experiment({ phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      misses: 0, strikes: 3, boldness: 'careful', round: 1, previous: evaluated, priorRule: rule, answer: 'leave_out' });
+    expect(nextRule).toMatchObject({ previous: { recentLessons: ['first lesson', nextRule.leftOut.reason] }, leftOut: { round: 0 } });
+    expect(nextRule).not.toHaveProperty('previous.incumbent.readings');
+  });
   it('reports an improvement short of the target without selecting it for confirmation', async () => {
     const versions = [comparisonVersion(0, 3.4), comparisonVersion(1, 2.4)];
     const compared = await experiment({ phase: 'evaluate_compared', conditions: [speed], repeats: 1,

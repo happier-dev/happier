@@ -14,6 +14,7 @@ import { describeExperimentHeadline } from './experimentCopy';
 import { readExperimentView, type ExperimentViewLabels } from './experimentViewFromRun';
 
 type Phase = Parameters<typeof executeWorkflowExperimentV1>[0];
+type AdmittedRule = Extract<Awaited<ReturnType<typeof executeWorkflowExperimentV1>>, { samples: unknown }>;
 type Measure = Extract<Extract<Phase, { phase: 'rule' }>['conditions'][number], { kind: 'measure' }>;
 type Scope = WorkflowProgressEnvelopeV1['invocationPath']['scope'];
 
@@ -158,6 +159,8 @@ function improve({
         return checked.starting;
     });
     let previous: Extract<Phase, { phase: 'rule' }>['previous'];
+    let priorRule: AdmittedRule | undefined;
+    let answer: 'leave_out' | undefined;
     const trials: ReturnType<typeof json>[] = [];
     let misses = 0;
     let round = 0;
@@ -173,9 +176,11 @@ function improve({
 
     async function admit(scope: Scope) {
         const ruleInput = WorkflowExperimentInputV1Schema.parse({
-            phase: 'rule', ...config, previous, starting: await starting, boldness: 'careful', misses, strikes: 3,
+            phase: 'rule', ...config, previous, starting: await starting, boldness: 'careful', misses, strikes: 3, round,
+            ...(priorRule ? { priorRule } : {}), ...(answer ? { answer } : {}),
         });
         const rule = await run.execute(ruleInput);
+        answer = undefined;
         run.row('what-counts-now', scope, { input: json(ruleInput), result: json(rule) });
         if (!rule || !('samples' in rule) || !rule.samples) throw new Error('Expected the experiment to admit a rule');
         return rule;
@@ -194,6 +199,7 @@ function improve({
             throw new Error('Expected the experiment to evaluate a try');
         }
         previous = { incumbent: 'incumbent' in result ? result.incumbent : undefined, recentLessons: result.recentLessons, olderLessons: result.olderLessons };
+        priorRule = rule;
         misses = result.outcome === 'gain' ? 0 : misses + 1;
         trials.push(json({ 'what-counts-now': rule, evaluate: result }));
         round++;
@@ -206,11 +212,15 @@ function improve({
     }
 
     /** The retained question after the last try, as the starter's own wait asks it. */
-    function ask(lifecycle: 'waiting_for_review' | 'completed') {
-        run.row('ask-me', [at('trials', round - 1)], { blockKind: 'wait', ...(lifecycle === 'completed' ? { result: 'finish' } : {}) }, lifecycle);
+    function ask(lifecycle: 'waiting_for_review' | 'completed', result: 'finish' | 'leave_out' = 'finish') {
+        run.row('ask-me', [at('trials', round - 1)], { blockKind: 'wait', ...(lifecycle === 'completed' ? { result } : {}) }, lifecycle);
     }
 
-    return { ...run, trial, frame, admit, confirm, ask };
+    function leaveOut() {
+        answer = 'leave_out';
+    }
+
+    return { ...run, trial, frame, admit, confirm, ask, leaveOut };
 }
 
 async function finish(run: ReturnType<typeof occurrence>, keptVersion?: unknown) {
@@ -328,6 +338,34 @@ describe('experiment Run page evidence', () => {
         await run.trial(samples(speed, 2.4), 'running');
         run.ask('waiting_for_review');
         expect(run.view('waiting_for_review')).toMatchObject({ asksAfterId: 'trials:0', current: null, end: null, bestId: 'trials:0', tries: [{ outcome: 'kept', value: 2.4 }] });
+    });
+
+    it('marks a left-out gain and starts the next try from the earlier base', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 1.8));
+        run.leaveOut();
+        await run.trial(samples(speed, 2.8));
+        const view = run.view('running');
+        expect(view.bestId).toBe('trials:1');
+        expect(view.tries.map(({ baseId, outcome, value }) => [baseId, outcome, value])).toEqual([
+            [null, 'left_out', 1.8], [null, 'kept', 2.8],
+        ]);
+        run.loop({ kind: 'exhausted', rounds: 2 });
+        await run.confirm(samples(speed, 2.7));
+        expect(run.view('succeeded').bestId).toBe('trials:1');
+    });
+
+    it('keeps a final left-out fact and the earlier best when the run is reopened', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 1.8));
+        await run.trial(samples(speed, 1.4));
+        run.ask('completed', 'leave_out');
+        run.loop({ kind: 'stop_condition', arm: 3 });
+        for (const state of ['running', 'succeeded'] as const) {
+            expect(run.view(state)).toMatchObject({ bestId: 'trials:0', tries: [
+                { outcome: 'kept', value: 1.8 }, { outcome: 'left_out', value: 1.4 },
+            ] });
+        }
     });
 
     it('says that the person ended it, not that the tries were used up', async () => {

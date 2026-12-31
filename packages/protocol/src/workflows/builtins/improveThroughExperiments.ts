@@ -116,6 +116,8 @@ const stopTrying: Extract<WorkflowCondition, { kind: 'any' }> = { kind: 'any', c
   ] },
 ] };
 const roundAnswer = result('ask-me');
+const priorAnswer = optional(result('ask-me', [], previous));
+const priorRule = optional(result('what-counts-now', [], previous));
 const comparison = result('evaluate', ['comparison']);
 const comparisonReason = result('evaluate', ['comparison', 'candidates', 0, 'reason']);
 const unresolvedGuard: WorkflowCondition = { kind: 'all', conditions: [
@@ -222,8 +224,8 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
       body: [
         {
           kind: 'action', id: 'what-counts-now', name: 'What counts now', actionId: WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1,
-          input: { phase: literal('rule'), ...recipe, previous: optional(result('evaluate', [], previous)),
-            starting: optional(result('read-baseline', ['starting'], outer(1))),
+          input: { phase: literal('rule'), ...recipe, round: { kind: 'iteration', field: 'index' }, previous: optional(result('evaluate', [], previous)),
+            priorRule, answer: priorAnswer, starting: optional(result('read-baseline', ['starting'], outer(1))),
             misses: { ...misses, producer: result('evaluate', [], previous).producer } },
         },
         {
@@ -257,19 +259,22 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
           kind: 'wait', id: 'ask-me', name: 'Ask me',
           document: document('Review the result of this round. Continue within the agreed limits or finish with the best version so far.'),
           input: [comparison],
-          choices: [{ id: 'continue', label: 'Continue' }, { id: 'finish', label: 'Finish with the best so far' }],
+          choices: [{ id: 'continue', label: 'Continue' }, { id: 'leave_out', label: 'Leave this one out' }, { id: 'finish', label: 'Finish with the best so far' }],
           // Only while another round can follow; otherwise there is nothing to answer.
           onlyWhen: { kind: 'all', conditions: [
             not(stopTrying),
             { kind: 'compare', operator: 'lt', left: { kind: 'iteration', field: 'position' }, right: input('maxTries') },
-            { kind: 'any', conditions: [unresolvedGuard, equals(input('afterRound'), 'ask_me')] },
+            { kind: 'any', conditions: [unresolvedGuard, { kind: 'all', conditions: [
+              equals(input('afterRound'), 'ask_me'), equals(result('evaluate', ['outcome']), 'gain'),
+            ] }] },
           ] },
         },
       ],
     },
     { kind: 'action', id: 'select-for-confirmation', name: 'Read the kept version', actionId,
       onlyWhen: { kind: 'any', conditions: [canCompare, { kind: 'all', conditions: [improving, hasBaseline] }] },
-      input: { phase: literal('select'), trials: optional(result('trials')), baseline: optional(result('baseline-repeats')),
+      input: { phase: literal('select'), trials: optional(result('trials')),
+        baseline: optional(result('baseline-repeats')),
         compared: optional(result('evaluate-compared')), compareRule: optional(result('compare-rule')) } },
     { ...repeat('confirmation-repeats', 'Repeat confirmation measurements', result('select-for-confirmation', ['selection', 'samples']), [
       { kind: 'action', id: 'confirm-reset', name: 'Reset the confirmation data', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
