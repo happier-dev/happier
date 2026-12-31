@@ -7,8 +7,11 @@ import { Server } from 'socket.io';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol/actions';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRpcCallError } from '@happier-dev/protocol/rpc/errors';
+import { SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import type { Socket } from 'socket.io-client';
@@ -16,6 +19,8 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '../../../../../ui/sources/dev/testkit/cleanup/standardCleanup';
+import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
+import { requestExplicitRunnerStop } from '@/agent/runtime/session/loop/runnerRuntimeDisposal';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -43,6 +48,12 @@ const uiExecutorPath = '../../../../../ui/sources/sync/ops/actions/defaultAction
 const { createDefaultActionExecutor }: { createDefaultActionExecutor(): {
     execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult>;
 } } = await import(uiExecutorPath);
+const workStopPath = '../../../../../ui/sources/components/sessions/work/selectedWorkStop';
+const storagePath = '../../../../../ui/sources/sync/domains/state/storage';
+const fixturesPath = '../../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
+const { executeSelectedWorkStop, retrySelectedWorkStopTargets } = await import(workStopPath);
+const { storage } = await import(storagePath);
+const { createSessionFixture, createPlainSessionByIdResponseFixture } = await import(fixturesPath);
 const { io } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
 
 describe('detached Run Stop through the UI Action and registered Machine RPC', () => {
@@ -155,12 +166,28 @@ describe('detached Run Stop through the UI Action and registered Machine RPC', (
             buildContext: async () => { throw new Error('Effectful capability discovery is unavailable'); },
         }).describe();
         let readCapability: () => Promise<unknown> = async () => readyCapability;
-        boundary.machine.mockImplementation(async ({ method, payload, machineId }) => {
+        const sessionId = 'work-stop-session';
+        const runner = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+        let activeTurn = 'A';
+        const cancelledTurns: string[] = [];
+        registerKillSessionHandler(runner, async () => await requestExplicitRunnerStop({
+            retireUndispatchedInput() {},
+            abortActiveTurn: async () => { cancelledTurns.push(activeTurn); },
+            disposeRuntime: async () => {},
+            requestTermination() {},
+        }));
+        let loseRunReply = false;
+        boundary.machine.mockImplementation(async ({ method, payload, machineId, onIssued }) => {
             expect(machineId).toBe('machine');
             // Capability discovery is the remote OS/tool boundary fixture. Its
             // real UI parser and V2 support decision remain in the path.
             if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return await readCapability();
-            return await callSocketRpc({ socket, target: { kind: 'machine', id: machineId }, method, params: payload, content: { mode: 'plain' } });
+            onIssued?.();
+            const result = await callSocketRpc({ socket, target: { kind: 'machine', id: machineId }, method, params: payload, content: { mode: 'plain' } });
+            if (loseRunReply && method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) {
+                throw createRpcCallError({ errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, error: 'Lost Run Stop reply' });
+            }
+            return result;
         });
         const executor = createDefaultActionExecutor();
         const context = { surface: 'ui', authority: 'present_user', serverId, executionRunTargetMachineId: 'machine' } as const;
@@ -202,10 +229,46 @@ describe('detached Run Stop through the UI Action and registered Machine RPC', (
         expect(await pendingStop).toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable' });
         readCapability = async () => readyCapability;
         expect(await get()).toMatchObject({ ok: true, result: { run: { status: 'running' } } });
-        const stopped = await executor.execute('execution.run.stop', { sessionId: null, runId: run.runId }, context);
-        expect(stopped).toEqual({ ok: true, result: { ok: true, status: 'cancelled' } });
-        if (!stopped.ok) throw new Error(stopped.errorCode);
-        expect(ExecutionRunStopResponseSchema.parse(stopped.result)).toEqual({ ok: true, status: 'cancelled' });
+        const session = createSessionFixture({ id: sessionId, serverId, active: true, latestTurnId: 'A',
+            latestTurnStatus: 'in_progress', runtimePlacement: { kind: 'home' },
+            metadata: { path: directory, host: 'fixture' } });
+        const sessionRead = () => ({
+            ...createPlainSessionByIdResponseFixture(session).session,
+            runtimePlacement: session.runtimePlacement, latestTurnId: session.latestTurnId,
+        });
+        homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: sessionRead() } });
+        homes.answer(serverId, `POST /v1/actions/${SESSION_STOP_ACTION_ID_V1}`, { select: async input => {
+            const request = ExternalActionRequestEnvelopeV1Schema.parse(input);
+            expect(request.input).toMatchObject({ sessionId });
+            expect(await runner.invokeLocal(RPC_METHODS.KILL_SESSION, {})).toEqual({ status: 'requested' });
+            // The Home's action transport loses the first runner response.
+            const execution = cancelledTurns.length === 1
+                ? { ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, error: 'Lost Stop reply', effectAttempted: true }
+                : { ok: true, result: { success: false, code: 'session_stop_requested', recovery: 'wait_for_inactive' } };
+            return { body: { v: 1, actionId: SESSION_STOP_ACTION_ID_V1, requestId: request.requestId, execution } };
+        } });
+        storage.setState({ sessions: { [sessionId]: session } });
+        const scope = { serverId, expectedAccountId: actorAccountId };
+        const sessionTarget = { ...scope, kind: 'session' as const, key: sessionId, sessionId };
+        const runTarget = { ...scope, kind: 'background_run' as const, key: run.runId, sessionId: null, runId: run.runId, machineId: 'machine' };
+        loseRunReply = true;
+        const first = await executeSelectedWorkStop({ targets: [sessionTarget, runTarget] });
+        expect(first.outcomes).toMatchObject([{ status: 'unconfirmed' }, { status: 'unconfirmed' }]);
+        expect(cancelledTurns).toEqual(['A']);
+        expect(managers.at(-1)?.get(run.runId)?.status).toBe('cancelled');
+
+        // The Agent's next turn has started before Work gets its updated row.
+        activeTurn = 'B';
+        loseRunReply = false;
+        const current = new Map([sessionTarget, runTarget].map(target => [target.key, target] as const));
+        const targets = retrySelectedWorkStopTargets(first.outcomes, (target: { key: string }) => current.get(target.key));
+        const retry = await executeSelectedWorkStop({ targets });
+        expect.soft(cancelledTurns).toEqual(['A']);
+        expect.soft(retry.outcomes).toMatchObject([{ status: 'done', target: { runId: run.runId } }]);
+
+        storage.setState({ sessions: { [sessionId]: { ...session, latestTurnId: 'B' } } });
+        await executeSelectedWorkStop({ targets: [sessionTarget] });
+        expect.soft(cancelledTurns).toEqual(['A', 'B']);
         expect(await executor.execute('execution.run.stop', { sessionId: null, runId: run.runId }, context))
             .toEqual({ ok: true, result: { ok: true, status: 'cancelled', outcome: 'already_finished' } });
         const observed = await get();

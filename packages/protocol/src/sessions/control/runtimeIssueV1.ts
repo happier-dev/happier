@@ -868,10 +868,12 @@ export function projectProviderSessionFailureCause(
 
 /** The source distinguishes native Agent sign-in refusals from Provider endpoint credentials. */
 export function readSessionRuntimeIssueNativeAuthAgentId(
-  issue: Pick<SessionRuntimeIssueV1, 'code' | 'source' | 'agentId'> | null | undefined,
+  issue: Pick<SessionRuntimeIssueV1, 'code' | 'source' | 'agentId' | 'failureCause'> | null | undefined,
 ): string | null {
   return issue?.source === 'auth_error'
-    && (issue.code === 'provider_endpoint_auth_required' || issue.code === 'codex_refresh_free_auth_unsupported')
+    && (issue.code === 'provider_endpoint_auth_required'
+      || issue.code === 'codex_refresh_free_auth_unsupported'
+      || (issue.code === 'acp_turn_failed' && issue.failureCause?.failureReason === 'authentication_required'))
     ? issue.agentId || null : null;
 }
 

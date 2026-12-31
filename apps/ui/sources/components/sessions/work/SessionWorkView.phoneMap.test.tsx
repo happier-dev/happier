@@ -2073,7 +2073,7 @@ describe('Work selected controls', () => {
         }
     }, 180_000);
 
-    it('retries only the unconfirmed helper and waits for the stopped row before going on', async () => {
+    it('keeps a Session Stop unconfirmed across the next turn and waits for the stopped row before going on', async () => {
         const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
         const { ExternalActionRequestEnvelopeV1Schema, getActionSpec } = await import('@happier-dev/protocol/actions');
         const { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
@@ -2190,9 +2190,23 @@ describe('Work selected controls', () => {
             await act(async () => stopRelease.resolve());
             await waitForHomeGovernance(() => expect(controls.records.get(keys[1])?.status).toBe('unconfirmed'));
             expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))?.kind).toBe('no_answer');
-            expect(controls.retryable(keys).map(target => target.key)).toEqual([keys[1]]);
+            expect(controls.retryable(keys)).toEqual([]);
             await act(async () => controls.retry(keys));
-            await waitForHomeGovernance(() => expect(controls.records.get(keys[1])?.status).toBe('refused'));
+            expect(stops.filter(id => id === 'beta')).toHaveLength(1);
+            await act(async () => {
+                beta = { ...beta, ...workingTurn(), latestTurnId: 'beta-B' };
+                apply();
+            });
+            await waitForHomeGovernance(() => expect(controls.records.get(keys[1])).toMatchObject({
+                status: 'unconfirmed', stopTurnId: 'beta-A',
+            }));
+            expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))?.kind).toBe('no_answer');
+            const currentBeta = stopTarget(keys[1]);
+            if (!currentBeta) throw new Error('Missing Stop for the current helper');
+            await act(async () => controls.stop([currentBeta]));
+            await waitForHomeGovernance(() => expect(controls.records.get(keys[1])).toMatchObject({
+                status: 'refused', stopTurnId: 'beta-B',
+            }));
             expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))).toEqual({
                 kind: 'refused', reason: 'errors.permissionDenied',
             });

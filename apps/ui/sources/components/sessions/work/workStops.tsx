@@ -336,14 +336,16 @@ function hasWorkingHelper(rows: ReadonlyMap<string, WorkItem>, except: ReadonlyS
 }
 
 /** A pushed end settles a pending or lost reply only for the work originally asked to stop. */
-function observeWorkStop(lead: SelectedWorkStopLead, item: WorkItem | undefined, record: WorkStopRecord): WorkStopRecord | null {
+function observeWorkStop(lead: SelectedWorkStopLead, item: WorkItem | undefined, record: WorkStopRecord): WorkStopRecord {
     if (!isBeingStopped(record) && record.status !== 'unconfirmed') return record;
     if (!item) return record;
     const { target } = record;
     if (target.kind === 'session') {
         const session = readWorkSession(lead, item);
         if (!session || session.id !== target.sessionId) return record;
-        if (record.stopTurnId && session.latestTurnId && record.stopTurnId !== session.latestTurnId) return null;
+        if (record.stopTurnId && session.latestTurnId && record.stopTurnId !== session.latestTurnId) {
+            return record.status === 'unconfirmed' ? record : { ...record, status: 'unconfirmed' };
+        }
         if (item.status.state !== 'stopped') return record;
     } else {
         if ((item.open.kind !== 'agent_activity' && item.open.kind !== 'workflow_run')
@@ -527,8 +529,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             const next = observeWorkStop(lead, rows.get(key), result);
             if (next === result) continue;
             observed ??= new Map(latest.current);
-            if (next) observed.set(key, next);
-            else observed.delete(key);
+            observed.set(key, next);
         }
         if (observed) {
             latest.current = observed;

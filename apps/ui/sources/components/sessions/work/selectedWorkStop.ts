@@ -145,7 +145,9 @@ export function retrySelectedWorkStopTargets(
     outcomes: readonly SelectedWorkStopOutcome[],
     resolveCurrentTarget: (target: SelectedWorkStopTarget) => SelectedWorkStopTarget | null | undefined,
 ): SelectedWorkStopTarget[] {
-    return selectRetryTargets(outcomes, target => resolveCurrentWorkStopTarget(target, resolveCurrentTarget(target)));
+    // A Session-only Stop can reach a later turn. Only a fresh selection may do that.
+    return selectRetryTargets(outcomes, target => target.kind === 'session'
+        ? undefined : resolveCurrentWorkStopTarget(target, resolveCurrentTarget(target)));
 }
 
 /** Use the current owner address only when it still refers to the same selected effect. */

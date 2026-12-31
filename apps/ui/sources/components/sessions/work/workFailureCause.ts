@@ -63,8 +63,8 @@ export function readWorkSessionFailure(issue: SessionRuntimeIssueV1, diagnostic?
     if (!generalKey) return undefined;
     // An Agent's own sign-in is one for each Agent and computer.
     const signedOut = issue.teamCredential ? null : readSessionRuntimeIssueNativeAuthAgentId(issue);
-    const key = signedOut ? JSON.stringify(['sign_in', signedOut, home.machineId ?? null]) : generalKey;
     const signIn = createSessionAgentSignInRoute(issue, home.machineId, home.serverId);
+    const key = signedOut ? JSON.stringify(['sign_in', signedOut, home.machineId ?? null, signIn]) : generalKey;
     const presented = presentSessionRuntimeIssue(issue, { sessionRestart: 'unavailable' });
     const reason = diagnostic?.code === issue.code && diagnostic.occurredAt === issue.occurredAt
         ? readUnexplainedTurnReason(presented, diagnostic) : null;
