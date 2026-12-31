@@ -318,6 +318,8 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Agent edit proposals waiting for a person. */
   proposals?: readonly DesignProposalReviewItem[];
   initialProposalId?: string;
+  /** The proposal that answers an Ask on `from`. A person reviewing `from` moves on to it once, when it arrives. */
+  continuedProposal?: Readonly<{ from: string; to: string }>;
   onReviewProposalChange?: (ref: DesignProposalReviewItem['ref'] | undefined) => void;
   onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
   onAskForAnotherChange?: (proposal: DesignProposalReviewItem, text: string) => Promise<DesignCommentSubmissionResult | undefined>;
@@ -784,6 +786,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   useEffect(() => {
     if (props.initialProposalId) setReviewId(props.initialProposalId);
   }, [props.initialProposalId]);
+  const { from: continuedFrom, to: continuedTo } = props.continuedProposal ?? {};
+  useEffect(() => {
+    if (continuedFrom && continuedTo) setReviewId(current => current === continuedFrom ? continuedTo : current);
+  }, [continuedFrom, continuedTo]);
   const reviewing = reviewId ? props.proposals?.find((proposal) => proposal.id === reviewId) ?? null : null;
   const reviewedRef = reviewing?.ref;
   const { onReviewProposalChange } = props;

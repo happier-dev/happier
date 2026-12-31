@@ -2235,10 +2235,6 @@ describe('hosted Design editor mounted observation', () => {
             expect(openSideChat).toHaveBeenCalledOnce();
             await act(async () => changed());
             await settle();
-            const adjustment = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')]
-                .find(item => item.textContent?.includes('proposed a change'));
-            expect(adjustment).toBeDefined();
-            await act(async () => adjustment!.click());
         }
         await press('Accept');
         if (reworded) expect(executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.proposalsDecide)?.[1]).toMatchObject({

@@ -390,9 +390,6 @@ it.each(['renamed', 'redrawn'] as const)('reviews a proposal that arrives after 
         const followUp = { ...(offered.input as Record<string, JsonValue>), ...change('Shorter peer copy') } as Invocation;
         await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: followUp as JsonValue,
             result: await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, followUp) as JsonValue }));
-        const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')].find(item => item.textContent?.includes('proposed a change'));
-        expect(next).toBeDefined();
-        await act(async () => next!.click());
         await view.press('Accept');
         expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Shorter peer copy' });
         return;
@@ -448,9 +445,6 @@ it.each(['untouched badge', 'replaced badge'] as const)('retires the unused prod
         const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, adjustment as Invocation) as { message: { messageRef: ProposalRef } };
         await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: adjustment as JsonValue, result }));
         parent = result.message.messageRef;
-        const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')]
-            .find(item => item.textContent?.includes('proposed a change'))!;
-        await act(async () => next.click());
         expect(view.review()).toContain(`Why ${resultText}`);
     }
     const kept = composer.attachments[0]!;
@@ -530,9 +524,6 @@ it.each(['card', 'copy'])('describes the reviewed frame and layer %s when asking
         result: await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, proposed) as JsonValue }));
     expect(reads()).toBe(before);
     expect(home.revisions.get(ref.artifactId)).toEqual(revision);
-    const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')].find(item => item.textContent?.includes('proposed a change'));
-    expect(next).toBeDefined();
-    await act(async () => next!.click());
     expect(view.review()).toContain('Why Second idea');
     await view.press('Accept');
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'First frame' });
@@ -614,9 +605,6 @@ it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declin
         } else {
             await act(async () => listed());
         }
-        const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')].find(item => item.textContent?.includes('proposed a change'));
-        expect(next).toBeDefined();
-        await act(async () => next!.click());
         expect(view.review()).toContain('Why Second idea');
     }
     if (state === 'peer-declined adjustment') {
@@ -632,4 +620,34 @@ it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declin
     expect(openSideChat).toHaveBeenCalledTimes(openedChats + 1);
     expect(actions()).toEqual([DESIGN_ACTION_IDS.edit]);
     expect(home.revisions.get(ref.artifactId)).toEqual(revision);
+});
+
+it('advances the reviewed proposal when its requested adjustment arrives', async () => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
+    onTestFinished(home.dispose);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+    let notify!: (event: MountedAction) => void;
+    const view = surface();
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+        executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        initialProposalRef: first.firstMessage.messageRef, refinement: true,
+        hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}),
+            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+    }); });
+    expect(view.review()).toContain('Why Opening idea');
+
+    await view.askAgain('Make it shorter.');
+    const firstSent = home.sends.at(-1)!;
+    const firstDelivered = await home.resolveAttachment(firstSent.input.attachments![0]!);
+    expect(JSON.parse(firstDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: first.firstMessage.messageRef });
+
+    const adjustment = { ...change('Shorter'), target: target(), parentMessageRef: first.firstMessage.messageRef };
+    const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, adjustment as Invocation) as { message: { messageRef: ProposalRef } };
+    await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: adjustment as JsonValue, result }));
+
+    await view.askAgain('Use a stronger verb.');
+    const secondSent = home.sends.at(-1)!;
+    const secondDelivered = await home.resolveAttachment(secondSent.input.attachments![0]!);
+    expect(JSON.parse(secondDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: result.message.messageRef });
 });

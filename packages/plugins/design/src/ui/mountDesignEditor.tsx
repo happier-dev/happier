@@ -3339,10 +3339,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       </DesignDiscussionDemand.Provider>);
       return;
     }
+    const proposalId = (ref: DesignProposalReviewItem['ref']) => `${ref.discussion.discussionId}:${ref.messageId}`;
     const editor = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
         <DesignCanvasEditor
-          initialProposalId={initialProposal ? `${initialProposal.discussion.discussionId}:${initialProposal.messageId}` : undefined}
+          initialProposalId={initialProposal ? proposalId(initialProposal) : undefined}
+          continuedProposal={continuation?.adjustment ? { from: proposalId(continuation.ref), to: proposalId(continuation.adjustment) } : undefined}
           work={displayWork}
           useLinkedPhotoHotlinks={!input.frozenPreview}
           repoTokenModes={repoTokenModes}
