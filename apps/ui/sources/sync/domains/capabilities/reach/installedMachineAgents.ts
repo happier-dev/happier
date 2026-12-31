@@ -11,7 +11,7 @@ export function readInstalledMachineAgentInventory(
   published: PublishedMachineAgentInventory,
   cached: MachineAgentsSnapshot | undefined,
   definitionIds?: readonly string[],
-): Readonly<{ agentIds: readonly string[]; complete: boolean }> {
+): Readonly<{ agentIds: readonly string[]; rosterKnown: boolean; complete: boolean }> {
   const ids = published?.installedAgentIds ?? (cached?.agents ?? [])
     .filter(agent => agent.installed).map(agent => agent.agentId);
   const requiresDefinition = (agentId: string) => !BackendTargetRefV2Schema.safeParse({ kind: 'backend', backendId: agentId }).success;
@@ -26,9 +26,11 @@ export function readInstalledMachineAgentInventory(
   ])];
   const configuredKnown = carriers.length === 0 || definitionIds !== undefined && definitionIds.every(definitionId =>
     configured.some(({ agent }) => agent.definitionId === definitionId && !agent.unavailableReason));
+  const rosterKnown = published !== undefined || cached?.lastCheckedAt != null;
   return {
     agentIds: published && agentIds.length === ids.length && agentIds.every((agentId, index) => agentId === ids[index]) ? ids : agentIds,
-    complete: (published !== undefined || cached?.lastCheckedAt != null) && configuredKnown,
+    rosterKnown,
+    complete: rosterKnown && configuredKnown,
   };
 }
 

@@ -4,6 +4,10 @@ import { act, createMachineFixture, createRenderCommitCounter, flushHookEffects,
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
     installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createSeededSkillsAccountHome } from '@/dev/testkit/harness/skillsSurfaceHarness';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
     ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -572,3 +576,93 @@ it('retains native incomplete Home inventory coverage even when the Plugin censu
     expect(rpc.state.requests).toHaveLength(0);
     await hook.unmount();
 });
+
+
+it.each(['account', 'unpublished', 'machine', 'project', 'offline'] as const)(
+    'reports and recovers custom Agent inventory coverage in the %s view', async view => {
+        const definition = { id: 'review', name: 'review', title: 'Review Agent',
+            launch: { kind: 'npm', package: 'fixture', version: '1.0', args: [] }, env: {}, createdAt: 1, updatedAt: 1 };
+        const { agentId } = buildConfiguredAcpAgentSelectionV1(definition.id);
+        const machine = createMachineFixture({
+            id: `review-computer-${view}`, active: view !== 'offline', activeAt: view === 'offline' ? 1 : Date.now(),
+            metadata: { ...createMachineFixture().metadata!,
+                ...(view !== 'unpublished' ? { agentInventory: { checkedAt: 1, installedAgentIds: [agentId] } } : {}) },
+        });
+        const home = await createSeededSkillsAccountHome(account, { machines: [machine], skills: [{ id: 'review-skill' }] });
+        const { scope } = home;
+        account.home.answer(home.serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
+            content: { t: 'plain', v: { v: 1, definitions: [definition] } } } });
+        account.home.answer(home.serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
+            content: { t: 'plain', v: { v: 1, servers: [{ id: 'saved-mcp', name: 'saved', title: 'Saved MCP', transport: 'stdio',
+                stdio: { command: 'server', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] } } } });
+        rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({
+            protocolVersion: 1, projection: { v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, actionsById: {},
+                familiesById: {}, resourcesById: {}, settingsById: {}, diagnostics: [] },
+        }));
+        let probeFails = view === 'machine';
+        rpc.intercept(RPC_METHODS.CAPABILITIES_DETECT, () => ({ protocolVersion: 1, results: {
+            'tool.acpAgentInventory': probeFails
+                ? { ok: false, checkedAt: 1, error: { code: 'probe_failed', message: 'Unavailable' } }
+                : { ok: true, checkedAt: 2, data: { items: [{
+                    agentId, definitionId: definition.id, title: definition.title, installed: true, managed: true,
+                    fit: { kind: 'can_run', via: 'npm' }, version: '1', latestVersion: '1',
+                    update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'status_only' },
+                    platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null },
+                    dependencies: [],
+                }] } },
+        } }));
+        const input: StoreInstalledInput = {
+            scope, projectKey: view === 'project' ? 'review-project' : null,
+            machine: view === 'machine' || view === 'offline' ? { serverIdentityId: scope.serverId, machineId: machine.id } : null,
+        };
+        if (input.projectKey) await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [{
+            id: 'review-checkout', serverId: scope.serverId, machineId: machine.id, rootPath: '/work/review',
+            projectKey: input.projectKey, label: 'Review', createdAtMs: 1,
+        }] }));
+        const hook = await renderHook(() => {
+            const admitted = useInstalledScope(input);
+            const demand = { presented: true };
+            return {
+                mcp: storeKinds.mcpServer.useInstalled(input, demand, admitted),
+                skill: storeKinds.skill.useInstalled(input, demand, admitted),
+                agent: storeKinds.agent.useInstalled(input, demand, admitted),
+            };
+        });
+        onTestFinished(() => hook.unmount());
+        const coverage = () => Object.values(hook.getCurrent()).map(family => family.coverage);
+        const probes = () => rpc.state.requests.filter(request => request.method === RPC_METHODS.CAPABILITIES_DETECT);
+        await vi.waitFor(() => expect(coverage()).not.toContain('loading'));
+        expect(coverage().every(reason => reason === 'available' || (typeof reason === 'object' && 'partial' in reason))).toBe(true);
+        expect(probes()).toHaveLength(0);
+
+        if (!input.machine && !input.projectKey) {
+            expect(hook.getCurrent().agent.rows).toMatchObject([{ subject: 'definition', native: { id: definition.id } }]);
+            expect(hook.getCurrent().mcp.rows).toHaveLength(1);
+            expect(hook.getCurrent().skill.rows.some(row => row.native.skillId === 'review-skill')).toBe(true);
+            expect(coverage()).toEqual(['available', 'available', view === 'unpublished' ? { partial: expect.anything() } : 'available']);
+            return;
+        }
+
+        expect(coverage()).toEqual(Array(3).fill({ partial: expect.anything() }));
+        const retryCoverage = async () => {
+            const retries = Object.values(hook.getCurrent()).map(family => family.continuation);
+            expect(retries).toEqual(Array(3).fill(expect.any(Function)));
+            await act(async () => { await Promise.all(retries.map(retry => retry?.())); });
+        };
+        if (probeFails) {
+            await retryCoverage();
+            expect(coverage()).toEqual(Array(3).fill({ partial: expect.anything() }));
+            expect(probes().map(request => request.machineId)).toEqual([machine.id]);
+            probeFails = false;
+        }
+        await retryCoverage();
+        if (view === 'offline') {
+            expect(coverage()).toEqual(Array(3).fill({ partial: expect.anything() }));
+            expect(probes()).toHaveLength(0);
+        } else {
+            expect(coverage()).toEqual(Array(3).fill('available'));
+            expect(hook.getCurrent().agent.rows).toMatchObject([{ subject: 'machineAgent', native: agentId, machineIds: [machine.id] }]);
+            expect(probes().map(request => request.machineId)).toEqual(view === 'machine' ? [machine.id, machine.id] : [machine.id]);
+        }
+    },
+);

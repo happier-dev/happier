@@ -177,7 +177,7 @@ function observe(input: Readonly<{ lifetime: ServerAccountScopeLifetime; machine
 }
 
 /** Shared inventory/selected-Agent refresh; the credential lifetime, never focused Home, owns transport. */
-export async function refreshMachineAgents(input: Readonly<{ serverId: string; machineId: string; accountLifetime: ServerAccountScopeLifetime; agentId?: string; definitionId?: string; target?: MachineAgentInventoryTargetV1; force?: boolean; signal?: AbortSignal; retryWhileObserved?: AbortSignal; /** Set by a caller that shows no newer version, so it waits for none. */ skipLatestVersion?: true }>): Promise<void> {
+export async function refreshMachineAgents(input: Readonly<{ serverId: string; machineId: string; accountLifetime: ServerAccountScopeLifetime; agentId?: string; definitionId?: string; target?: MachineAgentInventoryTargetV1; force?: boolean; /** Retry the capabilities probe while retaining normal Machine availability and catalog freshness. */ forceProbe?: true; signal?: AbortSignal; retryWhileObserved?: AbortSignal; /** Set by a caller that shows no newer version, so it waits for none. */ skipLatestVersion?: true }>): Promise<void> {
     const lifetime = input.accountLifetime;
     if (input.signal?.aborted || !lifetime.isCurrent() || lifetime.scope.serverId !== input.serverId) return;
     readMachineAgentsForScope(lifetime, input.machineId);
@@ -227,10 +227,11 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
     // Cold definitions acquire jobs only after their actual catalog admission.
     const refreshInstallJobs = () => ensureMachineAgentInstallJobs({ ...lifetime.scope, machineId: input.machineId },
         { signal: input.signal }).catch(() => {});
+    const forceProbe = input.force || input.forceProbe;
     const refreshCapabilities = (request: ReturnType<typeof buildMachineAgentsDetectRequest>) => {
         const args = { machineId: input.machineId, serverId: input.serverId, accountLifetime: lifetime, signal: input.signal,
             retryWhileObserved: input.retryWhileObserved, cacheKeySalt: capabilitySalt(lifetime, revision), request };
-        return input.force ? prefetchMachineCapabilities(args)
+        return forceProbe ? prefetchMachineCapabilities(args)
             : prefetchMachineCapabilitiesIfStale({ ...args, staleMs: AUTH_PROBE_STALE_MS });
     };
     await Promise.all([
@@ -244,7 +245,7 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
                 await refreshCapabilities(buildMachineAgentsDetectRequest({
                     // A selected native Agent's acquisition can serve a concurrent Check again.
                     // The client freshness budget still governs when passive demand starts it.
-                    agents: requestedAgents, refresh: input.force || Boolean(input.target && selectedAgent && !definitionId),
+                    agents: requestedAgents, refresh: forceProbe || Boolean(input.target && selectedAgent && !definitionId),
                     includeLatestVersion: false,
                     ...(admittedDefinitions?.definitions?.length ? admittedDefinitions : {}),
                 }));
@@ -259,7 +260,7 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
             if (lateDefinitions?.definitions?.length && !lateDefinitions.definitionCatalog) {
                 await Promise.all([
                     hasAdmittedInventory ? Promise.resolve() : refreshInstallJobs(),
-                    refreshCapabilities(buildMachineAgentsDetectRequest({ agents: [], refresh: input.force,
+                    refreshCapabilities(buildMachineAgentsDetectRequest({ agents: [], refresh: forceProbe,
                         ...lateDefinitions, includeLatestVersion: false })),
                 ]);
                 if (input.signal?.aborted || !lifetime.isCurrent()
@@ -273,7 +274,7 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
                 const installedKeys = new Set(observed.agents.filter(agent => agent.installed && !agent.stale).map(buildMachineAgentInventoryKey));
                 const updateAgents = requestedAgents.filter(agent => installedKeys.has(buildMachineAgentInventoryKey(agent)));
                 if (updateAgents.length) await refreshCapabilities(buildMachineAgentsDetectRequest({
-                    agents: updateAgents, refresh: input.force, includeLatestVersion: true,
+                    agents: updateAgents, refresh: forceProbe, includeLatestVersion: true,
                 }));
             }
         })(),
