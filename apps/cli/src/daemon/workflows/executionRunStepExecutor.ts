@@ -578,7 +578,7 @@ async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecu
   const modelSelection = { v: 2 as const, updatedAt: chosen.modelSelection?.updatedAt ?? 0,
     ref: { source: 'team_resource' as const, ...ref } };
   const sharedPoolBinding = sharedPoolServiceId ? chosen.connectedServices?.bindingsByServiceId[sharedPoolServiceId] : undefined;
-  const retainedPoolSelection = sharedPoolServiceId && sharedPoolBinding?.selection === 'group'
+  const retainedPoolSelection = sharedPoolServiceId && sharedPoolBinding?.source === 'connected' && sharedPoolBinding.selection === 'group'
     ? { ...selection, modelSelection, connectedServices: { v: 2 as const, bindingsByServiceId: {
         ...connectedServices?.bindingsByServiceId, [sharedPoolServiceId]: sharedPoolBinding,
       } } }
@@ -709,20 +709,21 @@ async function resolveRetainedConversation(
     throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
   }
   if (conversation) {
-    const retainedTeamModel = readTeamCredentialProviderModelSelection(conversation.runtimeSelection);
+    const retainedSelection = conversation.runtimeSelection;
     // A pool may move its present member when the next step names that same
     // pool without choosing a model of its own. Every authored choice still
     // has to match the retained conversation exactly.
-    const retainsNamedPool = retainedTeamModel && Object.values(
-      conversation.runtimeSelection.connectedServices?.bindingsByServiceId ?? {},
-    ).some(binding => binding.selection === 'group');
-    const comparableSelections = retainsNamedPool && requestedRuntimeSelection && requestedRuntimeSelection.modelSelection === undefined
+    const retainsNamedPool = readTeamCredentialProviderModelSelection(retainedSelection) !== null && Object.values(
+      retainedSelection?.connectedServices?.bindingsByServiceId ?? {},
+    ).some(binding => binding.source === 'connected' && binding.selection === 'group');
+    const comparableSelections = retainsNamedPool && retainedSelection
+      && requestedRuntimeSelection && requestedRuntimeSelection.modelSelection === undefined
       ? (() => {
-        const { modelSelection: _retainedModel, ...retainedWithoutModel } = conversation.runtimeSelection;
+        const { modelSelection: _retainedModel, ...retainedWithoutModel } = retainedSelection;
         const { modelSelection: _requestedModel, ...requestedWithoutModel } = requestedRuntimeSelection;
         return [retainedWithoutModel, requestedWithoutModel] as const;
       })()
-      : [conversation.runtimeSelection, requestedRuntimeSelection] as const;
+      : [retainedSelection, requestedRuntimeSelection] as const;
     if (!requestedRuntimeSelection || !areWorkflowRetainedRuntimeSelectionsEqualV1(
       comparableSelections[0],
       comparableSelections[1],
@@ -1062,7 +1063,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           // The named pool remains on the conversation for compatibility checks.
           // Native start uses its already admitted Team model and concrete accounts.
           selection = { ...runtimeSelection, connectedServices: { ...services, bindingsByServiceId: Object.fromEntries(
-            Object.entries(services.bindingsByServiceId).filter(([, binding]) => binding.selection !== 'group'),
+            Object.entries(services.bindingsByServiceId).filter(([, binding]) => binding.source !== 'connected' || binding.selection !== 'group'),
           ) } };
         }
         if (!retainedTeamModel) {
