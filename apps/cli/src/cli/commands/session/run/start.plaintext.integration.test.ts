@@ -55,7 +55,7 @@ describe('happier session run start (plaintext integration)', () => {
     expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: false, error: { code: 'execution_run_target_unavailable' } });
   });
 
-  it('tells a guest where a refused Run can start and preserves the refusal in JSON', async () => {
+  it('tells a guest where the refused Run can start', async () => {
     const startMethod = `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
     const guestHome = await startSessionCommandHome(mockIo, {
       sessionId, mode: 'plain', active: true, machineOwner: 'account-integration-2',
@@ -83,7 +83,7 @@ describe('happier session run start (plaintext integration)', () => {
       expect(guestHome.calls.map(({ method }) => method)).toEqual([startMethod, startMethod]);
       expect(stderr).toHaveBeenCalledWith(
         expect.any(String),
-        expect.stringContaining('start the Run from a Session on your own Machine.'),
+        expect.stringContaining('This Run has to start on the computer of its Session.'),
       );
     } finally {
       stderr.mockRestore();

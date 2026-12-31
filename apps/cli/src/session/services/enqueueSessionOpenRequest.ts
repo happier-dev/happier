@@ -4,6 +4,7 @@ import {
   SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1,
   SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1,
 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 
 import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
@@ -42,6 +43,8 @@ export async function readSessionStartSignInHold(params: Parameters<typeof readP
   const hold = projectSessionStartSignInHold(request);
   return hold ? { ...hold, message: 'Your sign-in for this Session has to be renewed. Open the Happier app once, then the Session starts.' } : null;
 }
+
+type RequestedSessionStartResult = InactiveSessionResumeResult & Readonly<{ details?: PendingActivationFailureDetailsV1 }>;
 
 type SessionStartObservation = Readonly<{
   token: string; sessionId: string; machineId?: string; signal?: AbortSignal; deadlineMs?: number;
@@ -96,8 +99,8 @@ export async function waitForReplacementSessionStart(params: SessionStartObserva
 export async function waitForRequestedSessionStart(params: Readonly<{
   token: string; sessionId: string; localId: string; machineId?: string; describeOffline?: () => Promise<string | null>;
   signal?: AbortSignal;
-}>): Promise<InactiveSessionResumeResult> {
-  return await observeSessionStart<InactiveSessionResumeResult>(params, async () => {
+}>): Promise<RequestedSessionStartResult> {
+  return await observeSessionStart<RequestedSessionStartResult>(params, async () => {
     const request = await readPendingQueueV2DeliveryEntryByLocalIdFromServer(params);
     const session = await fetchSessionById({ ...params, reason: 'session-action' });
     if (!session) return { ok: false, code: 'session_not_found', message: 'Session not found' };

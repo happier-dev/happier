@@ -32,7 +32,7 @@ import {
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { decryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
-import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
+import { currentSessionContentHeaders, fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { fetchChanges, fetchCursor } from '../../src/testkit/changes';
 import { reloadConfiguration } from '../../../../apps/cli/src/configuration';
 import { readRetainedExecutionRunRecord } from '../../../../apps/cli/src/daemon/executionRunRegistry.testkit';
@@ -863,6 +863,82 @@ it('starts and follows up an attached Run from the App using only a Session shar
         await waitForFakeClaudeUserText(vendor.logPath, prompt => prompt.includes(followUp));
       } finally { session.close(); }
     }, { surface: 'coreAction' });
+  } finally { await project.stop(); }
+});
+
+it.each(['plain', 'e2ee'] as const)('starts a Session editor’s Run through both CLI commands (%s)', async mode => {
+  const testDir = run.testDir(`shared-session-cli-run-${mode}`);
+  const project = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+    serverEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: mode,
+    },
+  });
+  try {
+    const encryption = mode === 'plain' ? { encryptionMode: 'plain' as const } : {};
+    const owner = await project.createAccount('shared-run-owner', encryption);
+    const editor = await project.createAccount('shared-run-editor', encryption);
+    const ownerId = readAccountIdFromToken(owner.credentials.token);
+    const editorId = readAccountIdFromToken(editor.credentials.token);
+    if (!ownerId || !editorId || ownerId === editorId) throw new Error('Distinct Accounts required');
+    const baseUrl = project.server.baseUrl;
+    await setUsername(baseUrl, owner.auth.token, 'shared_run_owner');
+    await setUsername(baseUrl, editor.auth.token, 'shared_run_editor');
+    await addFriend(baseUrl, owner.auth.token, editorId);
+    await addFriend(baseUrl, editor.auth.token, ownerId);
+    const vendor = await createIsolatedFakeClaudeControlShim({
+      testDir, scenario: 'echo-user-text', captureEnvironmentKeys: [], logFullStdin: true,
+    });
+    const ownerMachine = await project.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+    const editorMachine = await project.enrollDaemon(editor, { env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+    const { sessionId } = await project.assertKnownGoodSessionControl(owner, ownerMachine);
+    const subject = { kind: 'account', accountId: editorId };
+    const grant = (accessLevel: 'edit' | 'view') => owner.executeAsPerson('session.access.grant.set', {
+      sessionId, subject, accessLevel, canApprovePermissions: false,
+    });
+    expect(await grant('edit')).toMatchObject({ ok: true, result: { changed: true } });
+    const machines = await fetchJson<ReadonlyArray<{ id: string }>>(`${baseUrl}/v1/machines`, {
+      headers: { ...currentSessionContentHeaders, authorization: `Bearer ${editor.auth.token}` },
+    });
+    expect(machines).toMatchObject({ status: 200, data: [expect.objectContaining({ id: editorMachine.target.machineId })] });
+    expect(await fetchSessionV2(baseUrl, editor.auth.token, sessionId)).toMatchObject({ id: sessionId, active: true });
+
+    const cli = (label: string, args: string[]) => runCliJson({
+      testDir, cliHomeDir: editorMachine.homeDir, serverUrl: project.actionServerApiUrl, webappUrl: baseUrl,
+      env: editorMachine.cliEnv, label, acceptedExitCodes: [1],
+      launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+      args: [...args, '--json'],
+    });
+    const firstInstructions = `Answer the first shared Session Run ${randomUUID()}`;
+    const first = await cli('editor-friendly-start', [
+      'session', 'run', 'start', sessionId, '--intent', 'agent', '--agent', 'claude',
+      '--permission-mode', 'read-only', '--retention', 'resumable', '--run-class', 'long_lived',
+      '--io-mode', 'request_response', '--instructions', firstInstructions,
+    ]);
+    if (!first.ok) throw new Error(`Editor Session command refused: ${JSON.stringify(first.error)}`);
+    const firstRunId = ExecutionRunStartResponseSchema.parse(first.data).runId;
+    await waitForFakeClaudeUserText(vendor.logPath, prompt => prompt.includes(firstInstructions));
+    expect(await cli('editor-stop-first', [
+      'session', 'run', 'stop', sessionId, firstRunId,
+    ])).toMatchObject({ ok: true, data: { runId: firstRunId, stopped: true } });
+
+    const invoke = (label: string, instructions: string, permissionMode = 'read_only') => cli(label, [
+      'actions', 'invoke', 'execution.run.start', '--input-json', JSON.stringify({
+        sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        permissionMode, retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', instructions,
+      }),
+    ]);
+    const secondInstructions = `Answer the next shared Session Run ${randomUUID()}`;
+    const second = await invoke('editor-action-start', secondInstructions);
+    if (!second.ok) throw new Error(`Editor Action refused: ${JSON.stringify(second.error)}`);
+    const secondRunId = ExecutionRunStartResponseSchema.parse(second.data).runId;
+    expect(secondRunId).not.toBe(firstRunId);
+    await waitForFakeClaudeUserText(vendor.logPath, prompt => prompt.includes(secondInstructions));
+    expect(await invoke('editor-cannot-change-permission-mode', 'Do not start a Run with altered permissions.', 'default'))
+      .toMatchObject({ ok: false });
+    expect(await grant('view')).toMatchObject({ ok: true, result: { changed: true } });
+    expect(await invoke('viewer-cannot-start', 'Do not start a Run as a viewer.')).toMatchObject({ ok: false });
   } finally { await project.stop(); }
 });
 

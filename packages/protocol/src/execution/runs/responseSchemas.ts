@@ -259,14 +259,11 @@ export function withExecutionRunStartFailureDetails(
   };
 }
 
-/**
- * A Run start spends the Session Account's Provider sign-in, which sharing a Session does not lend.
- * Decided from the share alone: a Session's Machine stays private to its owner.
- */
+/** The caller's current route cannot reach the Machine that hosts the shared Session. */
 export function refuseSharedSessionRunStartV1() {
   return {
     ok: false as const, errorCode: 'execution_run_not_allowed',
-    error: "Runs aren't available in a shared Session yet; start the Run from a Session on your own Machine.",
+    error: "This Run can't be started from here, because the shared Session runs on its owner's computer. Start the Run from the Session in Happier.",
     details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
   };
 }

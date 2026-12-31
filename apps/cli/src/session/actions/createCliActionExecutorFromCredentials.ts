@@ -2443,7 +2443,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const needsDaemonIngress = Boolean(exactRestartMachineId) || managedMachineDaemonIngress || Boolean(boundWorkflowSession) || requiresSessionDaemonAdmission
         || selectedOriginalMachine?.kind === 'ready' || workspaceMachineId !== undefined && allowsDaemonIngress || liveResultCustody || requireDaemonIngress || declaredDaemonIngress
         || originalDetachedRunLaunch;
-      const usesDaemonIngress = needsDaemonIngress || params.externalActionClient && allowsDaemonIngress;
+      // Both terminal commands start an attached Run through its Session's Home.
+      // A selected Machine and work that requires Machine admission keep their existing ingress.
+      const usesTerminalSessionRun = originalCliCaller && presentRequester && !params.machineId && !context.externalActionTarget
+        && actionId === EXECUTION_RUN_START_ACTION_ID_V1 && resolveExecutionRunScope(admittedInput, context) !== null
+        && startsRunsFromOwnDeviceV1(actionId, admittedInput);
+      const usesDaemonIngress = needsDaemonIngress || params.externalActionClient && allowsDaemonIngress && !usesTerminalSessionRun;
       const daemonTargetServerId = fixedServerId ?? approvalServerId;
       const probedDaemonTarget = usesDaemonIngress && originalCliCaller
         ? consumeInitialLiveDaemonTargetProbe(daemonTargetServerId)

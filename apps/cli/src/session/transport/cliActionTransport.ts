@@ -308,7 +308,14 @@ export function createCliSessionActionTransport(
       await enqueueSessionOpenRequest({ crypto: input.transport, ...request,
         executionAuthority: input.executionAuthority ?? input.context?.authority ?? 'account_automation' });
       const machineId = normalizeStringValue(input.transport.rawSession.computerMachineBinding?.machineId);
-      return await waitForRequestedSessionStart({ ...request, ...(machineId ? { machineId, describeOffline: () => describeOffline(machineId) } : {}) });
+      const resumed = await waitForRequestedSessionStart({ ...request, ...(machineId ? { machineId, describeOffline: () => describeOffline(machineId) } : {}) });
+      if (resumed.ok) return resumed;
+      const failure = resumed.details;
+      // A failure from scoped spawn can also describe a managing Session's Stop.
+      if (failure?.reason === 'ineligible' && failure.runtimeReason === 'held_by_person' && failure.spawnErrorCode === undefined) {
+        return { ...resumed, message: 'The owner stopped this Session. Ask them to start it again, then start the Run.' };
+      }
+      return resumed;
     }
     const metadata = (input.openedOwnerMetadata === undefined
       ? await readResumeOwnerMetadata(input.transport, credentials) : input.openedOwnerMetadata) ?? {};

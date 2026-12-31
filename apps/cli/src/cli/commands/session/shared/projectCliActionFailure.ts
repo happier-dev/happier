@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
@@ -182,6 +182,15 @@ export function resolveActionFailureMessage(
   }
   if (errorCode === 'workspace_unavailable' && options?.reviewStart && (!message || message === errorCode)) {
     return 'A Review reads changes from a Git repository, and none was found in this Session’s folder.';
+  }
+  if (options?.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+    && errorCode === 'encryption_material_unavailable' && (!message || message === errorCode)) {
+    return 'Session encryption material is unavailable';
+  }
+  if (options?.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+    && errorCode === 'target_not_local' && isRecord(details) && details.phase === 'target_session_locality'
+    && (!message || message === errorCode)) {
+    return 'This Run has to start on the computer of its Session. Start it from the Session in Happier.';
   }
   if (errorCode === 'target_unavailable' && (!message || message === errorCode)
     && MachineAvailabilityDiagnosticV1Schema.safeParse(isRecord(details) ? details.diagnostic ?? details : details).data?.reason === 'machine_offline') {
