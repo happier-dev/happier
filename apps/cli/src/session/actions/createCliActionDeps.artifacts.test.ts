@@ -1944,6 +1944,44 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     },
   );
 
+  it('uses the Workflow Run context when refusing a guest workspace Action read', async () => {
+    const directory = join(root, 'workspace');
+    await writeFile(join(directory, 'result.txt'), 'guest bytes');
+    const machineId = 'local-machine';
+    const guest = 'fixture-guest';
+    const actionId = 'artifact.publish_from_file' as const;
+    const token = `header.${Buffer.from(JSON.stringify({ sub: guest })).toString('base64url')}.signature`;
+    await updateMachineRegistration(() => ({ machineId, accountId: 'fixture-custodian' }));
+    http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    const host = createCliActionDeps({ token, credentials: { token, encryption: null },
+      sessionId: 'session', mode: 'plain', ctx: null,
+      getCurrentSessionMetadata: () => ({ machineId, path: directory }),
+      rawSession: { machineId, path: directory, metadata: JSON.stringify({ machineId, path: directory }) } });
+    const executor = workspaceArtifactExecutor(host);
+    const input = { path: 'result.txt', workspace: { machineId, rootPath: directory } };
+    const context = {
+      surface: 'agent' as const, authority: 'account_automation' as const,
+      runtimeAccountId: guest, bypassApprovals: true,
+      actionRequestAttributionV1: { requestRef: 'guest-workflow-action', requester: { serverId: 'home', accountId: guest },
+        persona: { serverId: 'home', sessionId: 'session' }, origin: null },
+      presentUserConfirmation: { actionId },
+    };
+    const expectRefusal = (result: unknown, error: string) => {
+      expect(result).toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable',
+        error, details: { reason: 'requester_identity_unavailable' } });
+    };
+    await expectRefusal(await executor.execute(actionId, input, {
+      ...context, actionCaller: { kind: 'workflowRun' as const, runId: 'workflow-run', authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } }, runtimeRunId: 'workflow-run',
+    }), "A guest's Workflow can't save files from this workspace in an Action step. Ask the computer's owner to save the file.");
+    await expectRefusal(await executor.execute(actionId, input, {
+      ...context, actionCaller: { kind: 'host' as const },
+    }), 'Requester-bound filesystem IO is unavailable on this Machine');
+    await expectRefusal(await executor.execute(actionId, { path: 'result.txt' }, {
+      ...context, actionCaller: { kind: 'workflowRun' as const, runId: 'workflow-run', authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } },
+      defaultSessionId: 'session', runtimeRunId: 'workflow-run',
+    }), 'Requester-bound filesystem IO is unavailable on this Machine');
+    expect(http.post).not.toHaveBeenCalled();
+  });
   it('prepares a host-selected Session board publication from its mapped Machine workspace', async () => {
     await writeFile(join(root, 'workspace', 'document.html'), '<h1>Machine workspace</h1>');
     const sessionId = 'c000000000000000000000001';

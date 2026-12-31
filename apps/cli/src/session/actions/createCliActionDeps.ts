@@ -1029,7 +1029,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
             .catch(() => { context.signal?.throwIfAborted(); return false; });
           if (allowed) return;
         }
-        throw createActionExecuteFailureError({ ok: false, ...requesterCheckoutUnavailable() });
+        throw createActionExecuteFailureError({ ok: false, ...requesterCheckoutUnavailable(
+          context.actionCaller?.kind === 'workflowRun' && caller.sessionId === undefined
+            ? "A guest's Workflow can't save files from this workspace in an Action step. Ask the computer's owner to save the file."
+            : undefined,
+        ) });
       } };
     };
 

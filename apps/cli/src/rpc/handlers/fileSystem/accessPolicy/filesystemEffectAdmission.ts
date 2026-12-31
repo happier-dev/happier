@@ -33,10 +33,10 @@ export type FilesystemEffectFailure = Readonly<{
   details: FilesystemEffectFailureDetailsV1;
 }>;
 
-export function requesterCheckoutUnavailable(): FilesystemEffectFailure {
+export function requesterCheckoutUnavailable(error = 'Requester-bound filesystem IO is unavailable on this Machine'): FilesystemEffectFailure {
   return {
     errorCode: 'filesystem_identity_custody_unavailable',
-    error: 'Requester-bound filesystem IO is unavailable on this Machine',
+    error,
     details: { reason: 'requester_identity_unavailable' },
   };
 }
