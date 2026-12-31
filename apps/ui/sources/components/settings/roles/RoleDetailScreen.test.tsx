@@ -612,6 +612,14 @@ describe('Settings › Roles detail', () => {
         await vi.waitFor(() => expect(storedRole()).toEqual({ ...ownRole, workspaceWrites: 'deny' }));
         expect(home.artifacts.read(roleId)?.bodyVersion).toBe(before.bodyVersion! + 1);
     });
+    it('keeps a role on After asking and shows it when the role is opened again', async () => {
+        const screen = await renderRole();
+        await screen.pressByTestIdAsync('settings.roles.detail.changesFiles:ask');
+        await vi.waitFor(() => expect(storedRole().workspaceWrites).toBe('ask'));
+        const reopened = await renderRole();
+        const chosen = (id: string) => reopened.findByTestId(`settings.roles.detail.changesFiles:${id}`)?.props.accessibilityState?.checked;
+        await vi.waitFor(() => expect([chosen('never'), chosen('ask'), chosen('yes')]).toEqual([false, true, false]));
+    });
     it.each(['view', 'edit'] as const)('edits shared %s instructions through the permitted writer and resets overrides', async access => {
         const id = await sharedRole(access);
         await act(async () => { await setOverride({ roleId: id, secondOpinion: 'encouraged' }); });

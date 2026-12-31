@@ -70,6 +70,7 @@ export type RolesTranslations = Readonly<{
         changeFilesTitle: string;
         changeFilesDescription: string;
         changeFilesNever: string;
+        changeFilesAsk: string;
         changeFilesYes: string;
         secondOpinionTitle: string;
         secondOpinionDescription: string;
@@ -126,6 +127,7 @@ export type RolesTranslations = Readonly<{
         applyToReports: string;
         handsOffTitle: string;
         handsOffDescription: string;
+        asksDescription: string;
         handsOffSessionRestriction: string;
         saveFailed: string;
         sectionTitle: string;
@@ -256,6 +258,7 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             changeFilesTitle: 'Can change files',
             changeFilesDescription: 'The most it may do, whatever starts it',
             changeFilesNever: 'Never',
+            changeFilesAsk: 'After asking',
             changeFilesYes: 'Yes',
             secondOpinionTitle: 'Independent check',
             secondOpinionDescription: 'Encouraged asks it to consider a second opinion before a pull request or before calling work done.',
@@ -325,6 +328,7 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             applyToReports: 'Apply roles to sessions under it',
             handsOffTitle: 'Hands-off',
             handsOffDescription: 'Plans and delegates; doesn’t edit files.',
+            asksDescription: 'Asks before it changes files.',
             handsOffSessionRestriction: 'This Session blocks file edits.',
             saveFailed: 'Couldn’t save this change.',
             sectionTitle: 'Roles',

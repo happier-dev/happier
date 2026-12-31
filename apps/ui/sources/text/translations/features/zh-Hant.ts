@@ -17653,6 +17653,7 @@ const rolesTranslations = { 'zh-Hant': {
             changeFilesTitle: '可以變更檔案',
             changeFilesDescription: '無論由誰啟動，最多只能做到這裡',
             changeFilesNever: '從不',
+            changeFilesAsk: '詢問後',
             changeFilesYes: '可以',
             secondOpinionTitle: '獨立檢查',
             secondOpinionDescription: '「建議」會讓它在提出拉取請求或宣告完成前考慮徵求第二意見。',
@@ -17720,6 +17721,7 @@ const rolesTranslations = { 'zh-Hant': {
             applyToReports: '將角色套用到其下的工作階段',
             handsOffTitle: '只委派',
             handsOffDescription: '負責規劃和委派；不編輯檔案。',
+            asksDescription: '變更檔案前會先詢問。',
             handsOffSessionRestriction: '此工作階段禁止編輯檔案。',
             saveFailed: '無法儲存此變更。',
             sectionTitle: '角色',
@@ -20181,6 +20183,7 @@ const zhHant: typeof en = {
     role: {
         none: '無',
         handsOff: '只委派',
+        asks: '變更前詢問',
         a11y: ({ role }) => `角色：${role}。變更角色`,
     },
     empty: {

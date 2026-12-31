@@ -17742,6 +17742,7 @@ const rolesTranslations = { de: {
             changeFilesTitle: 'Darf Dateien ändern',
             changeFilesDescription: 'Das Höchste, was sie darf, egal wer sie startet',
             changeFilesNever: 'Nie',
+            changeFilesAsk: 'Nach Rückfrage',
             changeFilesYes: 'Ja',
             secondOpinionTitle: 'Unabhängige Prüfung',
             secondOpinionDescription: 'Empfohlen bittet sie, vor einem Pull Request oder vor dem Abschluss eine Zweitmeinung zu erwägen.',
@@ -17811,6 +17812,7 @@ const rolesTranslations = { de: {
             applyToReports: 'Rollen auf Sessions darunter anwenden',
             handsOffTitle: 'Nur delegieren',
             handsOffDescription: 'Plant und delegiert; bearbeitet keine Dateien.',
+            asksDescription: 'Fragt nach, bevor sie Dateien ändert.',
             handsOffSessionRestriction: 'Diese Sitzung blockiert Dateiänderungen.',
             saveFailed: 'Diese Änderung konnte nicht gespeichert werden.',
             sectionTitle: 'Rollen',
@@ -20278,6 +20280,7 @@ const de: typeof en = {
     role: {
         none: 'Keine',
         handsOff: 'nur delegieren',
+        asks: 'fragt vor Änderungen',
         a11y: ({ role }) => `Rolle: ${role}. Rolle ändern`,
     },
     empty: {

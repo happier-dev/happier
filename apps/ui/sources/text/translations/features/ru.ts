@@ -17784,6 +17784,7 @@ const rolesTranslations = { ru: {
             changeFilesTitle: 'Может менять файлы',
             changeFilesDescription: 'Максимум, что ей можно, кто бы её ни запустил',
             changeFilesNever: 'Никогда',
+            changeFilesAsk: 'После вопроса',
             changeFilesYes: 'Да',
             secondOpinionTitle: 'Независимая проверка',
             secondOpinionDescription: '«Рекомендуется» просит обдумать второе мнение перед pull request или завершением работы.',
@@ -17851,6 +17852,7 @@ const rolesTranslations = { ru: {
             applyToReports: 'Применить роли к сессиям ниже',
             handsOffTitle: 'Без правок',
             handsOffDescription: 'Планирует и делегирует; файлы не правит.',
+            asksDescription: 'Спрашивает, прежде чем менять файлы.',
             handsOffSessionRestriction: 'В этой сессии редактирование файлов заблокировано.',
             saveFailed: 'Не удалось сохранить изменение.',
             sectionTitle: 'Роли',
@@ -20317,6 +20319,7 @@ const ru: typeof en = {
     role: {
         none: 'Нет',
         handsOff: 'без правок',
+        asks: 'спрашивает перед правками',
         a11y: ({ role }) => `Роль: ${role}. Изменить роль`,
     },
     empty: {

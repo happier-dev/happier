@@ -17741,6 +17741,7 @@ const rolesTranslations = { ca: {
             changeFilesTitle: 'Pot canviar fitxers',
             changeFilesDescription: 'El màxim que pot fer, l’iniciï qui l’iniciï',
             changeFilesNever: 'Mai',
+            changeFilesAsk: 'Després de preguntar',
             changeFilesYes: 'Sí',
             secondOpinionTitle: 'Comprovació independent',
             secondOpinionDescription: 'Recomanada li demana que consideri una segona opinió abans d’una pull request o de donar la feina per acabada.',
@@ -17810,6 +17811,7 @@ const rolesTranslations = { ca: {
             applyToReports: 'Aplica els rols a les sessions de sota',
             handsOffTitle: 'Sense editar',
             handsOffDescription: 'Planifica i delega; no edita fitxers.',
+            asksDescription: 'Pregunta abans de canviar fitxers.',
             handsOffSessionRestriction: 'Aquesta sessió bloqueja l’edició de fitxers.',
             saveFailed: 'No s’ha pogut desar aquest canvi.',
             sectionTitle: 'Rols',
@@ -20275,6 +20277,7 @@ const ca: typeof en = {
     role: {
         none: 'Cap',
         handsOff: 'sense editar',
+        asks: 'pregunta abans de canviar',
         a11y: ({ role }) => `Rol: ${role}. Canvia el rol`,
     },
     empty: {

@@ -90,7 +90,7 @@ export function useRoleRailCatalog(
                 purpose: describeRolePurpose(role),
                 instructions: readRoleInlineInstructionsV1(role.instructions).trim(),
                 runsAs: role.runsAs.kind,
-                ...(role.workspaceWrites === 'deny' ? { handsOff: true as const } : {}),
+                ...(role.workspaceWrites === 'allow' ? {} : { workspaceWrites: role.workspaceWrites }),
                 ...(engine.label ? { engineLabel: engine.label } : {}),
                 ...(engine.icon ? { engineIcon: engine.icon } : {}),
                 ...(role.engine ? { agentTargetKey: role.engine.agentTargetKey } : {}),

@@ -1,6 +1,7 @@
 import { joinHappierFacts, resolveHappierRoleRunsAsPresentation } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import type { RoleRunsAsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { describeRolePurpose, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { describeArtifactTeam } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { t } from '@/text';
@@ -10,6 +11,15 @@ export function describeRoleRunsAs(kind: RoleRunsAsV1['kind']) {
   return resolveHappierRoleRunsAsPresentation(kind, {
     session: t('roles.settings.runsAsSession'), background_run: t('roles.settings.runsAsBackgroundRun'),
   }).label;
+}
+
+/** The answer to "Can change files", in the words of a Role's own page. */
+export function describeRoleWorkspaceWrites(workspaceWrites: RoleWorkspaceWritesV1): string {
+  switch (workspaceWrites) {
+    case 'deny': return t('roles.settings.changeFilesNever');
+    case 'ask': return t('roles.settings.changeFilesAsk');
+    case 'allow': return t('roles.settings.changeFilesYes');
+  }
 }
 
 export function describeRoleSource(entry: Pick<RoleCatalogEntry, 'source' | 'pluginDisplayName' | 'owner' | 'ownerDisplayName'>): string {

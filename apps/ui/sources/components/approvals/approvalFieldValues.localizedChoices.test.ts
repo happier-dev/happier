@@ -45,6 +45,7 @@ it('reads pending Provider and Role choices in the language of their controls', 
     expect(formatFieldChoice('manualModelPolicy', 'allowed')).toEqual({ label: t('settingsActions.modes.allowed') });
     expect(formatFieldChoice('runsAs', { kind: 'session' })).toEqual({ label: t('roles.settings.runsAsSession') });
     expect(formatFieldChoice('workspaceWrites', 'deny')).toEqual({ label: t('notifications.actions.deny') });
+    expect(formatFieldChoice('workspaceWrites', 'ask')).toEqual({ label: 'Nach Rückfrage' });
     expect(formatFieldChoice('intent', 'review', 'execution.run.start')).toEqual({ label: t('runPage.intentTitles.review') });
     expect(formatFieldChoice('secondOpinion', 'off')).toEqual({ label: t('roles.settings.secondOpinionOff') });
     expect(formatFieldChoice('expectedRevision', 'absent', 'launch_profiles.create')).toEqual({ label: t('homeSettings.row.notSet') });

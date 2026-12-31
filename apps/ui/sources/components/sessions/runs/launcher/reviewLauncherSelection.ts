@@ -177,7 +177,7 @@ export function isReviewLauncherReviewerUnavailable(inventory: ReviewEngineInven
 
 export function decideReviewLauncherChoiceWrites(choice: ExecutionRunLauncherBackendChoice, role?: RoleRailItem) {
     const capabilities = choice.agentCatalogEntry?.capabilities;
-    return decidePickedReviewToolWritesV1(role && { roleId: role.roleId, workspaceWrites: role.handsOff ? 'deny' : 'allow' },
+    return decidePickedReviewToolWritesV1(role,
         capabilities?.sessions ?? capabilities?.executionRuns);
 }
 

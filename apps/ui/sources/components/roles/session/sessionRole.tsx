@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { readSessionRoleIdV1, readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionWorkspaceWritesPolicyV1, resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { resolvedRoleToArtifact, roleDisplayName } from '@/sync/domains/roles/roleCatalog';
@@ -117,7 +118,7 @@ export async function settleSessionRoleWrite(result: SessionRoleWriteResult): Pr
 
 /**
  * One role of this session as the one resolver answers it (Settings → session): its name, engine and
- * hands-off. Null while the role is unknown or unresolvable here. The Work tab's Role row and the
+ * whether it may change files. Null while the role is unknown or unresolvable here. The Work tab's Role row and the
  * popover's Hands-off switch read the same answer. Closed chrome reads only the cached selected
  * entry; opening the existing detail surface refreshes the catalog.
  */
@@ -126,6 +127,10 @@ export function useSessionRoleSelection(sessionId: string, roleId: string | null
     selection: ResolvedRoleV1 | null;
     catalogStatus: RoleCatalogState['status'];
     handsOff: boolean;
+    /** Not hands-off, but the Role or the Session asks before files change. */
+    asksBeforeWrites: boolean;
+    /** What the Role allows here once this Session's own Hands-off is taken away. */
+    writesWithoutHandsOff: RoleWorkspaceWritesV1;
     sessionRestrictsWrites: boolean;
 }> {
     const snapshot = useSessionSelector(sessionId, serverId, (session) => {
@@ -136,36 +141,45 @@ export function useSessionRoleSelection(sessionId: string, roleId: string | null
     const { binding, resolution } = useServerCredentialAccountScopeBinding(roleId ? serverId : null);
     const catalogServerId = roleId && (serverId === undefined || binding) ? serverId : null;
     const entry = useRoleCatalogEntryValue(roleId, catalogServerId, refreshOnMount, binding ?? undefined);
-    const selection = React.useMemo(() => {
-        if (!roleId) return null;
-        const resolved = resolveRoleSelectionV1({
-            roleId,
-            settingsRoles: entry ? { [roleId]: resolvedRoleToArtifact(entry.role) } : {},
-            settingsOverrides: entry?.override ? { [roleId]: entry.override } : {},
-            ...(sessionRoles ? { sessionRoles } : {}),
-        });
-        return resolved.ok ? resolved.selection : null;
+    const { selection, asksByItself } = React.useMemo(() => {
+        if (!roleId) return { selection: null, asksByItself: false };
+        const resolve = (roles: typeof sessionRoles) => {
+            const resolved = resolveRoleSelectionV1({
+                roleId,
+                settingsRoles: entry ? { [roleId]: resolvedRoleToArtifact(entry.role) } : {},
+                settingsOverrides: entry?.override ? { [roleId]: entry.override } : {},
+                ...(roles ? { sessionRoles: roles } : {}),
+            });
+            return resolved.ok ? resolved.selection : null;
+        };
+        return {
+            selection: resolve(sessionRoles),
+            asksByItself: resolve(sessionRoles && { ...sessionRoles, overrides: {} })?.workspaceWrites === 'ask',
+        };
     }, [entry, roleId, sessionRoles]);
     const { status } = useRoleCatalogEntry(!refreshOnMount && !selection ? roleId : null, catalogServerId, binding ?? undefined);
     const catalogStatus = resolution.kind === 'resolving' ? 'loading' : status;
-    const sessionRestrictsWrites = useSessionSelector(sessionId, serverId, session => {
+    const sessionWrites = useSessionSelector(sessionId, serverId, session => {
         const workspaceWrites = session ? readSessionOwnerMetadataView(session)?.workspaceWrites : undefined;
-        return readSessionWorkspaceWritesPolicyV1({ workspaceWrites }) === 'deny';
+        return readSessionWorkspaceWritesPolicyV1({ workspaceWrites });
     });
-    return { sessionRoles, selection, catalogStatus, sessionRestrictsWrites, handsOff: sessionRestrictsWrites || selection?.workspaceWrites === 'deny' };
+    const writes = resolveWorkspaceWritesV1(sessionWrites, selection?.workspaceWrites);
+    return { sessionRoles, selection, catalogStatus, sessionRestrictsWrites: sessionWrites === 'deny', handsOff: writes === 'deny',
+        asksBeforeWrites: writes === 'ask', writesWithoutHandsOff: asksByItself ? 'ask' : 'allow' };
 }
 
 /**
  * Hands-off for the selected Role. The Switch edits the Role override when the Session permits it.
  */
 export function SessionHandsOffRow(props: Readonly<{ sessionId: string; serverId?: string | null; roleId: string }>) {
-    const { selection, handsOff, sessionRestrictsWrites } = useSessionRoleSelection(props.sessionId, props.roleId, props.serverId);
+    const { selection, handsOff, asksBeforeWrites, writesWithoutHandsOff, sessionRestrictsWrites } = useSessionRoleSelection(props.sessionId, props.roleId, props.serverId);
     if (!selection) return null;
     return (
         <Item
             testID="session-role.handsOff"
             title={t('roles.session.handsOffTitle')}
-            subtitle={t(sessionRestrictsWrites ? 'roles.session.handsOffSessionRestriction' : 'roles.session.handsOffDescription')}
+            subtitle={t(sessionRestrictsWrites ? 'roles.session.handsOffSessionRestriction'
+                : asksBeforeWrites ? 'roles.session.asksDescription' : 'roles.session.handsOffDescription')}
             density="compact"
             showChevron={false}
             rightElement={(
@@ -175,7 +189,7 @@ export function SessionHandsOffRow(props: Readonly<{ sessionId: string; serverId
                     onValueChange={(on) => {
                         void roleActions.setSessionOverride(props.sessionId, {
                             roleId: props.roleId,
-                            workspaceWrites: on ? 'deny' : 'allow',
+                            workspaceWrites: on ? 'deny' : writesWithoutHandsOff,
                         }, { serverId: props.serverId }).then(settleSessionRoleWrite);
                     }}
                 />
@@ -296,7 +310,7 @@ export const SessionRoleValueRow = React.memo(function SessionRoleValueRow(props
 }>) {
     const { sessionId } = props;
     const roleId = useSessionRoleId(sessionId, props.serverId);
-    const { selection, handsOff } = useSessionRoleSelection(sessionId, roleId, props.serverId);
+    const { selection, handsOff, asksBeforeWrites } = useSessionRoleSelection(sessionId, roleId, props.serverId);
     const anchorRef = React.useRef<View>(null);
     const [popoverOpen, setPopoverOpen] = React.useState(false);
     const openPopover = React.useCallback(() => setPopoverOpen(true), []);
@@ -308,7 +322,9 @@ export const SessionRoleValueRow = React.memo(function SessionRoleValueRow(props
         ? t('sessionWork.role.none')
         : handsOff
             ? joinHappierFacts(roleName, t('sessionWork.role.handsOff'))
-            : roleName;
+            : asksBeforeWrites
+                ? joinHappierFacts(roleName, t('sessionWork.role.asks'))
+                : roleName;
 
     return (
         <>

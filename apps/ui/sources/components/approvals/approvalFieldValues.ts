@@ -42,7 +42,7 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { ConnectedServiceAuthGroupPolicyV2Schema, ConnectedServiceAuthGroupStrategyV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { endpointProtocolLabel } from '@/providers/connection/endpointProtocolLabel';
-import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation';
+import { describeRoleRunsAs, describeRoleWorkspaceWrites } from '@/components/roles/catalog/rolePresentation';
 import { getPoolStrategyPresentation, resolveRecoveryModeLabel } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import { readActionPolicyAudienceTarget } from '@/components/settings/actions/actionSettingsTargetDefinitions';
 import { getActionTargetApprovalPolicy } from '@/components/settings/actions/actionSettingsTargetApproval';
@@ -103,6 +103,7 @@ export function formatFieldChoice(key: string, value: unknown, actionId?: string
     if (key === 'workspaceWrites' && (value === 'allow' || value === 'deny')) {
         return { label: t(`notifications.actions.${value}`) };
     }
+    if (key === 'workspaceWrites' && value === 'ask') return { label: describeRoleWorkspaceWrites(value) };
     if (key === 'secondOpinion') {
         if (value === 'off') return { label: t('roles.settings.secondOpinionOff') };
         if (value === 'encouraged') return { label: t('roles.settings.secondOpinionEncouraged') };

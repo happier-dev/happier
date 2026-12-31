@@ -17632,6 +17632,7 @@ const rolesTranslations = { 'zh-Hans': {
             changeFilesTitle: '可以更改文件',
             changeFilesDescription: '无论由谁启动，最多只能做到这里',
             changeFilesNever: '从不',
+            changeFilesAsk: '询问后',
             changeFilesYes: '可以',
             secondOpinionTitle: '独立检查',
             secondOpinionDescription: '“建议”会让它在提交拉取请求或宣布完成前考虑征求第二意见。',
@@ -17699,6 +17700,7 @@ const rolesTranslations = { 'zh-Hans': {
             applyToReports: '将角色应用到其下的会话',
             handsOffTitle: '只委派',
             handsOffDescription: '负责规划和委派；不编辑文件。',
+            asksDescription: '更改文件前会先询问。',
             handsOffSessionRestriction: '此会话禁止编辑文件。',
             saveFailed: '无法保存此更改。',
             sectionTitle: '角色',
@@ -20160,6 +20162,7 @@ const zhHans: typeof en = {
     role: {
         none: '无',
         handsOff: '只委派',
+        asks: '更改前询问',
         a11y: ({ role }) => `角色：${role}。更改角色`,
     },
     empty: {

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { resolveRoleRunsAsKindV1, type RoleArtifactV1, type RoleEngineV1, type RoleRunsAsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 
-import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation';
+import { describeRoleRunsAs, describeRoleWorkspaceWrites } from '@/components/roles/catalog/rolePresentation';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -11,6 +11,8 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { t } from '@/text';
 
 export type RoleRuntimeChoices = Pick<RoleArtifactV1, 'engine' | 'runsAs' | 'workspaceWrites' | 'secondOpinion' | 'canDelegateToOtherRoles'>;
+
+const WORKSPACE_WRITES_BY_CHOICE = { never: 'deny', ask: 'ask', yes: 'allow' } as const;
 
 /** "How it runs" (lab `settings:a`): what a role runs on and the most it may do, on its page and while a new one is written. */
 export function RoleHowItRuns(props: Readonly<{
@@ -56,17 +58,18 @@ export function RoleHowItRuns(props: Readonly<{
           />
         }
       />
-      <SegmentedChoiceItem<'never' | 'yes'>
+      <SegmentedChoiceItem<keyof typeof WORKSPACE_WRITES_BY_CHOICE>
         testIDPrefix={`${testIDPrefix}.changesFiles`}
         title={t('roles.settings.changeFilesTitle')}
         subtitle={t('roles.settings.changeFilesDescription')}
-        value={role.workspaceWrites === 'deny' ? 'never' : 'yes'}
+        value={role.workspaceWrites === 'deny' ? 'never' : role.workspaceWrites === 'ask' ? 'ask' : 'yes'}
         options={[
-          { id: 'never', label: t('roles.settings.changeFilesNever') },
-          { id: 'yes', label: t('roles.settings.changeFilesYes') },
+          { id: 'never', label: describeRoleWorkspaceWrites('deny') },
+          { id: 'ask', label: describeRoleWorkspaceWrites('ask') },
+          { id: 'yes', label: describeRoleWorkspaceWrites('allow') },
         ]}
         onChange={(choice) => {
-          onChange({ workspaceWrites: choice === 'never' ? 'deny' : 'allow' });
+          onChange({ workspaceWrites: WORKSPACE_WRITES_BY_CHOICE[choice] });
         }}
       />
       <Item

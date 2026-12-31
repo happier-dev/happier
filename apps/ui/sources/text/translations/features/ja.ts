@@ -17692,6 +17692,7 @@ const rolesTranslations = { ja: {
             changeFilesTitle: 'ファイルを変更できる',
             changeFilesDescription: '何から開始されても、ここまでしかできません',
             changeFilesNever: 'しない',
+            changeFilesAsk: '確認後',
             changeFilesYes: 'はい',
             secondOpinionTitle: '独立した確認',
             secondOpinionDescription: '「推奨」にすると、プルリクエストや完了の前にセカンドオピニオンを検討するよう求めます。',
@@ -17759,6 +17760,7 @@ const rolesTranslations = { ja: {
             applyToReports: 'ロールを下のセッションに適用',
             handsOffTitle: '委任のみ',
             handsOffDescription: '計画して委任し、ファイルは編集しません。',
+            asksDescription: 'ファイルを変更する前に確認します。',
             handsOffSessionRestriction: 'このセッションではファイルを編集できません。',
             saveFailed: 'この変更を保存できませんでした。',
             sectionTitle: 'ロール',
@@ -20220,6 +20222,7 @@ const ja: typeof en = {
     role: {
         none: 'なし',
         handsOff: '委任のみ',
+        asks: '変更前に確認',
         a11y: ({ role }) => `ロール: ${role}。ロールを変更`,
     },
     empty: {

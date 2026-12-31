@@ -17640,6 +17640,7 @@ const rolesTranslations = { es: {
             changeFilesTitle: 'Puede cambiar archivos',
             changeFilesDescription: 'Lo máximo que puede hacer, lo inicie quien lo inicie',
             changeFilesNever: 'Nunca',
+            changeFilesAsk: 'Tras preguntar',
             changeFilesYes: 'Sí',
             secondOpinionTitle: 'Comprobación independiente',
             secondOpinionDescription: 'Recomendada le pide considerar una segunda opinión antes de un pull request o de dar el trabajo por terminado.',
@@ -17709,6 +17710,7 @@ const rolesTranslations = { es: {
             applyToReports: 'Aplicar los roles a las sesiones de debajo',
             handsOffTitle: 'Sin editar',
             handsOffDescription: 'Planifica y delega; no edita archivos.',
+            asksDescription: 'Pregunta antes de cambiar archivos.',
             handsOffSessionRestriction: 'Esta sesión bloquea la edición de archivos.',
             saveFailed: 'No se pudo guardar este cambio.',
             sectionTitle: 'Roles',
@@ -20174,6 +20176,7 @@ const es: typeof en = {
     role: {
         none: 'Ninguno',
         handsOff: 'sin editar',
+        asks: 'pregunta antes de cambiar',
         a11y: ({ role }) => `Rol: ${role}. Cambiar rol`,
     },
     empty: {

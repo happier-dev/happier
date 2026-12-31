@@ -297,6 +297,7 @@ export const en = {
     role: {
         none: 'None',
         handsOff: 'hands-off',
+        asks: 'asks before changes',
         a11y: ({ role }: { role: string }) => `Role: ${role}. Change role`,
     },
     empty: {

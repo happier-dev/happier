@@ -17774,6 +17774,7 @@ const rolesTranslations = { pl: {
             changeFilesTitle: 'Może zmieniać pliki',
             changeFilesDescription: 'Najwięcej, co może zrobić, cokolwiek ją uruchomi',
             changeFilesNever: 'Nigdy',
+            changeFilesAsk: 'Po zapytaniu',
             changeFilesYes: 'Tak',
             secondOpinionTitle: 'Niezależna weryfikacja',
             secondOpinionDescription: 'Zalecana prosi o rozważenie drugiej opinii przed pull requestem lub zakończeniem pracy.',
@@ -17841,6 +17842,7 @@ const rolesTranslations = { pl: {
             applyToReports: 'Zastosuj role do sesji poniżej',
             handsOffTitle: 'Bez edycji',
             handsOffDescription: 'Planuje i deleguje; nie edytuje plików.',
+            asksDescription: 'Pyta, zanim zmieni pliki.',
             handsOffSessionRestriction: 'Ta sesja blokuje edycję plików.',
             saveFailed: 'Nie udało się zapisać zmiany.',
             sectionTitle: 'Role',
@@ -20307,6 +20309,7 @@ const pl: typeof en = {
     role: {
         none: 'Brak',
         handsOff: 'bez edycji',
+        asks: 'pyta przed zmianami',
         a11y: ({ role }) => `Rola: ${role}. Zmień rolę`,
     },
     empty: {

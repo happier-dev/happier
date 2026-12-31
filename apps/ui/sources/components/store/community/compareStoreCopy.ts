@@ -16,7 +16,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, materializeStoreItemCopyV1,
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
-import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation';
+import { describeRoleRunsAs, describeRoleWorkspaceWrites } from '@/components/roles/catalog/rolePresentation';
 import { describeRoleEngineChoice, resolveRoleEngineTargetKey } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
@@ -125,8 +125,7 @@ async function comparisonText(kind: Kind, document: Readonly<{ header: unknown; 
           joinHappierFacts(t('profilesPage.agentSection'), engineLabel),
           joinHappierFacts(t('roles.settings.runsAsTitle'), describeRoleRunsAs(runsAs.kind),
             runsAs.kind === 'background_run' ? runsAs.intent : null),
-          joinHappierFacts(t('roles.settings.changeFilesTitle'), t(role.workspaceWrites === 'deny'
-            ? 'roles.settings.changeFilesNever' : 'roles.settings.changeFilesYes')),
+          joinHappierFacts(t('roles.settings.changeFilesTitle'), describeRoleWorkspaceWrites(role.workspaceWrites)),
           joinHappierFacts(t('roles.settings.secondOpinionTitle'), t(role.secondOpinion === 'off'
             ? 'roles.settings.secondOpinionOff' : 'roles.settings.secondOpinionEncouraged')),
           joinHappierFacts(t('roles.settings.canDelegateToOtherRolesTitle'), switchLabel(role.canDelegateToOtherRoles === true)),
