@@ -163,6 +163,10 @@ To stop the whole Happier session, open its action menu and choose **Stop sessio
 
 If a particular command must stop, verify its exit on the machine running it. Detached processes or work submitted to another service may need separate termination. Neither control undoes effects a command has already completed.
 
+A Codex subagent can finish while a command it started keeps running. The command
+keeps its own row, and the session can look idle. Stop the session to end the
+command, or press Stop during a later answer.
+
 ## Resume inactive Codex sessions
 
 Codex resume in Happier normally uses the default App Server path. ACP resume still works when you explicitly choose ACP.
