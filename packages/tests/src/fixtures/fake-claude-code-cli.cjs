@@ -2095,7 +2095,7 @@ async function runSdkStreamUntilEof() {
 
     if (submittedPrompt.includes('AUTOMATION_V3_STOCK_LIST')) {
       const path = 'stock-list.html';
-      const reportForm = submittedPrompt.match(/When you made files for the person, answer only with (.+)\. Otherwise answer normally\./);
+      const reportForm = submittedPrompt.match(/When you made files for the person, answer only with (\{[^\r\n]*?\})\.(?=\s|$)/u);
       const sessionId = reportForm ? JSON.parse(reportForm[1]).deliverables[0].sessionId : undefined;
       if (!sessionId) throw new Error('Missing Workflow report Session address');
       fs.writeFileSync(path, '<!doctype html><h1>Stock list</h1>');
