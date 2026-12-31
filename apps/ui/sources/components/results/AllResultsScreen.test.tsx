@@ -582,21 +582,44 @@ describe('/projects/results', () => {
             { ...document(1, 'Letter', { returned }, 1), acceptedVersions: [person(1, null)] },
             { ...document(2, 'Prices', { returned: { ...returned, bodyVersion: 2 } }, 2), acceptedVersions: [] },
             { ...document(3, 'Labels', { returned }, 1), acceptedVersions: [] },
+            { ...document(4, 'Budget', { returned }, 1), acceptedVersions: [] },
         ];
         const asked = holdReviews([
             ofDocument('r-letter', id(1), 1, saved + 10), ofDocument('r-letter-before', id(1), 1, saved + 5, { toDecide: 3 }),
             { ...ofDocument('r-prices', id(2), 1, saved + 20), sourceSessionId: sessionId },
             ofDocument('r-other', id(9), 1, saved + 30),
+            { ...ofDocument('r-budget', id(4), 1, saved + 40), canReadEvidence: false },
         ]);
         const page = await openPage({ serverId: serverId(), sessionId }, width);
         const standing = (index: number) => page.findHostByTestId(`${row(index)}:standing`)!.findAll(node => typeof node.type === 'string'
             && node.children.length > 0 && node.children.every(child => typeof child === 'string')).map(textOf);
         await vi.waitFor(() => expect(standing(1)).toEqual(['You accepted it', 'Review: Nothing to fix']));
-        expect(standing(2)).toEqual(['Not accepted yet', 'Review of version 1: Nothing to fix']);
+        expect(standing(2)).toEqual(['Not accepted yet']);
         // Nobody reviewed it, or this reader may not know: the page says neither.
         expect(standing(3)).toEqual(['Not accepted yet']);
+        expect(standing(4)).toEqual(['Not accepted yet']);
         for (const reviewId of ['r-letter', 'r-prices', 'r-other']) expect(page.findHostByTestId(reviewRow(reviewId))).toBeNull();
         expect(asked).toHaveLength(2);
+    });
+
+    it('shows the returned edition’s own Review when later editions have been reviewed', async () => {
+        fixture.inventory = [document(1, 'Letter', { returned }, 2), document(2, 'Memo', { returned }, 2)];
+        holdReviews([
+            ofDocument('letter-v1', id(1), 1, updatedAt + 1, { state: 'partial' }),
+            ofDocument('letter-v2', id(1), 2, updatedAt + 2),
+            { ...ofDocument('memo', id(2), 2, updatedAt + 3), rounds: [
+                { state: 'partial', finishedAt: updatedAt + 2, subject: { artifactId: id(2), bodyVersion: 1 } },
+                { state: 'completed', finishedAt: updatedAt + 3, subject: { artifactId: id(2), bodyVersion: 2 } },
+            ] },
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId });
+        const standing = (index: number) => textOf(page.findHostByTestId(`${row(index)}:standing`)!);
+        await vi.waitFor(() => expect(standing(1)).toContain(t('sessionWork.allResults.reviewed', {
+            version: 1, outcome: t('reviewWalkthrough.detail.glancePartialNoFindings'),
+        })));
+        expect(standing(2)).toContain(t('sessionWork.allResults.reviewed', {
+            version: 1, outcome: t('reviewWalkthrough.collection.statePartial'),
+        }));
     });
 
     it('finds the Review of an old document behind sixty newer ones, and stops there', async () => {

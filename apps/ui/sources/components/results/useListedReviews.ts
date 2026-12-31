@@ -2,6 +2,7 @@ import * as React from 'react';
 import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
 import { isArtifactTextDocument } from '@/components/artifacts/artifactBrowserModel';
+import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
 import { useReviewList } from '@/components/reviews/useReviewList';
 import type { OpenedReviewListRow } from '@/sync/api/reviews/list';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -13,7 +14,7 @@ import type { ReturnedResultRow } from './useReturnedResults';
 /** One Review as a row of its own. */
 export type ListedReview = FinishedReviewRound & Readonly<{ serverId: string }>;
 
-/** How the newest reviewed version of a listed document came out. */
+/** How the returned edition of a listed document was reviewed. */
 export type DocumentReviewOutcome = Readonly<{ bodyVersion: number; outcome: string; at: number }>;
 
 /** The Reviews of one page of results. */
@@ -61,8 +62,8 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
     const scope = useActiveServerAccountScope(serverId);
     const byConversation = React.useMemo((): ReviewListRequestV1 => ({ ...PAGE, sourceSessionIds: [...sessionIds].sort() }), [sessionIds]);
     const documents = React.useMemo(() => new Map(results.filter(({ artifact }) => isArtifactTextDocument(artifact))
-        .map(({ key, artifact }) => [key, artifact.createdAt])), [results]);
-    const oldestDocument = React.useMemo(() => Math.min(...documents.values()), [documents]);
+        .map(({ key, artifact, returnedVersion }) => [key, { createdAt: artifact.createdAt, returnedVersion }])), [results]);
+    const oldestDocument = React.useMemo(() => Math.min(...Array.from(documents.values(), document => document.createdAt)), [documents]);
 
     const toRows = React.useCallback((items: readonly OpenedReviewListRow[]) => items.flatMap(row => {
         const newest = readFinishedRounds(row, serverId)[0];
@@ -86,12 +87,15 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
     const outcomes = React.useMemo(() => {
         const newest = new Map<string, DocumentReviewOutcome>();
         for (const row of [...items, ...ofDocuments.items ?? NO_ROWS]) {
-            const round = readFinishedRounds(row, serverId)[0];
-            if (!round?.subject || round.outcome === null || !documents.has(round.subject.artifactId)) continue;
-            const { artifactId, bodyVersion } = round.subject;
-            const before = newest.get(artifactId);
-            if (!before || bodyVersion > before.bodyVersion || (bodyVersion === before.bodyVersion && round.at > before.at)) {
-                newest.set(artifactId, { bodyVersion, outcome: round.outcome, at: round.at });
+            for (const round of readFinishedRounds(row, serverId)) {
+                if (!round.subject) continue;
+                const { artifactId, bodyVersion } = round.subject;
+                if (documents.get(artifactId)?.returnedVersion !== bodyVersion) continue;
+                const before = newest.get(artifactId);
+                if (before && before.at >= round.at) continue;
+                // The list includes detailed facts for the current round only. An earlier round still has its saved state.
+                const outcome = round.ordinal === row.currentRoundOrdinal ? round.outcome : reviewStateLabel(round.state);
+                if (outcome !== null) newest.set(artifactId, { bodyVersion, outcome, at: round.at });
             }
         }
         return newest;

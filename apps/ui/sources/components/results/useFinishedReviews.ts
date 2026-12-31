@@ -23,6 +23,8 @@ export type FinishedReviewRound = Readonly<{
     /** Null while the Review has one round. */
     round: string | null;
     outcome: string | null;
+    ordinal: number;
+    state: 'completed' | 'partial';
     subject?: NonNullable<OpenedReviewListRow['rounds']>[number]['subject'];
     at: number;
     /** The conversation whose work was reviewed. */
@@ -90,6 +92,8 @@ export function readFinishedRounds(row: OpenedReviewListRow, serverId: string): 
             kind,
             round,
             outcome,
+            ordinal,
+            state,
             ...(subject ? { subject } : {}),
             at: finishedAt,
             sessionId: row.sourceSessionId ?? null,
