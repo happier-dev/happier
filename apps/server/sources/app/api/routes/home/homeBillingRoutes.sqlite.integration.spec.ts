@@ -127,6 +127,61 @@ describe("Home Billing People route", () => {
         }
     });
 
+    it("shows unused Pro computer hours only while the person has that allowance", async () => {
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        const proEndsAt = new Date("2026-03-15T12:00:00Z");
+        const owner = await db.account.create({ data: {
+            publicKey: "billing-compute-owner", homeRole: "owner", encryptionMode: "plain",
+        } });
+        const target = await db.account.create({ data: {
+            publicKey: "billing-compute-person", encryptionMode: "plain",
+            plan: "pro", planSource: "polar", planEndsAt: proEndsAt,
+        } });
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(new Date("2026-03-15T11:00:00Z"));
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const readPerson = async () => {
+                const response = await app.inject({ method: "POST", url: "/v1/home/billing/people/get",
+                    headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id },
+                });
+                expect(response.statusCode).toBe(200);
+                return HomeBillingPersonGetResultV1Schema.parse(response.json());
+            };
+
+            expect((await readPerson()).quota?.live).toMatchObject({
+                sandboxIncludedMillicredits: 30_000, sandboxAvailableMillicredits: 30_000,
+            });
+
+            // Pro still names the history grace, but the person has no computer allowance.
+            vi.setSystemTime(proEndsAt);
+            const ended = await readPerson();
+            expect(ended.effective).toMatchObject({ planId: "pro", endsAt: proEndsAt.getTime() });
+            expect.soft(ended.quota?.live).toMatchObject({ sandboxAvailableMillicredits: 0 });
+            expect.soft(ended.quota?.live).not.toHaveProperty("sandboxIncludedMillicredits");
+
+            await db.account.update({ where: { id: target.id }, data: { plan: "plus", planEndsAt: null, planRenews: true } });
+            const plus = await readPerson();
+            expect(plus.effective.planId).toBe("plus");
+            expect.soft(plus.quota?.live).toMatchObject({ sandboxAvailableMillicredits: 0 });
+            expect.soft(plus.quota?.live).not.toHaveProperty("sandboxIncludedMillicredits");
+        } finally {
+            vi.useRealTimers();
+            vi.unstubAllEnvs();
+            await db.account.deleteMany({ where: { id: { in: [owner.id, target.id] } } });
+            await app.close();
+        }
+    });
+
     it("filters near-limit usage before the People cursor", async () => {
         const app = Fastify({ logger: false });
         app.setValidatorCompiler(validatorCompiler);

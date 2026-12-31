@@ -92,9 +92,8 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const concurrentAgents = await countConcurrentInteractiveRunsInTx(tx, input.accountId, teamPool);
     const workflowRuns = await countConcurrentAutomationRunsInTx(tx, input.accountId, teamPool);
     const sources = await readHomeComputerSourcesInTx(tx, input.accountId, input.env, now);
-    const personalHours = findHomeComputerSource(sources, null);
-    const personalWallet = await readSandboxWalletInTx(tx, { accountId: input.accountId, teamId: null },
-        personalHours?.allowance ?? { kind: 'disabled' }, now);
+    const personalAllowance = findHomeComputerSource(sources, null)?.allowance ?? { kind: 'disabled' };
+    const personalWallet = await readSandboxWalletInTx(tx, { accountId: input.accountId, teamId: null }, personalAllowance, now);
     const seatHours = teamId === null ? undefined : findHomeComputerSource(sources, teamId);
     const availableIncluded = seatHours
         ? (await readSandboxWalletInTx(tx, { accountId: input.accountId, teamId }, seatHours.allowance, now)).availableIncluded
@@ -120,7 +119,9 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
             ...(input.extraAlwaysOnServers !== undefined && { extraAlwaysOnServers: input.extraAlwaysOnServers }),
             // The included row follows the plan's seat; added hours are the Account's own prepaid hours.
             sandboxAvailableMillicredits: included === null ? null : included + Math.max(0, personalWallet.availablePurchased),
-            sandboxIncludedMillicredits: included,
+            // An exhausted allowance is a zero balance. Where the source grants none, omit an empty balance.
+            ...(included !== 0 || (seatHours?.allowance ?? personalAllowance).kind !== 'disabled'
+                ? { sandboxIncludedMillicredits: included } : {}),
             sandboxPurchasedMillicredits: await readPrepaidBalanceInTx(tx, { meter: 'sandbox_credits', accountId: input.accountId }, now),
             // Daily estimates have no generation. The retirement day can include the prior repository.
             ...(vault && (!vaultGenerationStart || vault.dayKey > vaultGenerationStart.slice(0, 10))

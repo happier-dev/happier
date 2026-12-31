@@ -149,7 +149,8 @@ it('shows the paid seat hours in Plans and keeps prepaid hours in the personal w
         const noSeatHours = await plan(accountId);
         expect(noSeatHours).toMatchObject({ plan: { via: 'team' }, limits: { cloudComputerHoursPerMonth: 0 } });
         expect(await sources(stoppedAt)).toEqual({ personal: 9_000 });
-        expect(noSeatHours.quota?.live).toMatchObject(balances(0, 9_000, 10_000));
+        expect(noSeatHours.quota?.live).toMatchObject({ sandboxAvailableMillicredits: 9_000, sandboxPurchasedMillicredits: 10_000 });
+        expect(noSeatHours.quota?.live).not.toHaveProperty('sandboxIncludedMillicredits');
         await settle(personalComputer, new Date('2029-03-02T00:16:00Z'));
     } finally {
         vi.unstubAllEnvs();
