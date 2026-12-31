@@ -14,7 +14,7 @@ const RULES = [
   ['#ff93b0', 'Turn voice off', '"deny": ["voice"]', ['phone', 'Voice'], 'Off', 'On'],
 ];
 const line = (i, before, after) => `<button type="button" role="switch" aria-checked="true" aria-label="${RULES[i][1]}" style="--c:${RULES[i][0]}"><i></i><code>${before}<s>${RULES[i][2]}</s>${after}</code></button>`;
-const FILE = `<div class="en-ro__f"><p><b>policy.json</b><span>One file. Press a line.</span></p><pre><code>{ "schemaVersion": 4, "organization": "${ORG}",</code>${line(0, '  ', ',')}<code>  "limits": {</code>${line(1, '    ', ',')}${line(2, '    ', '')}<code>  },</code>${line(3, '  "features": { ', ' } }')}</pre></div>`;
+const FILE = `<div class="en-ro__f"><p><b>policy.json</b><span>Your policy. Press a line.</span></p><pre><code>{ "schemaVersion": 4, "organization": "${ORG}",</code>${line(0, '  ', ',')}<code>  "limits": {</code>${line(1, '    ', ',')}${line(2, '    ', '')}<code>  },</code>${line(3, '  "features": { ', ' } }')}</pre></div>`;
 const APP = `<div class="en-ro__a">${A.sheet('Settings', 'On every one of these computers', A.group({ rows: RULES.map(([c, , , [g, title], value, free], i) => A.row({ g, title, attrs: `data-rule="${i}" style="--c:${c}"`, right: `<span class="en-ro__v"><span data-is="on">${A.locked(value, ORG)}</span><span data-is="off">${A.field(free)}</span></span>` })) }))}</div>`;
 const COUNT = ['No', 'One', 'Two', 'Three', 'Four'];
 const SAYS = COUNT.map((n, i) => (i ? `<b>${n} ${i > 1 ? 'rules' : 'rule'} on ${ALL} computers.</b> Each says who set it. Kevin’s own laptop has no file, so there your Home and your Teams decide.` : `<b>No rules on ${ALL} computers.</b> Everybody sets up Happier for themselves.`));

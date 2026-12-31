@@ -14,6 +14,7 @@ import * as mugs from '../scenes/projects/mugs.js';
 import * as overview from '../scenes/projects/overview.js';
 import * as review from '../scenes/projects/review.js';
 import * as seats from '../scenes/projects/seats.js';
+import * as shoes from '../scenes/projects/shoes.js';
 import * as shop from '../scenes/projects/shop.js';
 import * as who from '../scenes/projects/who.js';
 import * as windows from '../scenes/projects/windows.js';
@@ -224,6 +225,19 @@ export default {
         ['It asks a second time', 'With changes that aren’t committed, nothing is deleted at first. It tells you how many would be lost.'],
         ['See what takes the space', 'Every computer lists its worktrees by project and size. You look through the list before anything goes, and the Trash takes what it can bring back. <a href="/features/machines">More on machines</a>.'],
       ]),
+    },
+    {
+      type: 'custom',
+      id: 'own-rules',
+      title: 'Every project can have<br>its own rules.',
+      lede: 'At one house you take your shoes off, at the next you jump into the mud. Say once how agents work in a project, and each of them keeps to it from its first session there.',
+      ...scene(shoes, [
+        ['Nearer than your own default', 'What you usually like is for everything. What a project says counts there, also before a Team’s suggestion.'],
+        ['For you, or for everybody', 'Keep a rule for yourself, or save it with the shared project, and everybody who opens it has it. Yours comes first.'],
+        ['You can still differ', 'A preset, one step of a workflow or a choice you make at the start is nearer still. What your Team or company requires stays as it is. <a href="/features/teams#settings-levels">Whose choice counts</a>'],
+        ['Nothing set, nothing lost', 'Leave a setting empty, and it follows the next one: yours, then the Team’s, then the company’s. Every setting says where it comes from.'],
+      ]),
+      bleed: true,
     },
     {
       type: 'spotlights',

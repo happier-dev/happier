@@ -90,3 +90,13 @@ it('gives a team the start of a project, and a guest one session', () => {
     press(section, 'One guest');
     expect(theirs()).toEqual(['One session you pick']);
 });
+
+it('gives an agent the rules of the project it visits, and says where each comes from', () => {
+    const section = open('own-rules'), rules = () => section.querySelector('.sh__a > [data-on]')!.textContent;
+    press(section, 'playground');
+    expect(rules()).toContain('Your own choice');
+    press(section, 'payments');
+    expect(rules()).toContain('Read-only');
+    expect(rules()).toContain('Fixed by Team Checkout');
+    expect(section.querySelector('.pj-f p span')!.textContent).toContain('ring first');
+});

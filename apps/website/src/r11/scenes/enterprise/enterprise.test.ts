@@ -23,7 +23,7 @@ const press = (root: Element, name: string) => [...root.querySelectorAll('button
 const line = (root: Element) => root.querySelector('.en-say > span')!.textContent;
 
 it('keeps every chapter other pages and saved links point to', () => {
-    for (const id of ['journey', 'who-brought-them', 'by-trade', 'live-sessions', 'in-one-room', 'compute-map', 'storage', 'who-decides', 'controls', 'leaving', 'any-mix', 'first-week', 'why', 'workspace', 'together', 'compute', 'sandboxes-on-demand', 'hosts-or-laptops', 'run-it-yourself', 'hosting', 'governance', 'governance-spots', 'sign-in', 'credentials', 'home-activity', 'activity', 'more', 'faq', 'rollout', 'company-plugins', 'your-numbers', 'papers', 'first-morning', 'spending', 'continuity']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of ['journey', 'who-brought-them', 'by-trade', 'live-sessions', 'in-one-room', 'compute-map', 'storage', 'who-decides', 'controls', 'leaving', 'any-mix', 'first-week', 'why', 'workspace', 'together', 'compute', 'sandboxes-on-demand', 'hosts-or-laptops', 'run-it-yourself', 'hosting', 'governance', 'governance-spots', 'sign-in', 'credentials', 'home-activity', 'activity', 'more', 'faq', 'rollout', 'company-plugins', 'your-numbers', 'papers', 'first-morning', 'spending', 'continuity', 'own-plugins', 'everything-ready']) expect(document.getElementById(id), id).not.toBeNull();
     for (const link of document.querySelectorAll('a[href^="#"]')) expect(document.getElementById(link.getAttribute('href')!.slice(1))).not.toBeNull();
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
@@ -107,7 +107,7 @@ it('lights the house of whoever runs the Home', () => {
 
 it('tells in the order a company decides: control, everybody in, the daily work, cost, the bad day, the start', () => {
     const at = (id: string) => page.sections.findIndex((s: { id: string }) => s.id === id);
-    const order = ['rollout', 'governance-spots', 'credentials', 'leaving', 'papers', 'first-morning', 'compute', 'journey', 'together', 'spending', 'continuity', 'faq', 'get-started'].map(at);
+    const order = ['rollout', 'who-decides', 'governance-spots', 'company-plugins', 'own-plugins', 'everything-ready', 'credentials', 'they-will-ask', 'storage', 'leaving', 'papers', 'first-morning', 'compute', 'journey', 'together', 'spending', 'continuity', 'faq', 'get-started'].map(at);
     expect(order).not.toContain(-1);
     expect(order).toEqual([...order].sort((a, b) => a - b));
 });
@@ -164,4 +164,64 @@ it('goes on without the battery, and without us', () => {
     expect(line(road)).toContain('still a bicycle');
     press(road, 'Happier is gone');
     expect(line(road)).toContain('The code is public');
+});
+
+it('speaks of one policy, not of one file, wherever a visitor reads a headline', () => {
+    const loud = [...document.querySelectorAll('h1, h2, h3, #why b, #start-here b, #rollout .en-ro__f p, #governance .sc-facts b')].map((n) => n.textContent!);
+    expect(document.querySelector('#rollout h2')!.textContent).toBe('One policy.Every computer.');
+    expect(loud.filter((t) => /one file/i.test(t))).toEqual([]);
+});
+
+it('lets the nearest choice count, until the company requires its own', () => {
+    const house = open('who-decides'), room = (id: string) => house.querySelector(`[data-room="${id}"] .en-mu__v`)!.textContent!;
+    expect([room('team'), room('ben'), room('payments'), room('lift')]).toEqual(['Accept editsfrom Checkout', 'Autohis own choice', 'Read-onlyfrom Payments', 'Defaultfrom Northstar']);
+    press(house, 'Payments');
+    expect(room('payments')).toBe('Accept editsfrom Checkout');
+    press(house, 'Ben');
+    expect(room('ben')).toBe('Accept editsfrom Checkout');
+    press(house, 'Checkout');
+    expect(room('ben')).toBe('Defaultfrom Northstar');
+    press(house, 'Checkout');
+    press(house, 'Require it');
+    expect(new Set(['team', 'ben', 'payments', 'lift'].map(room))).toEqual(new Set(['DefaultManaged by Northstar']));
+    expect(line(house)).toContain('Now it’s required');
+});
+
+it('says who can read a session: your people, not the Home, and the computer only what it works on', () => {
+    const wall = open('storage'), foils = () => [...wall.querySelectorAll('[data-foil][data-on]')].map((f) => f.getAttribute('data-foil'));
+    press(wall, 'The Home');
+    expect(foils()).toEqual([]);
+    expect(line(wall)).toContain('can’t read it');
+    press(wall, 'You and your team');
+    expect(foils()).toEqual(['team']);
+    press(wall, 'The computer that works on it');
+    expect(foils()).toEqual(['machine']);
+    expect(document.getElementById('storage')!.textContent).toContain('post-quantum-ready');
+});
+
+it('builds a plugin, breaks it in the test, and gives it to everybody', () => {
+    const table = open('own-plugins'), card = () => table.querySelector('.en-ck__a > [data-on]')!.textContent;
+    press(table, 'Ask for it');
+    expect(card()).toContain('Book a meeting room');
+    press(table, 'Try it');
+    expect(line(table)).toContain('The neck broke');
+    press(table, 'Give it to everybody');
+    expect(card()).toContain('Managed by Northstar');
+    expect(table.querySelectorAll('.en-ck__p [data-has]').length).toBeGreaterThan(8);
+});
+
+it('opens a connected tool for everybody who works here, and for nobody else', () => {
+    const street = open('everything-ready'), doors = () => street.querySelectorAll('.en-do__d[data-in]').length;
+    const before = doors();
+    press(street, 'Connect one more');
+    expect(doors()).toBe(before + 1);
+    press(street, 'Somebody from outside');
+    expect(line(street)).toContain('stays shut');
+});
+
+it('paints the sentence you press, and keeps every paper in full below', () => {
+    const wall = open('papers');
+    press(wall, 'What we don’t have');
+    expect(wall.querySelector('.en-wa__t')!.textContent).toContain('No certificate');
+    for (const text of ['GDPR Article 28', '30 days before', 'within 48 hours', '5 business days', 'within 90 days', 'no audit from outside']) expect(wall.textContent).toContain(text);
 });

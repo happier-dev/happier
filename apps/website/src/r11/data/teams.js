@@ -253,9 +253,11 @@ export default {
       lede: 'Choose how your agents work for yourself, a Team, a project, a preset or just one step. The closest choice counts, and the screen says whose it is.',
       html: `${hats.html}${facts([
         ['Take yours back', 'Remove your choice and the next one counts again. What somebody else set stays as it was.'],
+        ['A Group is nearer than the Team', 'On-call can have a choice of its own. If you’re in two Groups that don’t agree, neither counts, and the Team’s does.'],
         ['Fixed means fixed', 'A Team can suggest a value or fix it. When it is fixed, everybody can read who set it and whom to ask. If your company fixes one too, the company’s counts.'],
         ['Say it in the chat', '“In this project, always show me the plan first” is kept for that project, with Undo. “Show me the plan first” counts once.'],
         ['Work that runs keeps its settings', 'A change counts from the next start. Look, language, keyboard and your own notifications are always yours.'],
+        ['From the company to one project', 'A company can suggest or require something for all its computers, and a project can have rules of its own. <a href="/enterprise#who-decides">The whole company</a>. <a href="/features/projects#own-rules">One project</a>'],
       ])}`,
       mount: hats.mount,
       bleed: true,
