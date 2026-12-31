@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { PluginWorktreeDatabaseMemberV1 } from '@happier-dev/plugin-sdk';
+import type { PluginWorktreeDatabaseMemberV1 } from '@happier-dev/plugin-sdk/database';
 import type { CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
 
 import { getDaemonServiceDatabaseFindingPublisher, installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
