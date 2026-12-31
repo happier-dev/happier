@@ -2042,6 +2042,7 @@
   "plugins.design.ui.youNoLongerHavePermission": "You no longer have permission to change these Project breakpoints.",
   "plugins.design.ui.thisProjectCouldNotBe": "This Project could not be reached. Try again when its Home is available.",
   "plugins.design.ui.thisProjectIsUnavailable": "This Project is unavailable.",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "This Project’s Team needs you signed in with its sign-in method. Sign in on this device, then open it again.",
   "plugins.design.ui.theseBreakpointsCouldNotBe": "These breakpoints could not be saved because the Project Source is invalid.",
   "plugins.design.ui.theAttachedDesignSystemIs": "The attached Design system is unavailable.",
   "plugins.design.ui.theProjectAttachmentIsNo": "The Project attachment is no longer a Design system.",

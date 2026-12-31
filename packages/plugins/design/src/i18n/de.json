@@ -2042,6 +2042,7 @@
   "plugins.design.ui.youNoLongerHavePermission": "Du darfst die Breakpoints dieses Projekts nicht mehr ändern.",
   "plugins.design.ui.thisProjectCouldNotBe": "Dieses Projekt war nicht erreichbar. Versuche es erneut, wenn sein Home verfügbar ist.",
   "plugins.design.ui.thisProjectIsUnavailable": "Dieses Projekt ist nicht verfügbar.",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "Das Team dieses Projekts verlangt eine Anmeldung mit seiner Anmeldemethode. Melde dich auf diesem Gerät an und öffne es erneut.",
   "plugins.design.ui.theseBreakpointsCouldNotBe": "Diese Breakpoints konnten nicht gespeichert werden, weil die Projektquelle ungültig ist.",
   "plugins.design.ui.theAttachedDesignSystemIs": "Das angehängte Designsystem ist nicht verfügbar.",
   "plugins.design.ui.theProjectAttachmentIsNo": "Der Projektanhang ist kein Designsystem mehr.",

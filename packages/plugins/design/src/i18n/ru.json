@@ -2042,6 +2042,7 @@
   "plugins.design.ui.youNoLongerHavePermission": "У Вас больше нет права менять точки перелома этого проекта.",
   "plugins.design.ui.thisProjectCouldNotBe": "Не удалось связаться с этим проектом. Повторите попытку, когда его Home будет доступен.",
   "plugins.design.ui.thisProjectIsUnavailable": "Этот проект недоступен.",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "Команда этого проекта требует входа её способом. Войдите на этом устройстве и откройте проект снова.",
   "plugins.design.ui.theseBreakpointsCouldNotBe": "Не удалось сохранить эти точки перелома: источник проекта недопустим.",
   "plugins.design.ui.theAttachedDesignSystemIs": "Прикреплённая дизайн-система недоступна.",
   "plugins.design.ui.theProjectAttachmentIsNo": "То, что прикреплено к проекту, больше не дизайн-система.",

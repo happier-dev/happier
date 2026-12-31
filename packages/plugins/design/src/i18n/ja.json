@@ -2042,6 +2042,7 @@
   "plugins.design.ui.youNoLongerHavePermission": "このプロジェクトのブレークポイントを変更する権限がなくなりました。",
   "plugins.design.ui.thisProjectCouldNotBe": "このプロジェクトに接続できませんでした。Home が利用できるようになったら、もう一度お試しください。",
   "plugins.design.ui.thisProjectIsUnavailable": "このプロジェクトは利用できません。",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "このプロジェクトのチームは指定のサインイン方法を必要とします。このデバイスでサインインしてから開き直してください。",
   "plugins.design.ui.theseBreakpointsCouldNotBe": "プロジェクトソースが無効なため、ブレークポイントを保存できませんでした。",
   "plugins.design.ui.theAttachedDesignSystemIs": "関連付けられたデザインシステムは利用できません。",
   "plugins.design.ui.theProjectAttachmentIsNo": "プロジェクトに関連付けられたものは、もうデザインシステムではありません。",

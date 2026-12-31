@@ -2042,6 +2042,7 @@
   "plugins.design.ui.youNoLongerHavePermission": "Non hai più il permesso di modificare i breakpoint di questo progetto.",
   "plugins.design.ui.thisProjectCouldNotBe": "Impossibile raggiungere questo progetto. Riprova quando il suo Home è disponibile.",
   "plugins.design.ui.thisProjectIsUnavailable": "Questo progetto non è disponibile.",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "Il team di questo progetto richiede l’accesso con il suo metodo. Accedi su questo dispositivo e riaprilo.",
   "plugins.design.ui.theseBreakpointsCouldNotBe": "Impossibile salvare questi breakpoint perché la fonte del progetto non è valida.",
   "plugins.design.ui.theAttachedDesignSystemIs": "Il design system associato non è disponibile.",
   "plugins.design.ui.theProjectAttachmentIsNo": "L’elemento associato al progetto non è più un design system.",

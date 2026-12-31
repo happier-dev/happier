@@ -2042,6 +2042,7 @@
   "plugins.design.ui.youNoLongerHavePermission": "Tu n’as plus l’autorisation de modifier les points de rupture de ce projet.",
   "plugins.design.ui.thisProjectCouldNotBe": "Ce projet est injoignable. Réessaie quand son Home sera disponible.",
   "plugins.design.ui.thisProjectIsUnavailable": "Ce projet est indisponible.",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "L’équipe de ce projet demande une connexion avec sa méthode. Connecte-toi sur cet appareil, puis rouvre-le.",
   "plugins.design.ui.theseBreakpointsCouldNotBe": "Impossible d’enregistrer ces points de rupture : la source du projet n’est pas valide.",
   "plugins.design.ui.theAttachedDesignSystemIs": "Le système de design associé est indisponible.",
   "plugins.design.ui.theProjectAttachmentIsNo": "L’élément associé au projet n’est plus un système de design.",

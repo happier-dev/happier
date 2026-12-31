@@ -2042,6 +2042,7 @@
   "plugins.design.ui.youNoLongerHavePermission": "你已無權變更此專案的中斷點。",
   "plugins.design.ui.thisProjectCouldNotBe": "無法連線到此專案。請在其 Home 可用時再試一次。",
   "plugins.design.ui.thisProjectIsUnavailable": "此專案無法使用。",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "此專案的團隊要求使用其登入方式登入。請在此裝置上登入後重新開啟。",
   "plugins.design.ui.theseBreakpointsCouldNotBe": "由於專案來源無效，無法儲存這些中斷點。",
   "plugins.design.ui.theAttachedDesignSystemIs": "附加的設計系統無法使用。",
   "plugins.design.ui.theProjectAttachmentIsNo": "專案的附加項目已不再是設計系統。",

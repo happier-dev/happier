@@ -2042,6 +2042,7 @@
   "plugins.design.ui.youNoLongerHavePermission": "Ja no tens permís per canviar els punts de ruptura d’aquest projecte.",
   "plugins.design.ui.thisProjectCouldNotBe": "No s’ha pogut accedir a aquest projecte. Torna-ho a provar quan el seu Home estigui disponible.",
   "plugins.design.ui.thisProjectIsUnavailable": "Aquest projecte no està disponible.",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "L’equip d’aquest projecte demana que hi hagis iniciat sessió amb el seu mètode. Inicia sessió en aquest dispositiu i torna’l a obrir.",
   "plugins.design.ui.theseBreakpointsCouldNotBe": "No s’han pogut desar aquests punts de ruptura perquè la font del projecte no és vàlida.",
   "plugins.design.ui.theAttachedDesignSystemIs": "El sistema de disseny adjunt no està disponible.",
   "plugins.design.ui.theProjectAttachmentIsNo": "L’adjunt del projecte ja no és un sistema de disseny.",

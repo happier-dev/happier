@@ -836,6 +836,7 @@ export function ProjectDesignPage({
         const messages = {
           source_access_denied: say('plugins.design.ui.youNoLongerHavePermission', 'You no longer have permission to change these Project breakpoints.'),
           source_backend_unavailable: say('plugins.design.ui.thisProjectCouldNotBe', 'This Project could not be reached. Try again when its Home is available.'),
+          team_authentication_required: say('plugins.design.ui.thisProjectsTeamNeedsYou', 'This Project’s Team needs you signed in with its sign-in method. Sign in on this device, then open it again.'),
           source_unavailable: unavailable,
           // Only moving a Project answers these; saving its breakpoints does not.
           source_move_computers_unavailable: unavailable,

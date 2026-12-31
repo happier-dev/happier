@@ -2042,6 +2042,7 @@
   "plugins.design.ui.youNoLongerHavePermission": "Nie masz już uprawnień do zmiany punktów przerwania tego projektu.",
   "plugins.design.ui.thisProjectCouldNotBe": "Nie udało się połączyć z tym projektem. Spróbuj ponownie, gdy jego Home będzie dostępny.",
   "plugins.design.ui.thisProjectIsUnavailable": "Ten projekt jest niedostępny.",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "Zespół tego projektu wymaga logowania jego metodą. Zaloguj się na tym urządzeniu i otwórz go ponownie.",
   "plugins.design.ui.theseBreakpointsCouldNotBe": "Nie udało się zapisać tych punktów przerwania, ponieważ źródło projektu jest nieprawidłowe.",
   "plugins.design.ui.theAttachedDesignSystemIs": "Dołączony system projektowy jest niedostępny.",
   "plugins.design.ui.theProjectAttachmentIsNo": "Element dołączony do projektu nie jest już systemem projektowym.",

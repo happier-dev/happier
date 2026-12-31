@@ -2042,6 +2042,7 @@
   "plugins.design.ui.youNoLongerHavePermission": "你已无权更改此项目的断点。",
   "plugins.design.ui.thisProjectCouldNotBe": "无法连接到此项目。请在其 Home 可用时重试。",
   "plugins.design.ui.thisProjectIsUnavailable": "此项目不可用。",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "此项目的团队要求使用其登录方式登录。请在此设备上登录后重新打开。",
   "plugins.design.ui.theseBreakpointsCouldNotBe": "由于项目来源无效，无法保存这些断点。",
   "plugins.design.ui.theAttachedDesignSystemIs": "附加的设计系统不可用。",
   "plugins.design.ui.theProjectAttachmentIsNo": "项目的附加项已不再是设计系统。",
