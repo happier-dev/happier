@@ -463,11 +463,25 @@ export function retainsObservedHomeCredential(original: AuthCredentials, event: 
             && retainsProvenKeyChallengeRenewal(original, event.credentials, event.previousCredentials);
 }
 
+/** Whether this mutation renewed the sign-in and material already admitted for a read. */
+export function retainsHomeReadOnCredentialRenewal(credential: AuthCredentials, event: HomeCredentialMutationEvent): boolean {
+    const previous = event.previousCredentials;
+    const next = event.credentials;
+    return Boolean(previous && next && !areCredentialsEqual(previous, next)
+        && retainsHomeAccountCredential(credential, previous)
+        && retainsObservedHomeCredential(previous, event));
+}
+
 /**
  * What one credential mutation means for its Home, decided once here for every observer:
  * `accountLeft` is sign-out, another Account or replaced keys; a same-Account bearer refresh is not.
  */
-export type HomeCredentialChange = Readonly<{ accountLeft: boolean; appliedAuthorityRetired?: true }>;
+export type HomeCredentialChange = Readonly<{
+    accountLeft: boolean;
+    /** A storage mutation notice, including one received from another window. */
+    storageMutation?: true;
+    appliedAuthorityRetired?: true;
+}>;
 type HomeCredentialChangeObserver = (event: HomeCredentialMutationEvent, change: HomeCredentialChange) => void;
 type RetireAppliedAuthority = (event: HomeCredentialMutationEvent, change: HomeCredentialChange) => boolean;
 const homeCredentialChangeObservers = new Set<HomeCredentialChangeObserver>();
@@ -524,13 +538,14 @@ function observeHomeCredentialMutations(): void {
         const replaced = event.previousCredentials ?? null;
         const next = event.kind === 'credentials_set' ? event.credentials ?? null : null;
         const accountLeft = recordHomeCredential(scopeId, next, replaced, event.keyChallengeRenewal ? replaced : undefined);
+        const change: HomeCredentialChange = { accountLeft, storageMutation: true };
         if (!accountLeft && previous && replaced && next && !areCredentialsEqual(previous, replaced)
             && retainsHomeAccountCredential(previous, replaced)) {
             // Retry can renew a vault bearer issued elsewhere before this Home observed it.
-            publishObservedHomeCredential(event.serverId, next, { accountLeft }, previous, event.serverUrl);
+            publishObservedHomeCredential(event.serverId, next, change, previous, event.serverUrl);
             return;
         }
-        publishHomeCredentialChange(event, { accountLeft });
+        publishHomeCredentialChange(event, change);
     });
 }
 

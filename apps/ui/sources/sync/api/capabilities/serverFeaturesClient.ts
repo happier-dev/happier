@@ -7,7 +7,8 @@ import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { TokenStorage, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { retainsHomeReadOnCredentialRenewal, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import * as serverHttp from '@/sync/http/client';
 import type { ServerFetch } from '@/sync/http/client';
@@ -290,14 +291,14 @@ function retainServerFeaturesSnapshot(
  * under the renamed id is the same Home's read, so it joins the in-flight one
  * instead of reading again. A different Home never matches.
  */
-const pendingReadKeys = new Set<string>();
+const pendingReads = new Map<string, () => AuthCredentials | undefined>();
 
 function resolveSameHomeReadKey(cacheKey: string): string {
-    if (pendingReadKeys.has(cacheKey)) return cacheKey;
+    if (pendingReads.has(cacheKey)) return cacheKey;
     const targetUrl = publicSnapshotServerUrl(cacheKey);
     const targetProfile = getServerProfileById(cacheKey);
     const targetIdentity = targetProfile?.serverIdentityId ?? targetProfile?.legacyServerIds?.[0];
-    for (const key of pendingReadKeys) {
+    for (const key of pendingReads.keys()) {
         if (areServerProfileIdentifiersEquivalent(key, cacheKey)) return key;
         if (targetUrl && publicSnapshotServerUrl(key) === targetUrl) {
             const pendingProfile = getServerProfileById(key);
@@ -595,7 +596,7 @@ async function getServerFeaturesSnapshotWithRetry(
     if (known) return known;
 
     const readKey = resolveSameHomeReadKey(cacheKey);
-    if (projection === 'authenticated' && !authenticatedSnapshotKeys.has(readKey) && !pendingReadKeys.has(readKey)) {
+    if (projection === 'authenticated' && !authenticatedSnapshotKeys.has(readKey) && !pendingReads.has(readKey)) {
         // A public answer cannot decide authenticated gates, including when the
         // upgrade fails. Retire that read before its replacement can publish.
         cache.delete(readKey);
@@ -603,7 +604,8 @@ async function getServerFeaturesSnapshotWithRetry(
     }
     const snapshot = await cache.runDedupe(readKey, async ({ signal, isCurrent }): Promise<ServerFeaturesSnapshot> => {
         onStart();
-        pendingReadKeys.add(readKey);
+        const signedCredential = () => projection === 'authenticated' ? credentials : undefined;
+        pendingReads.set(readKey, signedCredential);
         try {
             if (params?.projection === undefined) {
                 const serverUrl = isExplicitServerRequest ? explicitServerUrl : activeSnapshot.serverUrl;
@@ -614,7 +616,7 @@ async function getServerFeaturesSnapshotWithRetry(
             }
             return await readServerFeaturesSnapshot({ signal, isCurrent });
         } finally {
-            pendingReadKeys.delete(readKey);
+            if (pendingReads.get(readKey) === signedCredential) pendingReads.delete(readKey);
         }
     }, { signal: params?.signal });
     // An authenticated caller can join discovery while its credentials resolve.
@@ -1252,7 +1254,7 @@ export async function refreshAuthenticatedServerFeaturesSnapshot(params: {
 /** Wait for the existing signed observation to finish applying the Home descriptor. */
 export async function waitForPendingAuthenticatedHomeDescriptor(serverId: string, signal: AbortSignal): Promise<void> {
     const readKey = resolveSameHomeReadKey(getCacheKey(serverId));
-    if (!pendingReadKeys.has(readKey) || !authenticatedSnapshotKeys.has(readKey)) return;
+    if (!pendingReads.get(readKey)?.()) return;
     try {
         await cache.waitForPending(readKey, signal);
     } catch (error) {
@@ -1341,11 +1343,15 @@ export function deleteServerFeaturesSnapshot(params?: { serverId?: string }): vo
     notifyServerFeaturesSnapshotChanged(true);
 }
 
-function deleteCachedServerFeaturesSnapshot(cacheKey: string): void {
+function deleteCachedServerFeaturesSnapshot(cacheKey: string, retainPendingRead = false): void {
     clearSnapshotRetry(cacheKey);
-    cache.delete(cacheKey);
+    if (retainPendingRead) {
+        cache.deleteValue(cacheKey);
+    } else {
+        cache.delete(cacheKey);
+        pendingReads.delete(cacheKey);
+    }
     etagByCacheKey.delete(cacheKey);
-    pendingReadKeys.delete(cacheKey);
     authenticatedSnapshotKeys.delete(cacheKey);
     persistPublicSnapshot(cacheKey);
     transientRetryAtByHome.delete(cacheKey);
@@ -1353,12 +1359,21 @@ function deleteCachedServerFeaturesSnapshot(cacheKey: string): void {
 
 // Home credential changes retire the one view, including its private descriptor.
 // Mounted readers consume its replacement through the existing notification path.
-subscribeHomeCredentialMutations(event => {
-    const keys = new Set([...cache.keys(), ...pendingReadKeys, ...authenticatedSnapshotKeys]);
-    const affected = [...keys].filter(key => areServerProfileIdentifiersEquivalent(key, event.serverId)
-        || publicSnapshotServerUrl(key) === normalizeBaseUrl(event.serverUrl));
-    for (const key of affected) deleteCachedServerFeaturesSnapshot(key);
-    if (affected.length > 0) notifyServerFeaturesSnapshotChanged(true);
+subscribeHomeCredentialChange((event, { accountLeft, storageMutation }) => {
+    if (!storageMutation) return;
+    const keys = new Set([...cache.keys(), ...pendingReads.keys(), ...authenticatedSnapshotKeys]);
+    const url = normalizeBaseUrl(event.serverUrl);
+    let invalidated = false;
+    for (const key of keys) {
+        const sameHome = areServerProfileIdentifiersEquivalent(key, event.serverId);
+        if (!sameHome && publicSnapshotServerUrl(key) !== url) continue;
+        const credential = pendingReads.get(key)?.();
+        const retainPendingRead = sameHome && !accountLeft && credential !== undefined
+            && retainsHomeReadOnCredentialRenewal(credential, event);
+        deleteCachedServerFeaturesSnapshot(key, retainPendingRead);
+        invalidated = true;
+    }
+    if (invalidated) notifyServerFeaturesSnapshotChanged(true);
 });
 
 export type ProbeServerFeaturesAtUrlOptions = Readonly<{
@@ -1547,7 +1562,7 @@ export function resetServerFeaturesClientForTests(): void {
     authenticatedSnapshotKeys.clear();
     endpointCache.clear();
     transientRetryAtByHome.clear();
-    pendingReadKeys.clear();
+    pendingReads.clear();
     for (const key of getPersistenceStorage().getAllKeys()) {
         if (key.startsWith(PUBLIC_SNAPSHOT_STORAGE_PREFIX)) getPersistenceStorage().delete(key);
     }
