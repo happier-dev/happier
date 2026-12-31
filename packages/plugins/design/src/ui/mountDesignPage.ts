@@ -636,6 +636,7 @@ export async function mountDesignPage(context: RenderContext) {
                 openRepoFile: () => hostApi.openResource({
                     kind: 'workspace_file', workspaceId: ref.workspaceId, machineId: ref.machineId, path: ref.path, viewer: 'text',
                 }, options),
+                onCreatedRepoWork: created => openRepoLocation(created, designStudioRepoWorkPath(ref)),
                 openWork: artifactId => hostApi.openResource({ kind: 'artifact', artifactId }, options),
                 openRepoShare: (source, anchor) => hostApi.openResource({ kind: 'design_repo_work', presentation: 'share', ...source },
                     anchor ? { ...options, anchor } : options),

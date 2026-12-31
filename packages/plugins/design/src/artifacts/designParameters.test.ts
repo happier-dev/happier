@@ -94,6 +94,14 @@ describe('applyDesignParameters', () => {
         }
     });
 
+    it('keeps links within a generated row and clears links to excluded frames', () => {
+        const [{ work, frames }] = applyDesignParameters(template(), media, {
+            frameIds: ['og'], rows: [{ values: { headline: 'Launch' } }],
+        });
+        expect(Object.values(work.frames[frames[0]!.frameId]!.layerTree.nodes))
+            .not.toContainEqual(expect.objectContaining({ attributes: expect.objectContaining({ 'data-design-target': 'portrait' }) }));
+    });
+
     it.each(['grid', 'flex', undefined])('restores display %s when a later Fill shows a hidden layer', display => {
         let work = template();
         work.parameters = work.parameters!.filter(parameter => parameter.key === 'visible');

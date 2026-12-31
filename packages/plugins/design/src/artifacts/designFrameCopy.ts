@@ -7,7 +7,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { designBlockParameterKey, designPlacementResetAssetIds } from './designBlocks.js';
 import { projectDesignFrameHandoff } from './designExport.js';
 import { collectDesignFontFaces } from './designFontClosure.js';
-import { DESIGN_TARGET_ATTRIBUTE } from './designMarkup.js';
+import { remapDesignFrameLink } from './designMarkup.js';
 import { includeDesignWorkAssetIds, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { designCopiedFrameParameters } from './designParameters.js';
 import type { DesignWorkV1 } from './designWorkV1.js';
@@ -98,12 +98,7 @@ function copyDesignFrames(
         }
         for (const layer of Object.values(frame.layerTree.nodes)) {
             if (layer.kind !== 'element') continue;
-            const link = layer.attributes[DESIGN_TARGET_ATTRIBUTE];
-            if (link !== undefined) {
-                const copied = ids.get(link);
-                if (copied) layer.attributes[DESIGN_TARGET_ATTRIBUTE] = copied;
-                else delete layer.attributes[DESIGN_TARGET_ATTRIBUTE];
-            }
+            remapDesignFrameLink(layer.attributes, ids);
             // A binding to a field of another kind cannot be filled here; the layer keeps its own content.
             const key = designBlockParameterKey(layer);
             const declared = key === undefined ? undefined : sourceParameters.get(key);

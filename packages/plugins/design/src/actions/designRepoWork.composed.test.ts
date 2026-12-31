@@ -2239,7 +2239,8 @@ it('fills a repository Work with a required inherited mode and keeps its tokens 
 
         await writeFile(tokensPath, linkedCss('#abcdef'));
         const reopened = DesignRepoWorkReadResultSchema.parse(await invoke(DESIGN_ACTION_IDS.read, { ref }));
-        const [filled] = Object.values(reopened.work.frames);
+        expect(Object.keys(reopened.work.frames)).toEqual(Object.keys(opened.work.frames));
+        const filled = reopened.work.frames.Frame;
         expect(filled).toMatchObject({ modeId: 'dark' });
         expect(reopened.work.parameters).toMatchObject([{ key: 'appearance', defaultModeId: 'dark' }]);
         expect(resolveDesignRenderScene(reopened.work, filled!, reopened.breakpointProjection, reopened.repoTokenModes))

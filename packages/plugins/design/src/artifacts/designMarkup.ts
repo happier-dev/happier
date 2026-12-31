@@ -8,6 +8,14 @@ import { CanvasDesignIdV1Schema, CanvasLayerElementV1Schema, CanvasLayerTextV1Sc
 
 export const designId = CanvasDesignIdV1Schema;
 export const DESIGN_TARGET_ATTRIBUTE = 'data-design-target';
+
+export function remapDesignFrameLink(attributes: Record<string, string>, frameIds: ReadonlyMap<string, string>) {
+    const target = attributes[DESIGN_TARGET_ATTRIBUTE];
+    if (target === undefined) return;
+    const destination = frameIds.get(target);
+    if (destination === undefined) delete attributes[DESIGN_TARGET_ATTRIBUTE];
+    else attributes[DESIGN_TARGET_ATTRIBUTE] = destination;
+}
 export const DESIGN_LAYER_ATTRIBUTE = 'data-sc-layer';
 export const DESIGN_BLOCK_BASE_ATTRIBUTE = 'data-design-block-base';
 export const designBlockProvenanceAttribute = {

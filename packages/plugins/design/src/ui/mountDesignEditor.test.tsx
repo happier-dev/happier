@@ -9221,7 +9221,8 @@ describe('Studio editing commands', () => {
                     return { ref, title: 'Pricing', work, repoSaveBasis, diagnostics: [] };
                 }
                 expect(action.localId).toBe(DESIGN_ACTION_IDS.repoSave);
-                expect(value).toMatchObject({ ref, repoSaveBasis, title: 'Launch' });
+                expect(value).toMatchObject({ ref, repoSaveBasis });
+                expect(value).not.toHaveProperty('title');
                 return save();
             } } },
         } as unknown as PluginAccountActionContext;
@@ -9279,7 +9280,7 @@ describe('Studio editing commands', () => {
         expect(executeAction).toHaveBeenCalledWith(
             DESIGN_ACTION_IDS.templateApply, expect.objectContaining({ ref, repoSaveBasis }), expect.anything(),
         );
-        expect(statuses.at(-1)).toBe('Updated Launch.');
+        expect(statuses.at(-1)).toBe('Updated Pricing.');
         expect(save).toHaveBeenCalledOnce();
     });
 

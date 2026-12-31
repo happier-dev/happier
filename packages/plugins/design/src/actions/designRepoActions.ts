@@ -73,7 +73,7 @@ const copyInput = z.union([
     z.strictObject({ ref: DesignRepoRefSchema, source: designArtifactRef, revision: designArtifactRevision.optional(), title: z.string().optional() }),
     z.strictObject({ ...repoWorkInput, title: z.string() }),
     z.strictObject({ ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, title: z.string().min(1),
-        bulk: DesignParameterBatchInputSchema.extend({ output: z.literal('per-row') }), workReadPreferences }),
+        bulk: DesignParameterBatchInputSchema, workReadPreferences }),
 ]);
 
 function decodeMedia(input: z.infer<typeof DesignRepoActionMediaSchema>) {
@@ -163,7 +163,7 @@ export const designRepoActions = {
                 const viewports = viewportId !== undefined && !work.viewports.some(viewport => viewport.id === viewportId)
                     ? designViewports(work, repoBreakpointProjection(work, input.workReadPreferences)) : undefined;
                 const rows = applyDesignParameters(designWorkWithEffectiveTokens(work, repoTokenModes), media, input.bulk, media?.assets, viewports);
-                return createDesignBulkRows(rows, input.title, async (row, title) => {
+                const create = async (row: typeof rows[number], title: string) => {
                     const ref = { ...input.ref, path: `${DESIGN_REPO_DIRECTORY}/${globalThis.crypto.randomUUID()}/${DESIGN_REPO_MANIFEST}` };
                     const saved = await copyDesignWorkToRepo(checkout, { ref, title,
                         sourceSystem: { ref: designSystemRef, files: repoSaveBasis.systemFiles },
@@ -177,7 +177,10 @@ export const designRepoActions = {
                     return { pin: { ref, repoSaveBasis: saved.repoSaveBasis }, frames: row.frames.map(frame => ({
                         ...frame, frameRevision: saved.frameRevisions[frame.frameId] ?? frame.frameRevision,
                     })) };
-                });
+                };
+                if (input.bulk.output === 'per-row') return createDesignBulkRows(rows, input.title, create);
+                const { pin, frames } = await create(rows[0]!, input.title);
+                return { works: [{ ...pin, title: input.title, frames }], outcomes: [] };
             }
             if ('source' in input) {
                 const opened = await openDesignWorkContent(context, input.source.artifactId, undefined, input.source.serverId, input.revision);

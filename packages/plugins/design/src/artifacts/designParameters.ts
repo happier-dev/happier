@@ -4,7 +4,7 @@ import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
 import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
 import { designBlockParameterKey, directParameterTextIds, readDesignBlockBaseline, readDesignBlockProvenance, readLocallyRenamedTextParameter } from './designBlocks.js';
-import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
+import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue, remapDesignFrameLink } from './designMarkup.js';
 import { DesignParameterV1Schema, isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_RASTER_MIME_TYPES, isRasterImage } from './designMediaImport.js';
@@ -36,6 +36,13 @@ export const DesignParameterBatchInputSchema = z.strictObject({
 });
 
 type DesignParameterBatchInput = z.input<typeof DesignParameterBatchInputSchema>;
+export function designParameterBatchUpdatesWork(batch: {
+    rows: readonly unknown[];
+    output?: DesignParameterBatchInput['output'];
+}) {
+    return batch.rows.length === 1 && batch.output !== 'per-row';
+}
+
 type ParameterRow = z.infer<typeof parameterRow>;
 export type DesignParameterMedia = Readonly<{
     assets: ReadonlyMap<string, DesignPackageAssetV1>;
@@ -613,7 +620,7 @@ function readFrameBindingBaselines(plan: TemplateFramePlan, keys: ReadonlySet<st
 }
 
 function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typeof resolveRow>, rowIndex: number,
-    frameIds: ReadonlyMap<string, string>, baselines: ReturnType<typeof readFrameBindingBaselines>): DesignFrameV1 {
+    copiedFrameIds: ReadonlyMap<string, string> | undefined, baselines: ReturnType<typeof readFrameBindingBaselines>): DesignFrameV1 {
     const { source, locks, activeNodeIds } = plan;
     const nodes: DesignLayerTreeV1['nodes'] = { ...source.layerTree.nodes };
     const tree: DesignLayerTreeV1 = { roots: [...source.layerTree.roots], nodes };
@@ -621,7 +628,7 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
     const frame: DesignFrameV1 = {
         ...source,
         frameId,
-        frameRevision: 1,
+        frameRevision: copiedFrameIds ? 1 : source.frameRevision,
         ...(row.modeId !== undefined ? { modeId: row.modeId } : {}),
         styles,
         layerTree: tree,
@@ -644,10 +651,8 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
             return cloned;
         };
 
-        const link = original.attributes[DESIGN_TARGET_ATTRIBUTE];
-        const destination = link === undefined ? undefined : frameIds.get(link);
-        if (destination !== undefined) {
-            mutable().attributes[DESIGN_TARGET_ATTRIBUTE] = destination;
+        if (copiedFrameIds && original.attributes[DESIGN_TARGET_ATTRIBUTE] !== undefined) {
+            remapDesignFrameLink(mutable().attributes, copiedFrameIds);
         }
 
         const key = designBlockParameterKey(original);
@@ -741,7 +746,7 @@ function copyBulkPlacementFields(frame: DesignFrameV1, plans: ReturnType<typeof 
 /** Instantiate the whole batch before the caller writes any new Artifacts. */
 export function applyDesignParameters(work: DesignWorkV1, media: DesignParameterMedia | undefined,
     input: DesignParameterBatchInput, existingAssets: DesignParameterAssets | undefined = media?.assets,
-    projectedViewports?: readonly DesignWorkV1['viewports'][number][]): DesignParameterWork[] {
+    projectedViewports?: readonly DesignWorkV1['viewports'][number][], { inPlace = false } = {}): DesignParameterWork[] {
     const { rows, frameIds, viewportId: selectedViewportId, output } = DesignParameterBatchInputSchema.parse(input);
     const selected = frameIds === undefined ? Object.keys(work.frames) : [...new Set(frameIds)];
     if (!selected.length || selected.some(id => !Object.hasOwn(work.frames, id))) {
@@ -755,7 +760,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
             invalidValue(0, 'viewportId', 'Select a size available on the selected frames.');
         }
     }
-    const outputViewports = viewport && !work.viewports.some(candidate => candidate.id === viewport.id)
+    const outputViewports = !inPlace && viewport && !work.viewports.some(candidate => candidate.id === viewport.id)
         ? [...work.viewports, viewport] : work.viewports;
     const parameters = new Map(work.parameters?.map(parameter => [parameter.key, parameter]));
     const modes = new Set(work.themeModes.map(mode => mode.id));
@@ -774,8 +779,14 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     const copiedFields: DesignParameterV1[] = [];
     const outputWorks: DesignParameterWork[] = [];
     function newWork(title?: string): DesignParameterWork {
-        const generated = { title, work: { ...work, viewports: outputViewports, assets: [...work.assets], roots: [], nodes: {}, frames: {},
-            ...(work.parameters ? { parameters: retained } : {}) }, media, frames: [] };
+        const generated: DesignParameterWork = {
+            title, media, frames: [],
+            work: { ...work, viewports: outputViewports, assets: [...work.assets],
+                roots: inPlace ? work.roots : [],
+                nodes: inPlace ? work.nodes : {},
+                frames: inPlace ? { ...work.frames } : {},
+                ...(work.parameters ? { parameters: inPlace ? work.parameters : retained } : {}) },
+        };
         outputWorks.push(generated);
         return generated;
     }
@@ -785,7 +796,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
         const result = combined ?? newWork(row.title);
         // Reopened, a Work made from one row shows its own values in Fill, not the template's.
         if (!group && work.parameters) {
-            result.work.parameters = retained.map(parameter => resolved.filled.get(parameter.key) ?? parameter);
+            result.work.parameters = (inPlace ? work.parameters : retained).map(parameter => resolved.filled.get(parameter.key) ?? parameter);
         }
         if (resolved.added.size > 0) {
             const assets = new Map(result.media?.assets);
@@ -793,25 +804,30 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
             result.media = { assets, fontFaces: result.media?.fontFaces ?? [] };
             result.work.assets = [...new Set([...result.work.assets, ...resolved.added.keys()])];
         }
-        const ids = new Map(selected.map(id => [id, globalThis.crypto.randomUUID()]));
-        const children = [...ids.values()];
-        if (group) {
-            const groupId = globalThis.crypto.randomUUID();
-            result.work.roots.push(groupId);
-            result.work.nodes[groupId] = { kind: 'variant', title: row.title ?? `Item ${rowIndex + 1}`, children };
-        } else {
-            result.work.roots.push(...children);
+        const copiedFrameIds = inPlace ? undefined : new Map(selected.map(id => [id, globalThis.crypto.randomUUID()]));
+        if (copiedFrameIds) {
+            const children = [...copiedFrameIds.values()];
+            if (group) {
+                const groupId = globalThis.crypto.randomUUID();
+                result.work.roots.push(groupId);
+                result.work.nodes[groupId] = { kind: 'variant', title: row.title ?? `Item ${rowIndex + 1}`, children };
+            } else {
+                result.work.roots.push(...children);
+            }
         }
-        for (const [sourceFrameId, frameId] of ids) {
-            let frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, ids, frameBaselines.get(sourceFrameId)!);
+        for (const sourceFrameId of selected) {
+            const frameId = copiedFrameIds?.get(sourceFrameId) ?? sourceFrameId;
+            let frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, copiedFrameIds, frameBaselines.get(sourceFrameId)!);
             const placements = bulkPlacements?.get(sourceFrameId);
             if (placements?.length) {
                 frame = copyBulkPlacementFields(frame, placements, retainedFields, resolved.filled, copiedKeys, copiedFields);
             }
-            if (viewport) frame.viewportId = viewport.id;
+            if (!inPlace && viewport) frame.viewportId = viewport.id;
             const { frameRevision, viewportId, modeId } = frame;
             result.work.frames[frameId] = frame;
-            result.work.nodes[frameId] = { kind: 'frame', title: work.nodes[sourceFrameId]!.title, children: [] };
+            if (copiedFrameIds) {
+                result.work.nodes[frameId] = { kind: 'frame', title: work.nodes[sourceFrameId]!.title, children: [] };
+            }
             result.frames.push({ rowIndex, sourceFrameId, frameId, frameRevision,
                 ...(viewportId === undefined ? {} : { viewportId }), ...(modeId === undefined ? {} : { modeId }) });
         }

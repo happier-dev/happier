@@ -32,7 +32,7 @@ import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, fontFaceIdentityKey, mer
 import { designRepoBuildArtifactId, readDesignRepoBuildSource, requireEditableDesignArtifact, withoutRepoBuildHistory } from '../artifacts/designRepoBuildSource.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
-import { applyDesignParameters, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
+import { applyDesignParameters, designParameterBatchUpdatesWork, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
 import { findDesignLayers } from '../artifacts/designCode.js';
 import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/designExport.js';
 import { prepareDesignFrameCopy } from '../artifacts/designFrameCopy.js';
@@ -1016,15 +1016,17 @@ export const designActions = {
             ...(input.parameters === undefined ? {} : { parameters: input.parameters }) }, input.title);
     }, { invokingUi: true, editsRefArtifact: true, checkoutDestination: 'ref' }),
     [ids.templateApply]: action(ids.templateApply, { key: 'plugins.design.actions.template.apply', fallback: 'Apply Design template' }, DesignParameterBatchInputSchema.extend({
-        ref, revision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(), title: z.string().min(1),
+        ref, revision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(), title: z.string().min(1).optional(),
         confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
         projectKey: z.optional(designId), projectSourceId: z.optional(designId),
     }), true, async ({ ref, revision, repoSaveBasis, confirmUnsupportedMarkup, title, projectKey, projectSourceId, ...batch }, context): Promise<JsonValue> => {
-        if (ref.kind === 'repo' && batch.output === 'per-row') {
+        const inPlace = ref.kind === 'repo' && designParameterBatchUpdatesWork(batch);
+        const copyTitle = inPlace ? undefined : title ?? fail('design_invalid_edit', 'The design could not be created.');
+        if (ref.kind === 'repo' && copyTitle !== undefined) {
             const workReadPreferences = batch.viewportId === undefined ? undefined : await readDesignSettings(context);
             return DesignRepoBulkCreatedSchema.parse(await executeRepoAction(context, ids.repoCreate, ref.machineId, {
                 ref, repoSaveBasis: requireRepoMutationBasis({ ref, repoSaveBasis, expectedRevision: revision }),
-                bulk: batch, title,
+                bulk: batch, title: copyTitle,
                 ...(workReadPreferences ? { workReadPreferences: {
                     ...(workReadPreferences.breakpoints ? { breakpoints: workReadPreferences.breakpoints } : {}),
                     ...(workReadPreferences.alwaysIncludePersonalBreakpoints ? { alwaysIncludePersonalBreakpoints: true } : {}),
@@ -1040,14 +1042,15 @@ export const designActions = {
         const viewports = batch.viewportId !== undefined && !work.viewports.some(viewport => viewport.id === batch.viewportId)
             ? designViewports(work, await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis))
             : undefined;
-        const fill = (source: DesignWorkV1) => applyDesignParameters(source, media, batch, existingAssets, viewports);
+        const fill = (source: DesignWorkV1) => applyDesignParameters(source, media, batch, existingAssets, viewports, { inPlace });
         if ('expectedRepoSaveBasis' in basis) {
             const result = editDesignWithLinkedTokens(work, basis.repoTokenModes, effective => fill(effective)[0]!);
             const saved = await save(context, basis, result.work, title, result.media);
-            return { ...saved, works: [{ ref: basis.ref, title, frames: result.frames.map(frame => ({ ...frame,
+            return { ...saved, works: [{ ref: basis.ref, title: title ?? basis.title, frames: result.frames.map(frame => ({ ...frame,
                 frameRevision: saved.frameRevisions[frame.frameId] ?? frame.frameRevision })) }] };
         }
         const results = fill(work);
+        const workTitle = copyTitle!;
         const { serverId } = context.accountScope ?? {};
         if (!serverId) fail('design_content_unavailable', 'Open Happier Home to save a Design copy.');
         const source = basis.artifact.header;
@@ -1058,9 +1061,9 @@ export const designActions = {
                 work: result.work, media: result.media });
             return { pin: { ref: { serverId, artifactId: saved.artifactId }, revision: saved.revision }, frames: result.frames };
         };
-        if (batch.output === 'per-row') return createDesignBulkRows(results, title, create);
-        const { pin, frames } = await create(results[0]!, title);
-        return { works: [{ ...pin, title, frames }] };
+        if (batch.output === 'per-row') return createDesignBulkRows(results, workTitle, create);
+        const { pin, frames } = await create(results[0]!, workTitle);
+        return { works: [{ ...pin, title: workTitle, frames }] };
     }, { invokingUi: true }),
     [ids.duplicate]: action(ids.duplicate, { key: 'plugins.design.actions.work.duplicate', fallback: 'Duplicate Design work' }, z.union([
         z.strictObject({ ...duplicateSource, destination: z.literal('personal') }),

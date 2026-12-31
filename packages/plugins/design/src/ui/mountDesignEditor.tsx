@@ -60,7 +60,7 @@ import {
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
-import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
+import { designParameterBatchUpdatesWork, planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
 import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
@@ -71,6 +71,7 @@ import {
   DesignLayerEditV1Schema,
   DesignWorkV1Schema,
   collectDesignSceneAssetIds,
+  deriveObservedDesignLayerUndo,
   designLayerInversePassesLock,
   sameDesignFrameContent,
   setDesignWorkViewports,
@@ -333,6 +334,7 @@ export type DesignEditorMountInput = Readonly<{
   expressionHost?: DesignCommentExpressionHost;
   /** Open a Work this editor just created (Fill's Create design); absent, the status line names it instead. */
   onCreatedWork?(artifactId: string): Promise<void>;
+  onCreatedRepoWork?(ref: DesignRepoRef): Promise<void>;
   /** Optional host reader for rotated/revoked preview-link review discussions (`GET /v1/artifacts/:artifactId/public-review-discussions`). */
   fetchPublicReviewDiscussions?(
     query: Readonly<{ artifactId: string; after?: string; limit?: number }>,
@@ -2850,26 +2852,36 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } } : {}),
   };
 
-  /** Fill's Create: make the requested copies or update the combined repository Work in place. */
   async function createFromTemplate(request: DesignFillCreateRequest) {
-    if (repo && request.output !== 'per-row') {
-      try {
-        await enqueue(async (_snapshot, refuse) => {
+    const checkout = repo;
+    if (checkout && designParameterBatchUpdatesWork(request)) {
+      await enqueueReopeningMutation(async (refuse, snapshot) => {
+        try {
           const result = await input.executeAction(DESIGN_ACTION_IDS.templateApply, {
             ...mutationBasis(),
-            title: request.title,
             rows: request.rows as unknown as JsonValue,
             ...(request.frameIds ? { frameIds: [...request.frameIds] } : {}),
             ...(request.viewportId ? { viewportId: request.viewportId } : {}),
           }, options);
-          if (awaitingApproval(result, 'design', refuse)) return;
-          title = request.title;
-          if (!await adoptMutation(result)) return;
-          if (root && !input.signal.aborted) input.onStatus(say('plugins.design.ui.updated', 'Updated {title}.', { title: request.title }));
-        });
-      } catch (error) {
-        if (root && !input.signal.aborted) input.onStatus(errorMessage(error, say('plugins.design.ui.theDesignCouldNotBe', 'The design could not be updated.')));
-      }
+          if (!awaitingApproval(result, 'design', refuse)) return { result, snapshot };
+        } catch (error) {
+          if (!isPluginError(error) || error.code !== 'design_repo_markup_confirmation_required') throw error;
+          refuse(error);
+          if (!stopped()) input.onStatus(error.message);
+        }
+      }, ({ result, snapshot }) => {
+        const saved = DesignRepoSaveBasisSchema.parse(isRecord(result) ? result.repoSaveBasis : undefined);
+        if (committed && matchesRepoSceneBasis(saved, checkout.basis)) {
+          const step = deriveObservedDesignLayerUndo({ ...snapshot, parameters: committed.parameters }, committed);
+          if (step) {
+            if (!pluginJsonValuesEqual(snapshot.parameters, committed.parameters)) {
+              step.inverse.push({ op: 'set_parameters', parameters: snapshot.parameters ?? [] });
+            }
+            recordSavedLayerHistory(step, result);
+          }
+        }
+        input.onStatus(say('plugins.design.ui.updated', 'Updated {title}.', { title }));
+      });
       return;
     }
     const saved = await savedWork().then(result => {
@@ -2897,10 +2909,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           return DesignBulkOutputRowsSchema.parse(result.outcomes);
         }
         const works = isRecord(result) && Array.isArray(result.works) ? result.works : [];
-        const created = isRecord(works[0]) && isRecord(works[0].ref) ? works[0].ref.artifactId : undefined;
-        if (typeof created !== 'string') throw new Error(say('plugins.design.ui.theNewDesignCouldNot', 'The new design could not be opened.'));
-        if (input.onCreatedWork) await input.onCreatedWork(created);
-        else if (root && !input.signal.aborted) input.onStatus(say('plugins.design.ui.created2', 'Created {title}.', { title: request.title }));
+        const created = isRecord(works[0]) ? works[0].ref : undefined;
+        if (checkout) {
+          const ref = DesignRepoRefSchema.parse(created);
+          if (input.onCreatedRepoWork) {
+            await input.onCreatedRepoWork(ref);
+            return;
+          }
+        } else {
+          const artifactId = isRecord(created) ? created.artifactId : undefined;
+          if (typeof artifactId !== 'string') throw new Error(say('plugins.design.ui.theNewDesignCouldNot', 'The new design could not be opened.'));
+          if (input.onCreatedWork) {
+            await input.onCreatedWork(artifactId);
+            return;
+          }
+        }
+        if (!stopped()) input.onStatus(say('plugins.design.ui.created2', 'Created {title}.', { title: request.title }));
       } catch (error) {
         if (root && !input.signal.aborted) input.onStatus(errorMessage(error, say('plugins.design.ui.theDesignCouldNotBeCreated', 'The design could not be created.')));
         if (retry) {
