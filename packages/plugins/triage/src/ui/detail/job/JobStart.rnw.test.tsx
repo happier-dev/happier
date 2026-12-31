@@ -203,6 +203,14 @@ it('says before the press that the computer sleeps, holds Start back and wakes i
   expect(startButton().getAttribute('aria-disabled')).not.toBe('true');
 });
 
+it('offers to add a computer when there is no other one to choose', async () => {
+  const add = vi.fn();
+  await mount(Phase, {}, () => ({ status: 'offline', machineName: 'Shop computer', addMachine: { label: 'Add a machine', onPress: add } }));
+  expect(await fixture.queryByRole('button', { name: 'Use another computer' })).toBeUndefined();
+  await pressButton('Add a machine');
+  expect(add).toHaveBeenCalledOnce();
+});
+
 it.each([['unknown'], ['older App']] as const)('claims nothing about the computer while it knows nothing (%s)', async state => {
   await mount(Phase, {}, state === 'unknown' ? () => ({ status: 'unknown', machineName: 'Shop computer' }) : undefined);
   expect(document.body.textContent).not.toContain('One thing is missing');

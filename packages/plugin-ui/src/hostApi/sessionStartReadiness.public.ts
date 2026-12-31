@@ -12,6 +12,8 @@ export type HostSessionStartReadiness = Readonly<{
   reason?: string;
   /** The next step for a Machine that sleeps; `starts` when the press starts it, absent when it opens a page. */
   wake?: Readonly<{ label: string; onPress(): void; starts?: true }>;
+  /** The host's own way to get a computer, while this Home has no other one that could take the work. */
+  addMachine?: Readonly<{ label: string; onPress(): void }>;
 }>;
 
 /**

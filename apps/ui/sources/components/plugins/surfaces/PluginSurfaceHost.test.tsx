@@ -4895,6 +4895,7 @@ describe('PluginSurfacePlacementHost', () => {
             return <>
                 <Text testID="page-session-readiness">{readiness ? `${readiness.status} ${readiness.machineName}` : 'no computer'}</Text>
                 <Text testID="page-waiting-computer">{waiting?.machineName}</Text>
+                <Text testID="page-add-computer">{readiness?.addMachine?.label ?? 'choose another'}</Text>
                 {/* The workbench gets its page computer from the Automation Action context. */}
                 <Text testID="page-action-computer">{presentationHost.databaseWorkbench?.pageMachineId ?? 'no computer'}</Text>
             </>;
@@ -4915,6 +4916,12 @@ describe('PluginSurfacePlacementHost', () => {
             await vi.waitFor(() => expect(read('page-action-computer')).toBe('no computer'));
             await vi.waitFor(() => expect(read('page-session-readiness')).toBe(`offline ${machineName}`));
             expect(read('page-waiting-computer')).toBe(machineName);
+            await vi.waitFor(() => expect(read('page-add-computer')).toBe(t('settings.addMachine')));
+            const other = { ...createHydratedPlainMachineFixture({ id: 'other-machine', accountId, machine: { presenceProtocolVersion: 1 } }), active: true, activeAt: Date.now() };
+            await act(async () => publishMachineInventoryForTest(lifetime.scope, [machine, other]));
+            await vi.waitFor(() => expect(read('page-add-computer')).toBe('choose another'));
+            await act(async () => publishMachineInventoryForTest(lifetime.scope, [machine, { ...other, active: false, activeAt: other.activeAt + 1 }]));
+            await vi.waitFor(() => expect(read('page-add-computer')).toBe(t('settings.addMachine')));
 
             machine = { ...machine, active: true, activeAt: Date.now() };
             await act(async () => publishMachineInventoryForTest(lifetime.scope, [machine]));

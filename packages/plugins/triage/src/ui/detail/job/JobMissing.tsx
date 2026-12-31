@@ -23,18 +23,21 @@ export function TriageJobMissing({ computer, chooseComputer, words, narrow }: Re
   narrow: boolean;
 }>): React.ReactElement {
   const { text } = words;
-  const { status, reason, wake } = computer;
+  const { status, reason, wake, addMachine } = computer;
+  // With no other computer there is nothing to choose: this one is woken, or one is added.
+  const other = addMachine === undefined
+    ? chooseComputer === null ? null : { title: text('plugins.triage.tasks.job.missing.another', 'Use another computer'), onPress: () => { void chooseComputer(); } }
+    : wake === undefined ? { title: addMachine.label, onPress: addMachine.onPress } : null;
   const steps = status === 'waking' ? (
     <Row gap="small" align="center">
       <Spinner size="small" />
       <Text tone="secondary" value={text('plugins.triage.tasks.job.missing.waking', 'Wakes up')} />
     </Row>
-  ) : wake === undefined && chooseComputer === null ? null : (
+  ) : wake === undefined && other === null ? null : (
     <Row gap="small" align="center" wrap={narrow}>
       {wake === undefined ? null : <Button variant="secondary" onPress={wake.onPress}
         title={wake.starts === true && reason === undefined ? text('plugins.triage.tasks.job.missing.wake', 'Wake it') : wake.label} />}
-      {chooseComputer === null ? null : <Button variant="secondary" onPress={() => { void chooseComputer(); }}
-        title={text('plugins.triage.tasks.job.missing.another', 'Use another computer')} />}
+      {other === null ? null : <Button variant="secondary" {...other} />}
     </Row>
   );
   return (
