@@ -111,12 +111,16 @@ it('opens the same from a result that told, and only from one of those', async (
     expect(page.text('number-check.crossing')).toContain('There were 38 orders when the limit was 50.');
     // Said once: its message isn't repeated further down.
     expect(page.text('number-check.then')).not.toContain('There were 38 orders');
+    expect(page.find('number-check.past')).toBeNull();
     const rows = [...page.find('number-check.results')!.querySelectorAll<HTMLElement>('[data-testid^="number-check.result."]')];
     const older = rows.find(row => row.textContent?.includes('41'))!;
     const quiet = rows.find(row => row.textContent?.includes('62'))!;
     await page.press(quiet.dataset.testid!);
     expect(page.text('number-check.crossing')).toContain('There were 38 orders');
+    // Its row names the limit of that day, not today's.
+    expect(older.textContent).toMatch(/Below\s55/u);
     await page.press(older.dataset.testid!);
+    expect(page.text('number-check.past')).toContain('Below 50 on ');
     expect(page.text('number-check.crossing')).toContain('There were 41 orders when the limit was 55.');
 });
 

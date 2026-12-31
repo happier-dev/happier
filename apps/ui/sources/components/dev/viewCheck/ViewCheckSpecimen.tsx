@@ -81,7 +81,8 @@ function pageRow(scene: string, name: string, nowMs: number, asked: readonly Met
             curve: { limit: { side: 'below' as const, value: limit }, pointIndex: before.length - 1,
                 points: before.map((read, at) => ({ periodStart: period.to - (before.length - at) * DAY, periodEnd: period.to - (before.length - 1 - at) * DAY, value: read })) },
         };
-        return { runId: `check-specimen-run-${index}`, at, period, told,
+        const compared = limit ?? (twice && index < QUIET.length ? 55 : 50);
+        return { runId: `check-specimen-run-${index}`, at, period, told, ...(unread || sealed ? {} : { limits: [compared] }),
             value: unread || sealed ? { kind: 'unavailable' } : { kind: 'available', value }, state: unread ? 'source_not_reachable' : value < 50 ? 'crossed' : 'fine' };
     }), ...asked];
     const last = readings.at(-1);

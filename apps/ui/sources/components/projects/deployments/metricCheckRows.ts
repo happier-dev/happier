@@ -95,6 +95,14 @@ export function metricCheckReadingLimits(
   return reading?.value.kind === 'unavailable' ? { kind: 'unavailable' } : limits;
 }
 
+/** The check as it stood at one of its looks: what that found, against the limit it was compared with then. */
+export function metricCheckAtReading(metric: MetricCheckRow, reading: MetricCheckReading): MetricCheckRow {
+  const { limits } = metric;
+  const then = reading.limits;
+  return { ...metric, state: { kind: reading.state }, limits: limits.kind === 'available' && then?.length === limits.value.length
+    ? { kind: 'available', value: limits.value.map((limit, index) => ({ ...limit, value: then[index]! })) } : limits };
+}
+
 /** The limit a crossed check is past, not always the first one. */
 function crossedLimit({ state }: MetricCheckRow, limits: MetricCheckRow['limits']): MetricCheckLimit | undefined {
   return limits.kind !== 'available' ? undefined
