@@ -214,6 +214,35 @@ it('shows every result without a recording, and never a player', async () => {
   expect(video.mounts).toBe(0);
 });
 
+it.each([
+  ['media_persistence_failed', () => t('workflowSuites.recording.notSaved')],
+  ['retention_limit', () => t('workflowSuites.recording.noStorage')],
+  ['capture_failed', () => t('workflowSuites.recording.couldNotRecord')],
+  ['session_closed', () => t('workflowSuites.recording.cutShort')],
+  ['policy_revoked', () => `${t('reviewWalkthrough.detail.tryIt.noRecording')} · ${t('browserRecording.status.stoppedForPrivacy')}`],
+  ['user_discarded', () => t('reviewWalkthrough.detail.tryIt.noRecording')],
+  [undefined, () => t('reviewWalkthrough.detail.tryIt.noRecording')],
+] as const)('says why there is nothing to play (%s)', async (outcomeReason, words) => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ recording: 'unavailable', outcomeReason }))])} />);
+  expect(screen.getTextContent(screen.findHostByTestId('review-try-it:no-recording')!)).toBe(words());
+  await screen.unmount();
+});
+
+it.each([
+  ['session_closed', () => t('browserRecording.status.endedWithSource')],
+  ['policy_revoked', () => t('browserRecording.status.stoppedForPrivacy')],
+  [undefined, () => ''],
+] as const)('says why a recording stops early, at a step past its end and at one it shows (%s)', async (outcomeReason, words) => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ recording: 'partial', outcomeReason }))])} />);
+  await layout(screen);
+  const line = () => screen.getTextContent(screen.findHostByTestId('review-try-it:partial-recording')!);
+  const stops = t('reviewWalkthrough.detail.tryIt.partialRecording', { time: '1:12' });
+  expect(line()).toBe(`${stops} ${words()}`.trim());
+  await screen.pressByTestIdAsync('review-try-it:step:rename-1');
+  expect(line()).toBe(`${stops} ${words()}`.trim());
+  await screen.unmount();
+});
+
 it('stands at the end of a recording that stopped before the step, not at its start', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ recording: 'partial' }))])} />);
   await layout(screen);

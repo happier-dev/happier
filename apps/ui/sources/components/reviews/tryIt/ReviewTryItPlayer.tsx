@@ -5,6 +5,7 @@ import { ScopedTheme, StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewTryItRecordingV1, ReviewTryItTargetV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
+import { describeRecordingEnd } from '@/components/browser/recording/describeRecordingEnd';
 import { useRecordingClockSeconds, type RecordingClock } from '@/components/screenCapture/recording/recordingClock';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -123,7 +124,7 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
     </TryItWindow>
     {endedAtMs !== null && watched !== endedAtMs ? <View style={[styles.ended, props.narrow ? styles.endedNarrow : null]}>
       <View style={props.narrow ? styles.endedWordsNarrow : styles.endedWords}><SurfaceStateCard kind="warning" size="line" testID="review-try-it:partial-recording"
-        title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(endedAtMs / 1000) })} /></View>
+        title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(endedAtMs / 1000) })} reason={describeRecordingEnd(recording.outcomeReason)} /></View>
       <RoundButton size="small" display="secondary" testID="review-try-it:watch" disabled={disabled}
         leading={<Icon name="play" weight="fill" size={12} />} title={t('reviewWalkthrough.detail.tryIt.watchUpTo', { time: formatPlaybackTime(endedAtMs / 1000) })}
         onPress={() => { setWatched(endedAtMs); playback.seek(0); playback.toggle(); }} />

@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ReviewTryItRecordingV1, ReviewTryItReportV1, ReviewTryItStepRefV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { describeRecordingEnd } from '@/components/browser/recording/describeRecordingEnd';
 import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { ReviewFindingDecisionControl, type ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
@@ -23,6 +24,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { LabelledWords } from '@/components/ui/text/LabelledWords';
 import { Text } from '@/components/ui/text/Text';
+import { describeMissingWorkflowTestFilm } from '@/components/workflows/run/workflowTestFilm';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -117,11 +119,25 @@ export const ReviewTryItReport = React.memo(function ReviewTryItReport(props: Re
   return <OpenedTryItReport {...props} testers={testers} reported={reported} expectations={expectations} current={current} findings={findings} onSelect={setSelection} />;
 });
 
-function keptRecording(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): ReviewTryItRecordingV1 | null {
-  if (step.carriedFrom) return null;
+function ownRecordings(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): readonly ReviewTryItRecordingV1[] {
+  if (step.carriedFrom) return [];
   // An earlier round's recording never stands in for this one's.
   const kept = new Set(report.steps.flatMap(item => item.carriedFrom ? item.moments.map(moment => moment.recordingId) : []));
-  return report.recordings.find(item => item.targetId === step.targetId && item.mediaRef && !kept.has(item.recordingId)) ?? null;
+  return report.recordings.filter(item => item.targetId === step.targetId && !kept.has(item.recordingId));
+}
+
+function keptRecording(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): ReviewTryItRecordingV1 | null {
+  return ownRecordings(report, step).find(item => item.mediaRef) ?? null;
+}
+
+/** Why there is nothing to play, in the words a missing test recording has; the plain line for a reason nobody can use. */
+function describeMissingRecording(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): Readonly<{ title: string; reason?: string }> {
+  const plain = t('reviewWalkthrough.detail.tryIt.noRecording');
+  const reason = ownRecordings(report, step).at(-1)?.outcomeReason;
+  if (reason === undefined) return { title: plain };
+  if (reason === 'policy_revoked') return { title: plain, reason: describeRecordingEnd(reason) };
+  const words = describeMissingWorkflowTestFilm({ status: 'not_kept', reason });
+  return { title: words === null || words === 'workflowSuites.recording.notRecorded' ? plain : t(words) };
 }
 
 function asSelection(step: ReviewTryItStepRefV1): TryItSelection {
@@ -306,9 +322,9 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
           {recording ? <ReviewTryItPlayer recording={recording} target={target} address={address} title={step.title} media={media}
             playback={playback} parts={parts} idle={idle} isActive={props.isActive} leads={inPage ? big.state !== 'open' : big.state === 'open'} endedAtMs={endedAtMs} narrow={stacked}
             screenRef={inPage ? big.from : big.to} {...(inPage ? { onExpand: expand } : { maxStageHeight: big.maxStageHeight })} />
-            : <View style={[styles.note, styles.noteAlone]}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:no-recording" title={t('reviewWalkthrough.detail.tryIt.noRecording')} /></View>}
+            : <View style={[styles.note, styles.noteAlone]}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:no-recording" {...describeMissingRecording(report, step)} /></View>}
           {recording?.coverage === 'partial' && endedAtMs === null ? <View style={styles.note}><SurfaceStateCard kind="warning" size="line" testID="review-try-it:partial-recording"
-            title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(durationMs / 1000) })} /></View> : null}
+            title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(durationMs / 1000) })} reason={describeRecordingEnd(recording.outcomeReason)} /></View> : null}
           <TryItStepPanel tester={tester} expectation={expectation} step={step} finding={finding} stacked={stacked} onKeepTest={props.onKeepTest}
             onCompare={phone && comparable ? phoneCompare : undefined} onTryAgain={phone && again && !again.starting && failures ? openAgain : undefined}
             minHeight={stacked ? 0 : canDecide ? PANEL_HEIGHT_WITH_FAILURE : (hasToldStep ? PANEL_HEIGHT_WITH_TOLD_LINE : PANEL_HEIGHT) + (props.onKeepTest ? PANEL_KEEP_HEIGHT : 0)}

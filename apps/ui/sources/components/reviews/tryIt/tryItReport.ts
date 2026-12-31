@@ -221,7 +221,7 @@ export function selectTryItExpectation(expectation: TryItExpectation, preferredR
 }
 
 /** What a player needs of a recording: how long it is and what was carried out in it. */
-export type TryItTimeline = Pick<ReviewTryItRecordingV1, 'durationMs' | 'chapters'>;
+export type TryItTimeline = Pick<ReviewTryItRecordingV1, 'durationMs' | 'chapters' | 'outcomeReason'>;
 
 export const readTryItMoment = readReviewTryItMomentV1;
 export type TryItMoment = NonNullable<ReturnType<typeof readTryItMoment>>;

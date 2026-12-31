@@ -695,6 +695,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         return {
           recordingId: recording.recordingId,
           coverage: mediaRef ? recording.outcomeReason === 'user_stopped' ? 'complete' : 'partial' : 'unavailable',
+          // A recording stopped as asked has nothing to explain.
+          ...(recording.outcomeReason && recording.outcomeReason !== 'user_stopped' ? { outcomeReason: recording.outcomeReason } : {}),
           ...(mediaRef ? { sessionId, mediaRef } : {}),
           durationMs: recording.durationMs,
           chapters: recording.actionChapters.filter(chapter => chapter.requesterClass === 'agent'),

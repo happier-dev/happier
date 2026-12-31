@@ -4,6 +4,7 @@ import { HappierStoredImage } from '@happier-dev/plugin-ui/presentation';
 import { STORED_IMAGE_HOST } from '@/components/ui/media/StoredImagePicture';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { describeRecordingEnd } from '@/components/browser/recording/describeRecordingEnd';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { useFilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
@@ -131,11 +132,7 @@ function displayName(media: SessionMediaInlinePicturePreview | SessionMediaInlin
 }
 
 function recordingStatus(media: SessionMediaInlinePicturePreview | SessionMediaInlineVideoAvailableSummary): string | undefined {
-    switch (media.browserRecording?.outcomeReason) {
-        case 'policy_revoked': return t('browserRecording.status.stoppedForPrivacy');
-        case 'session_closed': return t('browserRecording.status.endedWithSource');
-        default: return undefined;
-    }
+    return describeRecordingEnd(media.browserRecording?.outcomeReason);
 }
 
 function RecordingStatusLabel({ media }: Readonly<{

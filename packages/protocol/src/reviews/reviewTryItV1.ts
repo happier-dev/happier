@@ -1,4 +1,4 @@
-import { BrowserEvidenceSessionMediaReferenceV1Schema, BrowserRecordingActionChapterV1Schema } from '../browser/recording/v1.js';
+import { BrowserEvidenceSessionMediaReferenceV1Schema, BrowserRecordingActionChapterV1Schema, BrowserRecordingOutcomeReasonV1Schema } from '../browser/recording/v1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -120,6 +120,8 @@ export const ReviewTryItRecordingV1Schema = lazyZodSchema(() => z.strictObject({
   recordingId: Id,
   targetId: Id,
   coverage: z.enum(['complete', 'partial', 'unavailable']),
+  /** Why the media is missing or stops early. Older reports did not record it. */
+  outcomeReason: z.optional(BrowserRecordingOutcomeReasonV1Schema),
   /** The Session that keeps the media. */
   sessionId: z.optional(Id),
   mediaRef: z.optional(BrowserEvidenceSessionMediaReferenceV1Schema),

@@ -40,6 +40,8 @@ const EXPORT: Expectation = { id: 'export', title: 'The export keeps the filter'
 export function buildReviewTryItReportFixture(options: Readonly<{
   story?: 'failed' | 'passed' | 'blocked';
   recording?: 'complete' | 'partial' | 'unavailable';
+  /** Why it is missing or stops early. Absent as in an older report. */
+  outcomeReason?: ReviewTryItReportV1['recordings'][number]['outcomeReason'];
   /** Another place the same steps were tried on, where everything worked. */
   phone?: boolean;
   recordingId?: string;
@@ -64,7 +66,7 @@ export function buildReviewTryItReportFixture(options: Readonly<{
     moments: recorded(step) ? [{ recordingId: `${recordingId}:${targetId}`, chapterId: chapterId(targetId, expectation, index) }] : [],
   })));
   const recordingOn = (targetId: string, list: readonly Expectation[]): ReviewTryItReportV1['recordings'][number] => ({
-    recordingId: `${recordingId}:${targetId}`, targetId, coverage: recording,
+    recordingId: `${recordingId}:${targetId}`, targetId, coverage: recording, ...(options.outcomeReason ? { outcomeReason: options.outcomeReason } : {}),
     ...(recording === 'unavailable' ? {} : { sessionId: 'tester-session', durationMs: lastSecond * 1000,
       mediaRef: { refKind: 'sessionMedia' as const, mediaId: `${recordingId}:${targetId}`, mediaKind: 'video' as const, mimeType: 'video/mp4', sizeBytes: 1_200_000 } }),
     chapters: list.flatMap(expectation => expectation.steps.flatMap((step, index) => recorded(step) ? [{ v: 1 as const, chapterId: chapterId(targetId, expectation, index),
