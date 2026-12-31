@@ -386,6 +386,33 @@ describe('Session plugin File responsive presentation', () => {
                         const chatScene = dock?.querySelector('[data-testid="session-cockpit-scene:chat"]');
                         expect(chatScene).not.toBeNull();
                         expect(chatScene?.closest('[inert]')).toBeNull();
+                        // Live under the file from the start, in sight only while the message holds a place of this file.
+                        const inSight = () => {
+                            for (let node: Element | null = dock; node && node !== container; node = node.parentElement) {
+                                if (getComputedStyle(node).display === 'none') return false;
+                            }
+                            return container.contains(dock);
+                        };
+                        const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                        const attachment = (key: string, placePath: string, pointed: boolean) => ({
+                            v: 1, instanceId: key, attachment: { pluginId: placement.pluginId, localId: 'place' }, key, value: {},
+                            presentation: { label: key, typeLabel: 'Place', openFile: { kind: 'workspace_file', workspaceId: 'workspace-1',
+                                machineId: 'machine-1', path: placePath, ...(pointed ? { filePosition: { pluginId: placement.pluginId, position: { at: 1 } } } : {}) } },
+                        });
+                        const hold = async (...attachments: ReturnType<typeof attachment>[]) => {
+                            await act(async () => { writeExistingSessionDraft({ scope, sessionId: 'session-1', patch: { attachments }, materializationIntent: 'userEdit' }); });
+                        };
+                        const other = attachment('elsewhere', `other${extension}`, true);
+                        const whole = attachment('whole-file', path, false);
+                        expect(inSight(), 'a draft without a place').toBe(false);
+                        await hold(other, whole);
+                        expect(inSight(), 'places of another file').toBe(false);
+                        await hold(other, whole, attachment('here', path, true));
+                        expect(inSight(), 'a place of this file').toBe(true);
+                        await hold(other, whole);
+                        expect(inSight(), 'the place taken out').toBe(false);
+                        expect(container.querySelector('[data-testid="session-cockpit-scene:chat"]')).toBe(chatScene);
+                        expect(read()).toMatchObject({ status: 'ready', snapshot: { text, attachments: [{ key: 'elsewhere' }, { key: 'whole-file' }] } });
                     } finally {
                         handlers.dispose();
                     }

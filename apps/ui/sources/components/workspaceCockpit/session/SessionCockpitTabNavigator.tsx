@@ -66,6 +66,7 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { PhoneAskSheetProvider, usePhoneAskSheet, usePhoneAskSheetState } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
 import { PhoneAskSheetFrame } from '@/components/sessions/composer/phoneAsk/PhoneAskSheetFrame';
 import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
+import { useFilePlaceInMessage } from '@/components/sessions/composer/phoneAsk/useFilePlaceInMessage';
 import { createSessionCockpitTabNavigator, SESSION_COCKPIT_TAB_SCREEN_OPTIONS } from './sessionCockpitTabs';
 import { SessionCockpitNavigationTree } from './SessionCockpitNavigationTree';
 
@@ -247,23 +248,25 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     // the one Session composer. It hosts the Chat scene itself, so Ask can raise that scene, composer and draft
     // intact, as a bottom sheet over the File scene (web and native alike).
     const phoneAsk = usePhoneAskSheetState(cockpit && deviceType === 'phone');
-    const { scopeState: officeTabActive } = useAppPaneScope(props.scopeId, (scope) => {
-        if (!scope || !cockpit || deviceType !== 'phone') return false;
+    const { scopeState: officeFilePath } = useAppPaneScope(props.scopeId, (scope) => {
+        if (!scope || !cockpit || deviceType !== 'phone') return null;
         const key = readDetailsWorkspaceActiveTabKey(scope.details);
-        if (!key) return false;
+        if (!key) return null;
         const tab = readDetailsTabRehydrationFallbackState(getOwnDetailsWorkspaceRecordEntry(scope.details.tabState, key))
             ?? getOwnDetailsWorkspaceRecordEntry(scope.details.tabsByKey, key);
         const resource = tab?.resource;
         return tab?.kind === 'file' && resource !== null && typeof resource === 'object'
             && 'path' in resource && typeof resource.path === 'string'
-            && resolveFileViewerKind({ path: resource.path }).labelKey === 'files.kind.office';
+            && resolveFileViewerKind({ path: resource.path }).labelKey === 'files.kind.office' ? resource.path : null;
     });
+    const officePlaceInMessage = useFilePlaceInMessage({ sessionId: props.sessionId, serverId: sessionServerId, path: officeFilePath });
     const raisedChatScene = React.useMemo(() => ({
         routeName: 'chat',
         raised: phoneAsk?.phase === 'open',
-        ...(officeTabActive ? { dockedUnder: 'tabs' } : {}),
+        // Mounted under the file from the start, so a place can go into its message; shown once one is there.
+        ...(officeFilePath === null ? {} : { dockedUnder: 'tabs', dockShown: officePlaceInMessage }),
         Frame: PhoneAskSheetFrame,
-    }), [officeTabActive, phoneAsk?.phase]);
+    }), [officeFilePath, officePlaceInMessage, phoneAsk?.phase]);
     const lastCommittedNavigationSurfaceRef = React.useRef<Readonly<{
         sessionId: string;
         serverId: string | null;
