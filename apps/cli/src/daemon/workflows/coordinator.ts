@@ -6065,7 +6065,7 @@ async function executeWorkflowBlock(
   const selected = context.materializedLeaves.find((candidate) => candidate.sourceKey === context.sourceKey
     && candidate.blockId === leaf.id && candidate.kind === 'workflow');
   const authoredChild = selected?.childRef ? context.frozenChildren[selected.childRef] : undefined;
-  if (!authoredChild || !selected?.childRef) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
+  if (!authoredChild || !selected?.childRef) throw new WorkflowLeafFailure('interrupted', 'content_unavailable');
   const current = await context.deps.store.readCurrent({ runId: context.runId, blockId: leaf.id, scope, memberOrdinal,
     ...(parentKey ? { parentKey } : {}) });
   const captured = current?.container ?? context.seed?.readEnclosing({ blockId: leaf.id, scope });

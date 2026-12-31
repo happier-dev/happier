@@ -1449,6 +1449,22 @@ describe('workflow coordinator', () => {
     }
   });
 
+  it('reports missing accepted test content as unavailable content', async () => {
+    const test = { kind: 'workflow' as const, id: 'test', workflowRef: 'repo:.happier/workflows/test.yaml', input: {} };
+    const coordinator = createWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+      executeStep: async () => { throw new Error('test content must be available before execution'); },
+    });
+    const materializedLeaves: WorkflowMaterializedLeafV1[] = [{
+      sourceKey: '$root', blockId: test.id, kind: 'workflow', authoredWorkspace: { kind: 'inherit' },
+      selection: { agentTarget }, executionTarget, childRef: test.workflowRef,
+    }];
+
+    await expect(coordinator.run({ runId: 'missing-test-content', definition: { ...definition([test]), purpose: 'suite' },
+      inputs: {}, executionTarget, authorization, materializedLeaves }))
+      .resolves.toMatchObject({ state: 'interrupted', reason: 'content_unavailable' });
+  });
+
   it('handles a persisted failure inside a frozen nested workflow after the daemon rejoins', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];

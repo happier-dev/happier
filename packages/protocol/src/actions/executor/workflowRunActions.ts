@@ -5735,10 +5735,31 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const rerunSource = source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow, locatorRepairDigests }
         : { kind: 'saved', definitionId: root, revision: rootRevision };
+      let testSelection = accepted.testSelection?.request;
+      if (accepted.definition.purpose === 'suite') {
+        const locateTest = createWorkflowSuiteTestLocatorV1(accepted.definition);
+        const tests = new Map<string, WorkflowInvocationPathV1>();
+        for (const { row } of targets) {
+          const { scope } = row.progress.invocationPath;
+          // The first call from the suite encloses the repair, including calls inside the test.
+          const callIndex = scope.findIndex(marker => marker.kind === 'workflow');
+          const call = scope[callIndex];
+          const test = call && { blockId: call.blockId, scope: scope.slice(0, callIndex) };
+          if (!test || !locateTest(test)) {
+            tests.clear();
+            break;
+          }
+          tests.set(JSON.stringify(test), test);
+        }
+        // Accept uses an order-independent Run ID, so repeated choices must send the same request.
+        if (tests.size > 0) {
+          testSelection = { kind: 'exact', tests: [...tests].sort(([a], [b]) => a < b ? -1 : 1).map(([, test]) => test) };
+        }
+      }
       const rerun = await child(WORKFLOW_RUN_START_ACTION_ID_V1, {
         runId: retryId,
         source: rerunSource, inputs: accepted.inputs, executionTarget: accepted.executionTarget,
-        roleOverrides: accepted.roleOverrides, testSelection: accepted.testSelection?.request,
+        roleOverrides: accepted.roleOverrides, testSelection,
         ...(accepted.keepPassedTestFilms ? { keepPassedTestFilms: true } : {}),
       }, placement);
       if (!rerun.ok) throw createActionExecuteFailureError(rerun);

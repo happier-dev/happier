@@ -51,7 +51,7 @@ import {
 } from '../../workflows/workflowRunDataKeyV1.js';
 
 import { bindManagedRunStartV1 } from '../../machines/managed/agentStartV1.js';
-import { prepareWorkflowRunStartV1 } from '../../workflows/workflowStartPreparationV1.js';
+import { prepareWorkflowRunStartV1, resolveWorkflowRunTestSelectionV1 } from '../../workflows/workflowStartPreparationV1.js';
 import { preparePrivateWorkflowRunStartV1 } from '../../workflows/workflowPrivateReuseV1.js';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../../runtime/input/mentionRefV1.js';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../../discussions/idsV1.js';
@@ -668,6 +668,7 @@ it('refuses locator repair search by another person', async () => {
 });
 
 it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conflict' }, { mode: 'e2ee', scenario: 'accept' }, { mode: 'plain', scenario: 'group_conflict' }, { mode: 'plain', scenario: 'start_throws' }, { mode: 'plain', scenario: 'changed_child' }, { mode: 'plain', scenario: 'duplicate_leaf' }, { mode: 'plain', scenario: 'child_only' }, { mode: 'plain', scenario: 'removed_child_execution' }, { mode: 'plain', scenario: 'already_updated_changed_leaf' }, { mode: 'plain', scenario: 'suite_engine' }, { mode: 'plain', scenario: 'input_engine' }, { mode: 'plain', scenario: 'child_engine' }, { mode: 'plain', scenario: 'agent_unavailable' },
+  { mode: 'plain', scenario: 'suite_loop' }, { mode: 'plain', scenario: 'suite_branch' }, { mode: 'plain', scenario: 'suite_shared_setup' },
   { mode: 'plain', scenario: 'unreadable_child' }, { mode: 'plain', scenario: 'second_saved_control' },
   { mode: 'plain', scenario: 'second_repository_control' }, { mode: 'plain', scenario: 'repository_accept' }, { mode: 'e2ee', scenario: 'captured_browser_open' }, { mode: 'e2ee', scenario: 'captured_browser_profile_only' },
   { mode: 'e2ee', scenario: 'project_with_owed_team_key' }] as const)(
@@ -685,15 +686,20 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   let repairedDigest = 'a'.repeat(64);
   let digest = 'a'.repeat(64);
   const duplicateLeaf = scenario === 'duplicate_leaf';
-  const childOnly = scenario === 'child_only';
+  const scopedSuiteTest = scenario === 'suite_loop' || scenario === 'suite_branch';
+  const sharedSetup = scenario === 'suite_shared_setup';
+  const suite = scopedSuiteTest || sharedSetup;
+  const testScope = scenario === 'suite_loop' ? [{ kind: 'iteration' as const, blockId: 'repeat', index: 1 }]
+    : scenario === 'suite_branch' ? [{ kind: 'branch' as const, blockId: 'matrix', branchId: 'second' }] : [];
+  const childOnly = scenario === 'child_only' || scopedSuiteTest;
   const changedChild = scenario === 'changed_child' || scenario === 'removed_child_execution';
   const unreadableChild = scenario === 'unreadable_child';
   const hasChild = scenario === 'group_conflict' || changedChild || childOnly || scenario === 'already_updated_changed_leaf'
-    || scenario === 'suite_engine' || scenario === 'child_engine' || unreadableChild;
+    || scenario === 'suite_engine' || scenario === 'child_engine' || unreadableChild || sharedSetup;
   const grouped = hasChild || duplicateLeaf || secondControl;
   const requestId = 'repair-search-request';
   const searchId = workflowLocatorRepairSearchRunIdV1(runId);
-  const occurrences = childOnly ? [childOccurrence] : grouped ? [occurrence, childOccurrence] : [occurrence];
+  const occurrences = childOnly ? [childOccurrence] : sharedSetup ? [occurrence] : grouped ? [occurrence, childOccurrence] : [occurrence];
   const oldLocator = 'role=button[name="Save filter"]';
   const newLocator = 'role=button[name="Keep filter"]';
   const literalBindings = (input: Record<string, unknown>) => Object.fromEntries(
@@ -727,6 +733,7 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }
     : scenario === 'child_engine' || scenario === 'agent_unavailable' ? codexChoice : undefined;
   const childAuthored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: childChoice,
+    ...(suite ? { purpose: 'test' } : {}),
     ...(captureBrowserOpen ? { purpose: 'test', inputs: [{ name: 'app_url', valueType: 'string', required: true }] } : {}),
     blocks: [
     ...(captureBrowserOpen ? [
@@ -742,7 +749,17 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       input: secondControl ? { ...browserInput('click'), payload: { kind: 'literal', value: { locator: oldLocator, button: 'left' } } }
         : { ...browserInput('check'), payload: { kind: 'literal', value: { locator: oldLocator, expect: { kind: 'visible' } } } } },
   ] });
-  const root = duplicateLeaf
+  const testCall = { kind: 'workflow', id: 'child-test', workflowRef: childId, input: {} };
+  const siblingTest = { ...testCall, id: 'other-test' };
+  const root = suite ? WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'suite', blocks: [
+    ...(sharedSetup ? [{ kind: 'group', id: 'setup', purpose: 'setup', body: childAuthored.blocks }] : []),
+    scenario === 'suite_loop' ? { kind: 'loop', id: 'repeat',
+      repetition: { kind: 'items', items: { kind: 'literal', value: [1, 2] }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
+      body: [testCall] }
+      : scenario === 'suite_branch' ? { kind: 'parallel', id: 'matrix', failurePolicy: 'collect_outcomes',
+        branches: [{ id: 'first', blocks: [siblingTest] }, { id: 'second', blocks: [testCall] }] } : testCall,
+    ...(scenario === 'suite_branch' ? [] : [siblingTest]),
+  ] }) : duplicateLeaf
     ? WorkflowDefinitionV1Schema.parse({ ...childAuthored, blocks: [{ kind: 'loop', id: 'repeat',
       repetition: { kind: 'items', items: { kind: 'literal', value: [1, 2] }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
       body: childAuthored.blocks }] })
@@ -767,8 +784,14 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     const source = request.source.kind === 'inline' ? { kind: 'inline' as const }
       : request.source.kind === 'repo' ? { kind: 'repo' as const, workflow: repoRef, digest }
       : { kind: 'saved' as const, definitionId, revision: request.source.kind === 'saved' ? request.source.revision ?? saved.revision : saved.revision, savedBy: null };
-    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: request.source.kind === 'inline' ? request.source.definition : saved.definition,
+    const definition = request.source.kind === 'inline' ? request.source.definition : saved.definition;
+    const testSelection = request.testSelection ? await resolveWorkflowRunTestSelectionV1({
+      definition, request: request.testSelection, readDefinition: async () => ({ definition: savedChild.definition }),
+      matchesChangedPaths: () => false,
+    }) : undefined;
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
       context: { source, inputs: request.inputs ?? {}, machineId: 'machine-a', executionTarget: { kind: 'session' }, workspaceTarget,
+        ...(testSelection ? { testSelection } : {}),
         origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async ({ selection }) => {
         if (scenario !== 'agent_unavailable' || id !== searchId) return true;
@@ -790,6 +813,7 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
         ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: id }, acceptedSnapshot: source.kind === 'repo' ? { ...accepted.snapshot, repositoryDigests: { [repoRef]: digest } }
           : { ...accepted.snapshot, ...(scenario === 'project_with_owed_team_key' ? { visibleTeamId: 'team-a' } : {}) },
       })) });
+    return accepted.snapshot.testSelection;
   };
   const recordProgress = (id: string, rowId: string, progressValues: Record<string, unknown>, lifecycle: 'completed' | 'failed',
     { parentRecordId, sequence, memberOrdinal } = { parentRecordId: null as string | null, sequence: '1', memberOrdinal: '0' }) => {
@@ -805,7 +829,9 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
         recordId: rowId, sequence, parentRecordId, memberOrdinal, attempt: '0' }, progress,
     })) };
   };
+  const setupSelection = { kind: 'exact' as const, tests: [{ blockId: 'child-test' }, { blockId: 'other-test' }] };
   await recordRun(runId, WorkflowRunStartRequestV1Schema.parse({ runId,
+    ...(sharedSetup ? { testSelection: setupSelection } : {}),
     source: repository ? { kind: 'repo', workflow: repoRef } : { kind: 'saved', definitionId, revision: initialRevision },
     ...(scenario === 'input_engine' ? { inputs: { engine: codexChoice } } : {}),
     ...(captureBrowserOpen || repository ? { inputs: { app_url: startingAddress } } : {}) }), 'failed');
@@ -837,7 +863,7 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
 
   const childProgress = grouped ? recordProgress(runId, childOccurrence, { blockKind: 'action',
     invocationPath: { blockId: secondControl ? 'verify-filter' : 'save-filter', scope: secondControl ? []
-      : duplicateLeaf ? [{ kind: 'iteration', blockId: 'repeat', index: 1 }] : [{ kind: 'workflow', blockId: 'child-test' }] },
+      : duplicateLeaf ? [{ kind: 'iteration', blockId: 'repeat', index: 1 }] : [...testScope, { kind: 'workflow', blockId: 'child-test' }] },
     reason: { code: 'selector_ambiguous' } }, 'failed') : undefined;
 
   const observed: { searchStep?: ReturnType<typeof readWorkflowLocatorRepairSearchStepV1> } = {};
@@ -934,8 +960,10 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
           return { ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' };
         }
         rerunId = request.runId;
-        await recordRun(request.runId, request, 'succeeded');
+        const testSelection = await recordRun(request.runId, request, 'succeeded');
         if (scenario === 'start_throws') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        return { ok: true, result: { run: { ...base.run, id: request.runId }, admission: 'created',
+          ...(testSelection ? { testSelection } : {}) } };
       }
       return { ok: true, result: { run: { ...base.run, id: request.runId }, admission: 'created' } };
     },
@@ -1074,7 +1102,17 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     return;
   }
   if (!result.ok) throw new Error(JSON.stringify(result));
-  if (scenario === 'conflict') {
+  if (suite) {
+    const expected = sharedSetup ? setupSelection : { kind: 'exact', tests: [{ blockId: 'child-test', scope: testScope }] };
+    expect(result).toMatchObject({ ok: true, result: {
+      writes: [{ definitionRef: sharedSetup ? definitionId : childId, outcome: { kind: 'updated' } }],
+      rerun: { run: { id: rerunId }, admission: 'created', testSelection: { request: expected, tests: expected.tests } },
+    } });
+    await expect(accept()).resolves.toMatchObject({ ok: true, result: {
+      writes: [{ outcome: { kind: 'already_updated' } }],
+      rerun: { run: { id: rerunId }, admission: 'existing', testSelection: { request: expected, tests: expected.tests } },
+    } });
+  } else if (scenario === 'conflict') {
     expect(result).toMatchObject({ ok: true, result: { writes: [{ outcome: { errorCode: 'currentness_conflict' } }] } });
     expect(saved.definition.blocks[0]).toMatchObject({ onFailure: { then: 'continue' }, input: { payload: { value: { locator: oldLocator } } } });
     expect(rerunId).toBeUndefined();
