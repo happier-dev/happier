@@ -2202,6 +2202,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     { target: 'replacement', intent: undefined },
     { target: 'same', intent: 'another_round' },
     { target: 'same with a returned file', intent: 'another_round', keepEarlier: false },
+    { target: 'same with a confirmed predecessor', intent: 'another_round', keepEarlier: false },
     { target: 'same after explicitly keeping the earlier file', intent: 'another_round', keepEarlier: true },
     { target: 'same', intent: undefined },
     { target: 'already kept', intent: 'another_round' },
@@ -2234,9 +2235,11 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const retainedRevision = nothingKept ? today : kept;
     const newMachine = moved ? 'other-machine' : workspace.machineId;
     const observed: Array<{ machineId: string; revision: string; value: number }> = [];
-    const priorSamples = [{ revision: today, value: 9 }, { revision: kept, value: 3 },
-      ...(withReport ? [{ revision: later, value: keepEarlier ? 2 : 5 }] : []),
-      keepEarlier ? { revision: later, value: 2 } : { revision: kept, value: nothingKept ? 18 : 3 }];
+    const fallsBack = target === 'same with a confirmed predecessor';
+    const priorSamples = [{ revision: today, value: 9 }, { revision: kept, value: fallsBack ? 2 : 3 },
+      ...(withReport ? [{ revision: later, value: fallsBack ? 1.8 : keepEarlier ? 2 : 5 }] : []),
+      fallsBack ? { revision: later, value: 2.4 }
+        : keepEarlier ? { revision: later, value: 2 } : { revision: kept, value: nothingKept ? 18 : 3 }];
     const sampleQueue = [...priorSamples];
     const realized: string[] = [];
     let projectHead = today;
@@ -2386,6 +2389,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(oldView).toMatchObject({
       baselineReadings: [{ reading: { value: 9 }, source: { invocation: { runId: priorId } } }],
     });
+    if (fallsBack) {
+      expect(oldView.confirmation).toMatchObject({ status: 'did_not_hold', chosen: { source: { revision: later } } });
+    }
     if (artifactStore) {
       const expectReturned = async (choice: number, runId: string, revision: string) => {
         const { summary, deliverables: [{ artifactId, bodyVersion }] } = reports[choice]!;

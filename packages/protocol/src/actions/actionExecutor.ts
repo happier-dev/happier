@@ -7658,11 +7658,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             && invocation.index.attempt === address.invocationAttempt) {
             return { row: invocation, readRun: () => readEvidenceRun(address.runId) };
           }
-        }, async checker => {
+        }, async (blockId, kind) => {
           const binding = await readActionWorkflowInvocationContextV1(actionId, ctx, deps);
           if (!binding) return;
           const { frame, rootConversationOwnerRecordId } = binding.structure;
-          const ordinal = frame.blocks.findIndex(block => block.id === checker && block.kind === 'step');
+          const ordinal = frame.blocks.findIndex(block => block.id === blockId && block.kind === kind);
           if (ordinal < 0) return;
           const parent = frame.structuralKey ?? rootConversationOwnerRecordId;
           const slot = String(ordinal);
@@ -7671,7 +7671,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             readChildren: parents => Promise.all(parents.map(id => binding.readMembers(id, slot))).then(pages => pages.flat()),
             indexOf: row => row.index,
           });
-          const row = members.get(parent)?.find(row => row.progress.invocationPath.blockId === checker);
+          const row = members.get(parent)?.find(row => row.progress.invocationPath.blockId === blockId);
           if (row) return { row, readRun: async () => binding.opened };
         });
         return { ok: true, result: projectNativeJsonValueForTransport(result) };

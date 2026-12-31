@@ -329,6 +329,17 @@ function version(conditions: readonly ExperimentCondition[], readings: readonly 
   };
 }
 
+function readDisplacedTry(row: ExperimentInvocation['row'] | undefined, round: number) {
+  const execution = row?.progress.execution;
+  if (row?.index.lifecycle !== 'completed' || execution?.kind !== 'action' || execution.input.phase !== 'select') return;
+  const { trials } = execution.input;
+  // Selection can retain an earlier winner after a later try misses or is left out.
+  const trial = Array.isArray(trials) ? trials[round] : undefined;
+  const rule = isObject(trial) ? admittedRuleSchema.safeParse(trial['what-counts-now']).data : undefined;
+  const previous = rule?.previous?.incumbent;
+  return rule?.round === round && previous?.round !== undefined ? previous : undefined;
+}
+
 function checkPlan(
   conditions: readonly ExperimentCondition[], observed: readonly WorkflowRevisionAddressedReadingV1[],
   reference: readonly WorkflowRevisionAddressedReadingV1[], repeats: number, requireGain: boolean, checks: readonly CheckedVersion[] = [],
@@ -352,9 +363,9 @@ function checkPlan(
 export async function executeWorkflowExperimentV1(
   input: z.infer<typeof WorkflowExperimentInputV1Schema>,
   readHeld: (address: z.infer<typeof WorkflowAcceptedInvocationAddressV1Schema>) => Promise<ExperimentInvocation | undefined>,
-  readSiblingStep: (id: string) => Promise<ExperimentInvocation | undefined>,
+  readSibling: (id: string, kind: 'step' | 'action') => Promise<ExperimentInvocation | undefined>,
 ) {
-  const readCheck = async (id: string) => readWorkflowExperimentCheckV1(await readSiblingStep(id));
+  const readCheck = async (id: string) => readWorkflowExperimentCheckV1(await readSibling(id, 'step'));
   if (isWorkflowVisitorPhaseV1(input)) throw new Error('visitor_phase_requires_workflow_context');
   if (input.phase === 'collect_compared_check') {
     const check = await readCheck(checkBlocks.compared);
@@ -580,7 +591,10 @@ export async function executeWorkflowExperimentV1(
     const chosen = primaryReading(conditions, incumbent.readings);
     const revision = chosen?.source.revision;
     const matching = revision !== undefined && observed.every(item => item.source.revision === revision) ? observed : [];
-    const reference = explicitlyChosen ? incumbent.readings : baseline;
+    const priorTry = !explicitlyChosen && incumbent.round !== undefined
+      ? readDisplacedTry((await readSibling('select-for-confirmation', 'action'))?.row, incumbent.round)
+      : undefined;
+    const reference = explicitlyChosen ? incumbent.readings : priorTry?.readings ?? baseline;
     const { request: plan, ruledOut } = checkPlan(conditions, matching, reference, repeats, !explicitlyChosen);
     if (input.phase === 'plan_confirmation_check') return plan && !resetReason ? { plan } : {};
     const verified = plan && !resetReason ? await readCheck(checkBlocks.confirmation) : undefined;
@@ -599,11 +613,12 @@ export async function executeWorkflowExperimentV1(
       : ruledOut || earlierGuardFailed || answer.reason === 'guard_failed' || lostPriorPass ? 'did_not_hold'
         : answer.comparison === 'not_comparable' ? 'not_known'
           : answer.comparison === 'better' || (explicitlyChosen && answer.comparison === 'tie') ? 'held' : 'did_not_hold';
-    const kept = (explicitlyChosen || status === 'held') && chosen && revision !== undefined ? { chosen, revision } : undefined;
-    const source = kept && incumbent.reportInvocation ? await readHeld(incumbent.reportInvocation) : undefined;
+    const retained = explicitlyChosen || status === 'held' ? incumbent : status === 'did_not_hold' ? priorTry : undefined;
+    const kept = retained && primaryReading(conditions, retained.readings);
+    const source = kept?.source.revision && retained?.reportInvocation ? await readHeld(retained.reportInvocation) : undefined;
     const report = readBuildReport(source?.row);
-    const keptVersion: WorkflowExperimentKeepDecisionV1 = kept
-      ? { status: 'kept', revision: kept.revision, invocation: kept.chosen.source.invocation }
+    const keptVersion: WorkflowExperimentKeepDecisionV1 = kept?.source.revision
+      ? { status: 'kept', revision: kept.source.revision, invocation: kept.source.invocation }
       : { status: 'none' };
     return { status, keptVersion, measurementSource, ...(report ? { report } : {}),
       command: ran ? input.selection.command : null, ...(resetReason ? { reason: resetReason } : {}),
@@ -623,7 +638,7 @@ export async function executeWorkflowExperimentV1(
     candidates: candidate ? [candidate] : [], repeat: { count: rule.repeats },
   });
   const winner = comparison.candidates.find(item => comparison.bestCandidateIds.includes(item.id));
-  const source = winner && readVersionedArtifactReportV1(input.build?.report) ? await readSiblingStep('build') : undefined;
+  const source = winner && readVersionedArtifactReportV1(input.build?.report) ? await readSibling('build', 'step') : undefined;
   const incumbent = winner ? { readings: observed, round: input.round, verdict: winner.absolute,
     ...(source && readBuildReport(source.row) ? { reportInvocation: invocationAddress(source.row.index) } : {}) } : old;
   const best = incumbent && primaryReading(rule.conditions, incumbent.readings)?.source.invocation;

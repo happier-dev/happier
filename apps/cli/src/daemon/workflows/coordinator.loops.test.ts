@@ -223,7 +223,7 @@ async function runExperimentCorrection(options: {
     const waiting = store.list().find(row => row.blockId === 'ask-me');
     expect(waiting).toMatchObject({ lifecycle: 'waiting_for_review' });
     if (!waiting) throw new Error('Expected the experiment to pause for the person');
-    expect(agentTurns).toEqual(['build']);
+    expect(agentTurns.filter(step => step === 'build')).toEqual(['build']);
     await store.commitFact({ key: waiting.key, lifecycle: 'completed', result: options.answerAfterRound,
       review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
     result = await coordinator().run(request);
@@ -296,6 +296,21 @@ describe('workflow loop outcomes', () => {
       .toHaveLength(answerAfterRound === 'continue' ? 2 : 1);
     expect(records.filter(row => row.blockId === 'ask-me' && row.lifecycle === 'completed'))
       .toEqual([expect.objectContaining({ result: answerAfterRound })]);
+  });
+
+  it('reopens the saved predecessor and skips another opinion when confirmation is already worse', async () => {
+    const later = 'c'.repeat(40);
+    const { result, projected, checked } = await runExperimentCorrection({
+      inputs: { conditions: [{ ...latencyCondition, target: '3' }, cardCondition], afterRound: 'ask_me' },
+      answerAfterRound: 'continue',
+      samples: [{ value: 3.4, revision: originalRevision }, { value: 2, revision: candidateRevision },
+        { value: 1.8, revision: later }, { value: 2.4, revision: later }],
+      checks: ['met', 'met', 'met'],
+    });
+    expect(result).toMatchObject({ state: 'succeeded', finalOutput: { keptVersion: { status: 'kept', revision: candidateRevision } } });
+    expect(projected.confirmation?.result).toMatchObject({ status: 'did_not_hold', chosen: { source: { revision: later } } });
+    expect(projected.best).toEqual(projected.attempts[0]?.readings[0]?.source.invocation);
+    expect(checked.map(({ revision }) => revision)).toEqual([candidateRevision, later]);
   });
 
   it('keeps 1.8 s with working payments and retains 1.2 s with broken payments and its refusal', async () => {
