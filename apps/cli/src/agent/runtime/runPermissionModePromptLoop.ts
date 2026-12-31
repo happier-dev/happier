@@ -120,6 +120,7 @@ export type PermissionModePromptLoopTurnOperations = RuntimeTurnOperations & Rea
     signal: AbortSignal;
     /** Final required provider prompt before optional Follow blocks are admitted. */
     requiredPrompt: string;
+    localId?: string;
     contextOnlyWorkerUpdate?: import('@happier-dev/protocol').WorkerUpdateV1;
     contextOnlyWorkerLocalId?: string;
     followDeliveries?: PermissionModeQueuedPrompt['followDeliveries'];
@@ -1868,6 +1869,7 @@ export async function runPermissionModePromptLoop(opts: {
           : await prepareHostContext?.({
               signal: inputAbortSignal,
               requiredPrompt: requiredProviderContextForBudget,
+              localId,
               ...(message.message.followDeliveries?.length ? { followDeliveries: message.message.followDeliveries } : {}),
               ...(hostContextOnly?.kind === 'worker_update' ? {
                 contextOnlyWorkerUpdate: hostContextOnly.update,
@@ -1974,7 +1976,8 @@ export async function runPermissionModePromptLoop(opts: {
         // Native grammar stays first; the canonical resolved context follows as arguments.
         const dispatchPrompt = preparedDispatch.renderPrompt({
           ...(preparedHostContext && !providerNativeCommand
-            ? { sessionFollowUpdates: preparedHostContext.updates, workerUpdates: preparedHostContext.workerUpdates }
+            ? { sessionFollowUpdates: preparedHostContext.updates, workerUpdates: preparedHostContext.workerUpdates,
+              ...(preparedHostContext.userTextPlacement ? { userTextPlacement: preparedHostContext.userTextPlacement } : {}) }
             : {}),
           ...(contextOnlyWorkerUpdate && !providerNativeCommand ? { workerUpdates: [contextOnlyWorkerUpdate, ...(preparedHostContext?.workerUpdates ?? [])] } : {}),
           // Only exact originals re-admitted by the Follow owner earn native

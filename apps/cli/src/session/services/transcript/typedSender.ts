@@ -5,7 +5,7 @@ import { FILE_REVIEW_NOTE_KIND } from '@happier-dev/protocol/messages/structured
 import { readSessionInputAuthority, readSessionMessageProvenance, readSessionPermissionSourceAuthorityV1, SESSION_MESSAGE_PROVENANCE_META_KEY,
   SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
-import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/continuationLocalId';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
@@ -96,31 +96,65 @@ type StoredMessagesParams = StoredMessagesReadParams & Readonly<{
   readServerIdentityId: () => string | null | Promise<string | null>;
 }>;
 
-/** Every message to the Session's Agent, newest first. */
-async function* readStoredInputs(params: StoredMessagesParams): AsyncGenerator<StoredInput> {
-  const { token, sessionId, ownAccountId, signal } = params;
+/** Committed main transcript rows, newest first. */
+async function* readStoredMainRows(params: StoredMessagesReadParams, includeEvents = false): AsyncGenerator<SessionMessageV1> {
+  const { token, sessionId, signal } = params;
   let beforeSeq: number | undefined;
   for (;;) {
-    const page = await fetchEncryptedTranscriptMessagesPage({ token, sessionId, scope: 'main', role: 'user', limit: STORED_PAGE_SIZE,
+    const page = await fetchEncryptedTranscriptMessagesPage({ token, sessionId, scope: 'main', ...(includeEvents ? { roles: ['user', 'event'] as const } : { role: 'user' as const }), limit: STORED_PAGE_SIZE,
       ...(beforeSeq === undefined ? {} : { beforeSeq }), ...(signal ? { signal } : {}) });
     for (const row of page.messages.map(message => sessionMessageAnswer.parse(message)).sort((left, right) => right.seq - left.seq)) {
-      // Home lists rows without a role beside the user's. Another person's receipt makes such a row their message.
-      const sentByAnother = isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId);
-      if (row.sidechainId || row.messageRole !== 'user' && !sentByAnother) continue;
-      let meta: unknown;
-      try { meta = readRecordProperty(openSessionMessageContent({ ...params, content: row.content }), 'meta'); }
-      catch { meta = undefined; }
-      const caused = SessionInputAdmissionReceiptV1Schema.safeParse(row.inputAdmissionReceipt).data?.followSetByAnotherPerson;
-      const serverId = sentByAnother || caused ? await params.readServerIdentityId() : null;
-      const persona = serverId ? { serverId, sessionId } : null;
-      yield { localId: row.localId, meta, inputAdmissionReceipt: row.inputAdmissionReceipt,
-        actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: row.localId ?? null, persona,
-          messageRole: row.messageRole, inputAdmissionReceipt: row.inputAdmissionReceipt, inputAuthority: readSessionInputAuthority(meta, 'stored'),
-          origin: persona ? { kind: 'session', session: persona, messageId: row.id } : null }) };
+      if (!row.sidechainId) yield row;
     }
     if (!page.hasMore || page.nextBeforeSeq === null) return;
     beforeSeq = page.nextBeforeSeq;
   }
+}
+
+function readStoredInput(
+  row: SessionMessageV1,
+  meta: unknown,
+  persona: Readonly<{ serverId: string; sessionId: string }> | null,
+): StoredInput {
+  return { localId: row.localId, meta, inputAdmissionReceipt: row.inputAdmissionReceipt,
+    actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: row.localId ?? null, persona,
+      messageRole: row.messageRole, inputAdmissionReceipt: row.inputAdmissionReceipt, inputAuthority: readSessionInputAuthority(meta, 'stored'),
+      origin: persona ? { kind: 'session', session: persona, messageId: row.id } : null }) };
+}
+
+/** Every message to the Session's Agent, newest first. */
+async function* readStoredInputs(params: StoredMessagesParams): AsyncGenerator<StoredInput> {
+  const { sessionId, ownAccountId } = params;
+  for await (const row of readStoredMainRows(params)) {
+    // Home lists rows without a role beside the user's. Another person's receipt makes such a row their message.
+    const sentByAnother = isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId);
+    if (row.messageRole !== 'user' && !sentByAnother) continue;
+    let meta: unknown;
+    try { meta = readRecordProperty(openSessionMessageContent({ ...params, content: row.content }), 'meta'); }
+    catch { meta = undefined; }
+    const caused = SessionInputAdmissionReceiptV1Schema.safeParse(row.inputAdmissionReceipt).data?.followSetByAnotherPerson;
+    const serverId = sentByAnother || caused ? await params.readServerIdentityId() : null;
+    yield readStoredInput(row, meta, serverId ? { serverId, sessionId } : null);
+  }
+}
+
+/** Restore the Session's reporting posture from the most recent Stop or person's input. */
+export async function readWhetherPersonStoppedSinceInput(params: StoredMessagesReadParams): Promise<boolean> {
+  for await (const row of readStoredMainRows(params, true)) {
+    const ownAccountId = params.ownAccountId;
+    if (isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId)) return false;
+    const opened = openSessionMessageContent({ ...params, content: row.content });
+    if (row.messageRole === 'user' && readTypedSender(readStoredInput(row, readRecordProperty(opened, 'meta'), null), ownAccountId)) return false;
+    if (row.messageRole !== 'event') continue;
+    const content = readRecordProperty(opened, 'content');
+    const type = readRecordProperty(content, 'type');
+    if (type !== 'acp' && type !== 'codex') continue;
+    const body = readRecordProperty(content, 'data');
+    if (readRecordProperty(body, 'type') === 'turn_cancelled' && readRecordProperty(body, 'cause') === 'user'
+      && readRecordProperty(readRecordProperty(opened, 'meta'), 'runtimeEventKind') === 'turn-cancelled'
+      && readRecordProperty(readRecordProperty(opened, 'meta'), 'source') === 'runtime') return true;
+  }
+  return false;
 }
 
 /** The last person who typed, from the Session's stored messages. Null when nobody typed yet and no other person's Agent sent anything. */

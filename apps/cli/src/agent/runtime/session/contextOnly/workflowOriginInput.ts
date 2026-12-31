@@ -46,6 +46,7 @@ type WorkerOffer = Readonly<{
   revision: number;
   attentionRequired: boolean;
   wake: boolean;
+  finishedAtMs?: number;
   actionRequestAttributionV1?: HostContextOnlySourceInput['actionRequestAttributionV1'];
   causalPermissionAuthority?: HostContextOnlySourceInput['causalPermissionAuthority'];
 }>;
@@ -227,7 +228,9 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
             ? { policies: [accepted.resultDelivery.reportPolicy] } : {}),
         });
         if (!owedResult && !delivery?.selected) continue;
+        const finishedAt = run.finishedAt === undefined || run.finishedAt === null ? undefined : Date.parse(run.finishedAt);
         workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired,
+          ...(finishedAt !== undefined && Number.isFinite(finishedAt) ? { finishedAtMs: finishedAt } : {}),
           wake: owedResult || delivery?.session.wake === true, ...startedBy });
       } catch (error) {
         if (signal.aborted) throw error;
@@ -288,10 +291,11 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
       }
     }
   };
-  const updates = async (signal: AbortSignal) => {
+  const updates = async (signal: AbortSignal, workerWake?: Parameters<HostContextOnlyInputPort['take']>[1]) => {
     await flushAcks(signal);
     const workers: PreparedWorkerContextItem[] = [];
     const steps: FrozenStep[] = [];
+    const held: PreparedWorkerContextItem[] = [];
     let wakeWorker: PreparedWorkerContextItem | null = null;
     let cursor: string | undefined;
     let failed = false;
@@ -309,19 +313,23 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
           options.onError(error);
         }
       }
-      for (const { update, revision, attentionRequired, wake, actionRequestAttributionV1, causalPermissionAuthority } of page.workers) {
+      for (const { update, revision, attentionRequired, wake, finishedAtMs, actionRequestAttributionV1, causalPermissionAuthority } of page.workers) {
         const runId = update.workerId;
         if ((pendingAcks.get(runId) ?? 0) >= revision) continue;
         const worker = { localId: `workflow-run:${runId}:${revision}`, update,
+          ...(finishedAtMs === undefined ? {} : { finishedAtMs }),
           recheckAdmission: (recheckSignal: AbortSignal) => owner.isWorkerCurrent({ runId, revision, attentionRequired, state: update.ownerState }, recheckSignal),
           acknowledgeAccepted: () => { pendingAcks.set(runId, Math.max(pendingAcks.get(runId) ?? 0, revision)); },
         } satisfies PreparedWorkerContextItem;
         workers.push(worker);
-        if (wake && !wakeWorker) wakeWorker = { ...worker, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+        if (!wake) continue;
+        if (workerWake?.allowWake(update) === false) held.push(worker);
+        else if (!wakeWorker) wakeWorker = { ...worker, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
           ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}) };
       }
       cursor = page.nextCursor;
     } while (cursor && !signal.aborted);
+    if (held.length > 0) await workerWake?.publishHeld(held);
     return { workers, steps, wakeWorker, failed };
   };
   // Every Home change that can make origin delivery available (input becoming
@@ -332,7 +340,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
   // prompt preparations have nothing new to read.
   let settledAtWake: number | null = null;
   let bindingCheckedAtWake: number | null = null;
-  const readUpdates = async (signal: AbortSignal) => {
+  const readUpdates = async (signal: AbortSignal, workerWake?: Parameters<HostContextOnlyInputPort['take']>[1]) => {
     const wake = deliveryWake.readGeneration();
     if (settledAtWake === wake && pendingAcks.size === 0) return { workers: [], steps: [], wakeWorker: null };
     settledAtWake = null;
@@ -346,7 +354,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
         }
         bindingCheckedAtWake = wake;
       }
-      const pulled = await updates(signal);
+      const pulled = await updates(signal, workerWake);
       if (!pulled.failed && pulled.workers.length === 0 && pulled.steps.length === 0 && pendingAcks.size === 0) settledAtWake = wake;
       return pulled;
     } catch (error) {
@@ -355,9 +363,9 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
     }
   };
   return {
-    take: async (signal) => {
+    take: async (signal, workerWake) => {
       observedWake = deliveryWake.readGeneration();
-      const pulled = await readUpdates(signal);
+      const pulled = await readUpdates(signal, workerWake);
       const step = pulled.steps[0];
       if (!step) {
         const worker = pulled.wakeWorker;

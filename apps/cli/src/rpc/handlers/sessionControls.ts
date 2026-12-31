@@ -157,7 +157,7 @@ export type SessionRuntimeControls = {
   /** Exact active-turn input correlation projected by the incumbent Session runtime. */
   readActiveTurnInputId?: () => string | null;
   /** Exact-current Stop withdraws foreground requests; default cancellation preserves questions. */
-  cancelActiveTurn?: (options?: Readonly<{ intent: 'stop' }>) => Promise<void> | void;
+  cancelActiveTurn?: (options?: Readonly<{ intent: 'stop'; stoppedByPerson?: boolean }>) => Promise<void> | void;
   handleUserMessage?: (
     request: Readonly<{
       text: string;
@@ -754,7 +754,7 @@ export function registerSessionControlHandlers(
     };
   });
 
-  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_INPUT_CANCEL_EXACT_TURN_V1, async (raw: unknown) => {
+  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_INPUT_CANCEL_EXACT_TURN_V1, async (raw: unknown, context) => {
     const parsed = SessionInputCancelExactTurnRequestV1Schema.safeParse(raw);
     if (!parsed.success) return invalidInput();
     const readActiveTurnInputId = opts.sessionRuntimeControls?.readActiveTurnInputId;
@@ -786,7 +786,7 @@ export function registerSessionControlHandlers(
     }
 
     try {
-      await cancelActiveTurn({ intent: 'stop' });
+      await cancelActiveTurn({ intent: 'stop', stoppedByPerson: context?.callerAuthority === 'present_user' });
       return SessionInputCancelExactTurnResultV1Schema.parse({
         ok: true,
         status: 'cancelled',

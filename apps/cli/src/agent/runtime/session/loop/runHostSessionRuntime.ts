@@ -1,3 +1,4 @@
+import { classifyWorkerUpdateEventV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { runCleanupSteps } from '@/agent/runtime/cleanupBackendRunResources';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isSessionAccountWithheld, WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
@@ -1378,8 +1379,25 @@ async function runHostedSessionRuntime(
   let session: ApiSessionClient;
   let initialPermissionMode: PermissionMode;
   let permissionHandler: ProviderEnforcedPermissionHandler;
-  let abortRequestedCallback: ((inputIds?: readonly string[]) => void | Promise<void>) | null = null;
+  let abortRequestedCallback: ((inputIds?: readonly string[], stoppedByPerson?: boolean) => void | Promise<void>) | null = null;
   let readHostTurnAbortSignal: (() => AbortSignal) | undefined;
+  let holdHelperResults: boolean | undefined;
+  let stopSessionId: string | undefined;
+  let inputResumingReports: string | undefined;
+  const observePersonInput = (localId?: string | null) => {
+    if (stopSessionId === session.sessionId && holdHelperResults) inputResumingReports = localId ?? undefined;
+    setHoldHelperResults(false);
+  };
+  const setHoldHelperResults = (held: boolean) => {
+    if (held || stopSessionId !== session.sessionId) inputResumingReports = undefined;
+    stopSessionId = session.sessionId;
+    holdHelperResults = held;
+  };
+  const allowWorkerWake = (update: WorkerUpdateV1) => {
+    if (stopSessionId !== session.sessionId || !holdHelperResults) return true;
+    const event = classifyWorkerUpdateEventV1(update);
+    return event !== 'finished' && event !== 'failed_or_stopped';
+  };
   let currentControlRpcRegistrar: ReturnType<typeof createSwapAwareRpcHandlerRegistrar> | null = null;
   let rebindPermissionModeQueueSession: ((session: ApiSessionClient) => void) | null = null;
   let pendingPermissionModeQueueSessionSwap: ApiSessionClient | null = null;
@@ -2427,9 +2445,10 @@ async function runHostedSessionRuntime(
   });
   let liveWorkSessionId: string | undefined;
   let prepareLiveWorkPrompt = createLiveWorkPrompt();
-  const effectivePrepareHostContext = async ({ signal, requiredPrompt, contextOnlyWorkerUpdate, contextOnlyWorkerLocalId, followDeliveries, deliveryIntent = 'natural', includeExecutionRunWorkerUpdates = true }: Readonly<{
+  const effectivePrepareHostContext = async ({ signal, requiredPrompt, localId, contextOnlyWorkerUpdate, contextOnlyWorkerLocalId, followDeliveries, deliveryIntent = 'natural', includeExecutionRunWorkerUpdates = true }: Readonly<{
     signal: AbortSignal;
     requiredPrompt: string;
+    localId?: string;
     contextOnlyWorkerUpdate?: WorkerUpdateV1;
     contextOnlyWorkerLocalId?: string;
     followDeliveries?: PermissionModeQueuedPrompt['followDeliveries'];
@@ -2465,10 +2484,13 @@ async function runHostedSessionRuntime(
       readWorkflowInputPort()?.prepareWorkerUpdates?.({ signal, maxUtf8Bytes: remainingBytes }) ?? [],
     ]);
     const executionRunWorkerUpdates = pendingExecutionRunWorkerUpdates.filter(item => signal.aborted || !acknowledgeRunAnswerAlreadyReturned(item));
+    const resumingReports = localId !== undefined && localId === inputResumingReports && stopSessionId === session.sessionId;
     const workerCandidates = [
       ...executionRunWorkerUpdates,
       ...workflowWorkerUpdates,
-    ];
+    ].filter(item => deliveryIntent !== 'wake' && !contextOnlyWorkerUpdate || allowWorkerWake(item.update));
+    if (resumingReports) workerCandidates.sort((first, second) =>
+      (first.finishedAtMs ?? 0) - (second.finishedAtMs ?? 0));
     const workerItems = workerCandidates.flatMap((candidate) => {
       if (candidate.localId === contextOnlyWorkerLocalId) return [];
       const update = fitWorkerUpdateWithinHostContextAllowance(candidate.update, Math.max(0, remainingBytes - 2));
@@ -2505,6 +2527,8 @@ async function runHostedSessionRuntime(
       ...(follow?.representedFollowLocalInputIds ? { representedFollowLocalInputIds: follow.representedFollowLocalInputIds } : {}),
       ...(follow?.withdrawnFollowLocalInputIds ? { withdrawnFollowLocalInputIds: follow.withdrawnFollowLocalInputIds } : {}),
       workerUpdates: [...independentWorkerItems.map((item) => item.update), ...(follow?.workerUpdates ?? [])],
+      ...(resumingReports && (independentWorkerItems.length || follow?.workerUpdates?.length)
+        ? { userTextPlacement: 'beforeContext' as const } : {}),
       workerUpdateEvents,
       commitWorkerUpdateEvents: () => commitWorkerUpdateEvents(workerUpdateEvents),
       ...(follow?.wakeEventLocalId ? { wakeEventLocalId: follow.wakeEventLocalId } : {}),
@@ -2533,6 +2557,7 @@ async function runHostedSessionRuntime(
       },
       acknowledgeAccepted: (input, pendingSettlement) => {
         acceptedLiveWork?.();
+        if (resumingReports && localId === inputResumingReports) inputResumingReports = undefined;
         follow?.acknowledgeAccepted(input, pendingSettlement);
         for (const item of acceptedWorkerItems) item.acknowledgeAccepted();
       },
@@ -2897,6 +2922,7 @@ async function runHostedSessionRuntime(
 
   const permissionModeState = createPermissionModeQueueStateFn({
     session,
+    onPersonInput: observePersonInput,
     readManualCompactionAvailable: () => typeof runtimeForInFlightSteer?.compactContext === 'function',
     agentTargetKey: modelTargetKey,
     agentId: config.agentMessageType,
@@ -2989,7 +3015,7 @@ async function runHostedSessionRuntime(
           sessionFollowWake.waitForChange(startupInputRefusal
             ? sessionFollowWake.readGeneration() : observedSessionFollowWakeGeneration, controller.signal),
           ...(!startupInputRefusal && currentLifecycleSession.waitForExecutionRunWorkerUpdateChange
-            ? [currentLifecycleSession.waitForExecutionRunWorkerUpdateChange(controller.signal)] : []),
+            ? [currentLifecycleSession.waitForExecutionRunWorkerUpdateChange(controller.signal, allowWorkerWake)] : []),
           ...(!startupInputRefusal && readWorkflowInputPort() ? [readWorkflowInputPort()!.waitForChange(controller.signal)] : []),
         ]);
       } finally {
@@ -3006,10 +3032,18 @@ async function runHostedSessionRuntime(
           requestedAction: { v: 1, kind: 'enqueue' },
         });
       }, signal);
-      let source = await readWorkflowInputPort()?.take(signal)
-        ?? await currentLifecycleSession.takeExecutionRunWorkerUpdate?.(signal);
+      if (stopSessionId !== target.sessionId || holdHelperResults === undefined) {
+        const held = await target.readWhetherPersonStoppedSinceInput?.(signal).catch(() => undefined) ?? false;
+        if (signal.aborted || target !== session) return null;
+        if (stopSessionId !== target.sessionId || holdHelperResults === undefined) setHoldHelperResults(held);
+      }
+      let source = await readWorkflowInputPort()?.take(signal, {
+        allowWake: allowWorkerWake,
+        publishHeld: items => commitWorkerUpdateEvents(items, { awaitDelivery: false }),
+      })
+        ?? await currentLifecycleSession.takeExecutionRunWorkerUpdate?.(signal, allowWorkerWake);
       while (!signal.aborted && source?.kind === 'worker_update' && acknowledgeRunAnswerAlreadyReturned(source)) {
-        source = await currentLifecycleSession.takeExecutionRunWorkerUpdate?.(signal);
+        source = await currentLifecycleSession.takeExecutionRunWorkerUpdate?.(signal, allowWorkerWake);
       }
       if (signal.aborted) return null;
       // The turn goes on with the work that started it: in the Session's current mode, and never above that work's own ceiling.
@@ -5140,10 +5174,10 @@ async function runHostedSessionRuntime(
         ? { readCurrentTurnAuthorityInput: nativeRuntime.readCurrentTurnAuthorityInput.bind(nativeRuntime) }
         : {}),
       ...(nativeRuntime.explicitTurnCancellationSupported === false ? {} : {
-        cancelActiveTurn: async (options?: Readonly<{ intent: 'stop' }>) => {
+        cancelActiveTurn: async (options?: Readonly<{ intent: 'stop'; stoppedByPerson?: boolean }>) => {
           if (options?.intent === 'stop') {
             if (!abortRequestedCallback) throw new Error('Session turn cancellation is unavailable');
-            await abortRequestedCallback();
+            await abortRequestedCallback(undefined, options.stoppedByPerson === true);
             return;
           }
           await nativeRuntime.cancelTurn();
@@ -5442,6 +5476,7 @@ async function runHostedSessionRuntime(
       resolveSessionRolePromptContext,
       resolveFreshSessionSystemPrompt,
       prepareSessionRolePromptPolicy,
+      onPersonStoppedTurn: () => setHoldHelperResults(true),
       setAbortRequestedCallback: (callback, readSignal) => {
         abortRequestedCallback = callback;
         readHostTurnAbortSignal = readSignal;

@@ -1,3 +1,4 @@
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isAxiosError } from 'axios';
@@ -43,7 +44,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { createSessionRpcAuthorization } from './client/sessionRpcAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readLastStoredOtherSender, readLastStoredTypedSender, readRelayedSender, readTypedSender, readWhetherOthersWrote } from '@/session/services/transcript/typedSender';
+import { readLastStoredOtherSender, readLastStoredTypedSender, readWhetherPersonStoppedSinceInput, readRelayedSender, readTypedSender, readWhetherOthersWrote } from '@/session/services/transcript/typedSender';
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import type { SessionPersonalFollowCommit, SessionProviderInputConsumer } from './sessionClientPort';
@@ -4340,6 +4341,11 @@ export class ApiSessionClient extends EventEmitter {
         return await this.runSessionRequest(async () => await readLastStoredTypedSender(this.storedSenderQuery(signal)));
     }
 
+    async readWhetherPersonStoppedSinceInput(signal: AbortSignal) {
+        if (this.createdHere) return false;
+        return await this.runSessionRequest(() => readWhetherPersonStoppedSinceInput(this.storedSenderQuery(signal)));
+    }
+
     /** Whether anybody but the Session's own Account ever wrote in this Session, from its stored messages. */
     async didOthersWrite(signal?: AbortSignal) {
         return await this.runSessionRequest(async () => await readWhetherOthersWrote(this.storedSenderQuery(signal)));
@@ -5700,11 +5706,11 @@ export class ApiSessionClient extends EventEmitter {
         return dispose;
     }
 
-    async takeExecutionRunWorkerUpdate(signal: AbortSignal): Promise<Extract<import('@/agent/runtime/session/contextOnly/hostContextOnlyInput').HostContextOnlySourceInput, { kind: 'worker_update' }> | null> {
-        return await this.executionRunWorkerUpdateSource?.takeWorkerUpdate(this.sessionId, signal) ?? null;
+    async takeExecutionRunWorkerUpdate(signal: AbortSignal, allowWake?: (update: WorkerUpdateV1) => boolean): Promise<Extract<import('@/agent/runtime/session/contextOnly/hostContextOnlyInput').HostContextOnlySourceInput, { kind: 'worker_update' }> | null> {
+        return await this.executionRunWorkerUpdateSource?.takeWorkerUpdate(this.sessionId, signal, allowWake) ?? null;
     }
 
-    async waitForExecutionRunWorkerUpdateChange(signal: AbortSignal): Promise<boolean> {
+    async waitForExecutionRunWorkerUpdateChange(signal: AbortSignal, allowWake?: (update: WorkerUpdateV1) => boolean): Promise<boolean> {
         if (signal.aborted) return false;
         if (!this.executionRunWorkerUpdateSource) {
             const installed = await new Promise<boolean>((resolve) => {
@@ -5722,7 +5728,7 @@ export class ApiSessionClient extends EventEmitter {
             });
             if (!installed || signal.aborted) return false;
         }
-        return await this.executionRunWorkerUpdateSource?.waitForWorkerUpdateChange(this.sessionId, signal) ?? false;
+        return await this.executionRunWorkerUpdateSource?.waitForWorkerUpdateChange(this.sessionId, signal, allowWake) ?? false;
     }
 
     async prepareExecutionRunWorkerUpdates(input: Readonly<{ signal: AbortSignal }>): Promise<readonly import('@/agent/runtime/session/contextOnly/hostContextOnlyInput').PreparedWorkerContextItem[]> {

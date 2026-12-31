@@ -285,7 +285,8 @@ export type SessionLoopLifecycleParams = Readonly<{
   runtimeState: {
     thinking: boolean;
   };
-  setAbortRequestedCallback: (callback: ((inputIds?: readonly string[]) => void | Promise<void>) | null, readSignal?: () => AbortSignal) => void;
+  onPersonStoppedTurn?: () => void;
+  setAbortRequestedCallback: (callback: ((inputIds?: readonly string[], stoppedByPerson?: boolean) => void | Promise<void>) | null, readSignal?: () => AbortSignal) => void;
   transitionModelSelection: (
     selection: SessionModelRef,
     source: 'metadata' | 'prompt',
@@ -1186,9 +1187,14 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   let runtimeEndedWithoutCleanExit = false;
   let requestRuntimeEndedTermination = (): void => undefined;
   // Who asked for the end of a turn, a person or a restart, is known here.
-  let turnStoppedByPerson: string | null = null;
+  let requestedStop: Readonly<{ turnId: string; byPerson: boolean }> | undefined;
+  const wasTurnStoppedByPerson = (turnId: string): boolean =>
+    requestedStop?.turnId === turnId && requestedStop.byPerson;
   const observeRuntimeLifecycleMessage = (reported: AgentSessionRuntimeEvent): void => {
-    const message = nameTurnStoppedByPerson(reported, 'turnId' in reported && reported.turnId === turnStoppedByPerson);
+    const message = reported.kind === 'turn-cancelled' && reported.cause === 'user'
+      && reported.turnId === requestedStop?.turnId && !requestedStop.byPerson
+      ? { ...reported, cause: 'providerCancelled' as const }
+      : nameTurnStoppedByPerson(reported, 'turnId' in reported && wasTurnStoppedByPerson(reported.turnId));
     if (message.kind === 'connected-account-identity-observed') {
       const signal = abortController.signal;
       connectedAccountObservationSerial = connectedAccountObservationSerial.then(async () => {
@@ -1211,6 +1217,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         emittedAtMs: message.emittedAtMs,
         pendingTranscriptProjections: pendingRuntimeTranscriptProjections.size,
       });
+    }
+    if (message.kind === 'turn-cancelled' && message.cause === 'user' && message.turnId === activeRuntimeTranscriptTurnId) {
+      params.onPersonStoppedTurn?.();
     }
     const questionWaitTurnId = params.session.readQuestionWaitTurnId?.() ?? null;
     if (message.kind === 'turn-start') {
@@ -1710,12 +1719,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const causalPermissionAuthority = witness?.causalPermissionAuthority;
       const permissionMode = params.permissionModeState.getCurrentPermissionMode() ?? params.opts.permissionMode ?? 'default';
       return () => {
-        if (shouldExit || activeRuntimeTranscriptTurnId !== turnId || turnStoppedByPerson === turnId) return;
+        if (shouldExit || activeRuntimeTranscriptTurnId !== turnId || wasTurnStoppedByPerson(turnId)) return;
         const { completed } = cancelCurrentTurn('foreground', 'runtimeRecovery');
         // A Stop can arrive after the cancelled turn exits but before its recovery finishes.
         const continuationSignal = abortController.signal;
         void completed.then(() => {
-          if (shouldExit || continuationSignal.aborted || turnStoppedByPerson === turnId
+          if (shouldExit || continuationSignal.aborted || wasTurnStoppedByPerson(turnId)
             || (activeRuntimeTranscriptTurnId !== null && activeRuntimeTranscriptTurnId !== turnId)
             || resolveSessionModeKind(params.session.getMetadataSnapshot()) !== 'plan') return;
           params.permissionModeState.messageQueue.pushIsolate({
@@ -1732,10 +1741,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       };
     },
   });
-  const handleAbort = async (replacementInputIds?: readonly string[]) => {
+  const handleAbort = async (replacementInputIds?: readonly string[], stoppedByPerson = replacementInputIds === undefined) => {
     const stoppedTurnId = activeRuntimeTranscriptTurnId;
     const stoppedAt = Date.now();
-    turnStoppedByPerson = stoppedTurnId;
+    if (stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: stoppedByPerson };
     params.permissionModeState.messageQueue.discardMatching((prompt, mode) =>
       mode.providerPromptAlreadyResolved === true && prompt.localId?.startsWith(planContinuationInputIdPrefix) === true);
     const stopNote = params.opts.startedBy === 'daemon' ? (async () => {
@@ -1753,8 +1762,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     })() : undefined;
     const [cancellation] = await Promise.allSettled([
       cancelCurrentTurn('foreground', 'user', replacementInputIds).completed
-        .then(outcome => {
+        .then(async outcome => {
           if (outcome === 'runtime_reports_outcome') return;
+          if (stoppedByPerson) await settleExplicitlyStoppedTurn(false, stoppedTurnId);
           void params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt)
             .catch(() => logger.warn('[session] Could not publish the stopped turn'));
         }),
@@ -1762,12 +1772,16 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     ]);
     if (cancellation.status === 'rejected') throw cancellation.reason;
   };
-  const settleExplicitlyStoppedTurn = async (runtimeReleased: boolean): Promise<void> => {
-    if (!sessionTurnLifecycle.hasActiveTurn() || !activeRuntimeTranscriptTurnId) return;
+  const settleExplicitlyStoppedTurn = async (
+    runtimeReleased: boolean,
+    turnId = activeRuntimeTranscriptTurnId,
+  ): Promise<void> => {
+    if (!turnId || turnId !== activeRuntimeTranscriptTurnId || !sessionTurnLifecycle.hasActiveTurn()
+      || runtimeTranscriptStateByTurnId.get(turnId)?.endEventNumber !== undefined) return;
     if (runtimeReleased && runtimeForPromptLoop.explicitTurnCancellationSupported === false) {
       // Best effort: the Session's own close delivers what it still can.
       const { providerName } = params.config;
-      const localId = `${activeRuntimeTranscriptTurnId}:disconnected`;
+      const localId = `${turnId}:disconnected`;
       void Promise.resolve().then(() => params.session.enqueueAgentMessageCommitted?.(runtimeTranscriptProvider, {
         type: 'message',
         message: formatCloudTurnDisconnectNotice(providerName),
@@ -1782,7 +1796,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       sessionId: params.session.sessionId,
       emittedAtMs: Date.now(),
       kind: 'turn-cancelled',
-      turnId: activeRuntimeTranscriptTurnId,
+      turnId,
       cause: 'user',
     });
     await drainRuntimeTranscriptProjections();
@@ -1992,7 +2006,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         runtimeDisposeReason = stoppedByPerson ? 'session_closed' : resolveRunnerRuntimeDisposalReason(event);
         const stoppedTurnId = activeRuntimeTranscriptTurnId;
         const stoppedAt = Date.now();
-        if (stoppedByPerson) turnStoppedByPerson = stoppedTurnId;
+        if (stoppedByPerson && stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: true };
         shouldExit = true;
         const stopIntent = stoppedByPerson || event.kind === 'killSession'
           ? Promise.resolve(true) : readRetirementStopIntent();
@@ -2076,11 +2090,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     terminationHandlers.requestTermination({ kind: 'exit', code: 0 });
   };
 
-  params.session.rpcHandlerManager.registerHandler('abort', async () => {
+  params.session.rpcHandlerManager.registerHandler('abort', async (_request, context) => {
     if (runtimeForPromptLoop.explicitTurnCancellationSupported === false) {
       return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
     }
-    await handleAbort();
+    await handleAbort(undefined, context?.callerAuthority === 'present_user');
     return undefined;
   });
   params.session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_COMPACT, async (request: unknown) => {

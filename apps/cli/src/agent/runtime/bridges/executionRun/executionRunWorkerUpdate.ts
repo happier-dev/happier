@@ -134,7 +134,8 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     canInspect: run.retentionPolicy === 'resumable',
   });
   const localId = deriveExecutionRunWorkerUpdateLocalId(terminalEventId);
-  const returnAuthority = startedBy(run);
+  const returnAuthority = { ...startedBy(run),
+    ...(run.finishedAtMs === undefined ? {} : { finishedAtMs: run.finishedAtMs }) };
   // Follow controls observation. An admitted starter owns the completion.
   if (launchedByParentSession || run.parentRunId) return { sessionId: run.sessionId, localId, update,
     ...returnAuthority, ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: true };

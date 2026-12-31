@@ -226,7 +226,7 @@ export type SessionInputProviderPromptInput = Readonly<{
 
 /** The actual required frame, shared by replay fitting and final provider dispatch. */
 export function renderSessionInputProviderPrompt(input: SessionInputProviderPromptInput,
-  optionalContext: Pick<Parameters<typeof renderSessionInputContextPromptV1>[0], 'sessionFollowUpdates' | 'workerUpdates'> & {
+  optionalContext: Pick<Parameters<typeof renderSessionInputContextPromptV1>[0], 'sessionFollowUpdates' | 'workerUpdates' | 'userTextPlacement'> & {
     runFollowDeliveries?: PermissionModeQueuedPrompt['followDeliveries'];
   } = {}): string {
   const context = input.resolvedContext;

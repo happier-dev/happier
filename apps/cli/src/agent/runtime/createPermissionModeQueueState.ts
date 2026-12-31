@@ -28,6 +28,7 @@ export function createPermissionModeQueueState(opts: {
   initialPermissionMode: PermissionMode;
   inFlightSteer?: InFlightSteerController | null;
   readManualCompactionAvailable?: () => boolean;
+  onPersonInput?: (localId?: string | null) => void;
   /**
    * Optional: provide a stable key used to batch messages and detect "effective" mode changes.
    *
@@ -99,7 +100,7 @@ export function createPermissionModeQueueState(opts: {
     isAvailable: () => opts.readManualCompactionAvailable?.() === true,
   });
 
-  const turnRequester = createTurnRequester(opts.session);
+  const turnRequester = createTurnRequester(opts.session, opts.onPersonInput);
   const binding = registerPermissionModeMessageQueueBinding({
     session: opts.session,
     agentTargetKey: opts.agentTargetKey,

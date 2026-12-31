@@ -20426,6 +20426,96 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
+  it.each(['present_user', 'account_automation'] as const)('routes a helper completion after cancellation by %s', async authority => {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const directory = await mkdtemp(join(tmpdir(), 'happier-host-worker-after-stop-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: directory });
+    reloadConfiguration();
+    try {
+      const [{ ExecutionRunHostBridge }, { finishExecutionRun }] = await Promise.all([
+        import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge'),
+        import('@/agent/runtime/bridges/executionRun/finishExecutionRun'),
+      ]);
+      const harness = createHarness();
+      const bridge = new ExecutionRunHostBridge({
+        parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => undefined,
+      });
+      const sessionId = harness.session.sessionId;
+      const sourceClient = createTestApiSessionClient(ApiSessionClient, harness.opts.credentials.token,
+        createPlainSessionFixture({ id: sessionId, metadata: createTestMetadata({ path: directory }) }), {
+          transport: { ...harness.session.getServerBinding(),
+            createSessionSocketTransport: () => { throw new Error('Session socket is supplied by the network boundary fixture'); },
+          },
+        });
+      onTestFinished(() => sourceClient.close());
+      harness.session.subscribeExecutionRunWorkerUpdates = sourceClient.subscribeExecutionRunWorkerUpdates.bind(sourceClient);
+      harness.session.takeExecutionRunWorkerUpdate = sourceClient.takeExecutionRunWorkerUpdate.bind(sourceClient);
+      harness.session.prepareExecutionRunWorkerUpdates = sourceClient.prepareExecutionRunWorkerUpdates.bind(sourceClient);
+      harness.session.waitForExecutionRunWorkerUpdateChange = sourceClient.waitForExecutionRunWorkerUpdateChange.bind(sourceClient);
+      sourceClient.setExecutionRunWorkerUpdateSource(bridge);
+      harness.session.hasPendingProviderInput = vi.fn(() => false);
+      harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+      const turnId = 'lead-turn';
+      harness.runtime.cancelTurn = vi.fn(async () => {
+        harness.runtime.emitRuntimeMessage({ kind: 'turn-cancelled', sequence: 2, sessionId, emittedAtMs: 2, turnId, cause: 'unknown' });
+        return 'runtime_reports_outcome';
+      });
+      const result = 'The helper checked the report.';
+      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+        const signal = new AbortController().signal;
+        harness.runtime.emitRuntimeMessage({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId, startedBy: 'provider' });
+        const abort = harness.handlers.get('abort');
+        if (!abort) throw new Error('Expected the Session to register its Stop handler');
+        await abort(undefined, { ...ownerRealtimeNetworkContext(sessionId, signal), callerAuthority: authority });
+        const run: import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState = {
+          runId: 'helper-after-stop', callId: 'child-call', sidechainId: 'child-side', sessionId,
+          depth: 0, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
+          instructions: 'Check the report.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+          runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true, status: 'running', startedAtMs: 1,
+          launch: { launchOrigin: { kind: 'session', sessionId } },
+        };
+        await finishExecutionRun({
+          runId: run.runId, next: { status: 'succeeded', finishedAtMs: 3 }, toolResult: { output: result },
+          runs: new Map([[run.runId, run]]), controllers: new Map(), budgetRegistry: null,
+          parentProvider: 'acme.parent', sendAcp: async () => undefined,
+          enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: new Map(),
+        });
+        expect(await bridge.prepareWorkerUpdates(sessionId, { signal })).toEqual([
+          expect.objectContaining({ update: expect.objectContaining({ workerId: run.runId, ownerState: 'succeeded' }) }),
+        ]);
+        const waiting = new AbortController();
+        const takeWorker = harness.session.takeExecutionRunWorkerUpdate;
+        harness.session.takeExecutionRunWorkerUpdate = async (...args) => {
+          const report = await takeWorker(...args);
+          if (!report) waiting.abort();
+          return report;
+        };
+        const wake = await params.inputConsumer!.waitForNextInput({ abortSignal: waiting.signal });
+        if (authority === 'account_automation') {
+          expect(harness.session.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
+            expect.any(String), expect.objectContaining({ type: 'turn_cancelled', cause: 'unknown' }), expect.anything(),
+          );
+          expect(wake?.message.hostContextOnly?.kind).toBe('worker_update');
+          return;
+        }
+        expect(wake).toBeNull();
+        expect(harness.session.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
+          expect.any(String), expect.objectContaining({ data: expect.objectContaining({ type: 'worker-update' }) }), expect.anything(),
+        );
+        const prepared = await params.prepareHostContext?.({ signal, requiredPrompt: 'Please continue.' });
+        expect(prepared?.workerUpdateEvents).toEqual([
+          expect.objectContaining({ update: expect.objectContaining({ workerId: run.runId, ownerState: 'succeeded' }) }),
+        ]);
+      };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { code: 'provider_binding_changed', restart: true },
     { code: 'native_agent_session_mode_unavailable', restart: false },

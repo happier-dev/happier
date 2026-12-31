@@ -1018,6 +1018,7 @@ export type ExecutionRunMarker = DaemonExecutionRunMarker;
 type ExecutionRunMarkerPersistenceRead = DaemonExecutionRunMarkerPersistenceRead;
 
 const RetainedWorkerUpdateSchema = z.strictObject({
+  finishedAtMs: z.optional(z.number()),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
   sessionId: z.string().check(z.minLength(1)),
   localId: z.string().check(z.minLength(1)),

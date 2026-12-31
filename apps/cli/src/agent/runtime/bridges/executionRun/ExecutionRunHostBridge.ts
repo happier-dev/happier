@@ -1,3 +1,4 @@
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { PrepareExecutionRunWorkspaceTarget } from './executionRunTypes';
 import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
@@ -4412,10 +4413,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.takenWorkerUpdateWakes.delete(localId);
   }
 
-  private findWorkerUpdateWake(sessionId: string): RetainedExecutionRunWorkerUpdate | undefined {
+  private findWorkerUpdateWake(sessionId: string, allowWake?: (update: WorkerUpdateV1) => boolean): RetainedExecutionRunWorkerUpdate | undefined {
     for (const input of this.workerUpdates.values()) {
       if (input.sessionId === sessionId && !input.parentRunId && !this.takenWorkerUpdateWakes.has(input.localId)
-        && shouldWakeParentForExecutionRunUpdate(input)) return input;
+        && shouldWakeParentForExecutionRunUpdate(input) && allowWake?.(input.update) !== false) return input;
     }
     return undefined;
   }
@@ -4442,10 +4443,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
   }
 
-  async takeWorkerUpdate(sessionId: string, signal: AbortSignal): Promise<Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> | null> {
+  async takeWorkerUpdate(sessionId: string, signal: AbortSignal, allowWake?: (update: WorkerUpdateV1) => boolean): Promise<Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> | null> {
     await this.recoverWorkerUpdates();
     if (signal.aborted) return null;
-    const pending = this.findWorkerUpdateWake(sessionId);
+    const pending = this.findWorkerUpdateWake(sessionId, allowWake);
     if (!pending) return null;
     this.takenWorkerUpdateWakes.add(pending.localId);
     if (!this.runs.has(pending.update.workerId)) await this.recoverRetainedRun(pending.update.workerId);
@@ -4463,12 +4464,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     for (const pending of this.workerUpdates.values()) {
       if (pending.sessionId !== sessionId || pending.parentRunId) continue;
       const source = this.projectWorkerUpdate(pending);
-      prepared.push({ localId: pending.localId, update: pending.update, recheckAdmission: source.recheckAdmission, acknowledgeAccepted: source.acknowledgeAccepted });
+      prepared.push({ localId: pending.localId, update: pending.update,
+        ...(pending.finishedAtMs === undefined ? {} : { finishedAtMs: pending.finishedAtMs }),
+        recheckAdmission: source.recheckAdmission, acknowledgeAccepted: source.acknowledgeAccepted });
     }
     return prepared;
   }
 
-  async waitForWorkerUpdateChange(sessionId: string, signal: AbortSignal): Promise<boolean> {
+  async waitForWorkerUpdateChange(sessionId: string, signal: AbortSignal, allowWake?: (update: WorkerUpdateV1) => boolean): Promise<boolean> {
     if (signal.aborted) return false;
     return new Promise<boolean>((resolve, reject) => {
       const finish = (changed: boolean) => {
@@ -4477,14 +4480,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         resolve(changed);
       };
       const onChange = (changedSessionId: string) => {
-        if (changedSessionId === sessionId && this.findWorkerUpdateWake(sessionId)) finish(true);
+        if (changedSessionId === sessionId && this.findWorkerUpdateWake(sessionId, allowWake)) finish(true);
       };
       const onAbort = () => finish(false);
       this.workerUpdateWaiters.add(onChange);
       signal.addEventListener('abort', onAbort, { once: true });
       if (signal.aborted) finish(false);
       void this.recoverWorkerUpdates().then(() => {
-        if (this.findWorkerUpdateWake(sessionId)) finish(true);
+        if (this.findWorkerUpdateWake(sessionId, allowWake)) finish(true);
       }, (error: unknown) => {
         this.workerUpdateWaiters.delete(onChange);
         signal.removeEventListener('abort', onAbort);

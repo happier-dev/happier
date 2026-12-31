@@ -29,6 +29,7 @@ export type HostContextOnlySourceInput = Readonly<{
 );
 
 export type PreparedWorkerContextItem = Readonly<{
+  finishedAtMs?: number;
   localId: string;
   update: WorkerUpdateV1;
   recheckAdmission: (signal: AbortSignal) => Promise<boolean>;
@@ -37,7 +38,10 @@ export type PreparedWorkerContextItem = Readonly<{
 
 /** Producers retain their own custody; this is the existing input consumer's pull/hint seam. */
 export type HostContextOnlyInputPort = Readonly<{
-  take: (signal: AbortSignal) => Promise<HostContextOnlySourceInput | null>;
+  take: (signal: AbortSignal, workerWake?: Readonly<{
+    allowWake: (update: WorkerUpdateV1) => boolean;
+    publishHeld: (items: readonly PreparedWorkerContextItem[]) => Promise<void>;
+  }>) => Promise<HostContextOnlySourceInput | null>;
   waitForChange: (signal: AbortSignal) => Promise<boolean>;
   isWorkflowStepDeliverable: (input: Readonly<{ localInputId: string }>) => Promise<boolean>;
   reportWorkflowStepWithdrawn: (input: Readonly<{ localInputId: string }>) => Promise<void>;
@@ -46,6 +50,7 @@ export type HostContextOnlyInputPort = Readonly<{
 
 export type HostPreparedContext = SessionFollowPreparedContext & Readonly<{
   workerUpdates?: readonly WorkerUpdateV1[];
+  userTextPlacement?: 'beforeContext';
   prepareLiveWorkPrompt?: (readUsedOptionalUtf8Bytes: () => number) => string | undefined;
   /** Admit each represented worker card to durable transcript custody before provider effect. */
   commitWorkerUpdateEvents?: () => Promise<void>;

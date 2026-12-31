@@ -64,7 +64,7 @@ async function canResumeOwnerGoal(session: RequesterSession): Promise<boolean | 
   return !capabilities.submitAgentInput && !capabilities.editSessionRecords;
 }
 
-export function createTurnRequester(openedSession: RequesterSession): TurnRequester {
+export function createTurnRequester(openedSession: RequesterSession, onPersonInput?: (localId?: string | null) => void): TurnRequester {
   let session = openedSession;
   // Nobody typed before this process in a Session it created.
   const whenOpened = () => session.createdHere ? null : undefined;
@@ -127,8 +127,10 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
       if (isWrittenByAnother(message, session.ownAccountId)) othersWrote = true;
       const sender = readTypedSender(message, session.ownAccountId);
       hasLocallyAdmittedInput = (sender !== null || sentFor !== undefined) && !isContinuationLocalId(message.localId);
-      if (sender) [lastTyped, relayed] = [sender, null];
-      else if (lastTyped === undefined && isContinuationLocalId(message.localId)) {
+      if (sender) {
+        [lastTyped, relayed] = [sender, null];
+        onPersonInput?.(message.localId);
+      } else if (lastTyped === undefined && isContinuationLocalId(message.localId)) {
         // The person a stopped turn goes on for already had these limits applied.
         const goesOnFor = message.actionRequestAttributionV1;
         lastTyped = { person: goesOnFor && isFromAnotherPersonV1(goesOnFor, session.ownAccountId) ? goesOnFor : null };
@@ -176,6 +178,7 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
       return limited()!.person;
     },
     typedInTerminal: (turnId) => {
+      onPersonInput?.();
       [lastTyped, relayed] = [{ person: null }, null];
       hasLocallyAdmittedInput = true;
       return ownAccount(turnId);
