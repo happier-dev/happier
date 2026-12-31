@@ -42,6 +42,19 @@ export type ReviewOneByOneCopy = Readonly<{
     askAbout: (params: { reviewer: string }) => string;
     wholeFile: string;
     goThrough: string;
+    /** On the last card: the next Review shall not raise this kind again. */
+    leaveKind: string;
+    /** Whose agents read the sentence. */
+    leaveKindForYou: string;
+    leaveKindForProject: string;
+    leaveKindForTeam: (params: { team: string }) => string;
+    leaveKindSaved: string;
+    openProjectContext: string;
+    /** Why there is nowhere to write it. */
+    leaveKindOff: string;
+    leaveKindNotForEverybody: string;
+    leaveKindApproval: string;
+    leaveKindProposal: (params: { title: string }) => string;
 }>;
 
 export function createReviewOneByOneTranslations(copy: ReviewOneByOneCopy) {

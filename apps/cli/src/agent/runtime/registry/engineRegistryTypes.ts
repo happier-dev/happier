@@ -307,6 +307,8 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
         { ok: true } | { ok: false; error: ProviderErrorV1 }
     >>;
     sanitizeProviderDiagnosticText?: (value: string) => string;
+    /** Host-only read for the installed requester's reviewed checkout at native open. */
+    readReviewProjectInstructions?: (signal: AbortSignal) => Promise<readonly string[]>;
     permissionMode: string;
     workspaceWrites?: 'allow' | 'deny';
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];

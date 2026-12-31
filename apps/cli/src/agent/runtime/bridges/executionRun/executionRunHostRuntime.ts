@@ -22,6 +22,8 @@ export type ExecutionRunNativeInputContext = ExecutionRunInputContext & Readonly
     /** Turn-local pictures, projected onto the retained Agent's normal attachment input. */
     voiceTurnImages?: readonly ExecutionRunVoiceTurnImage[];
     resultContract?: ExecutionRunResultContractV1;
+    /** A new review round using a retained native reviewer brings its own admitted reader. */
+    readReviewProjectInstructions?: (signal: AbortSignal) => Promise<readonly string[]>;
     /** Current input's private caller mode; never part of an Agent SDK send. */
     effectiveCallerPermissionMode?: string;
     /** What Home's receipt lets the sender choose. It bounds what the Run's report may do in the Session, not this turn. */

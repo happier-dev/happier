@@ -145,6 +145,7 @@ import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/run
 import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/create';
 import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 import { readStoredCredentials } from '@/persistence';
+import { admitOwnMachineAccount, isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { createDirectCredentialWithdrawalError, SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
 import { borrowExecutionRunRuntimeTurn } from './hostRuntime/borrowedTurn';
@@ -155,7 +156,7 @@ import { projectLlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/
 import { createUsageObservationPublisher } from '@/usage/createUsageObservationPublisher';
 import type { EphemeralExecutionRunTextPromptStartAction } from './runtime/textPrompt';
 import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { hasInstalledRuntimeAccountCustody, isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import {
   createExecutionRunSnapshotLease,
@@ -2595,6 +2596,33 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return prepared;
   }
 
+  private bindReviewProjectInstructionRead(
+    run: ExecutionRunState | undefined,
+    cwd: string,
+    launch: ExecutionRunProjectLaunchContext | undefined,
+    accountSettings: ExecutionRunRuntimeCreateOptions['resolveAccountSettingsSnapshot'],
+  ): ExecutionRunNativeInputContext['readReviewProjectInstructions'] {
+    const { machineId, runtimeAccountId: accountId } = this;
+    if (run?.intent !== 'review' || !machineId || !accountId
+      || resolveExecutionRunLaunchAuthority({ run, launch, installedAccountId: accountId }) !== 'installed_account'
+      || !hasInstalledRuntimeAccountCustody(launch?.ingress?.machineAdmission,
+        run.sessionId === null ? undefined : run.executionAuthorization)) return undefined;
+    return async signal => {
+      const operation = accountSettings?.readOperationContext?.();
+      if (!operation || operation.settingsWithheld || operation.accountMaterialWithheld
+        || isSignedInOnAnotherAccountsMachine(operation.credentials)
+        || !admitOwnMachineAccount(operation.credentials, accountId, undefined)
+        || (operation.machineAdmission && !isCustodianRequesterAdmission({
+          machineAdmission: operation.machineAdmission, accountId,
+        }))) return [];
+      const { readReviewProjectInstructions } = await import('@/agent/prompting/coding/sessionProjectPromptStack');
+      return readReviewProjectInstructions({
+        credentials: operation.credentials, operationContext: operation,
+        metadata: { path: cwd }, machineId, accountId, directory: cwd, signal,
+      });
+    };
+  }
+
   private createExecutionRunRuntime(opts: ExecutionRunRuntimeCreateOptions): ExecutionRunHostRuntime {
     let toolNormalizationSource: ExecutionRunHostRuntime['toolNormalizationSource'];
     const run = opts.runId ? this.runs.get(opts.runId) : undefined;
@@ -2669,6 +2697,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       run, launch: opts.projectLaunchContext, installedAccountId: this.runtimeAccountId,
     });
     const requesterIngress = opts.projectLaunchContext?.ingress;
+    const readReviewInstructions = this.bindReviewProjectInstructionRead(
+      run, cwd, opts.projectLaunchContext, sessionAccountSnapshotResolver);
     const carriesRequester = readRunRequesterAuthorization(requesterIngress) || requesterIngress?.requesterSessionBootstrap
       || (scope === 'detached' && run?.executionAuthorization);
     const workflow = requesterIngress?.requesterSessionBootstrap;
@@ -2778,6 +2808,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
     const runtime = createExecutionRunBridgeRuntime({
       launchAuthority,
+      readReviewProjectInstructions: readReviewInstructions,
       nativeSandbox: opts.nativeSandbox,
       ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
       onToolNormalizationSource: (source) => { toolNormalizationSource = source; },
@@ -4759,7 +4790,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private async startWithRetainedRuntime(
     params: ExecutionRunRequestedStartParams,
-    retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController }>,
+    retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController; newRound: boolean }>,
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
     startCaller?: ExecutionRunStartCaller,
   ): Promise<ExecutionRunStartResult> {
@@ -4772,7 +4803,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private async startInRunSecretScope(
     secrets: Map<string, number>,
     requested: ExecutionRunRequestedStartParams,
-    retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController }>,
+    retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController; newRound: boolean }>,
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
     startCaller?: ExecutionRunStartCaller,
   ): Promise<ExecutionRunStartResult> {
@@ -4919,10 +4950,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
     let nativeSandbox: ExecutionRunRuntimeCreateOptions['nativeSandbox'] = params.nativeSandbox;
     const runtimeSnapshot = retained ? {
-      createRuntime: () => {
+      createRuntime: (options: ExecutionRunRuntimeCreateOptions) => {
         const controller = retained.controller;
         const custody = controller.delegatedTurn;
         if (!custody || !controller.runtimeId) throw createExecutionRunCodedError('execution_run_not_allowed', 'The retained reviewer is unavailable');
+        const readInstructions = retained.newRound ? this.bindReviewProjectInstructionRead(
+          options.runId ? this.runs.get(options.runId) : undefined, options.cwd ?? params.cwd ?? this.cwd,
+          params.projectLaunchContext, accountSnapshotResolver) : undefined;
         return borrowExecutionRunRuntimeTurn(controller.backend, controller.runtimeId, () => (
           this.controllers.get(retained.runId) === controller && controller.delegatedTurn === custody && !controller.cancelled
         ), async delivery => {
@@ -4930,7 +4964,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (!authorized.ok) throw createExecutionRunCodedError(authorized.errorCode, authorized.error);
           const withdrawn = delivery === 'newTurn' ? await this.readRunAccessWithdrawal(retained.runId) : null;
           if (withdrawn) throw withdrawn;
-        });
+        }, readInstructions);
       },
       releaseOwner: async () => { await resolution.release?.(); },
     } : this.bindExecutionRunRuntimeSnapshot(captureAccount ? {
@@ -7187,7 +7221,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             const { start: _start, ...selection } = resolveExecutionRunResumeBackendOptions({ run: parent });
             const started = await this.startWithRetainedRuntime({ ...startParams, ...selection, requestedBy,
               ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
-            }, { runId: parentId, controller }, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
+            }, { runId: parentId, controller, newRound }, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
             observeSettlement(started.runId);
             return started;
           } catch (error) {

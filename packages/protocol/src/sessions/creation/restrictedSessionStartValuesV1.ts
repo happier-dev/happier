@@ -33,6 +33,7 @@ import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../../workspaces/works
 import { ManagedMachineForegroundCreationSetupV1Schema } from '../../machines/managed/managedMachinePresetV1.js';
 import { normalizeWorkspaceRootPathV1 } from '../../workspaces/workspaceRefResolutionV1.js';
 import { StartProjectV1Schema, type StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
+import { REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 } from '../../projects/projectContextV1.js';
 import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
@@ -586,6 +587,12 @@ type StartContentPortsV1 = RestrictedStartPromptPortsV1 & Readonly<{
   readStartProject?(directory: string): Promise<PreparedStartProjectV1>;
 }>;
 
+// Review instructions are read on the reviewing computer using its admitted sign-in.
+async function readRunProjectPrompts(read: () => ReturnType<StartContentPortsV1['readProjectPrompts']>) {
+  const project = await read();
+  return { ...project, entries: project.entries.filter(entry => entry.id !== REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1) };
+}
+
 type StartContentLendingPortsV1 = Readonly<{
   readSkillArtifact: Parameters<typeof prepareRestrictedSessionStartV1>[0]['readSkillArtifact'];
   readSavedSecretRevisions: NonNullable<Parameters<typeof prepareRestrictedSessionStartV1>[0]['readSavedSecretRevisions']>;
@@ -631,7 +638,8 @@ export async function prepareRestrictedStartContentOmissionsV1(starts: readonly 
           } }),
         prepareRestrictedStartPromptsV1({ ...ports, promptStack,
           readAccountPrompts: () => accountPrompts ??= ports.readAccountPrompts(),
-          readProjectPrompts: input => folder ? folder.prompts ??= ports.readProjectPrompts(input) : ports.readProjectPrompts(input),
+          readProjectPrompts: input => readRunProjectPrompts(
+            () => folder ? folder.prompts ??= ports.readProjectPrompts(input) : ports.readProjectPrompts(input)),
           projectFolder: cwd ? { machineId, path: cwd } : undefined,
         }).then(result => result !== undefined, () => true),
         hasRestrictedRunStartToolServerOmissionV1(ports.toolServers(agentTarget), cwd ?? null,
@@ -692,7 +700,10 @@ async function prepareSelectedRunStartContentV1({ agentTarget, cwd, capabilitySe
         const known = await ports.readSkillRules();
         return known && readProjectKey ? { ...known, readProjectKey } : known;
       } }),
-    prepareRestrictedStartPromptsV1({ ...ports, promptStack, projectFolder: cwd ? { machineId, path: cwd } : undefined })
+    prepareRestrictedStartPromptsV1({ ...ports, promptStack,
+      readProjectPrompts: input => readRunProjectPrompts(() => ports.readProjectPrompts(input)),
+      projectFolder: cwd ? { machineId, path: cwd } : undefined,
+    })
       .catch(() => ({ inheritedBlocks: [], sessionBlocks: [], incomplete: true as const })),
     prepareRunStartTools(ports.toolServers(agentTarget), {
       directory: cwd ?? null, projectKey: readProjectKey, selection: capabilitySelection ?? {},

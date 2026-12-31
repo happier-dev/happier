@@ -52,6 +52,7 @@ import { REVIEW_HANDOVER_CHROME, ReviewHandoverDialog } from '@/components/revie
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { joinList } from '@/utils/text/joinList';
+import { useLeaveKindParts, type ReviewLeaveKindParts } from '@/components/reviews/oneByOne/ReviewLeaveKind';
 import { ReviewOneByOne } from '@/components/reviews/oneByOne/ReviewOneByOne';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { ReviewFindingPageBody } from '@/components/sessions/reviews/findings/ReviewFindingRow';
@@ -846,9 +847,27 @@ const SMALL_REMARKS: ReadonlySet<string> = new Set(['f4', 'f5', 'f6']);
 const walkMessage = (count: number) => `Fix the ${count} review findings attached here. Check first that each one is still there, and leave everything else as it is.`;
 /** `one`: the walk from its first card. `one-small`: only small remarks are left. `one-send`: everything decided. `one-arrived`: a finding came while it was open.
  * `one-offline`: its Home stopped answering on a finding whose body only repeats its title. */
+/** Its last finding is still open: Ignore leads to the last card, with what stays as it is. */
+const LEAVE_KIND_SCENES: readonly string[] = ['one-stay', 'one-keep', 'one-kept', 'one-keep-refused', 'one-keep-off'];
+
+/** The last card's offer, without a Project behind it: `one-stay` closed, `one-keep` opened, `one-kept` saved, `one-keep-refused` and `one-keep-off` refused. */
+function ReviewLeaveKindSpecimen({ scene, children }: Readonly<{ scene: string; children: (parts: ReviewLeaveKindParts) => React.ReactNode }>) {
+  const [open, setOpen] = React.useState(scene !== 'one-stay');
+  const [draft, setDraft] = React.useState(() => t('reviewOneByOne.leaveKindProposal', { title: FIXTURES.find(({ finding }) => finding.id === 'f4')!.finding.title }));
+  const [saved, setSaved] = React.useState(scene === 'one-kept');
+  const base = { layer: 'shared', teamName: 'Studio Nord', contextHref: '/projects/shop/context' } as const;
+  const save = async () => { setSaved(true); return { kind: 'saved' } as const; };
+  const offered = { ...base, offered: true, proposedSentence: draft, draft } as const;
+  return children(useLeaveKindParts({ open, offline: false, choices: [{ rowId: 'f4', title: draft }], onOpen: () => setOpen(true), onClose: () => setOpen(false), onOpenContext: () => undefined,
+    leave: scene === 'one-keep-off' ? { ...base, status: 'refused', offered: false, refusal: { kind: 'refused', errorCode: 'review_instructions_off' } }
+      : saved ? { ...offered, status: 'saved' }
+      : scene === 'one-keep-refused' ? { ...offered, status: 'refused', refusal: { kind: 'refused', errorCode: 'source_conflict' }, setDraft, save }
+      : { ...offered, status: 'ready', setDraft, save } }));
+}
+
 function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
   const [decisions, setDecisions] = React.useState<Readonly<Record<string, ReviewFindingDecision | 'undecided'>>>(() => Object.fromEntries(
-    FIXTURES.map(({ finding, decision }) => [finding.id, scene === 'one-send' ? decision === 'undecided' ? finding.id === 'f4' ? 'reject' : 'accept' : decision
+    FIXTURES.map(({ finding, decision }) => [finding.id, scene === 'one-send' || LEAVE_KIND_SCENES.includes(scene) ? decision === 'undecided' ? finding.id !== 'f4' ? 'accept' : scene === 'one-send' ? 'reject' : 'undecided' : decision
       : scene === 'one-small' && !SMALL_REMARKS.has(finding.id) ? 'accept' : 'undecided'])));
   const [arrived, setArrived] = React.useState(false);
   React.useEffect(() => { if (scene === 'one-arrived') setArrived(true); }, [scene]);
@@ -860,6 +879,7 @@ function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
     decisionEditable: true, decidable: true, fixed: false, undoDecisionRevision: 1 }));
   const decide = (ids: readonly string[], decision: ReviewFindingDecision | 'undecided') =>
     setDecisions(current => ({ ...current, ...Object.fromEntries(ids.map(id => [id, decision])) }));
+  const leaveKind = LEAVE_KIND_SCENES.includes(scene);
   const folder = scene === 'one-nofolder' ? null : '/Users/nora/code/shop';
   // A phone's bar names the walk, as on the Review's own page; on a computer the walk draws its head itself.
   const phone = useDeviceType() === 'phone';
@@ -878,6 +898,7 @@ function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
         askContext={ASK_CONTEXT} onAsk={ask} ask={ask} />;
     }}
     renderAsk={rowId => <ReviewFindingAskField onCard rowId={rowId} askContext={rowId === 'f1' ? ASK_CONTEXT : { ...ASK_CONTEXT, recipient: { label: 'Claude', accessibilityLabel: 'Claude', backendIds: ['claude'] } }} onAsk={ask} />}
+    withLeaveKind={leaveKind ? (_left, card) => <ReviewLeaveKindSpecimen scene={scene}>{card}</ReviewLeaveKindSpecimen> : undefined}
     renderSmall={rowId => <ReviewFindingCodeCorner finding={fixtures.find(({ finding }) => finding.id === rowId)!.finding} excerptOf={NO_MACHINE_COMMENTS.find(({ id }) => id === rowId)} />}
     onDecide={(id, decision) => decide([id], decision)} onDecideMany={async (ids, decision) => { decide(ids, decision); return { failed: [] }; }}
     onUndo={async id => { decide([id], 'undecided'); return true; }} onOpenFinding={() => undefined} onDone={() => undefined}

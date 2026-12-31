@@ -2,18 +2,18 @@ import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/p
 import { readSessionProjectAccountRows, resolveSessionProjectKey, type SessionProjectAccountRowsReader,
   type SessionProjectPromptStackInput, type SessionProjectKeyResolution } from '@/workspaces/resolveSessionProjectKey';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
-import { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
+import { resolveCliPromptStackSystemAppendBlocks, withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { migrateProjectPromptStackSkillRules, readProjectAccountRows, readProjectAccountRowsObservation,
   type ProjectStackSkillMigrationResult, type ProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
-import { projectSourceContextV1, readProjectContextEntriesV1 } from '@happier-dev/protocol/projects/projectContextV1';
+import { projectSourceContextV1, readProjectContextEntriesV1, REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 } from '@happier-dev/protocol/projects/projectContextV1';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { resolveProjectContextSourceV1, resolveSessionProjectPromptSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { classifyHomeReadPreparationError, HomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
+import { classifyHomeReadPreparationError, HomeReadPreparationError, recordPromptPreparationFailure } from '@/agent/prompts/library/homeReadPreparationError';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 
 export type { SessionProjectPromptStackInput } from '@/workspaces/resolveSessionProjectKey';
@@ -150,6 +150,25 @@ export async function readSessionProjectPromptContext(input: SessionProjectPromp
   if (resolved.kind === 'none') return { entries: [], projectKey: null };
   if (resolved.kind === 'pending') return throwSessionProjectPreparationPending(resolved.reason);
   return readResolvedSessionProjectPromptContext(input, resolved, serverHttpBaseUrl);
+}
+
+/** Read only the review document for this checkout, using the Session's ordinary Project and document readers. */
+export async function readReviewProjectInstructions(input: SessionProjectPromptStackInput & Readonly<{ accountId: string }>): Promise<readonly string[]> {
+  const project = await readSessionProjectPromptContext(input).catch(error => {
+    input.signal?.throwIfAborted();
+    const refusal = classifySessionProjectPreparationRefusal(error instanceof Error && 'code' in error ? error.code : undefined);
+    if (refusal?.requirement !== 'optional') throw error;
+    recordPromptPreparationFailure('project', error);
+    return null;
+  });
+  const entry = project?.entries.find(entry => entry.id === REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1);
+  if (!project?.projectKey || !entry) return [];
+  const serverId = input.serverId ?? input.credentials.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
+  const { blocks } = await resolveCliPromptStackSystemAppendBlocks({
+    surface: 'coding', credentials: input.credentials, signal: input.signal, operationContext: input.operationContext,
+    scope: { serverId, accountId: input.accountId, projectKey: project.projectKey }, projectEntries: [entry],
+  });
+  return blocks;
 }
 
 async function withProjectPromptSkillMigration(input: SessionProjectPromptStackInput,

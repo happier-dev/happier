@@ -236,6 +236,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
     providerLaunch?: ExecutionRunProviderLaunchServices;
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
+    readReviewProjectInstructions?: CreateCliExecutionRunBackendParams['readReviewProjectInstructions'];
 }>): LazyExecutionRunRuntimeShellConfig {
     const admittedOptions = opts;
     let resolvedBackendPromise: Promise<ExecutionRunHostRuntime> | null = null;
@@ -964,6 +965,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 nativeSandbox: opts.nativeSandbox,
                 accountSettings: opts.accountSettings ?? null,
                 ...(opts.resolveAccountSettingsSnapshot ? { resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot } : {}),
+                readReviewProjectInstructions: opts.readReviewProjectInstructions,
                 ...(opts.workflowActionContext ? { workflowActionContext: opts.workflowActionContext } : {}),
                 ...(opts.readApprovalProfileSelection ? { readApprovalProfileSelection: opts.readApprovalProfileSelection } : {}),
                 start: opts.start ?? null,
@@ -1143,6 +1145,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
     providerLaunch?: ExecutionRunProviderLaunchServices;
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
+    readReviewProjectInstructions?: CreateCliExecutionRunBackendParams['readReviewProjectInstructions'];
 }>): ExecutionRunHostRuntime {
     const resolvedBackendTarget = resolveExecutionRunCompatBackendTarget(opts.backendTarget);
     const backendId = String(opts.backendId ?? '').trim();
@@ -1265,6 +1268,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
                         opts.resolveProvidersFeatureEnabled,
                 }
                 : {}),
+            readReviewProjectInstructions: opts.readReviewProjectInstructions,
             ...(opts.resolveAccountSettingsSnapshot
                 ? { resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot }
                 : {}),

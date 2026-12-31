@@ -67,6 +67,12 @@ loading enabled. The Agent's own instruction settings determine what it loads.
 See [Codex project instructions](https://developers.openai.com/codex/guides/agents-md)
 and [Claude Code project instructions](https://code.claude.com/docs/en/memory).
 
+In 0.3 development, a native reviewer using your sign-in on the Review's
+Machine reads the enabled **Review instructions** document in the checkout's
+Project Context before Focus. Each reviewer reads the current document at
+start, so edits can reach reviewers that start later in the same round.
+Sessions in the Project read the same document.
+
 Setup and unsupported-scope reasons belong to the selected reviewer. Repair its
 setup or choose another reviewer; one marked **Unavailable** doesn't hold back
 the others. A reviewer that names no model runs like its Session. On another

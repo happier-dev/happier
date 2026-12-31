@@ -12,6 +12,7 @@ import { shadowLevelStyle } from '@/shadowElevation';
 import { resolveWorkspaceDisplayNameFromPath } from '@/sync/domains/workspaces/resolveWorkspaceDisplayNameFromPath';
 import { t } from '@/text';
 
+import type { ReviewLeaveKindParts } from './ReviewLeaveKind';
 import type { ReviewWalkRow } from './ReviewOneByOne';
 import { ReviewWalkNarrowContext } from './ReviewWalkFrame';
 import type { useWalkMessage } from './useWalkMessage';
@@ -69,6 +70,8 @@ export function ReviewWalkSendCard(props: Readonly<{
     renderSmall: (rowId: string) => React.ReactNode;
     /** Opens it again to decide otherwise. */
     onOpen: (rowId: string) => void;
+    /** What stays as it is can stay so in the next Review too. */
+    leaveKind?: ReviewLeaveKindParts;
 }>) {
     const { message, rows } = props;
     const { theme } = useUnistyles();
@@ -77,15 +80,19 @@ export function ReviewWalkSendCard(props: Readonly<{
         : chosen.length > NAMED_FINDINGS ? t(`reviewOneByOne.${count}`, { count: chosen.length }) : t(`reviewOneByOne.${names}`, { titles: chosen.map(row => row.finding.title) });
     const rest = [named(props.left, 'staysNamed', 'stays'), named(props.later, 'laterNamed', 'later'),
         props.stillOpen > 0 ? t('reviewOneByOne.stillOpen', { count: props.stillOpen }) : null].filter(line => line !== null).join(' ');
-    const restLine = rest ? <View style={styles.rest}>
+    const scroll = React.useRef<ScrollView>(null);
+    const restLine = rest ? <><View style={styles.rest}>
         <Text variant="body" testID="review-one:rest" style={[styles.quiet, styles.centered]}>{rest}</Text>
         {props.onGoThrough ? <View><TextLinkButton testID="review-one:go-through" size="meta" label={t('reviewOneByOne.goThrough')} onPress={props.onGoThrough} /></View> : null}
-    </View> : null;
-    if (rows.length === 0) return <ScrollView testID="review-one:last" style={styles.scroll} contentContainerStyle={styles.stop}>
+        {props.leaveKind?.link}
+    </View>{props.leaveKind?.sentence
+        // Its buttons stay in sight when it opens and when it grows.
+        ? <View onLayout={() => scroll.current?.scrollToEnd({ animated: false })}>{props.leaveKind.sentence}</View> : null}</> : null;
+    if (rows.length === 0) return <ScrollView ref={scroll} testID="review-one:last" style={styles.scroll} contentContainerStyle={styles.stop}>
         <CardWords title={t('reviewOneByOne.nothing')} />{restLine}
     </ScrollView>;
     const listed = rows.length > LISTED_FINDINGS + 1 ? rows.slice(0, LISTED_FINDINGS) : rows;
-    return <ScrollView testID="review-one:last" style={styles.scroll} contentContainerStyle={narrow ? styles.sendNarrow : styles.send}>
+    return <ScrollView ref={scroll} testID="review-one:last" style={styles.scroll} contentContainerStyle={narrow ? styles.sendNarrow : styles.send}>
         <View style={narrow ? null : styles.side}>
             <CardWords title={t('reviewOneByOne.sendTitle', { count: rows.length })} line={t('reviewOneByOne.oneMessage')} />
             <View style={styles.fan}>{rows.slice(0, 3).map((row, index, fan) => <View key={row.rowId}

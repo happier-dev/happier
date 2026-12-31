@@ -20,6 +20,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { t } from '@/text';
 
+import type { ReviewLeaveKindParts } from './ReviewLeaveKind';
 import { ReviewWalkSendCard, ReviewWalkSmallCard, ReviewWalkStopCard } from './ReviewWalkCards';
 import type { ReviewWalkWay } from './ReviewWalkDeck';
 import { ReviewWalkFindingCard, ReviewWalkFrame, type ReviewWalkAnswer, type ReviewWalkBar } from './ReviewWalkFrame';
@@ -47,6 +48,8 @@ type Props = Readonly<{
     renderAsk: (rowId: string) => React.ReactNode;
     /** The finding's own lines, small enough for the last card. */
     renderSmall: (rowId: string) => React.ReactNode;
+    /** Offers on the last card to leave this kind in the next Review too; left out where nothing can keep it. */
+    withLeaveKind?: (left: readonly ReviewWalkRow[], card: (parts?: ReviewLeaveKindParts) => React.ReactNode) => React.ReactNode;
     /** The finding's standing words from their owners. */
     findingFacts: (rowId: string) => readonly string[];
     /** `null` while it isn't known yet whether somebody can be asked. */
@@ -166,6 +169,7 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
         : step.kind === 'stop' ? t('reviewOneByOne.blockersDone')
             : stillOpen.length > 0 ? t('reviewOneByOne.stillOpen', { count: stillOpen.length }) : t('reviewOneByOne.allDecided');
 
+    const left = rows.filter(row => walk.has(row.rowId) && row.decision === 'reject');
     const message = useWalkMessage({ ...props, sendBlocked: props.sendBlocked || props.offline === true }, step.kind === 'send', draft);
     const sendRows = message.rows ?? acceptedRowIds.flatMap(id => byId.get(id) ?? []);
     const askable = shown ? props.askable(shown.rowId) : null;
@@ -214,6 +218,10 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
         ArrowRight: () => pressAnswer('accept'), ArrowLeft: () => pressAnswer('reject'), z: takeBack }), [pressAnswer, takeBack]);
     const swipable = shown && !field && answers.some(item => item.id === 'accept' && !item.disabled);
 
+    const sendCard = (leaveKind?: ReviewLeaveKindParts) => <ReviewWalkSendCard rows={sendRows} message={message} left={left} leaveKind={leaveKind}
+        later={rows.filter(row => walk.has(row.rowId) && row.decision === 'defer' && !open(row))} stillOpen={stillOpen.length} renderSmall={props.renderSmall}
+        onGoThrough={firstOpen ? () => setStepKey(firstOpen.key) : undefined}
+        onOpen={rowId => { const card = cardOf(rowId); if (card) setStepKey(card); else props.onOpenFinding(rowId); }} />;
     return (
         <ReviewWalkFrame title={props.title} line={line} onBack={props.onDone} undo={last === undefined ? null : { disabled: held || undoRevision === null, onPress: () => { void undo(); } }}
             bars={bars} cardKey={step.key} wentBy={wentBy} more={at < steps.length - 1} answers={answers}
@@ -234,10 +242,7 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
             )) : step.kind === 'stop' ? <ReviewWalkStopCard blockers={groups.blockers.length} stillOpen={groups.blockers.filter(row => open(row)).length}
                 should={groups.should.filter(row => open(row))} small={groups.small.filter(row => open(row)).length} onGo={setStepKey} />
                 : step.kind === 'small' ? <ReviewWalkSmallCard rows={groups.small} onOpen={props.onOpenFinding}
-                    answerOf={row => open(row) || row.decision === null ? null : reviewFindingDecisionLabel(row.decision)} /> : <ReviewWalkSendCard rows={sendRows} message={message} left={rows.filter(row => walk.has(row.rowId) && row.decision === 'reject')}
-                    later={rows.filter(row => walk.has(row.rowId) && row.decision === 'defer' && !open(row))} stillOpen={stillOpen.length} renderSmall={props.renderSmall}
-                    onGoThrough={firstOpen ? () => setStepKey(firstOpen.key) : undefined}
-                    onOpen={rowId => { const card = cardOf(rowId); if (card) setStepKey(card); else props.onOpenFinding(rowId); }} />}
+                    answerOf={row => open(row) || row.decision === null ? null : reviewFindingDecisionLabel(row.decision)} /> : props.withLeaveKind ? props.withLeaveKind(left, sendCard) : sendCard()}
         </ReviewWalkFrame>
     );
 }

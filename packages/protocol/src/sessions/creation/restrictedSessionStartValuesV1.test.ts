@@ -14,7 +14,7 @@ import type { ScmGitIdentity } from '../../scm/gitIdentity.js';
 import type { RestrictedStartProjectFolderV1, RestrictedStartProjectPromptsV1 } from './restrictedStartPromptsV1.js';
 import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
-import { prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, prepareRestrictedWorkflowStartContentV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema, RetainedRestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
+import { prepareRestrictedRunStartContentV1, prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, prepareRestrictedWorkflowStartContentV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema, RetainedRestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
 it('accepts private creation setup only in the sealed start', () => {
   const creationSetup = {
@@ -294,6 +294,30 @@ describe('start values for another person\'s Machine', () => {
 
   const prompt = (id: string, artifactId: string, required = false): PromptStackEntryV1 =>
     ({ id, ref: { kind: 'doc', artifactId }, enabled: true, placement: 'system_append', ...(required ? { required } : {}) });
+  it('keeps the review instructions out of both direct and Workflow Run start content', async () => {
+    const { reads, result } = prepare({
+      projectPrompts: { entries: [prompt('review-instructions', 'rules', true), prompt('handbook', 'notes')], designPrompt: null },
+      promptTexts: { rules: 'Leave review findings about stale links.', notes: 'Project handbook.' },
+      startProject: { project: { rows: { workspaceRefs: [folderRow] } }, missingSecrets: [] },
+      spawnInput: { directory: folder },
+    });
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const ports = { ...reads, readProjectKey: async () => null,
+      toolServers: () => ({ machineId: 'machine-1', agentId: 'claude', agentAcceptsUserMcp: true, canStart: true, readCatalog: async () => null }),
+    };
+    const [session, direct, workflow] = await Promise.all([
+      result,
+      prepareRestrictedRunStartContentV1({ intent: 'review', cwd: folder.path }, 'machine-1', ports),
+      prepareRestrictedWorkflowStartContentV1([{ agentTarget: target, cwd: folder.path, leafPath: ['review'] }], 'machine-1', ports),
+    ]);
+    const prompts = { inheritedBlocks: ['Project handbook.'], sessionBlocks: [] };
+    expect(session).toMatchObject({ ok: true, startValues: { prompts: { ...prompts,
+      inheritedBlocks: ['Leave review findings about stale links.', 'Project handbook.'],
+    } } });
+    expect(direct.content?.prompts).toEqual(prompts);
+    expect(workflow.startContent).toMatchObject({ kind: 'workflow', steps: [{ content: { prompts } }] });
+  });
+
   it("brings the person's own prompts and this Session's instructions as text", async () => {
     await expect(prepare({ accountPrompts: [prompt('always', 'style'), prompt('old', 'deleted')], promptTexts: { style: 'Answer briefly.', task: 'Fix the login.' },
       spawnInput: { promptStack: [prompt('session.instructions', 'task', true)] } }).result).resolves.toEqual({ ok: true,

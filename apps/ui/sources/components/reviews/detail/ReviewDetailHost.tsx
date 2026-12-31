@@ -83,6 +83,7 @@ import { filterReviewChangesComments, reviewChangesCommentEngineIds } from './re
 import { ReviewEarlierOpenFindings } from './ReviewEarlierOpenFindings';
 import { ReviewOneByOne, type ReviewWalkMessage } from '@/components/reviews/oneByOne/ReviewOneByOne';
 import { clearRetainedWalkMessage } from '@/components/reviews/oneByOne/useWalkMessage';
+import { ReviewLeaveKindOffer } from '@/components/reviews/oneByOne/ReviewLeaveKind';
 import { ReviewFindingAskField } from '@/components/sessions/reviews/findings/ReviewFindingThread';
 import { ReviewWholeFileLink } from '@/components/reviews/oneByOne/ReviewWholeFileLink';
 import { reviewWalkRowIds } from '@/components/reviews/oneByOne/reviewWalk';
@@ -1570,6 +1571,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           return followUp?.available && askContext ? <ReviewFindingAskField onCard rowId={rowId} askContext={askContext} onAsk={message => findings.onAsk(rowId, message)} /> : null;
         }}
         renderSmall={rowId => { const row = findingById.get(rowId); return row ? <React.Suspense fallback={null}><ReviewFindingCodeCorner finding={row.finding} excerptOf={commentById.get(rowId)} /></React.Suspense> : null; }}
+        withLeaveKind={(left, card) => <ReviewLeaveKindOffer left={left} offline={homeUnreachable} workspaceOf={rowId => {
+          const workspace = commentById.get(rowId)?.workspace;
+          return workspace && scope ? { serverId: scope.serverId, machineId: workspace.machineId, rootPath: workspace.path } : null;
+        }}>{card}</ReviewLeaveKindOffer>}
         renderFinding={(rowId, asking, arrange) => {
           const row = findingById.get(rowId);
           if (!row) return null;

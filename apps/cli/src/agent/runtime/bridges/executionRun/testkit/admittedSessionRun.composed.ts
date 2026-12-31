@@ -87,7 +87,7 @@ import { RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/sess
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema,
   AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { dispatchPluginHookEvent } from '@/plugins/runtime/hooks/execution/dispatchPluginHookEvent';
@@ -212,6 +212,9 @@ type AdmittedSessionRunOptions = Readonly<{
   /** The Account's checkouts and their Projects, read from the Home on each request. */
   projectWorkspaces?: (binding: Readonly<{ serverId: string; machineId: string; directory: string }>) =>
     readonly import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceRefV1[];
+  /** Additional Account Project rows served using the same Home and checkout binding. */
+  projectRows?: (binding: Readonly<{ serverId: string; machineId: string; directory: string }>) =>
+    readonly ProjectAccountRowV1[];
   /** Stored rules for the fixture's `skill-parent` and `skill-child` items. */
   skillRules?: readonly import('@happier-dev/protocol/reach/reachRuleV1').SkillRuleV1[];
   /** Consume ordinary host startup's captured Account reader and runtime controls. */
@@ -810,8 +813,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   // Without checkouts this Account has no Project association. Skills must observe that
   // actual Home response rather than treating an unsupported Project route as empty.
   for (const route of ['list', 'read']) home.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${route}`, async request => {
-    const rows: unknown[] = (options?.projectWorkspaces?.({ serverId: attribution.serverId,
-      machineId: attribution.machineId, directory }) ?? []).map(ref => createPlainProjectAccountRefRow(ref));
+    const binding = { serverId: attribution.serverId, machineId: attribution.machineId, directory };
+    const rows: unknown[] = (options?.projectWorkspaces?.(binding) ?? []).map(ref => createPlainProjectAccountRefRow(ref));
+    if (request.headers.authorization === `Bearer ${token}`) rows.push(...(options?.projectRows?.(binding) ?? []));
     if (options?.parentProject && request.headers.authorization === `Bearer ${token}`) {
       const key = { kind: 'project-session-defaults', serverId: attribution.serverId, projectKey: options.parentProject.projectKey };
       const content = options.parentProject.unreadable

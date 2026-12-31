@@ -36,6 +36,11 @@ import { DEEPSEC_PLUGIN } from '../../../../../packages/plugins/review-deepsec/s
 import type { ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { readAdmittedWorkflowRunVisibleTeamIdV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
+import { ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { readPromptDocInLibrary, updatePromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -365,7 +370,9 @@ type Fixtures = {
   machineAdmission?: ActionExecutorContext['machineAdmission'];
   workflowRunAccess?: (runId: string) => 'owner' | 'view';
   accountId?: string;
+  actionAutomations?: ActionExecutorDeps['actionAutomations'];
   nativeDetachedRuns?: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
+  observeNativeRun?: NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['action']>['observeRun'];
   projectDirectory?: string;
   additionalEngine?: string;
   admitNativeRun?: NonNullable<ActionExecutorDeps['executionRunStart']>;
@@ -383,6 +390,7 @@ type Fixtures = {
  * preparation/completion, loop bookkeeping and result decoding remain real. */
 function harness(fixtures: Fixtures = {}) {
   const accountId = fixtures.accountId ?? 'account';
+  const serverId = fixtures.serverId ?? 'home';
   const workspace = fixtures.projectDirectory
     ? { ...defaultWorkspace, directory: fixtures.projectDirectory, checkoutRootPath: fixtures.projectDirectory }
     : defaultWorkspace;
@@ -510,8 +518,9 @@ function harness(fixtures: Fixtures = {}) {
       effects: {
         resolveTargetAvailability: fixtures.machineMaterialization
           ? (await fixtures.machineMaterialization(target)).effects.resolveTargetAvailability : async () => true,
-        resolveSessionTarget: async value => value && typeof value === 'object' && !Array.isArray(value)
-          && value.serverId === 'home' && typeof value.sessionId === 'string'
+        resolveSessionTarget: async value => value && typeof value === 'object'
+          && 'serverId' in value && value.serverId === serverId
+          && 'sessionId' in value && typeof value.sessionId === 'string'
           ? { address: { serverId: value.serverId, sessionId: value.sessionId }, machineId: workspace.machineId } : null,
         readActionContract: async id => {
           const parsed = ActionIdSchema.safeParse(id);
@@ -617,7 +626,7 @@ function harness(fixtures: Fixtures = {}) {
   const listContributedActionDefinitions = () => fixtures.contributedActions ?? [];
   const nativeDeps: Partial<ActionExecutorDeps> = {
     reviewRecords: () => reviewRecords,
-    ...(fixtures.deepSecEngine ? { actionAutomations: {
+    ...(fixtures.actionAutomations ? { actionAutomations: fixtures.actionAutomations } : fixtures.deepSecEngine ? { actionAutomations: {
       select: async () => ({ status: 'ready' as const, subjects: [], before: [], after: [] }),
       settle: async () => {},
     } } : {}),
@@ -661,7 +670,7 @@ function harness(fixtures: Fixtures = {}) {
     } : {}),
     ...(fixtures.discussionRead ? { discussionAction: fixtures.discussionRead } : {}),
     resolveSessionReference: async ({ sessionId }) => sessionId
-      ? { kind: 'unique', address: { serverId: 'home', sessionId } } : { kind: 'none' },
+      ? { kind: 'unique', address: { serverId, sessionId } } : { kind: 'none' },
     readActionsSettings: () => fixtures.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1 }),
     executionRunCheckProtocolV2: fixtures.readExecutionProtocol ?? (async () => ({ ok: true })),
     executionRunStart: async (sessionId, request, options) => {
@@ -877,7 +886,7 @@ function harness(fixtures: Fixtures = {}) {
     return {
     ...buildWorkflowActionContext(params, fixtures.requesterWorkAttributionV1),
     ...(fixtures.machineAdmission ? { machineAdmission: fixtures.machineAdmission, verifyMachineAdmissionCurrent: async () => true } : {}),
-    surface: 'agent', serverId: fixtures.serverId ?? 'home', authority: 'account_automation', callerPermissionMode: params.authorization.admittedPermissionCeiling,
+    surface: 'agent', serverId, authority: 'account_automation', callerPermissionMode: params.authorization.admittedPermissionCeiling,
     ...(fixtures.actionsSettings ? { actionsSettings: fixtures.actionsSettings } : {}),
     ...(fixtures.bypassCommandApprovals ? { bypassApprovals: true } : {}),
     ...(fixtures.readApprovalProfile || fixtures.deepSecEngine || fixtures.appShellAction
@@ -971,7 +980,7 @@ function harness(fixtures: Fixtures = {}) {
   };
   const { readRunControl } = fixtures;
   const coordinator = (projectWorkspace: WorkflowWorkspaceDescriptor = workspace, visibleTeamId?: string | null) => createWorkflowCoordinator({
-    serverId: fixtures.serverId ?? 'home',
+    serverId,
     ...(fixtures.createReviewPermissionRequestStore ? { createReviewPermissionRequestStore: fixtures.createReviewPermissionRequestStore } : {}),
     store: fixtures.beforeInvocationCommit || fixtures.onInvocationCommitted ? {
       ...store,
@@ -1045,7 +1054,7 @@ function harness(fixtures: Fixtures = {}) {
           run: { ...runSummary(target.runId), state: run.state, ...(run.reason ? { errorCode: run.reason } : {}),
             ...(usageSummary ? { usageSummary } : {}) } };
       },
-      observeRun: async (run) => nativeRuns.get(run.runId)?.intent === 'review'
+      observeRun: fixtures.observeNativeRun ?? (async (run) => nativeRuns.get(run.runId)?.intent === 'review'
         && (fixtures.reviewerProvisioningRefusal === 'retained'
           || (fixtures.reviewerProvisioningRefusal === 'first' && run.key === 'step-1-reviewer-1'))
         ? readActionCompletionRunObservationV1({ run: {
@@ -1058,7 +1067,7 @@ function harness(fixtures: Fixtures = {}) {
         : { kind: 'completed', result: nativeRuns.get(run.runId)?.intent === 'plan' ? nativeRuns.get(run.runId)!.value : {}, commentIds: [...(fixtures.panelCommentIds ?? fixtures.comments?.().map((comment) => comment.id) ?? [])],
           reviewedFingerprint: 'panel-fingerprint', materialization: fixtures.reviewPartial
             ? { kind: 'partial', errorCode: 'review_materialization_partial' } : { kind: 'complete' },
-          ...(fixtures.reviewerUsage ? { usage: fixtures.reviewerUsage } : {}) },
+          ...(fixtures.reviewerUsage ? { usage: fixtures.reviewerUsage } : {}) }),
     },
   });
   const runRetained = async (runId: string) => {
@@ -5371,6 +5380,165 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       await runRound(improveRunId);
       expect(approvalsCreate).not.toHaveBeenCalled();
       await assertSpawned(5);
+    });
+  });
+
+  it('supplies Project Review instructions to both native reviewers without storing them in Workflow progress', async () => {
+    const projectKey = 'project-review';
+    const artifactId = 'project-review-doc';
+    const previousText = 'Leave findings like "Missing legacy guard".';
+    const projectText = 'Leave findings like "Missing workspace guard".';
+    const focus = 'Focus on the cache invalidation paths.';
+    const docBodyReaders: Array<string | undefined> = [];
+    await withAdmittedSessionRun({
+      directOwner: true, machineRunOwner: true, machineId: defaultWorkspace.machineId, prepareAccountRoleOverrides: true,
+      runtimePluginIds: ['happier.scm.backend.git'],
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false }, read: () => undefined,
+      }),
+      projectWorkspaces: ({ serverId, machineId, directory }) => [
+        { id: 'review-checkout', serverId, machineId, rootPath: directory, projectKey, createdAtMs: 1 },
+      ],
+      projectRows: ({ serverId }) => {
+        const key = { kind: 'project-organization', serverId, projectKey } as const;
+        return [ProjectAccountRowV1Schema.parse({ key, revision: 1, content: { t: 'plain', v: {
+          key, value: { promptStack: [{ id: 'review-instructions', ref: { kind: 'doc', artifactId },
+            enabled: true, required: true, placement: 'system_append' }] },
+        } } })];
+      },
+      registerArtifactHome(home, { accountId, token }) {
+        let doc = { id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+          header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Review instructions' }),
+          body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: previousText, createdAtMs: 1, updatedAtMs: 1 }) }),
+          dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        const authorization = `Bearer ${token}`;
+        home.get('/v1/artifacts', async request => artifactListResponse(request.url, []));
+        home.get(`/v1/artifacts/${artifactId}`, async (request, reply) => request.headers.authorization === authorization
+          ? doc : reply.code(401).send({ error: 'wrong_account' }));
+        home.post('/v1/artifacts/read', async (request, reply) => {
+          if (request.headers.authorization !== authorization) return reply.code(401).send({ error: 'wrong_account' });
+          const result = artifactReadResponse(request.body, id => id === artifactId ? doc : null);
+          const body = z.object({ artifactIds: z.array(z.string()), projection: z.string().optional() }).parse(request.body);
+          if (body.projection !== 'headers' && body.artifactIds.includes(artifactId)) docBodyReaders.push(request.headers.authorization);
+          return result.data;
+        });
+        home.post(`/v1/artifacts/${artifactId}`, async (request, reply) => {
+          if (request.headers.authorization !== authorization) return reply.code(401).send({ error: 'wrong_account' });
+          const mutation = ArtifactJsonUpdateHttpInputV1Schema.parse(request.body);
+          if (mutation.expectedHeaderVersion !== doc.headerVersion || mutation.expectedBodyVersion !== doc.bodyVersion) {
+            return { success: false, error: 'version-mismatch', currentHeaderVersion: doc.headerVersion, currentBodyVersion: doc.bodyVersion };
+          }
+          if (mutation.body === undefined) throw new Error('Expected the saved Review instruction body');
+          doc = { ...doc, body: mutation.body, bodyVersion: doc.bodyVersion + 1,
+            ...(mutation.header === undefined ? {} : { header: mutation.header, headerVersion: doc.headerVersion + 1 }),
+            seq: doc.seq + 1, updatedAt: doc.updatedAt + 1 };
+          return { success: true, headerVersion: doc.headerVersion, bodyVersion: doc.bodyVersion };
+        });
+      },
+      async run(fixture) {
+        const { accountId, serverId, machineId } = fixture.requesterWorkAttributionV1;
+        const { directory, credentials, bridge } = fixture;
+        if (!bridge) throw new Error('Missing native Machine Run host');
+        const { promptLibraryStore: store } = createCliApprovalsArtifactStore({
+          credentials, serverId, serverHttpBaseUrl: fixture.serverHttpBaseUrl,
+        });
+        const before = await readPromptDocInLibrary({ store, artifactId });
+        expect(before).toMatchObject({ ok: true, markdown: previousText });
+        if (!before.ok) throw new Error(before.errorCode);
+        await expect(updatePromptDocInLibrary({ store, request: {
+          artifactId, title: before.title, markdown: projectText, expectedRevision: before.revision,
+        } })).resolves.toMatchObject({ ok: true, artifactId, revision: { bodyVersion: before.revision.bodyVersion + 1 } });
+        docBodyReaders.length = 0;
+        runGit(directory, ['init']);
+        await writeFile(join(directory, 'example.ts'), 'export const value = 1;\n');
+        const openedReviewers = new Map<string, string>();
+        const sentReviewers = new Map<string, string>();
+        fixture.nativeDetachedOpen.mockImplementation(async (request, context) => {
+          if (request.kind !== 'create') throw new Error('Expected a new native reviewer');
+          openedReviewers.set(context.scope.executionRunId, request.input.text);
+          let publish: Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0] | undefined;
+          return {
+            watch(listener) { publish = listener; return { dispose() { publish = undefined; } }; },
+            async send({ input, inputIds, delivery }) {
+              sentReviewers.set(context.scope.executionRunId, input.text);
+              publish?.({ kind: 'input-accepted', inputIds, delivery });
+              publish?.({ kind: 'turn-start', turnId: delivery.turnId, startedBy: 'host' });
+              publish?.({ kind: 'message-delta', turnId: delivery.turnId, channel: 'assistant',
+                text: JSON.stringify({ reviewOutcome: 'complete', summary: 'Reviewed', overviewMarkdown: 'Reviewed.',
+                  findings: [], questions: [], assumptions: [] }) });
+              publish?.({ kind: 'turn-complete', turnId: delivery.turnId });
+              return { status: 'admitted' };
+            },
+            async dispose() {},
+          };
+        });
+        const native = createExecutionRunRpcActionDeps({ manager: bridge,
+          context: { sessionId: null, cwd: directory, machineId, serverId, serverUrl: fixture.serverHttpBaseUrl,
+            runtimeAccountId: accountId, readPromptCredentials: async () => credentials },
+          isExecutionRunsEnabled: () => true,
+          policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+        });
+        const reviewer = buildBackendTargetKeyV2({ kind: 'agent', identity: fixture.agentIdentity });
+        const h = harness({ accountId, serverId, projectDirectory: directory, additionalEngine: reviewer,
+          requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
+          actionAutomations: { select: async () => ({ status: 'ready', subjects: [], before: [], after: [] }), settle: async () => {} },
+          nativeDetachedRuns: native, reviewCounts: { total: 0, needsDecision: 0 },
+          observeNativeRun: async ({ runId, observation }, { signal }) => {
+            await bridge.waitForTerminal(runId, { signal });
+            const run = bridge.get(runId);
+            if (!run) throw new Error(`Missing native reviewer Run ${runId}`);
+            return readActionCompletionRunObservationV1({ run, latestToolResult: run.latestToolResult,
+              structuredMeta: run.structuredMeta }, observation);
+          } });
+        const target = { kind: 'machine', machineId, project: { machineId, directory } } as const;
+        const requestId = 'composed-project-review';
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId,
+          binding: { serverIdentityId: serverId, accountId, custodianAccountId: accountId, machineId,
+            installationId: fixture.requesterWorkAttributionV1.installationId, authentication: { kind: 'account', tokenEpoch: 0 },
+            requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+            target, admittedMachineRole: 'manage', actionId: 'review.start' } });
+        const result = await h.executeAction('review.start', {
+          target: { kind: 'detached' }, cwd: directory, scope: 'repository', instructions: focus, then: 'report',
+          reviewers: engineReviewers([reviewer, reviewer]),
+        }, {
+          surface: 'ui', serverId, serverIdentityId: serverId, runtimeAccountId: accountId, authority: 'present_user',
+          callerPermissionMode: 'default', actionRequestId: requestId, actionCaller: { kind: 'host' },
+          externalActionTarget: target,
+          actionRequestAttributionV1: { requestRef: requestId, requester: { serverId, accountId },
+            persona: { serverId, sessionId: fixture.session.sessionId }, origin: null },
+          externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: {
+            accountId, serverId, accountEncryptionMode: 'plain',
+            projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null,
+              randomBytes: () => { throw new Error('Plain Account needs no keys'); } }),
+            isCurrent: async () => true, readArtifact: async () => null,
+          } },
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created' } });
+        if (!result.ok) throw new Error('Review admission failed');
+        const { run } = result.result as { run: { id: string } };
+        expect(JSON.stringify(h.openRetainedSnapshot(run.id))).not.toContain(projectText);
+        const terminal = await h.runRetained(run.id);
+        const rows = h.store.list().filter(row => row.runId === run.id);
+        expect(terminal, JSON.stringify(rows)).toMatchObject({ state: 'succeeded' });
+        const progress = await Promise.all(rows.map(row => h.store.readInvocationBindingRow(row.recordId)));
+        expect(progress).toEqual(expect.arrayContaining([
+          expect.objectContaining({ progress: expect.objectContaining({ invocationPath: expect.objectContaining({ blockId: 'step-1-reviewer-1' }) }) }),
+          expect.objectContaining({ progress: expect.objectContaining({ invocationPath: expect.objectContaining({ blockId: 'step-1-reviewer-2' }) }) }),
+        ]));
+        expect(JSON.stringify(progress.map(row => row?.progress))).not.toContain(projectText);
+        expect(rows.filter(row => row.blockId.startsWith('step-1-reviewer-')).map(row => row.lifecycle)).toEqual([
+          'completed', 'completed',
+        ]);
+        expect(openedReviewers.size).toBe(2);
+        expect([...sentReviewers.keys()].sort()).toEqual([...openedReviewers.keys()].sort());
+        for (const prompt of [...openedReviewers.values(), ...sentReviewers.values()]) {
+          expect(prompt).toContain(focus);
+          expect(prompt).not.toContain(previousText);
+          expect(prompt.split(projectText), prompt).toHaveLength(2);
+          expect(prompt.indexOf(projectText)).toBeLessThan(prompt.indexOf(focus));
+        }
+        expect(docBodyReaders).toEqual([`Bearer ${credentials.token}`, `Bearer ${credentials.token}`]);
+      },
     });
   });
 

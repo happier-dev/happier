@@ -1177,6 +1177,131 @@ describe('retained native Voice conversation continuity', () => {
 });
 
 describe('createNativeAgentExecutionRunHostRuntime', () => {
+    it.each(['fresh', 'carried', 'conversation', 'attached'] as const)('sends %s Project instructions once before focus in the native reviewer input', async (source) => {
+        const openedInputs: unknown[] = [];
+        const runtime: AgentRuntime = { executionRuns: { async open(request) {
+            if (request.kind !== 'create') throw new Error('Expected a new native attempt');
+            openedInputs.push(request.input);
+            return {
+                async send() { return { status: 'admitted' }; },
+                async stop() { return { status: 'requested' }; },
+                watch() { return { dispose() {} }; },
+                async dispose() {},
+            };
+        } } };
+        const common = {
+            lease: { pluginId: 'acme.review', pluginVersion: '1.0.0', agentId: 'acme.review/default',
+                localAgentId: 'default', occurrenceId: 'review-prompts', isCurrent: () => true },
+            options: { cwd: '/repo', runId: 'run-1', backendId: 'acme.review/default',
+                permissionMode: 'read_only',
+                ...(source !== 'carried' ? { readReviewProjectInstructions: async () => ['Prefer complete failure messages.'] } : {}),
+                start: { intent: 'review' as const, intentInput: { instructions: 'Focus on error recovery.' },
+                    ...(source === 'carried' ? { broughtContent: {
+                        prompts: { inheritedBlocks: ['Prefer complete failure messages.'], sessionBlocks: [] },
+                    } } : {}),
+                },
+            },
+        };
+        const host = source === 'attached' ? createNativeAgentSessionInteractionHostRuntime({
+            ...common,
+            options: { ...common.options, scope: 'session_owned' },
+            runtime: { sessions: { async open() { return {
+                async send(request) { openedInputs.push(request.input); return { status: 'admitted' }; },
+                watch() { return { dispose() {} }; },
+                async dispose() {},
+            }; } } },
+            sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+        }) : createNativeAgentExecutionRunHostRuntime({
+            ...common,
+            options: { ...common.options, scope: 'detached' },
+            runtime, supportsResume: false,
+            ...(source === 'conversation' ? { async openRun(): Promise<AgentExecutionRunConversationRuntimeV1> {
+                return {
+                    async send(request) { openedInputs.push(request.input); return { status: 'admitted' }; },
+                    watch() { return { dispose() {} }; },
+                    async dispose() {},
+                };
+            } } : {}),
+        });
+        try {
+            const focus = 'Focus on error recovery.';
+            if (source === 'attached') {
+                const { runtimeId } = await host.provisionRuntime();
+                await expect(host.deliverInput(runtimeId, { text: focus })).resolves.toMatchObject({ status: 'admitted' });
+            } else {
+                await host.provisionRuntime({ initialPrompt: focus });
+            }
+            const expected = 'Prefer complete failure messages.\n\nFocus on error recovery.';
+            expect(openedInputs).toEqual([{ text: expected,
+                ...(source === 'fresh' || source === 'carried' ? { structuredInput: { instructions: expected } } : {}),
+            }]);
+        } finally {
+            await host.dispose();
+        }
+    });
+    it.each(['provisioned', 'delivered'] as const)('keeps Project instructions out of %s attached reviewer recovery input', async (entry) => {
+        const focus = 'Focus on error recovery.';
+        const rule = 'Prefer complete failure messages.';
+        const sent: Parameters<AgentSessionRuntime['send']>[0][] = [];
+        let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        let sequence = 0;
+        const emit = (event: UnsequencedSessionEvent<AgentSessionRuntimeEvent>) =>
+            listener?.({ ...event, sequence: ++sequence, sessionId: 'session-parent', emittedAtMs: sequence });
+        const preparation = Promise.withResolvers<{ status: 'failed' }>();
+        const host = createNativeAgentSessionInteractionHostRuntime({
+            runtime: { sessions: { async open() { return {
+                watch(watch) {
+                    listener = watch;
+                    return { dispose() { listener = undefined; } };
+                },
+                async send(request) {
+                    sent.push(request);
+                    emit({ kind: 'provider-session-id', providerSessionId: 'retained-reviewer' });
+                    emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+                    emit({ kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
+                    return { status: 'admitted' };
+                },
+                dispose() {},
+            }; } } },
+            lease: { pluginId: 'acme.review', pluginVersion: '1.0.0', agentId: 'acme.review/default',
+                localAgentId: 'default', occurrenceId: 'review-recovery', isCurrent: () => true },
+            options: {
+                cwd: '/repo', runId: 'review-recovery', scope: 'session_owned', backendId: 'acme.review/default',
+                permissionMode: 'read_only', start: { intent: 'review', runClass: 'long_lived', retentionPolicy: 'resumable' },
+                readReviewProjectInstructions: async () => [rule],
+                async prepareRuntimeFailureRecovery({ onRecoveryWaiting }) {
+                    onRecoveryWaiting?.({
+                        v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:claude:turn:1:5000',
+                        armedAtMs: 1, resetAtMs: 5000, nextCheckAtMs: 5000, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
+                        selectedAuth: { kind: 'profile', serviceId: 'claude', profileId: 'account' },
+                    });
+                    return await preparation.promise;
+                },
+            },
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+        });
+        try {
+            const { runtimeId } = await host.provisionRuntime(entry === 'provisioned' ? { initialPrompt: focus } : undefined);
+            if (entry === 'delivered') await host.deliverInput(runtimeId, { text: focus });
+            expect(sent.map(request => request.input.text)).toEqual([`${rule}\n\n${focus}`]);
+            const retainedText = Promise.withResolvers<string | undefined>();
+            host.subscribeRuntimeEvents!(event => {
+                if (event.kind === 'recovery-waiting') retainedText.resolve(event.interruptedInput?.text);
+            });
+            const ended = host.waitForTurnCompletion!().then(
+                () => { throw new Error('Review ended without a recovery wait'); },
+                error => { throw error; },
+            );
+            emit({ kind: 'turn-failed', turnId: sent[0]!.delivery.turnId, diagnostic: { code: 'usage_limit', severity: 'error' } });
+            await expect(Promise.race([retainedText.promise, ended])).resolves.toBe(focus);
+        } finally {
+            preparation.resolve({ status: 'failed' });
+            await host.dispose();
+        }
+    });
+
     it('joins exact-turn durable interaction retirement before reporting native turn completion', async () => {
         const cleanupLog = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();

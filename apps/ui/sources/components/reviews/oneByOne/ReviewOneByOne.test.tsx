@@ -7,6 +7,8 @@ import {
   deriveReviewCommentStructuralMutationV1,
 } from '@happier-dev/protocol/reviews/comments/mutation';
 import type { StoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 } from '@happier-dev/protocol/projects/projectContextV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -17,6 +19,7 @@ import {
   prepareSessionFilesViewTestkit,
 } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 // The connection itself is the boundary: this fixture's Home counts as connected, and a test says when it stops answering.
@@ -76,10 +79,12 @@ async function openReview(reviewId: string, withSecondRound = false,
   let answers = true;
   let losesReply = false;
   let refuses = false;
+  let projectRows: Parameters<typeof createPlainProjectAccountRowListFixture>[0] = {};
   const open = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async (url, init) => {
     if (!answers) throw new TypeError('Failed to fetch');
     const requestUrl = new URL(String(url));
     const path = requestUrl.pathname;
+    if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture(projectRows));
     if (path === '/v1/reviews/history/list') return Response.json({ matches: [] });
     if (refuses && path.startsWith('/v1/reviews')) return Response.json({ error: 'forbidden' }, { status: 403 });
     if (path === '/v1/reviews/comments') {
@@ -171,7 +176,25 @@ async function openReview(reviewId: string, withSecondRound = false,
   /** The Home stores the next answer, and the connection breaks before its reply is back. */
   const loseNextReply = () => { losesReply = true; };
   const refuse = async () => { refuses = true; await reread(); };
-  return { mutations: () => saves, showOther: async (id: string) => act(async () => show(id)), reread, loseNextReply, refuse, decision, pushChangesFromAnotherPerson, setHomeAnswers, dropHome, render: (oneByOne: boolean) => open.render(<Page oneByOne={oneByOne} />) };
+  /** This Account has the reviewed folder as a Project whose review instructions already hold one line. */
+  const haveProject = (entry: Readonly<{ enabled: boolean }> = { enabled: true }) => {
+    const scope = { serverId: open.scope.serverId, accountId: 'alice' };
+    const workspaceRef = { id: 'wr_shop', serverId: scope.serverId, machineId: 'm1', rootPath: '/repo/current', projectKey: 'shop', createdAtMs: 1 };
+    open.artifacts.replaceStoredRow({ id: 'instructions', ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+      header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Review instructions' }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Speak plainly.', createdAtMs: 1, updatedAtMs: 1 }) }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1, seq: 1 });
+    projectRows = { workspaceRefs: [workspaceRef], organizations: [{ key: { kind: 'project-organization', serverId: scope.serverId, projectKey: 'shop' }, revision: 1, value: { promptStack: [
+      { id: REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1, ref: { kind: 'doc', artifactId: 'instructions' }, enabled: entry.enabled, placement: 'system_append' }] } }] };
+    applyProjectAccountRowsFixture(open.storage, projectRows);
+  };
+  const instructions = () => { const body = open.artifacts.readPlainBody('instructions'); return body ? JSON.parse(body).markdown as string : null; };
+  /** Somebody else owns the instructions now; this person can only read them. */
+  const takeInstructionsAway = () => {
+    open.artifacts.replaceStoredRow({ ...open.artifacts.read('instructions')!, ownerAccountId: 'bob' });
+    open.artifacts.seedAccountGrant('instructions', 'alice', 'view');
+  };
+  return { haveProject, instructions, takeInstructionsAway, mutations: () => saves, showOther: async (id: string) => act(async () => show(id)), reread, loseNextReply, refuse, decision, pushChangesFromAnotherPerson, setHomeAnswers, dropHome, render: (oneByOne: boolean) => open.render(<Page oneByOne={oneByOne} />) };
 }
 
 it('walks the undecided findings, stops after the blockers and goes on there when it is opened again', async () => {
@@ -451,5 +474,96 @@ it('keeps a single current card and an aggregate progress indicator for 200 find
   expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull();
   expect(screen.findHostByTestId('review-one:card:arrival')).toBeNull();
   progress(2);
+  await screen.unmount();
+});
+
+/** Leaves every finding of a short walk, which ends on the last card. */
+async function leaveAll(review: Awaited<ReturnType<typeof openReview>>, ids: readonly string[]) {
+  const screen = await review.render(true);
+  for (const id of ids) {
+    await vi.waitFor(() => expect(screen.findHostByTestId(`review-one:card:${id}`)).not.toBeNull());
+    await screen.pressByTestIdAsync('review-one:reject');
+  }
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:last')).not.toBeNull());
+  await vi.waitFor(() => expect(ids.map(review.decision)).toEqual(ids.map(() => 'reject')));
+  return screen;
+}
+type WalkScreen = Awaited<ReturnType<typeof leaveAll>>;
+const openLeaveKind = async (screen: WalkScreen) => {
+  await vi.waitFor(() => {
+    const link = screen.findHostByTestId('review-one:leave-kind');
+    expect(link).not.toBeNull();
+    expect(link?.props.accessibilityState?.disabled).not.toBe(true);
+  });
+  await screen.pressByTestIdAsync('review-one:leave-kind');
+};
+const ONE = FINDINGS.filter(([id]) => id === 'should-one');
+const TWO = FINDINGS.filter(([id]) => id === 'should-one' || id === 'small-one');
+
+it('writes a left finding into the review instructions in the words the person gave it, and leads to them', async () => {
+  const review = await openReview('walk-leave-kind', false, ONE);
+  review.haveProject();
+  const screen = await leaveAll(review, ['should-one']);
+  await openLeaveKind(screen);
+  expect(screen.findHostByTestId('review-one:leave-kind-draft')?.props.value).toBe(t('reviewOneByOne.leaveKindProposal', { title: 'The message stays English' }));
+  expect(screen.getTextContent()).toContain(t('reviewOneByOne.leaveKindForYou'));
+  // One rule stays one line.
+  act(() => screen.changeTextByTestId('review-one:leave-kind-draft', 'Leave messages\nin English.'));
+  await screen.pressByTestIdAsync('review-one:leave-kind-save');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:leave-kind-saved')).not.toBeNull());
+  expect(review.instructions()).toBe('Speak plainly.\nLeave messages in English.');
+  await screen.pressByTestIdAsync('review-one:leave-kind-context');
+  const { useRouter } = await import('expo-router');
+  expect(vi.mocked(useRouter().push)).toHaveBeenLastCalledWith(expect.stringMatching(/^\/projects\/wr_shop\/context\?/));
+  await screen.unmount();
+});
+
+it('asks which one is meant when several findings were left', async () => {
+  const review = await openReview('walk-leave-kind-several', false, TWO);
+  review.haveProject();
+  const screen = await leaveAll(review, ['should-one', 'small-one']);
+  await openLeaveKind(screen);
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(screen.findHostByTestId('review-one:leave-kind:small-one')).not.toBeNull();
+  });
+  await screen.pressByTestIdAsync('review-one:leave-kind:small-one');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:leave-kind-draft')?.props.value)
+    .toBe(t('reviewOneByOne.leaveKindProposal', { title: 'Two words for one thing' })));
+  await screen.unmount();
+});
+
+it('keeps the sentence and says why when it could not be saved', async () => {
+  const review = await openReview('walk-leave-kind-refused', false, ONE);
+  review.haveProject();
+  const screen = await leaveAll(review, ['should-one']);
+  await openLeaveKind(screen);
+  act(() => screen.changeTextByTestId('review-one:leave-kind-draft', 'Leave messages in English.'));
+  review.takeInstructionsAway();
+  await screen.pressByTestIdAsync('review-one:leave-kind-save');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:leave-kind-refused')).not.toBeNull());
+  expect(screen.getTextContent()).toContain(t('contextPages.project.refused'));
+  expect(screen.findHostByTestId('review-one:leave-kind-draft')?.props.value).toBe('Leave messages in English.');
+  expect(screen.findHostByTestId('review-one:leave-kind-context')).not.toBeNull();
+  expect(review.instructions()).toBe('Speak plainly.');
+  await screen.unmount();
+});
+
+it('says that the instructions are turned off and leads to them instead of taking a sentence', async () => {
+  const review = await openReview('walk-leave-kind-off', false, ONE);
+  review.haveProject({ enabled: false });
+  const screen = await leaveAll(review, ['should-one']);
+  await openLeaveKind(screen);
+  expect(screen.getTextContent()).toContain(t('reviewOneByOne.leaveKindOff'));
+  expect(screen.findHostByTestId('review-one:leave-kind-context')).not.toBeNull();
+  expect(screen.findHostByTestId('review-one:leave-kind-draft')).toBeNull();
+  await screen.unmount();
+});
+
+it('offers nothing to keep when the reviewed folder is no Project here', async () => {
+  const review = await openReview('walk-leave-kind-no-project', false, ONE);
+  const screen = await leaveAll(review, ['should-one']);
+  expect(screen.findHostByTestId('review-one:rest')).not.toBeNull();
+  expect(screen.findHostByTestId('review-one:leave-kind')).toBeNull();
   await screen.unmount();
 });
