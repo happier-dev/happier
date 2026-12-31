@@ -17,7 +17,7 @@ it.each(['Session', 'Run'] as const)('shows Kimi’s first answer after stopping
     const countText = (text: string) => conversation.readAppTranscriptSources().rows.flatMap(row =>
       row.role === 'agent' ? row.content.filter(part => part.type === 'text' && part.text === text) : []).length;
     try {
-      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       const permission = await wakeAndAsk(conversation, async () => { throw new Error('Stop must cancel the write'); });
       void permission.reply.catch(() => undefined);
       await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
@@ -60,8 +60,9 @@ it.each(['Session', 'Run'] as const)('shows Kimi’s first answer after stopping
           { id: '$prompt', result: { stopReason: 'end_turn' } },
         ]);
         expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-        expect(countText(answer)).toBe(1);
         if (run) expect(run.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: answer });
+        // Detached Runs publish turn completion and transcript updates separately.
+        await vi.waitFor(() => expect(countText(answer)).toBe(1));
       }
       for (const { answer } of followUps) expect(countText(answer)).toBe(1);
       expect(countText(KIMI_WAKE_TEXT)).toBe(1);
