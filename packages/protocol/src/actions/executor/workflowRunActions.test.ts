@@ -1102,6 +1102,20 @@ it('prepares a plaintext replay source only for a plain requester', async () => 
     .resolves.toMatchObject({ stepActionIds: expect.any(Array) });
 });
 
+it('names the Discussion the earlier Run answered when its replay is prepared', async () => {
+  const discussion = { serverId: runFixtureHomeId, discussionId: '7a7b8f43-55c8-4a7b-9f0c-6d2f7e1f4b10' };
+  const snapshot = runSnapshot();
+  if (!acceptedSnapshotResult.ok) throw new Error('Expected the accepted Run fixture');
+  const accepted = acceptedSnapshotResult.snapshot;
+  const prepare = (origin: typeof accepted.origin) => prepareWorkflowReplaySourceV1({ runId, targetMachineId: 'machine-a',
+    storage: { execute: async () => ({ ...snapshot, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: { ...accepted, origin },
+    })) }) }, encryption: { witness: { mode: 'plain' } } });
+  await expect(prepare({ kind: 'direct', discussion: { discussion, messageId: 'message-1', throughSeq: 1 } }))
+    .resolves.toMatchObject({ discussionId: discussion.discussionId });
+  await expect(prepare({ kind: 'direct' })).resolves.toMatchObject({ discussionId: undefined });
+});
+
 it.each(['Agent', 'personal Role', 'personal Role in a nested Workflow'] as const)(
   'sends the accepted sign-ins for a Workflow replay with another %s', async choice => {
   const { encryption, census } = await currentE2eeRunAccountFixture();

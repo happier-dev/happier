@@ -2446,6 +2446,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             : combinedRun && confirmedInput?.inputDigest === confirmation?.inputDigest
                 ? { custodianAccountId: custody!.custodian.accountId, effectiveAccessClass: 'full' as const }
                 : undefined;
+        const runDiscussionId = restrictedWorkflowCandidate && foreignGuest && confirmedRun?.success
+            ? confirmedRun.data.origin?.discussion.discussionId ?? restrictedReplay?.discussionId : undefined;
         const mintRequest = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
             machineId: receivingMachineId, envelope,
             ...(binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && reviewRun?.kind === 'new_round'
@@ -2454,6 +2456,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(confirmedInput && requesterDisclosure ? { workflowRequesterConfirmation: {
                 ...confirmedInput, requesterDisclosure,
                 ...(restrictedWorkflowStepActionIds ? { stepActionIds: [...restrictedWorkflowStepActionIds] } : {}),
+                ...(runDiscussionId !== undefined ? { discussionId: runDiscussionId } : {}),
             } } : {}),
             ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
             ...(runTeamSelection ? { requesterRunTeamCredential: runTeamSelection } : {}),

@@ -454,6 +454,13 @@ Guests using a new 0.3 App or CLI need a receiving computer on the matching
 0.3 build for background Runs and encrypted Workflow starts. Update the
 receiving computers first, then the App and CLI.
 
+## Workflow starts from a Discussion on a Restricted computer (unreleased 0.3)
+
+When a Workflow is started from a Discussion on another person's Restricted
+computer, `workflowRequesterConfirmation.discussionId` names that Discussion and
+the Run reads no other one. The field is strict: Protocol, Home, App and computers
+load together.
+
 ## Saved Secrets after a recovery-key replacement (unreleased 0.3)
 
 The Home returns the Saved Secret recipient envelope stored for the admitted Account.

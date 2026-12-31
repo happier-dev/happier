@@ -7815,7 +7815,7 @@ it('continues a retained Workflow press when the controller has no published acc
 });
 
 async function answerPressedWorkflowReplay(params: {
-    account: NonNullable<typeof account>; machineId: string; secret?: Uint8Array;
+    account: NonNullable<typeof account>; machineId: string; secret?: Uint8Array; discussionId?: string;
 }) {
     const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
     const { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } =
@@ -7838,7 +7838,9 @@ async function answerPressedWorkflowReplay(params: {
         definition, roleOverrides, admission: { kind: 'user' },
         context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
             workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
-            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+            origin: { kind: 'direct', ...(params.discussionId ? { discussion: { messageId: 'earlier-message', throughSeq: 1,
+                discussion: { serverId: binding.serverIdentityId, discussionId: params.discussionId } } } : {}) },
+            authorization: { principal: { kind: 'host' } } },
         effects: { resolveTargetAvailability: async () => true },
     });
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
@@ -7884,7 +7886,8 @@ it.each([false, true])('sends the accepted Provider sign-in for a plain pressed 
     const custodian = { accountId: 'custodian' };
     const requestId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
     const root = { ...binding, actionId, requestId };
-    const replay = await answerPressedWorkflowReplay({ account, machineId });
+    const discussionId = '7a7b8f43-55c8-4a7b-9f0c-6d2f7e1f4b10';
+    const replay = await answerPressedWorkflowReplay({ account, machineId, discussionId });
     homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
     await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
     const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
@@ -7925,6 +7928,9 @@ it.each([false, true])('sends the accepted Provider sign-in for a plain pressed 
     });
     const delivered = homes.requestsFor(actionPath);
     expect(delivered, JSON.stringify(result)).toHaveLength(1);
+    // The rerun answers the Discussion the earlier Run answered.
+    expect(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId))[0]?.input)
+        .toMatchObject({ workflowRequesterConfirmation: { discussionId } });
     const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(delivered[0]?.input);
     expect(envelope).toMatchObject({ workflowRunProviderSignIns: { providers: [
         { connectionId: replay.providerConnectionId, content: { catalog: { connections: [{ id: replay.providerConnectionId }] } } },
@@ -8442,9 +8448,12 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
         } };
     } });
     homes.answer(serverId, actionPath, { body: {} });
+    const discussionId = '7a7b8f43-55c8-4a7b-9f0c-6d2f7e1f4b10';
+    const answersDiscussion = signer === 'custodian';
 
     const result = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
-        binding: root, authority: 'present_user', input: { runId, source: { kind: 'inline',
+        binding: root, authority: 'present_user', input: { runId, ...(answersDiscussion ? { origin: { kind: 'discussion',
+            discussion: { serverId: homeId, discussionId }, addressingMessageId: 'question' } } : {}), source: { kind: 'inline',
             ...(replay ? { sourceArtifactId: '5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c11', replay: {
                 runId: replay.runId, intent: 'from_occurrence', fromOccurrencePath: { scope: [], blockId: 'check' },
                 sourceAttemptId: 'check-attempt',
@@ -8458,6 +8467,8 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
     });
 
     expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
+    const { workflowRequesterConfirmation: named } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor(mintPath)[0]?.input);
+    expect(named?.discussionId).toBe(answersDiscussion ? discussionId : undefined);
     const delivered = homes.requestsFor(actionPath);
     if (signer === 'unrelated Account') {
         expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });

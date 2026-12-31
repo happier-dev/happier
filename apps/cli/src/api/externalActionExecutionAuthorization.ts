@@ -2339,6 +2339,7 @@ async function prepareOriginalAccountAction(
     sessionStartRules?: Awaited<ReturnType<typeof import('@/api/actionAutomations').readCliOwnActionRulesV1>>;
   }) | undefined;
   let restrictedWorkflowStepActionIds: readonly string[] | undefined;
+  let runDiscussionId: string | undefined;
   let replaySourceKey: NonNullable<Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth']>['replaySourceKey'];
   if (scopedWorkflowRequest?.success && machine?.access) {
     const choices = { request: scopedWorkflowRequest.data, savedSources: scopedWorkflowSources ?? [] };
@@ -2361,7 +2362,10 @@ async function prepareOriginalAccountAction(
           encryption: accountMaterial ? { witness: { mode: 'e2ee' }, material: accountMaterial } : { witness: { mode: 'plain' } },
           signal: input.signal });
         replaySourceKey = replay?.key;
-        if (restrictedWorkflow && fullReplay) restrictedWorkflowStepActionIds = replay?.stepActionIds;
+        if (restrictedWorkflow && fullReplay) {
+          restrictedWorkflowStepActionIds = replay?.stepActionIds;
+          runDiscussionId = replay?.discussionId;
+        }
         if (fullGuestWorkflow && fullReplay && replay) {
           namedSessionIds = replay.namedSessionIds ?? [];
           if (replay.replacementReview) {
@@ -2381,6 +2385,7 @@ async function prepareOriginalAccountAction(
       }
       if (restrictedWorkflow && !fullReplay) restrictedWorkflowStepActionIds = readRestrictedWorkflowRunStepActionIdsV1(choices);
       if (restrictedWorkflow && !restrictedWorkflowStepActionIds) return fail('content_unavailable');
+      runDiscussionId = restrictedWorkflow && foreign ? choices.request.origin?.discussion.discussionId ?? runDiscussionId : undefined;
       if (namedSessionIds.length) return { ...fail('requester_account_material_unavailable'),
         error: 'Start this Workflow from the App to use its named Sessions on this computer.' };
       const sessionStartRules = fullGuestWorkflow ? await (async () => {
@@ -3090,6 +3095,7 @@ async function prepareOriginalAccountAction(
       && (restrictedWorkflow ? restrictedWorkflowStepActionIds !== undefined : fullGuestWorkflow && confirmedByRequester) ? {
       ...confirmedWorkflowInput,
       ...(restrictedWorkflowStepActionIds ? { stepActionIds: [...restrictedWorkflowStepActionIds] } : {}),
+      ...(runDiscussionId !== undefined ? { discussionId: runDiscussionId } : {}),
       requesterDisclosure: { custodianAccountId, effectiveAccessClass: restrictedWorkflow ? 'restricted' as const : 'full' as const },
     } : undefined;
     const refuseGuestAdmission = (issuerPhase: string) => ({

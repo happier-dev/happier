@@ -104,6 +104,7 @@ import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-co
 import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { readWorkflowStartRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { readWorkflowFullReplayRequestV1, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
@@ -1476,6 +1477,17 @@ export function registerExternalActionRoutes(
                 if (restrictedWorkflowStart && body.data.envelope.v === 1
                     && computeActionInputApprovalDigestV1(WORKFLOW_RUN_START_ACTION_ID_V1, body.data.envelope.input) !== body.data.workflowRequesterConfirmation?.inputDigest) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+                }
+                const runDiscussionId = workflowConfirmation?.discussionId;
+                if (runDiscussionId !== undefined) {
+                    // A readable start names its Discussion itself, or repeats a Run that answered one.
+                    const start = body.data.envelope.v === 1 ? WorkflowRunStartRequestV1Schema.safeParse(body.data.envelope.input).data : undefined;
+                    const answered = start?.origin?.discussion.discussionId;
+                    const matches = body.data.envelope.v !== 1 || answered === runDiscussionId
+                        || answered === undefined && start !== undefined && readWorkflowFullReplayRequestV1(start.source) !== undefined;
+                    if (!restrictedWorkflowStart || principal.accountId === admission.custodianAccountId || !matches) {
+                        return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+                    }
                 }
                 if ((handoffContinuation || handoffPreflight)
                     && body.data.envelope.v === 1 && body.data.envelope.workflowRunProviderSignIns) {

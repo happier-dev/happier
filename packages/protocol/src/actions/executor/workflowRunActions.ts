@@ -604,6 +604,8 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
     read: ref => changedReview ? undefined : frozenChildren[ref],
   });
   return { key, stepActionIds, namedSessionIds, approvalProfileIds,
+    // A full rerun answers the Discussion its earlier Run answered.
+    discussionId: 'origin' in accepted ? accepted.origin?.discussion?.discussion.discussionId : undefined,
     signInChoices, replacementReview: changedReview,
     startChoicesReceipt: 'startChoicesReceipt' in accepted ? accepted.startChoicesReceipt : undefined };
 }

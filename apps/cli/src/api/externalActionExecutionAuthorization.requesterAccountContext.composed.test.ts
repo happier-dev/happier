@@ -442,13 +442,14 @@ async function createSignedFixtureInstallation(custodianAccountId: 'alice' | 'bo
 
 it.each([
   { accessClass: 'restricted', signer: 'custodian' },
+  { accessClass: 'restricted', signer: 'custodian', runDiscussion: true },
   { accessClass: 'restricted', signer: 'custodian', sharedPool: true },
   { accessClass: 'restricted', signer: 'unrelated Account' },
   { accessClass: 'full', signer: 'custodian' },
   { accessClass: 'full', signer: 'unrelated Account' },
   { accessClass: 'full', signer: 'custodian', wrongRun: true },
   { accessClass: 'full', signer: 'custodian', namedSession: true },
-] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession, shared Pool: $sharedPool)', async row => {
+] as const)('checks the signed scope before sealing a pressed Workflow ($accessClass, $signer, wrong Run: $wrongRun, named Session: $namedSession, shared Pool: $sharedPool, Discussion: $runDiscussion)', async row => {
   const { accessClass, signer } = row;
   const { randomBytes } = await import('node:crypto');
   const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -472,6 +473,8 @@ it.each([
   const events: string[] = [];
   const paths: string[] = [];
   const sharedPool = 'sharedPool' in row;
+  const runDiscussion = 'runDiscussion' in row;
+  const discussionId = '7a7b8f43-55c8-4a7b-9f0c-6d2f7e1f4b10';
   const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
   const groupId = 'pressed-workflow-pool';
   const poolName = 'Workflow coding';
@@ -501,7 +504,9 @@ it.each([
   });
   const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
   const targetMachine = { kind: 'machine', machineId: 'alice-machine' } as const;
-  const input = { runId, ...('namedSession' in row ? { inputs: { sessionId: 'named-guest-session' } } : {}),
+  const input = { runId, ...(runDiscussion ? { origin: { kind: 'discussion', discussion: { serverId: homeIdentityId, discussionId },
+      addressingMessageId: 'question' } } : {}),
+    ...('namedSession' in row ? { inputs: { sessionId: 'named-guest-session' } } : {}),
     source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
     kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
     input: [], result: { kind: 'text' },
@@ -552,6 +557,7 @@ it.each([
   expect(events, seen).toContain('dispatch');
   const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
   if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
+  expect(executionAuthorization.binding.workflowRequesterConfirmation?.discussionId).toBe(runDiscussion ? discussionId : undefined);
   const opener = { authorization: executionAuthorization, includeInvocation: true, installationXWing: receiver.opener,
     machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId };
   const restricted = accessClass === 'restricted' ? await openManagedControllerActionCodecV1(opener) : undefined;

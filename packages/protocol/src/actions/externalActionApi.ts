@@ -2022,6 +2022,8 @@ const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject
   brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
   inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   stepActionIds: z.optional(z.array(ExternalActionActionIdV1Schema)),
+  /** The Discussion a Restricted Run answers on another person's computer. The Run reads no other one. */
+  discussionId: z.optional(DiscussionIdSchema),
   requesterDisclosure: z.strictObject({
     custodianAccountId: ExternalActionTargetIdV1Schema,
     effectiveAccessClass: MachineAccessClassV1Schema,
@@ -2035,6 +2037,12 @@ function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
   return readWorkflowStartRunIdV1(binding, runId) === runId
     && (binding.restrictedWorkflowStart === true || binding.accountId !== binding.custodianAccountId)
     && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation;
+}
+
+/** A Restricted Run on another person's computer reads the Discussion its signed start names, and no other. */
+export function readsOnlyNamedRunDiscussionV1(binding: Readonly<{
+  restrictedTarget?: true; accountId: string; custodianAccountId: string }>): boolean {
+  return binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId;
 }
 
 /** A background Run, or a new round of its Review, that Home admitted for an encrypted Account on another person's computer. */
@@ -2320,6 +2328,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (rental && (!value.restrictedWorkflowStart || rental.operationId !== value.workflowRequesterConfirmation?.runId)) {
     context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation', 'brokerRental'],
       message: 'A rented installation accepts only its exact Restricted Workflow start' });
+  }
+  if (value.workflowRequesterConfirmation?.discussionId !== undefined && !readsOnlyNamedRunDiscussionV1(value)) {
+    context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation', 'discussionId'],
+      message: 'Only a Restricted Workflow start on another person\'s computer names the Discussion it answers' });
   }
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value, value.workflowRequesterConfirmation.runId)
     || !('authentication' in value) || !value.restrictedWorkflowStart && value.authentication.kind !== 'account'

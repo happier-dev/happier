@@ -167,7 +167,7 @@ import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/pro
 import { isProjectAccountRowActionIdV1, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
 import { deriveWorkspaceSyncRelationshipId, readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isExternalActionSessionBatchBodyBoundV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionSessionBatchBodyBoundV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, readsOnlyNamedRunDiscussionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isDeploymentActionIdV1,
@@ -4914,6 +4914,23 @@ function isLimitedTokenSessionPlacementHttpRead(verified: VerifiedExternalAction
         || proof.sessionRouteTarget !== undefined && isExactSessionDetailHttpRead(proof, proof.sessionRouteTarget.sessionId);
 }
 
+/** The Discussion a request's path names. */
+function readDiscussionHttpPathParams(url: URL) {
+    const prefix = DISCUSSION_HTTP_PATHS_V1.discussion.split(':discussionId')[0];
+    let discussionId: string | undefined;
+    if (url.pathname.startsWith(prefix)) {
+        try { discussionId = decodeURIComponent(url.pathname.slice(prefix.length).split('/')[0]); }
+        catch { /* A malformed path names no Discussion. */ }
+    }
+    return DiscussionRouteDiscussionParamsV1Schema.safeParse({ discussionId });
+}
+
+/** Restricted work on another person's computer reads the one Discussion it was admitted for; with none named it reads none. */
+function isNamedDiscussionHttpRead(named: string | undefined, proof: ExternalActionExecutionRequestProof): boolean {
+    const read = readDiscussionHttpPathParams(new URL(proof.path, 'http://home.invalid'));
+    return named !== undefined && read.success && read.data.discussionId === named;
+}
+
 /** A Discussion operation admits only its resource-codec preparation phases. */
 function isDiscussionActionHttpPreparation(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
@@ -4948,12 +4965,7 @@ function isDiscussionActionHttpPreparation(verified: VerifiedSignedChildRequest,
         return parsed.success && route.success && parsed.data.creationLocalId !== undefined
             && parsed.data.state !== undefined && sameManagedInput(parsed.data, route.data);
     }
-    const prefix = DISCUSSION_HTTP_PATHS_V1.discussion.split(':discussionId')[0];
-    if (!url.pathname.startsWith(prefix)) return false;
-    let discussionId: string;
-    try { discussionId = decodeURIComponent(url.pathname.slice(prefix.length).split('/')[0]); }
-    catch { return false; }
-    const params = DiscussionRouteDiscussionParamsV1Schema.safeParse({ discussionId });
+    const params = readDiscussionHttpPathParams(url);
     if (!params.success) return false;
     // A direct existing-Discussion root cannot spend its signed preparation
     // authority on another Discussion. Missing metadata from an older signer
@@ -7183,10 +7195,11 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (verified.signedChildPurpose.sibling.workflowDiscussion) {
         // Home retains the root envelope digest. Its installed host signs the
         // exact derived read; C3 still owns grants, current keys and disclosure.
-        return proof.method.toUpperCase() === 'GET' && proof.body === undefined
-            && (isAccountActionHttpOperation('discussion.read', proof)
-                || isDiscussionActionHttpPreparation(verified, proof)
-                || proof.path === '/v1/features/authenticated');
+        if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+        if (proof.path === '/v1/features/authenticated') return true;
+        if (readsOnlyNamedRunDiscussionV1(verified.binding)
+            && !isNamedDiscussionHttpRead(verified.binding.workflowRequesterConfirmation?.discussionId, proof)) return false;
+        return isAccountActionHttpOperation('discussion.read', proof) || isDiscussionActionHttpPreparation(verified, proof);
     }
     if (verified.signedChildPurpose.sibling.workflowDeploymentRead) {
         // The route keeps the requester's own Environment and receipt access; no content custody opens.
