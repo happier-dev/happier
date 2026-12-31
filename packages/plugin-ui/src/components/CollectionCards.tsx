@@ -581,10 +581,10 @@ function BoardColumn<Item>(props: Readonly<{
       {!props.showHeader || group === null || group.title === '' ? null : (
         props.stacked ? <View style={[card.stackedHeaderStyle, { paddingHorizontal: STACKED_HEADER_INSET + (flat ? HAPPIER_WIDGET_FRAME_METRICS.cardInsetPx : props.edge ?? card.boardCardInsetX) }]}>
           <HappierText variant="label" tone="secondary" numberOfLines={1} style={shortenStyle}>{group.title}</HappierText>
-          {/* What the group shares says more than its tally ("Next week  Thu, Dec 10"); a group without it counts its items. */}
+          {/* What the group shares says more than its tally ("Next week  Thu, Dec 10"); a group without it says its own count, or else its items. */}
           {group.description === undefined
             ? <HappierText variant="label" tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[group.tone ?? 'neutral'] === 'neutral' ? 'muted' : HAPPIER_WORK_STATUS_SEMANTIC_TONE[group.tone ?? 'neutral']}
-              tabularNumbers>{String(section.items.length)}</HappierText>
+              tabularNumbers>{String(group.count ?? section.items.length)}</HappierText>
             : <HappierText variant="meta" tone="secondary" numberOfLines={1} style={shortenStyle}>{group.description}</HappierText>}
         </View> : <View style={dense ? denseHeaderStyle : card.columnHeaderStyle}>
           <View style={dense ? denseHeaderLineStyle : card.lineStyle}>
@@ -592,7 +592,7 @@ function BoardColumn<Item>(props: Readonly<{
             <HappierText variant={dense ? 'body' : 'label'} {...(dense ? { numberOfLines: 1 } : {})}
               tone={section.items.length > 0 ? HAPPIER_WORK_STATUS_SEMANTIC_TONE[group.tone ?? 'neutral'] : dense ? 'secondary' : HAPPIER_WORK_STATUS_SEMANTIC_TONE.neutral}
               style={[dense && section.items.length === 0 ? null : titleStyle, { flexShrink: 1 }]}>{group.title}</HappierText>
-            <HappierText variant={dense ? 'body' : 'meta'} tone={dense ? 'secondary' : 'muted'} tabularNumbers>{String(dense ? group.count ?? section.items.length : section.items.length)}</HappierText>
+            <HappierText variant={dense ? 'body' : 'meta'} tone={dense ? 'secondary' : 'muted'} tabularNumbers>{String(group.count ?? section.items.length)}</HappierText>
             {!dense || group.description === undefined ? null : <HappierText variant="body" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>{group.description}</HappierText>}
           </View>
           {dense || group.description === undefined ? null : (
