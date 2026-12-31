@@ -82,9 +82,10 @@ describe('Session start host-control preparation', () => {
     });
 
     it.each([
-        { folders: 1, pageOwned: { title: 'Fix #7' } },
-        { folders: 2, pageOwned: { title: 'Fix #7', placeOpen: true } },
-    ] as const)('says that the place is still open in the page\'s own field only when $folders folders leave it open', async ({ folders, pageOwned }) => {
+        { folders: 1, pageOwned: { title: 'Fix #7' }, placement: { directory: '/test/workspace-0' }, directoryIntent: undefined },
+        { folders: 2, pageOwned: { title: 'Fix #7', placeOpen: true }, placement: { directory: '/test/workspace-0' }, directoryIntent: undefined },
+        { folders: 0, pageOwned: { title: 'Fix #7', placeOpen: true }, placement: undefined, directoryIntent: { kind: 'managed' } },
+    ] as const)('says that the place is still open in the page\'s own field only when $folders folders leave it open', async ({ folders, pageOwned, placement, directoryIntent }) => {
         const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
         const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' } as const;
         const executeAction: TriageStartHostV1['executeAction'] = async (action) => {
@@ -107,6 +108,10 @@ describe('Session start host-control preparation', () => {
             });
             await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
             expect(openNewSession.mock.calls[0]?.[0].pageOwned).toEqual(pageOwned);
+            // Never the last folder used: it can belong to another repository.
+            const seed = openNewSession.mock.calls[0]?.[0];
+            expect(seed?.placement).toEqual(placement && expect.objectContaining(placement));
+            expect(seed?.directoryIntent).toEqual(directoryIntent);
         } finally { owner.dispose(); }
     });
 
