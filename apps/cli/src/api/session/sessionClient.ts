@@ -5527,7 +5527,10 @@ export class ApiSessionClient extends EventEmitter {
     private readUndispatchedRetainedPendingContext(): { localIds: string[] } | undefined {
         if (this.providerInputClosing
             || this.runtimeActivityAcknowledgedConnectionEpoch === this.sessionConnectionEpoch) return undefined;
-        const localIds = this.readUndispatchedProviderInputLocalIds();
+        const localIds = [
+            ...this.readUndispatchedProviderInputLocalIds(),
+            ...this.interactionApi.unstagedPendingClaimLocalIds,
+        ];
         return localIds.length ? { localIds } : undefined;
     }
 

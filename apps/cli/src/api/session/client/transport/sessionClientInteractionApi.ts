@@ -558,6 +558,7 @@ type MetadataUpdateWaitScope = 'with-account-recovery' | 'session-only';
 
 export type SessionClientInteractionApi = Readonly<{
     getPendingMessageEditHoldIds: () => readonly string[] | null;
+    readonly unstagedPendingClaimLocalIds: ReadonlySet<string>;
     hasAccountMetadataWaiters: () => boolean;
     reconcileSessionInputForProviderDispatch: (input: SessionInputProviderDispatchReconciliation) => Promise<SessionInputProviderDispatchAdmission>;
     onUserMessage: (callback: SessionProviderInputConsumer) => void;
@@ -684,6 +685,8 @@ export function createSessionClientInteractionApi(
     // the same key, so a row is classified once per key and not re-polled.
     let undecryptablePending: { crypto: SessionStoredContentCryptoContext; localIds: Set<string> } | null = null;
     const pendingRpcResponses = new Set<Promise<void>>();
+    // The claim reply gives this runner custody before admission can stage it for delivery.
+    const unstagedPendingClaimLocalIds = new Set<string>();
     let pendingQueueStateReconcileInFlight: Promise<boolean> | null = null;
     let lastPendingQueueStateReconcileAt = 0;
 
@@ -698,8 +701,11 @@ export function createSessionClientInteractionApi(
             const blocked = runClaim
                 ? await blockPendingExecutionRunDelivery({ ...input, ...runClaim })
                 : await runWithServerHttpBaseUrl(serverUrl, () => blockPendingQueueV2Delivery({ ...input, token: deps.token }));
-            if (!runClaim && blocked.pendingQueueState && deps.applyPendingQueueState(blocked.pendingQueueState)) {
-                deps.onPendingQueueStateChanged();
+            if (!runClaim) {
+                unstagedPendingClaimLocalIds.delete(localId);
+                if (blocked.pendingQueueState && deps.applyPendingQueueState(blocked.pendingQueueState)) {
+                    deps.onPendingQueueStateChanged();
+                }
             }
             return true;
         } catch (error) {
@@ -891,6 +897,12 @@ export function createSessionClientInteractionApi(
                     ?? DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs },
             };
         }
+        const materializedLocalId = materializeResult?.didMaterialize
+            ? materializeResult.message?.localId ?? materializeResult.localId ?? null
+            : null;
+        if (!target && materializedLocalId && !deps.getClosed() && !deps.hasPendingProviderInput(materializedLocalId)) {
+            unstagedPendingClaimLocalIds.add(materializedLocalId);
+        }
         if (!hasCurrentContractAuthority()) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
         }
@@ -944,7 +956,6 @@ export function createSessionClientInteractionApi(
             }
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
-        const materializedLocalId = materializeResult.message?.localId ?? materializeResult.localId ?? null;
         if (materializeResult.message?.inputAdmissionReceiptUnreadable) {
             if (!materializedLocalId || !await blockClaimedInput(materializedLocalId, 'invalid_prompt_text',
                 target ? { socket, recipient: target.recipient } : undefined)) {
@@ -965,6 +976,7 @@ export function createSessionClientInteractionApi(
         const settleRetiringClaim = !target && materializedLocalId
             ? deps.retireClaimedProviderInputIfClosing?.(materializedLocalId) : undefined;
         if (settleRetiringClaim) {
+            if (materializedLocalId) unstagedPendingClaimLocalIds.delete(materializedLocalId);
             await settleRetiringClaim;
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
@@ -985,6 +997,7 @@ export function createSessionClientInteractionApi(
                 });
                 if (settled.status === 'rejected' && settled.code === 'session_input_cancelled' && hasCurrentContractAuthority()) {
                     // This claim is gone. Keep draining inputs already waiting behind it.
+                    unstagedPendingClaimLocalIds.delete(materializedLocalId);
                     return runMaterializeNextPendingMessageInner(opts, target, scope);
                 }
                 return { didMaterialize: false, result: { type: 'retryable_transport' } };
@@ -1065,6 +1078,9 @@ export function createSessionClientInteractionApi(
                 if (target?.isCurrent()) target.onClaimRefused?.(materializedLocalId, reconciled.code);
             }
             if (reconciled.status === 'rejected' || reconciled.status === 'held') {
+                if (!target && materializedLocalId && hasCurrentContractAuthority()) {
+                    unstagedPendingClaimLocalIds.delete(materializedLocalId);
+                }
                 return { didMaterialize: false, result: { type: 'no_pending' } };
             }
             materializedMessage = reconciled.message;
@@ -1086,6 +1102,7 @@ export function createSessionClientInteractionApi(
         const settleAfterAdmission = !target && materializedLocalId
             ? deps.retireClaimedProviderInputIfClosing?.(materializedLocalId) : undefined;
         if (settleAfterAdmission) {
+            if (materializedLocalId) unstagedPendingClaimLocalIds.delete(materializedLocalId);
             await settleAfterAdmission;
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
@@ -1100,6 +1117,7 @@ export function createSessionClientInteractionApi(
         if (materializedLocalId && target) {
             target.markCustody(materializedLocalId);
         } else if (materializedLocalId) {
+            unstagedPendingClaimLocalIds.delete(materializedLocalId);
             deps.markPendingQueueMaterializedLocalId(materializedLocalId, materializedMessage?.providerAction ?? null);
         }
         if (materializedUpdate && !target) {
@@ -1193,6 +1211,7 @@ export function createSessionClientInteractionApi(
 
     return {
         getPendingMessageEditHoldIds: () => pendingMessageEditHoldIds,
+        unstagedPendingClaimLocalIds,
         hasAccountMetadataWaiters: () => activeAccountMetadataWaiters > 0,
         async materializeNextExecutionRunPendingMessageSafely(target, opts = {}) {
             if (!target.isCurrent() || deps.getClosed()) return { type: 'no_pending' };
@@ -1393,6 +1412,7 @@ export function createSessionClientInteractionApi(
             logger.debug('[API] socket.close() called');
             deps.setClosed(true);
             metadataWaitAbortController.abort();
+            unstagedPendingClaimLocalIds.clear();
             deps.clearPendingMaterializedState();
             // Drain actual socket acknowledgements, including their callback
             // continuations, before destroying their connection.
