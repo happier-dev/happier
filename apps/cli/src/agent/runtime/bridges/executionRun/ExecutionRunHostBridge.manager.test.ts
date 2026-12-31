@@ -3,7 +3,7 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { openFiniteConversationFixture } from '../../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
@@ -4099,6 +4099,40 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       });
       const choosing = await manager.start({ ...launch, modelId: 'row-model' });
       expect(manager.get(choosing.runId)).toMatchObject({ launch: { selectionSource: 'independent', modelId: 'row-model' } });
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('refuses a Crew Run before launch when its selected folder was removed', async () => {
+    const missingDirectory = mkdtempSync(join(defaultExecutionRunManagerTestCwd, 'selected-then-removed-'));
+    rmSync(missingDirectory, { recursive: true });
+    const createRuntime = vi.fn(() => createPromptRuntime(() => {}));
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: defaultExecutionRunManagerTestCwd, sendAcp: async () => {},
+      createRuntime,
+      sessionInteractionHost: createManagerParentHost('parent_session_1', {
+        status: 'applied', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        modelId: 'session-model', connectedServices: null,
+      }),
+    });
+    const request = {
+      sessionId: 'parent_session_1', intent: 'delegate', instructions: 'Read one file',
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+      startedCrewRow: { rowId: 'reader', title: 'Reader', job: 'Read one file' },
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      prepareSharedWorkspace: async () => ({ cwd: missingDirectory,
+        workspace: { serverId: 'home', workspaceId: 'crew-checkout', machineId: 'machine', rootPath: missingDirectory } }),
+    } as const;
+    try {
+      await expect(manager.start(request)).rejects.toMatchObject({ errorCode: 'invalid_parameters', effectAttempted: false,
+        details: { missing: 'directory', directory: missingDirectory, executionRunStart: { runCreation: 'noRunCreated' } } });
+      expect(createRuntime).not.toHaveBeenCalled();
+      expect(existsSync(missingDirectory)).toBe(false);
+
+      mkdirSync(missingDirectory);
+      const started = await manager.start(request);
+      expect(manager.get(started.runId)?.launch?.cwd).toBe(missingDirectory);
     } finally {
       await manager.dispose();
     }

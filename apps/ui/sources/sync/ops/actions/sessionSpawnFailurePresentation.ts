@@ -171,7 +171,7 @@ function formatSessionSpawnFailureCode(message: string, code: string, placement:
 }
 
 /** A Crew member's start refused because its Setup names a computer and no folder on it. */
-export function isCrewMemberFolderMissing(result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>): boolean {
+export function isCrewMemberFolderMissing(result: Readonly<{ errorCode: string; details?: unknown }>): boolean {
     return result.errorCode === 'invalid_parameters' && isRecord(result.details) && result.details.missing === 'directory';
 }
 
@@ -210,8 +210,9 @@ export function resolveSessionSpawnNewActionFailureMessage(
         }
     }
 
-    if (context?.crewRow && isCrewMemberFolderMissing(result)) {
-        return t('crews.memberFolderRequired');
+    if (context?.crewRow) {
+        const missingFolder = presentCrewMemberFolderMissing(result);
+        if (missingFolder) return missingFolder;
     }
     const unavailable = presentStartSelectionUnavailable(result);
     if (unavailable) return unavailable;
@@ -300,8 +301,15 @@ export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFai
     return diagnostic ? presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey) : label;
 }
 
+function presentCrewMemberFolderMissing(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
+    if (!isCrewMemberFolderMissing(result)) return null;
+    return withStartChoiceName(t('crews.memberFolderRequired'), isRecord(result.details) ? result.details.directory : undefined);
+}
+
 /** Why a row of a Session's crew could not start, for a Session and for a Subagent alike; null for any other code. */
 export function describeCrewRowStartRefusal(code: string, details?: unknown): string | null {
+    const missingFolder = presentCrewMemberFolderMissing({ errorCode: code, details });
+    if (missingFolder) return missingFolder;
     if (code === 'target_unavailable' && isRecord(details) && details.reason === 'profile_unavailable'
         && typeof details.presetId === 'string' && typeof details.presetName === 'string') {
         return `${t('crews.memberPresetGone', { name: details.presetName })}. ${t('crews.chooseSetup')}`;

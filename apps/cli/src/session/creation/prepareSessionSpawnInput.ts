@@ -1,3 +1,4 @@
+import { createSessionStartFolderMissingFailure } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readHostAdmittedReviewedChildRoleV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -358,8 +359,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     }
     if (!decision.ok) throw createActionExecuteFailureError({ ok: false, errorCode: decision.refusal.code,
       error: decision.refusal.code, details: decision.refusal, effectAttempted: false });
-    if (!decision.input.directory) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters',
-      error: 'invalid_parameters', details: { missing: 'directory' }, effectAttempted: false });
+    if (!decision.input.directory) throw createActionExecuteFailureError(createSessionStartFolderMissingFailure());
     const { connectedServicesAuthIntent, sessionPlacement: _effectivePlacement, ...authoredInput } = decision.input;
     const connectedServices = connectedServicesAuthIntent && resolvedAgent
       ? prefetchedConnectedServicesPromise !== null

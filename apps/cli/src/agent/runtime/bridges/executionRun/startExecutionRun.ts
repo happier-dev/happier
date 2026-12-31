@@ -1,5 +1,7 @@
 import type { PrepareExecutionRunWorkspaceTarget } from './executionRunTypes';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createSessionStartFolderMissingFailure } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import { DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -338,6 +340,7 @@ async function retireProvisionedRuntimeWithoutDispatch(params: Readonly<{
 type StartExecutionRunArgs = Readonly<{
   directLeadSessionCaller?: true;
   params: ExecutionRunManagerStartParams;
+  hostWorkingDirectory?: string;
   prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget;
   resolveAttachedQuietInterval?: (
     params: ExecutionRunManagerStartParams,
@@ -941,6 +944,17 @@ async function startAdmittedExecutionRunInWorkspace(
       args = { ...args, params: { ...args.params, ...placement, prepareSharedWorkspace: undefined } };
     } catch (error) {
       throw markExecutionRunStartFailure(error, 'noRunCreated');
+    }
+  }
+  if (args.params.sessionId !== null && args.params.startedCrewRow !== undefined) {
+    const directoryReadiness = await ensureSessionDirectory({
+      directory: args.params.cwd ?? args.hostWorkingDirectory ?? sessionWorkingDirectory(),
+      approvedNewDirectoryCreation: false,
+    });
+    if (!directoryReadiness.ok && directoryReadiness.response.type === 'requestToApproveDirectoryCreation') {
+      throw markExecutionRunStartFailure(createActionExecuteFailureError(
+        createSessionStartFolderMissingFailure(directoryReadiness.response.directory),
+      ), 'noRunCreated');
     }
   }
   // A detached Action's requester catalog port is invocation-scoped. Consume

@@ -1,5 +1,12 @@
 # Compatibility and version skew
 
+## Crew starts with a missing folder (unreleased 0.3)
+
+Crew Session and Subagent start refusals reuse `invalid_parameters` with
+`missing: directory` and can name the selected folder. Current App builds accept
+earlier refusals that omit the path. Earlier App builds show their generic Run start
+refusal. The Run start evidence still reports `noRunCreated` and no stored data changes.
+
 ## Managed computer restart outcomes (unreleased 0.3)
 
 The existing repair state response reports a missed explicit return with

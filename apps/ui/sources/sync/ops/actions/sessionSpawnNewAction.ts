@@ -123,7 +123,7 @@ function projectSessionSpawnSetupTransportFailure(error: unknown) {
 /** Explicit launch prepares the requester before reviewing directory creation. */
 export function createUiSessionSpawnNewDirectoryApprovalPreflight(
     account: LazyActionAccountContext | null,
-): (args: Readonly<{ input: Pick<SessionSpawnNewInputV2, 'executionTarget' | 'directory' | 'checkoutCreationDraft'>; signal?: AbortSignal }>) =>
+): (args: Readonly<{ input: Pick<SessionSpawnNewInputV2, 'executionTarget' | 'directory' | 'checkoutCreationDraft' | 'crewRowId'>; signal?: AbortSignal }>) =>
     ReturnType<NonNullable<ActionExecutorDeps['sessionSpawnNewDirectoryApprovalPreflight']>> {
     return async ({ input, signal }) => {
         if (!needsSessionCreationDirectoryApprovalPreflightV1(input) && !input.checkoutCreationDraft?.automatic) return { type: 'not_required' };
@@ -156,7 +156,7 @@ export function createUiSessionSpawnNewDirectoryApprovalPreflight(
         account.assertCurrent();
         const prepared = readSessionCreationTargetPreparationResultV1(raw);
         if (!prepared.ok) return { type: 'error', result: prepared.result };
-        const approval = projectSessionCreationDirectoryApprovalV1(input.executionTarget, prepared.preparedTarget);
+        const approval = projectSessionCreationDirectoryApprovalV1(input, prepared.preparedTarget);
         return approval ? { type: 'approval_required', approval } : { type: 'not_required' };
     };
 }

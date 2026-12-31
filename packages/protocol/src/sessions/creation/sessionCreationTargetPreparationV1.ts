@@ -4,7 +4,7 @@ import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING } from '../../machines/machineAccessV1.js';
 import { isRpcMachineAdmissionUnavailable, readRpcMachineOfflineRefusal, readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
-import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
+import { ActionFailureCauseV1Schema, createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
 import { SessionExecutionTargetV1Schema } from './sessionExecutionTargetV1.js';
@@ -214,12 +214,32 @@ export function needsSessionCreationDirectoryApprovalPreflightV1(
   return input.directory.kind === 'path' && !input.checkoutCreationDraft;
 }
 
-/** UI and CLI retain the same target-produced proof before asking for consent. */
+export const SessionStartFolderMissingDetailsSchema = lazyZodSchema(() => z.object({
+  missing: z.literal('directory'),
+  directory: z.optional(z.string()),
+}));
+
+export function createSessionStartFolderMissingFailure(directory?: string): ActionExecuteFailure {
+  const details: z.infer<typeof SessionStartFolderMissingDetailsSchema> = {
+    missing: 'directory', ...(directory === undefined ? {} : { directory }),
+  };
+  return {
+    ok: false,
+    errorCode: 'invalid_parameters',
+    error: 'invalid_parameters',
+    details,
+    effectAttempted: false,
+  };
+}
+
+/** A saved Crew folder needs to exist. An ordinary new Session can ask to create its folder. */
 export function projectSessionCreationDirectoryApprovalV1(
-  executionTarget: SessionExecutionTargetV1,
+  input: Pick<SessionSpawnNewInputV2, 'executionTarget' | 'crewRowId'>,
   preparedTarget: Extract<SessionCreationTargetPreparationResultV1, { ok: true }>,
 ): SessionCreationDirectoryApprovalV1 | null {
-  return preparedTarget.directoryCreationRequired
-    ? { v: 1, executionTarget, directory: preparedTarget.directory }
-    : null;
+  if (!preparedTarget.directoryCreationRequired) return null;
+  if (input.crewRowId) {
+    throw createActionExecuteFailureError(createSessionStartFolderMissingFailure(preparedTarget.directory));
+  }
+  return { v: 1, executionTarget: input.executionTarget, directory: preparedTarget.directory };
 }

@@ -1,7 +1,7 @@
 import { beforeAll, expect, it, vi } from 'vitest';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { preloadTranslations, t } from '@/text';
-import { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
+import { describeCrewRowStartRefusal, resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -75,6 +75,15 @@ it('names the refused Crew row Preset when a Session start is refused', () => {
   const message = resolveSessionSpawnNewActionFailureMessage(failure);
   expect(message).toContain(name);
   expect(message).toContain(t('crews.chooseSetup'));
+});
+
+it('uses the existing folder-required sentence when a Crew Run starts after its folder was removed', () => {
+  const details = { missing: 'directory', directory: '/repo/crew-worktree' };
+  const expected = `${t('crews.memberFolderRequired')} (${details.directory})`;
+  expect(describeCrewRowStartRefusal('invalid_parameters', details)).toBe(expected);
+  expect(resolveSessionSpawnNewActionFailureMessage({
+    ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', details,
+  }, 'inline', { crewRow: true })).toBe(expected);
 });
 
 it.each([

@@ -5376,6 +5376,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (runId !== recoveredRunId) await this.recoverRetainedRun(runId);
         },
         params: preparedParams,
+        hostWorkingDirectory: this.cwd,
         authoredInstructions: ingress.instructions,
         ...(ingress.cwd ? { authoredWorkingFolder: true as const } : {}),
         authoredConnectedServiceIds: Object.entries(ingress.connectedServices?.bindingsByServiceId ?? {})

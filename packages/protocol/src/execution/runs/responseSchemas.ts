@@ -14,6 +14,7 @@ import { FOREIGN_PAGE_REFUSAL_CAUSE } from '../../actions/executor/foreignPageAc
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { FiniteCommandFailureDetailsV1Schema } from '../../actions/operations/finiteCommandFailureV1.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
+import { SessionStartFolderMissingDetailsSchema } from '../../sessions/creation/sessionCreationTargetPreparationV1.js';
 import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
 import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema, projectExecutionRunPermissionRequestWitness } from './runPrimitives.js';
 import { ExecutionRunTransportErrorCodeSchema, ExecutionRunUsageV1Schema } from './runPrimitives.js';
@@ -169,6 +170,8 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     presetId: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.presetId>;
     presetName: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.presetName>;
     roleLeftOut: z.ZodMiniOptional<typeof RoleLeftOutV1Schema>;
+    missing: z.ZodMiniOptional<typeof SessionStartFolderMissingDetailsSchema.shape.missing>;
+    directory: typeof SessionStartFolderMissingDetailsSchema.shape.directory;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   executionRunStart: ExecutionRunStartFailureEvidenceV1Schema,
   agentStartRefusal: z.optional(AgentStartRefusalV1Schema),
@@ -186,6 +189,8 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
   presetId: z.optional(CrewRowPresetUnavailableV1Schema.shape.presetId),
   presetName: z.optional(CrewRowPresetUnavailableV1Schema.shape.presetName),
   roleLeftOut: z.optional(RoleLeftOutV1Schema),
+  missing: z.optional(SessionStartFolderMissingDetailsSchema.shape.missing),
+  directory: SessionStartFolderMissingDetailsSchema.shape.directory,
 }));
 export type ExecutionRunStartFailureDetailsV1 = z.infer<typeof ExecutionRunStartFailureDetailsV1Schema>;
 
@@ -239,6 +244,7 @@ export function withExecutionRunStartFailureDetails(
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(details);
   const crewRowPreset = CrewRowPresetUnavailableV1Schema.safeParse(details).data;
   const roleLeftOut = readRoleLeftOutV1(details);
+  const missingFolder = SessionStartFolderMissingDetailsSchema.safeParse(details);
   const reason = ExecutionRunStartFailureReasonSchema.safeParse(details && typeof details === 'object'
     && 'reason' in details ? details.reason : undefined);
   return {
@@ -255,6 +261,7 @@ export function withExecutionRunStartFailureDetails(
     ...(cause.success ? { cause: cause.data } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(roleLeftOut ? { roleLeftOut } : {}),
+    ...(missingFolder.success ? missingFolder.data : {}),
     ...(crewRowPreset ?? (reason.success ? { reason: reason.data } : {})),
   };
 }

@@ -44,7 +44,7 @@ import { readSessionBirthHelperQuietInterval } from '@/agent/runtime/bridges/exe
 import { projectSessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { isDiscussionSealedParticipantLaunch, isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantLaunchV1, type DiscussionReservedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
-import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { createSessionStartFolderMissingFailure, readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SessionAuthoringTerminalV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
 import { projectSessionAuthoringTerminalForSpawn, projectSessionAuthoringWindowsForSpawn } from '@/terminal/runtime/terminalConfig';
 import { normalizeSpawnSessionErrorDetail, SessionCreationTerminalSpawnErrorDetailSchema, SPAWN_SESSION_ERROR_DETAIL_KINDS, isSessionCreationCorrespondenceConflictSpawnErrorDetail, isSessionCreationOrganizationInvalidSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -460,7 +460,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (!preparation.ok) {
         return { type: 'error' as const, result: preparation.result };
       }
-      const approval = projectSessionCreationDirectoryApprovalV1(input.executionTarget, preparation.preparedTarget);
+      const approval = projectSessionCreationDirectoryApprovalV1(input, preparation.preparedTarget);
       // An automatic worktree is made at the start itself; only its missing folder is asked about here.
       const preparedTarget = input.checkoutCreationDraft?.automatic ? undefined : preparation.preparedTarget;
       return approval ? { type: 'approval_required' as const, approval, preparedTarget, presetPlacement }
@@ -1403,6 +1403,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (signal?.aborted) {
         return { type: 'error', code: 'cancelled', retryable: true };
       }
+      const startsCrewMember = startedCrewRow !== undefined;
+      if (startsCrewMember && preparedTarget.directoryCreationRequired) {
+        return createSessionStartFolderMissingFailure(preparedTarget.directory);
+      }
       if (
         preparedTarget.directoryCreationRequired
         && (
@@ -2002,6 +2006,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         );
         const details = readRecord(readRecord(error).details);
         const spawnResponse = readRecord(details.spawnResponse);
+        if (startsCrewMember && code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING) {
+          return createSessionStartFolderMissingFailure(normalizedDirectory);
+        }
         const capacityWait = [details, details.errorDetail, spawnResponse.errorDetail]
           .map(normalizeSpawnSessionErrorDetail)
           .find(detail => detail?.kind === 'waiting_for_capacity');
