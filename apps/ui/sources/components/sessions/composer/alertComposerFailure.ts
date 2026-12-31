@@ -58,7 +58,7 @@ function presentComposerFailure(error: unknown, message: string, fallback: strin
 /** What the composer knows about the computer this Session runs on. */
 export type ComposerSessionMachine = Readonly<{
     sessionMachineMissing: boolean;
-    /** The Session's own record says its computer was deleted. */
+    /** The inactive Session presentation identifies its computer as deleted. */
     sessionMachineDeleted?: boolean;
     openMachine?: () => void;
     retrySend?: () => void;

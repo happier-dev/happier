@@ -5722,6 +5722,7 @@ export function useSessionComposerController({
         machineName,
         machineAccessRemoved: sessionMachineAccessRemoved,
         machineListing: sessionMachineListing,
+        machine: sessionMachineRecord,
     });
     const inactiveUi = runtimeDisplayState.inactiveUi;
     const bottomNotice = runtimeDisplayState.bottomNotice;

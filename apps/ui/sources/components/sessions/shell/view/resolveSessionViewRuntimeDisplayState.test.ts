@@ -122,7 +122,16 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
         expect(back.inactiveUi).toMatchObject({ shouldShowInput: true, inactiveStatusTextKey: 'session.inactiveResumable' });
     });
 
-    it('reads the deletion reason only from the Home lifecycle projection', () => {
+    it('distinguishes a revoked computer from a replaced computer or withdrawn access', () => {
+        const machine = { revokedAt: 123 };
+        expect(resolveNotice({ machine })).toMatchObject({ title: t('session.machineDeleted') });
+        expect(resolveNotice({ machine: { ...machine, replacedByMachineId: 'replacement' } }))
+            .toMatchObject({ title: t('session.inactiveNotResumableNoticeTitle') });
+        expect(resolveNotice({ machine, machineAccessRemoved: true }))
+            .toMatchObject({ title: t('session.accessWithdrawn') });
+    });
+
+    it('reads the Session deletion reason from the Home lifecycle projection', () => {
         const session = createSessionFixture({ active: false,
             metadata: { path: '/repo', host: 'host', lifecycleState: 'stopped', lifecycleStateReason: 'machine_deleted' },
         });

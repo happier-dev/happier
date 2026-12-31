@@ -3244,7 +3244,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await changeText(screen, draft);
             await send(screen);
             const localId = await expectHomeSend({ message: draft });
-            await vi.waitFor(() => expect(alert.mock.calls.at(-1)?.[1]).toBe('errors.actionTargetUnavailable'));
+            await vi.waitFor(() => expect(alert.mock.calls.at(-1)?.slice(0, 2))
+                .toEqual(['common.error', 'errors.actionTargetUnavailable']));
             await waitForSubmittedDraft(screen);
             expect(readComposerText(findAgentInput(screen))).toBe(draft);
             expect(findAgentInput(screen).props.isSendDisabled).toBe(false);
@@ -4836,32 +4837,30 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each([
-        { app: 'has the deleted computer on record', known: true },
-        { app: 'learns of the deletion from the Home', known: false },
-    ])('says that the computer was deleted each time a Send is refused, and keeps the typed message, when the App $app', async ({ known }) => {
+    it('keeps the stopped Session draft and explains a refused Send after its computer was deleted', async () => {
+        const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
         setMachineOnline(true);
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        const alert = modalMockState.current!.spies.alert;
+        const draft = 'Written after the computer was deleted';
         try {
-            await act(async () => {
-                // The Home keeps a deleted computer's row for its owner, marked with the time of its deletion.
-                homeMachineRevokedAt = Date.now();
-                storage.getState().applyMachines(known ? [createMachineFixture({ id: 'm-target', storageMode: 'plain',
-                    active: false, revokedAt: homeMachineRevokedAt })] : [], true, { sourceServerId: runtime.serverId });
-                storage.getState().markMachineListSettled(runtime.serverId);
-                updateSession({ active: false, lifecycleStateReason: 'machine_deleted' });
-            });
-            await changeText(screen, 'Written after the computer was deleted');
+            homeMachineRevokedAt = Date.now();
+            // The owner census still includes the removed computer. The already stopped Session has no deletion reason.
+            inventoryReadOverride = async () => Response.json([ownerMachineRow('m-target')]);
+            await act(async () => { await getSyncSingleton().refreshMachines(); });
+            expect(storage.getState().machineRecordsByServerId[runtime.serverId]?.['m-target']?.revokedAt)
+                .toBe(homeMachineRevokedAt);
+            expect(currentSession().lifecycleStateReason).toBeUndefined();
+
+            await changeText(screen, draft);
             for (const _attempt of ['first', 'again']) {
-                modalMockState.current?.spies.alert.mockClear();
+                alert.mockClear();
                 await send(screen);
-                await vi.waitFor(() => expect(modalMockState.current?.spies.alert).toHaveBeenCalled());
-                const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
-                expect(alert?.[0]).toBe('session.machineDeleted');
-                expect(alert?.[1]).toContain('session.machineNoLongerAvailable');
-                expect(alert?.[1]).toContain('session.accessWithdrawnContinue');
+                await vi.waitFor(() => expect(alert.mock.calls.at(-1)?.[0]).toBe('session.machineDeleted'));
+                expect(alert.mock.calls.at(-1)?.[1]).toContain('session.machineNoLongerAvailable');
+                expect(alert.mock.calls.at(-1)?.[1]).toContain('session.accessWithdrawnContinue');
                 await waitForSubmittedDraft(screen);
-                expect(readComposerText(findAgentInput(screen))).toBe('Written after the computer was deleted');
+                expect(readComposerText(findAgentInput(screen))).toBe(draft);
             }
             expect(homeSends).toHaveLength(0);
             expect(pendingWrites()).toHaveLength(0);
