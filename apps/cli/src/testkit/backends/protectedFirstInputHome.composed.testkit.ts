@@ -127,6 +127,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             executionRunPending?: boolean;
             hostReturnedAnswers?: boolean;
             transformSessionInputBeforeCommit?: import('@/api/session/sessionClient').ApiSessionClientOptions['transformSessionInputBeforeCommit'];
+            dropSocketRequest?: (event: string) => boolean;
             deliverSocketReply?: (packet: SessionSocketReply) => unknown | Promise<unknown>;
             sealedStart?: true | 'terminal';
             encrypted?: boolean;
@@ -444,6 +445,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                         if (event === 'ping' && typeof args[0] === 'function') args[0]();
                         else if (publisher.handlers.has(event)) void getSocketHandler(publisher, event)(...args);
                     }, emitWithAck: async (event, request) => {
+                    if (options.dropSocketRequest?.(event)) throw new Error('Socket request lost before reaching Home');
                     if (!publisher.handlers.has(event)) return resolveApiSessionSocketDefaultAck(event, request);
                     let response: unknown;
                     await getSocketHandler(publisher, event)(request, (value: unknown) => { response = value; });
@@ -566,8 +568,10 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     return { status: response.statusCode, data: response.json() };
                 }
                 if (pathname.startsWith('/v1/account/encryption') || pathname === `/v1/sessions/${sessionId}/messages` || pathname.startsWith(`/v2/sessions/${sessionId}/messages/`)) {
-                    const response = await pendingApp.inject({ method: 'GET', url: pathname,
-                        headers: authHeaders });
+                    const sidechain = pathname === `/v1/sessions/${sessionId}/messages`
+                        && new URLSearchParams(search).get('scope') === 'sidechain';
+                    const response = await pendingApp.inject({ method: 'GET', url: sidechain ? pathname + search : pathname,
+                        headers: sidechain ? { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } : authHeaders });
                     if (response.statusCode !== 200) throw Object.assign(new Error(`Transcript HTTP ${pathname} failed: ${response.statusCode}`), {
                         isAxiosError: true, response: { status: response.statusCode, data: response.json() },
                     });
@@ -724,9 +728,10 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     await enqueue();
                     await publishPendingChanged();
                 },
-                async enqueueOwnerInput(inputText: string, narrower?: 'read-only', messageMeta?: Record<string, unknown>, requestedAction?: PendingRequestedActionV1) {
-                    const inputId = randomUUID();
-                    await enqueue(inputId, inputText, { narrower, messageMeta, requestedAction });
+                async enqueueOwnerInput(inputText: string, narrower?: 'read-only', messageMeta?: Record<string, unknown>,
+                    requestedAction?: PendingRequestedActionV1, run?: { runId: string; localId: string }) {
+                    const inputId = run?.localId ?? randomUUID();
+                    await enqueue(inputId, inputText, { narrower, messageMeta, requestedAction, runId: run?.runId });
                     await publishPendingChanged();
                     return inputId;
                 },
@@ -746,9 +751,9 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     await publishPendingChanged();
                     return row.inputAdmissionReceipt;
                 },
-                async enqueueOwnerAutomationInput(inputText: string) {
+                async enqueueOwnerAutomationInput(inputText: string, run?: { runId: string; messageMeta: Record<string, unknown> }) {
                     const inputId = randomUUID();
-                    await enqueue(inputId, inputText, { automation: true });
+                    await enqueue(inputId, inputText, { automation: true, runId: run?.runId, messageMeta: run?.messageMeta });
                     await publishPendingChanged();
                     return inputId;
                 },

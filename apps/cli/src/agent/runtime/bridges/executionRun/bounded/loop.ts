@@ -79,6 +79,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
   waitForStateChange?: (signal: AbortSignal) => Promise<void>;
   /** This Run takes further messages: connects it to its Session's queue before the first turn. */
   attachFollowUpInput?: () => void;
+  publishPersonStop?: (turnId: string, finishedAtMs: number) => Promise<void>;
   /** Answers the sender whose input this turn took, once the host knows the turn's own answer. */
   publishInputReply?: (reply: Readonly<{
     turnId: string;
@@ -475,6 +476,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
             await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'cancel' });
           } catch (error) {
             logger.debug('[ExecutionRuns] cancelled Run stream could not be flushed', error);
+          }
+          if (canContinue && last && last.turnId === backendCtrl.personStopTurnId && args.publishPersonStop) {
+            await awaitHomeUntilExecutionRunEnds(backendCtrl, args.publishPersonStop(last.turnId, finishedAtMs)).catch(error => {
+              logger.debug('[ExecutionRuns] person Stop could not be recorded', error);
+            });
           }
           if (canContinue && backendCtrl.pendingInputAcceptance) {
             await awaitHomeUntilExecutionRunEnds(backendCtrl, backendCtrl.pendingInputAcceptance);

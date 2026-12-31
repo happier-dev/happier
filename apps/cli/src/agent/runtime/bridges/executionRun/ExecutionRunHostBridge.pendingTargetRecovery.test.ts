@@ -37,6 +37,7 @@ import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protect
 import { type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
+import { withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { ExecutionRunManagerStartParams, ExecutionRunState } from './executionRunTypes';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId } from './executionRunWorkerUpdate';
@@ -730,21 +731,37 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'from cancel turn' },
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with Home silent' },
     { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with a waiting helper' },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with a waiting helper after host replacement' },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with a waiting helper and an Automation' },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with report first queued', queuedOrder: 'report first', replaceHost: false },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with person first queued', queuedOrder: 'person first', replaceHost: false },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with report first queued across host replacement', queuedOrder: 'report first', replaceHost: true },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with person first queued across host replacement', queuedOrder: 'person first', replaceHost: true },
   ] as const)('answers $count $kind sent $gap ms apart after a bounded Run rests ($end)', async ({ kind, count, gap, ...scenario }) => {
     const end = 'end' in scenario ? scenario.end : undefined;
     nativeModule.cancel = Boolean(end);
+    const queuedOrder = 'queuedOrder' in scenario ? scenario.queuedOrder : undefined;
+    const replaceHost = 'replaceHost' in scenario ? scenario.replaceHost : end === 'from Stop with a waiting helper after host replacement';
+    const automationAfterStop = end === 'from Stop with a waiting helper and an Automation';
+    const hasWaitingHelper = queuedOrder !== undefined || replaceHost || automationAfterStop || end === 'from Stop with a waiting helper';
+    let oldPublisherCannotClaim = false;
     const home = await createProtectedFirstInputHomeHarness();
     try {
       const session = await home.createSession('', { enqueueImmediately: false, pairedTerminal: true,
-        executionRunPending: true, hostReturnedAnswers: true });
+        executionRunPending: true, hostReturnedAnswers: true,
+        dropSocketRequest: event => oldPublisherCannotClaim && event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 });
       const { sessionId } = session;
-      const { manager, notifyPendingTarget } = createHarness(false, false, undefined, sessionId, session.client);
+      const openHost = () => createHarness(false, false, undefined, sessionId, session.client,
+        undefined, undefined, undefined, undefined, session.accountId);
+      let { manager, notifyPendingTarget } = openHost();
       // The test owns the Run bridge. Keep the client's normal wake of its live binding.
       session.client['executionRunPendingTargetListeners'].clear();
       let noticeError: unknown;
+      let replacingPublisher = false;
       const previousQueue = new Map<string, string>();
       const notices = setInterval(() => {
         void session.readPending().then(rows => {
+          if (replacingPublisher) return;
           const runIds = new Set(rows.map(row => row.targetExecutionRunId));
           for (const id of runIds) {
             if (!id) continue;
@@ -832,7 +849,11 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
               await manager.waitForTerminal(starter.runId);
               await starter.native.whenDisposed();
               await send(messages[1]!);
-            } else if (end === 'from Stop with a waiting helper') {
+            } else if (hasWaitingHelper) {
+              const enqueuePersonBeforeStop = () => session.enqueueOwnerInput(messages[1]!, undefined,
+                withParticipantRecipientV1({}, { kind: 'execution_run', runId: starter.runId }),
+                { v: 1, kind: 'enqueue' }, { runId: starter.runId, localId: messages[1]! });
+              if (queuedOrder === 'person first') await enqueuePersonBeforeStop();
               const helper = await start('waiting-helper', starter.runId);
               helper.native.complete(answer('Helper answer'));
               await manager.waitForTerminal(helper.runId);
@@ -841,13 +862,102 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
                   expect.objectContaining({ startedWorkReturnAdmitted: true, deliveryStatus: { status: 'queued' } }),
                 ]));
               }, { timeout: 8000 });
-              expect(await stopAsPerson()).toMatchObject({ ok: true });
-              await vi.waitFor(() => {
+              if (queuedOrder === 'report first') await enqueuePersonBeforeStop();
+              if (queuedOrder) {
+                const queue = await session.client.listExecutionRunPendingDeliveryStatuses(starter.runId);
+                const person = expect.objectContaining({ localId: messages[1], personMessageAt: expect.any(Number),
+                  status: 'queued', requestedAction: { v: 1, kind: 'enqueue' } });
+                const report = expect.objectContaining({ startedWorkReturnAdmitted: true, status: 'queued' });
+                expect(queue).toEqual(queuedOrder === 'report first' ? [report, person] : [person, report]);
+                if (replaceHost) {
+                  // Lose old-host claim requests at the transport, while letting the Stop reach Home.
+                  oldPublisherCannotClaim = true;
+                  replacingPublisher = true;
+                }
+                expect(await stopAsPerson()).toMatchObject({ ok: true });
+                if (replaceHost) {
+                  await vi.waitFor(() => expect(manager.getPublic(starter.runId)?.status).toBe('cancelled'), { timeout: 8000 });
+                  await starter.native.whenDisposed();
+                  expect(starter.native.inputs).toHaveLength(2);
+                  const unclaimed = queue.map(({ localId }) => expect.objectContaining({ localId, deliveryState: null }));
+                  const expectUnclaimed = async (stage: string) => {
+                    expect((await session.readPending()).filter(row => row.targetExecutionRunId === starter.runId), stage)
+                      .toEqual(unclaimed);
+                  };
+                  await expectUnclaimed('after the old Run stops, before publisher retirement');
+                  await manager.dispose();
+                  await session.restartPublisher({ retireBeforeDispatch: true, beforeReplacement: async () => {
+                    await expectUnclaimed('after publisher retirement, before a replacement can claim');
+                    oldPublisherCannotClaim = false;
+                  } });
+                  session.client['executionRunPendingTargetListeners'].clear();
+                  ({ manager, notifyPendingTarget } = openHost());
+                  await manager.recoverRetainedRuns();
+                  previousQueue.delete(starter.runId);
+                  replacingPublisher = false;
+                }
+              } else {
+                expect(await stopAsPerson()).toMatchObject({ ok: true });
+                await vi.waitFor(() => {
+                  expect(starter.native.inputs).toHaveLength(2);
+                  expect(manager.getPublic(starter.runId)?.status).toBe('cancelled');
+                }, { timeout: 8000 });
+                await starter.native.whenDisposed();
+                if (replaceHost) {
+                  const sidechainId = manager.get(starter.runId)?.sidechainId;
+                  if (!sidechainId) throw new Error('Expected the lead Run sidechain');
+                  const signal = new AbortController().signal;
+                  await expect(session.client.readWhetherPersonStoppedSinceInput(signal, { sidechainId })).resolves.toBe(true);
+                  const expectQueuedReport = async (stage: string) => {
+                    expect(await session.client.listExecutionRunPendingDeliveryStatuses(starter.runId), stage).toEqual([
+                      expect.objectContaining({ startedWorkReturnAdmitted: true, deliveryStatus: { status: 'queued' } }),
+                    ]);
+                  };
+                  replacingPublisher = true;
+                  await expectQueuedReport('before disposing the Run host');
+                  await manager.dispose();
+                  await expectQueuedReport('after disposing the Run host');
+                  const retained = (await readRetainedExecutionRunRecords()).find(record => record.state.runId === starter.runId);
+                  expect(retained?.state).toMatchObject({ status: 'cancelled', terminalOccurrenceId: expect.any(String),
+                    resumeHandle: { kind: 'provider_session.v1' } });
+                  await session.restartPublisher({ retireBeforeDispatch: true, beforeReplacement: async () => {
+                    expect((await session.readPending()).filter(row => row.targetExecutionRunId === starter.runId),
+                      'after closing the old publisher').toEqual([expect.objectContaining({ deliveryState: null })]);
+                  } });
+                  session.client['executionRunPendingTargetListeners'].clear();
+                  await expectQueuedReport('after registering the new publisher');
+                  await expect(session.client.readWhetherPersonStoppedSinceInput(signal, { sidechainId })).resolves.toBe(true);
+                  ({ manager, notifyPendingTarget } = openHost());
+                  await manager.recoverRetainedRuns();
+                  expect(manager.getPublic(starter.runId)).toMatchObject({ status: 'cancelled', lifecycle: { state: 'recoverable_with_input' } });
+                  await notifyPendingTarget(starter.runId);
+                  await expectQueuedReport('after reconciling on the new Run host');
+                  replacingPublisher = false;
+                }
+                const stored = await session.client.listExecutionRunPendingDeliveryStatuses(starter.runId);
+                expect(stored).toEqual([
+                  expect.objectContaining({ startedWorkReturnAdmitted: true, deliveryStatus: { status: 'queued' } }),
+                ]);
                 expect(starter.native.inputs).toHaveLength(2);
-                expect(manager.getPublic(starter.runId)?.status).toBe('cancelled');
-              }, { timeout: 8000 });
-              await starter.native.whenDisposed();
-              await send(messages[1]!);
+                if (automationAfterStop) {
+                  const automationId = await session.enqueueOwnerAutomationInput('Automation follow-up', {
+                    runId: starter.runId,
+                    messageMeta: withParticipantRecipientV1({}, { kind: 'execution_run', runId: starter.runId }),
+                  });
+                  await notifyPendingTarget(starter.runId);
+                  expect(await session.readPending()).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ localId: automationId, deliveryState: 'blocked',
+                      deliveryBlockedReason: 'session_input_target_unavailable' }),
+                  ]));
+                  expect((await session.client.listExecutionRunPendingDeliveryStatuses(starter.runId))
+                    .filter(entry => entry.startedWorkReturnAdmitted)).toEqual(stored);
+                  expect(starter.native.inputs).toHaveLength(2);
+                  return;
+                }
+                await session.enqueueOwnerInput(messages[1]!, undefined,
+                  withParticipantRecipientV1({}, { kind: 'execution_run', runId: starter.runId }),
+                  { v: 2, kind: 'recover_execution_run' }, { runId: starter.runId, localId: messages[1]! });
+              }
             } else {
               await send(messages[1]!, false);
               expect(await session.readPending()).toEqual(expect.arrayContaining([
@@ -880,21 +990,41 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
             expect(starter.native.inputs, JSON.stringify(queued.map(row => [row.localId, row.deliveryState, row.deliveryBlockedReason])))
               .toHaveLength(index + 2);
           }, { timeout: 8000 });
+          if (queuedOrder === 'report first') {
+            expect(starter.native.inputs.at(-1)?.input.text).toContain('Helper answer');
+          } else if (queuedOrder === 'person first') {
+            expect(starter.native.inputs.at(-1)?.inputIds).toContain(messages[1]);
+          }
           // Give Home time to send further notices while the reopened turn is still active.
           await new Promise(resolve => setTimeout(resolve, 750));
           expect(manager.getPublic(starter.runId)?.status).toBe('running');
           expect(starter.native.inputs).toHaveLength(index + 2);
           starter.native.complete(answer(`Answer ${index}`));
         }
+        if (hasWaitingHelper) {
+          await vi.waitFor(async () => {
+            const remaining = (await session.readPending()).filter(row => row.targetExecutionRunId === starter.runId);
+            expect(starter.native.inputs, JSON.stringify(remaining.map(row => [row.localId, row.deliveryState, row.deliveryBlockedReason])))
+              .toHaveLength(count + 2);
+            if (queuedOrder === 'report first') {
+              expect(starter.native.inputs.at(-1)?.inputIds).toContain(messages[1]);
+            } else {
+              expect(starter.native.inputs.at(-1)?.input.text).toContain('Helper answer');
+            }
+            expect(await session.client.readDurableProviderInputAcceptanceV1(messages[1]!, starter.runId)).toBe('accepted');
+          }, { timeout: 8000 });
+          starter.native.complete(answer('Answer to the next queued message'));
+        }
         await manager.waitForTerminal(starter.runId);
         expect(manager.getPublic(starter.runId)?.status).toBe('succeeded');
-        expect(starter.native.inputs.slice(1).map(input => input.input.text.match(/returning-message-\d+/u)?.[0]).sort()).toEqual(messages);
-        const remaining = (await session.readPending()).filter(row => row.targetExecutionRunId === starter.runId);
-        if (end === 'from Stop with a waiting helper') {
-          expect(remaining.filter(row => messages.includes(row.localId))).toEqual([]);
-        } else {
-          expect(remaining).toEqual([]);
+        if (queuedOrder) {
+          expect(session.packets.filter(packet => packet.event === SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2
+            && JSON.stringify(packet.request).includes('session_input_target_unavailable'))).toEqual([]);
         }
+        const delivered = starter.native.inputs.slice(1).map(input => input.input.text);
+        expect(delivered.flatMap(text => text.match(/returning-message-\d+/gu) ?? []).sort()).toEqual(messages);
+        if (hasWaitingHelper) expect(delivered.flatMap(text => text.match(/Helper answer/gu) ?? [])).toEqual(['Helper answer']);
+        expect((await session.readPending()).filter(row => row.targetExecutionRunId === starter.runId)).toEqual([]);
       } finally {
         clearInterval(notices);
         await manager.dispose();
