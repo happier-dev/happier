@@ -68,6 +68,7 @@ import { html as firstDay } from './scenes/first-day.js';
 import { html as people } from './scenes/people.js';
 import { html as stamps } from './scenes/stamps.js';
 import { html as swiss } from './scenes/swiss.js';
+import { html as movein } from './scenes/movein.js';
 import { html as yours } from './scenes/yours.js';
 import { html as oldComputers } from './scenes/old-computers.js';
 
@@ -143,6 +144,7 @@ const SCENES = [
   { name: 'community', id: 'community', css: true, html: community, more: link('/community', 'Meet the community') },
   { name: 'people', id: 'people', html: people, more: link('/use-cases', 'See what people do with it') },
   // And it is yours.
+  { name: 'movein', id: 'moving-in', css: true, html: movein, more: feature('moving-in') },
   { name: 'plans', id: 'plans', html: plans, more: feature('usage') },
   { name: 'limit', id: 'limit', css: true, html: limit, more: feature('usage') },
   { name: 'five', id: 'five', css: true, html: five, more: feature('machines') },

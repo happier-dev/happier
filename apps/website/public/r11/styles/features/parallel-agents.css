@@ -48,7 +48,7 @@
 .ed--parallel-agents .ck__c { z-index: 2; } .ed--parallel-agents .ck__room { z-index: 3; } .ed--parallel-agents .ck__soup { z-index: 4; } .ed--parallel-agents .ck__x { z-index: 5; opacity: 0; transform-origin: 50% 50%; } .ed--parallel-agents .ck__w { z-index: 6; }
 .ed--parallel-agents .ck-arm { transform-box: view-box; transform-origin: 83px 90px; } .ed--parallel-agents .ck__c .pa-r__a--2 { display: none; }
 .ed--parallel-agents .ck-in path { fill: var(--c); transition: fill .3s; } .ed--parallel-agents .ck-pot path { fill: var(--steel); } .ed--parallel-agents .ck-pot path:nth-child(2) { fill: var(--steel-2); } .ed--parallel-agents .ck-pot path:nth-child(3) { fill: var(--steel-3); }
-.ed--parallel-agents .ck-fire { opacity: 0; } .ed--parallel-agents .ck-bowl { opacity: 0; } .ed--parallel-agents .ck-s { fill: none; stroke-width: 9; stroke-linecap: round; stroke-dasharray: 1 1; stroke-dashoffset: 1; }
+.ed--parallel-agents .ck-fire { opacity: 0; }
 @media (max-width: 819px) { .ed--parallel-agents .ck .pa-s { --k: .62; } .ed--parallel-agents .ck__q:nth-of-type(1) { margin-left: -236px !important; } .ed--parallel-agents .ck__q:nth-of-type(2) { margin-left: -44px !important; } .ed--parallel-agents .ck__q:nth-of-type(3) { margin-left: 150px !important; } .ed--parallel-agents .ck__q:nth-of-type(4) { margin-left: -210px !important; } .ed--parallel-agents .ck__q:nth-of-type(6) { margin-left: -190px !important; } .ed--parallel-agents .ck__q:nth-of-type(7) { margin-left: -250px !important; } }
 
 /* ── The heart: a lift that is too full ── */

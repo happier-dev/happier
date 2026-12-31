@@ -151,23 +151,6 @@ export const STYLE = `
   .shot { position: relative; overflow: hidden; aspect-ratio: var(--ar, 1.6); border-radius: inherit; }
   .shot img { position: absolute; max-width: none; height: auto; width: calc(100% / var(--cw, 1)); left: calc(-100% * var(--cx, 0) / var(--cw, 1)); top: calc(-100% * var(--cy, 0) / var(--ch, 1)); }
 
-  /* ── The FAQ opens and closes smoothly (its look is home-scenes.css) ────────────────────────────────────────────── */
-  @media (prefers-reduced-motion: no-preference) {
-    @supports selector(::details-content) {
-      :root { interpolate-size: allow-keywords; }
-      .qa::details-content { height: 0; overflow: clip; opacity: 0; transition: height .4s var(--ease-out), opacity .3s, content-visibility .4s allow-discrete; }
-      .qa[open]::details-content { height: auto; opacity: 1; }
-    }
-  }
-
-  /* ── Dusk: the planet low on the horizon, the page rests on it ─────────────────────────────────────────── */
-  .dusk { position: relative; min-height: 92svh; display: grid; align-items: center; padding-block: 120px 160px; text-align: center; overflow: hidden; }
-  .dusk .stage { inset: 0; pointer-events: none; }
-  .dusk__inner { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; }
-  .dusk__inner::before { content: ""; position: absolute; left: 50%; top: 50%; width: min(980px, 120%); height: 150%; transform: translate(-50%, -50%); z-index: -1; pointer-events: none;
-    background: radial-gradient(50% 50% at 50% 50%, var(--frame-pool) 0%, color-mix(in srgb, var(--frame-pool) 70%, transparent) 45%, transparent 100%); }
-  .dusk .lede { margin-inline: auto; }
-
   /* ── Tablet and phone: recomposed ──────────────────────────────────────────────────────────────────────── */
   @media (max-width: 680px) {
     :root { --band: 88px; --frame-inset: 8px; --frame-top: 68px; }
@@ -176,7 +159,6 @@ export const STYLE = `
     .hero__copy { padding-top: clamp(24px, 5svh, 48px); }
     .hero h1 { margin-top: 18px; }
     .hero__sub { font-size: 16px; }
-    .dusk { padding-block: 96px 120px; }
   }
   /* Headline: "Run <agent>" keeps its fixed-height line; "Everywhere you go." carries the live site's vertical gradient. */
   #hero h1 { font-size: var(--fs-hero); margin-top: 14px; }
@@ -241,18 +223,6 @@ export const STYLE = `
   .dla__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 16px; font-size: 13px; color: var(--fg-3); }
   .dla__count { font-variant-numeric: tabular-nums; }
   .dlb > .dlb__go:only-child { padding: 0 20px; } /* a label without a mark or a menu (Join 0.3 Alpha) */
-  .dlmenu { position: fixed; z-index: 60; width: 292px; padding: 6px; border-radius: var(--r-2); --glass-fill: light-dark(rgba(255, 255, 255, 0.5), rgba(44, 42, 46, 0.46)); --glass-filter: blur(32px) saturate(1.6); transform-origin: var(--ox, 50%) var(--oy, 0%); animation: dlmenu-in .18s var(--ease-out); }
-  .dlmenu[hidden] { display: none; }
-  @keyframes dlmenu-in { from { opacity: 0; transform: scale(.97) translateY(-3px); } }
-  .dlmenu p { margin: 0; padding: 8px 10px 6px; font-size: 12.5px; line-height: 1.45; color: var(--fg-2); }
-  .dlmenu a { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 5px 10px; border-radius: var(--r-1); font-size: 13.5px; color: var(--fg); transition: background-color .15s; }
-  .dlmenu a:hover, .dlmenu a:focus-visible { background: var(--fill-2); }
-  .dlmenu a b { font-weight: 500; }
-  .dlmenu a small { margin-left: auto; font-size: 12.5px; color: var(--fg-2); white-space: nowrap; }
-  .dlmenu a i { flex: none; font-style: normal; font-size: 11.5px; font-weight: 500; color: var(--sun-ink); }
-  .dlmenu hr { height: 1px; margin: 5px 4px; border: 0; background: var(--line); }
-  .dlmenu a.dlmenu__foot { min-height: 34px; font-size: 12.5px; color: var(--fg-2); }
-
   :root { --fs-card: clamp(21px, 1.85vw, 27px); }
 
   @media (max-width: 680px) {
@@ -276,7 +246,6 @@ export const STYLE = `
     .dla__web { justify-self: center; height: 36px; }
     .dla__row > .dla__web:last-child:nth-child(3) { justify-self: center; }
     .dla__foot { flex-direction: column; gap: 2px; }
-    .dlmenu { width: min(292px, calc(100vw - 32px)); }
   }
 
   /* ── Reduced motion: nothing pinned. The framed hero is a page; the window sits in the frame below the words. ── */

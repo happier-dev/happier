@@ -402,8 +402,8 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'moving-in',
         title: 'Bring your Claude Code and Codex chats along | Happier',
         description:
-            'Open the chats, MCP servers, skills and sign-ins your coding agents already have on your computers. Go on where you stopped, and export everything again.',
-        ogTitle: 'Bring everything. Start where you stopped.',
+            'Open the chats, MCP servers, skills and sign-ins your coding agents already have on your computers. Continue where you stopped, and export it all again.',
+        ogTitle: 'Bring everything. Continue where you stopped.',
         ogDescription:
             'Your chats, tools, plans and colours come along. The originals stay where they are, and you can take it all with you again.',
         data: movingInData,

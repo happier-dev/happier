@@ -1,16 +1,16 @@
-// Too many cooks. Ten of them at one pot: what one throws in, all of them taste, and three have salted it already. A pot each, and at the end everything is poured
-// into one bowl. A glass booth each, and whatever burns in there, burns in there. Or the head cook says who cooks how. (One folder · a worktree each · a sandbox
+// Too many cooks. Ten of them at one pot: what one throws in, all of them taste, and three have salted it already. A pot each, and at the end the pots
+// slide together into one, and everybody stirs it. A glass booth each, and whatever burns in there, burns in there. Or the head cook says who cooks how. (One folder · a worktree each · a sandbox
 // or a computer each · the lead decides.)
 import { STILL, clamp, hash, press, timeline } from '../scene.js';
 import { TEN, at, bot, keys, line, moved, on, put, quote, say, stage } from './parts.js';
 
 const X = TEN.map((_, i) => (i - 4.5) * 114), HALF = 57, TOP = 352, BASE = 446, LEAD = 4;
-/** Between two of them: `gap` 1 makes it two pots, `wall` 1 lets the glass down. `pour`: whose soup goes into the bowl. `fire`: what burns. */
+/** Between two of them: `gap` 1 makes it two pots, `wall` 1 lets the glass down. `join`: which gaps close at the end, when it is put together. `fire`: what burns. */
 const WAYS = [
-  { gap: () => 0, wall: () => 0, pour: () => false, fire: -1, says: '<b>One folder.</b> What one of them puts in, everybody has at once.' },
-  { gap: () => 1, wall: () => 0, pour: () => true, fire: -1, says: '<b>A worktree each.</b> Nobody touches yours. At the end you put them together.' },
-  { gap: () => 1, wall: () => 1, pour: () => false, fire: 2, says: '<b>A sandbox or a computer each.</b> What burns in there stays in there.' },
-  { gap: (i) => (i > 2 ? 1 : 0), wall: (i) => (i > 5 ? 1 : 0), pour: (i) => i > 3 && i < 7, fire: 7, says: '<b>The lead decides.</b> Who belongs together shares a pot, and who tries something wild gets a booth.' },
+  { gap: () => 0, wall: () => 0, join: () => false, fire: -1, says: '<b>One folder.</b> What one of them puts in, everybody has at once.' },
+  { gap: () => 1, wall: () => 0, join: () => true, fire: -1, says: '<b>A worktree each.</b> Nobody touches yours. At the end you put them together.' },
+  { gap: () => 1, wall: () => 1, join: () => false, fire: 2, says: '<b>A sandbox or a computer each.</b> What burns in there stays in there.' },
+  { gap: (i) => (i > 2 ? 1 : 0), wall: (i) => (i > 5 ? 1 : 0), join: (i) => i > 2 && i < 6, fire: 7, says: '<b>The lead decides.</b> Who belongs together shares a pot, and who tries something wild gets a booth.' },
 ];
 const SAYS = WAYS.map((w) => w.says), SOUP = ['#e2783c', '#7fae4a', '#d8483b', '#e8bf4b', '#9a6fc0', '#4fa39a', '#e58a5f', '#c2557e', '#6b8fd6', '#d9a13a'], ALL = '#d9713b';
 /** What everybody is about to throw in. */
@@ -42,34 +42,34 @@ export const html = `<div class="ck" data-way="3">${stage(560, BACK, `
     <svg class="pa-v ck__soup" viewBox="-1300 0 2600 560" aria-hidden="true">${X.map((_, i) => `<g class="ck-in" style="--c:${SOUP[i]}"><path d="${POTS[i][0]}"${SHARES[i] ? ` style="fill:${ALL}"` : ''}/></g>`).join('')}${POTS.map(([, ...d]) => `<g class="ck-pot">${d.map((p) => `<path d="${p}"/>`).join('')}</g>`).join('')}${WAYS.some((w) => w.fire >= 0) ? `<g class="ck-fire" style="opacity:1;transform:translate(${X[LAST.fire]}px, ${TOP + 16}px) scale(.74, .8)">${FLAME}</g>` : ''}</svg>
     ${THINGS.map((d, i) => `<i class="pa-p ck__x" style="left:-24px;top:0;width:48px" data-i="${i}"><svg viewBox="-24 -24 48 48" aria-hidden="true">${d}</svg></i>`).join('')}
     ${X.slice(1).map((x, i) => moved(put('ck__w', x - HALF, BASE, 11, GLASS), `transform:translateY(${LAST.wall(i) ? 0 : -480}px)`)).join('')}${[X[0] - HALF, X[9] + HALF].map((x, i) => moved(put('ck__w ck__w--end', x, BASE, 11, GLASS), `transform:translateY(${i ? 0 : -480}px)`)).join('')}
-    ${quote('ck__q', X[7] + 24, 206, 'I put some salt in.')}${quote('ck__q', X[4] + 18, 178, 'So did I.')}${quote('ck__q', X[1] + 20, 206, 'Me, too.')}${quote('ck__q', X[6] + 18, 206, 'Nobody stirs in mine.')}${quote('ck__q', X[3] + 30, 206, 'All under control!')}${quote('ck__q', X[4] + 18, 178, 'You four, one pot. You three, one each.')}${quote('ck__q', X[7] + 26, 206, 'And me?')}`,
-    `${FRONT}<g class="ck-bowl">${X.map((x, i) => `<path class="ck-s" stroke="${SOUP[i]}" pathLength="1" d="M${x} ${TOP + 6}C${x * 0.94} ${TOP - 74} ${x * 0.18} ${TOP - 40} ${((i - 4.5) * 17).toFixed(0)} 494"/>`).join('')}<path d="M-118 488h236q-6 66-78 68h-80q-72-2-78-68z" fill="#fff"/><path d="M-70 552h140l6 10H-76z" fill="#d6dae4"/><ellipse cy="488" rx="118" ry="15" fill="#e6e9f1"/><g class="ck-mix">${SOUP.map((c, i) => `<path d="M${-100 + i * 20} 488a10 8 0 0 1 20 0z" fill="${c}"/>`).join('')}<ellipse cy="489" rx="102" ry="9" fill="${ALL}"/></g></g>`)}
+    ${quote('ck__q', X[7] + 24, 206, 'I put some salt in.')}${quote('ck__q', X[4] + 18, 178, 'So did I.')}${quote('ck__q', X[1] + 20, 206, 'Me, too.')}${quote('ck__q', X[6] + 18, 206, 'Nobody stirs in mine.')}${quote('ck__q', X[3] + 30, 206, 'All under control!')}${quote('ck__q', X[4] + 18, 152, 'You four, one pot. You three, one each.')}${quote('ck__q', X[7] + 26, 206, 'And me?')}${quote('ck__q', X[3] + 30, 206, 'And now all together!')}`,
+    `${FRONT}`)}
   ${keys('How they work together', ['One folder', 'A worktree each', 'A sandbox each', 'The lead decides'], 3)}${line(SAYS[3], SAYS)}</div>`;
 
-const LEN = 5;
+/** Seconds: how long a way is shown, and when the pots of a worktree each are put together. */
+const LEN = 5.4, JOIN = 2.5;
 export function mount(host) {
-  const el = host.querySelector('.ck'), $ = (s) => el.querySelector(s), all = (s) => [...el.querySelectorAll(s)], cooks = all('.ck__c'), arms = all('.ck-arm'), soups = all('.ck-in path'), pots = all('.ck-pot'), walls = all('.ck__w'), rooms = all('.ck__room'), smoke = all('.ck-smoke'), fire = $('.ck-fire'), things = all('.ck__x'), bowl = $('.ck-bowl'), mix = $('.ck-mix'), streams = all('.ck-s'), quotes = all('.ck__q'), buttons = all('.pa-k button'), text = $('.pa-say > span');
-  let way = STILL ? 3 : 0, since = STILL ? 3 : 0, hold = 0; const gap = X.slice(1).map((_, i) => WAYS[way].gap(i)), wall = gap.map((_, i) => WAYS[way].wall(i)), ends = [0, 0]; let served = STILL ? 1 : 0, burns = STILL ? 1 : 0;
+  const el = host.querySelector('.ck'), $ = (s) => el.querySelector(s), all = (s) => [...el.querySelectorAll(s)], cooks = all('.ck__c'), arms = all('.ck-arm'), soups = all('.ck-in path'), pots = all('.ck-pot'), walls = all('.ck__w'), rooms = all('.ck__room'), smoke = all('.ck-smoke'), fire = $('.ck-fire'), things = all('.ck__x'), quotes = all('.ck__q'), buttons = all('.pa-k button'), text = $('.pa-say > span');
+  let way = STILL ? 3 : 0, since = STILL ? 3 : 0, hold = 0; const gap = X.slice(1).map((_, i) => WAYS[way].gap(i)), wall = gap.map((_, i) => WAYS[way].wall(i)), ends = [0, 0]; let burns = STILL ? 1 : 0;
   const show = () => { el.dataset.way = way; press(buttons, way); say(text, SAYS[way]); };
-  const go = (n, mine) => { way = n; since = STILL ? 3 : 0; hold = mine ? 4 : 0; served = burns = STILL ? 1 : 0; show(); if (STILL) frame(0, 1); };
+  const go = (n, mine) => { way = n; since = STILL ? 3 : 0; hold = mine ? 4 : 0; burns = STILL ? 1 : 0; show(); if (STILL) frame(0, 1); };
   buttons.forEach((b, n) => { b.onclick = () => go(n, true); });
   function frame(t, dt) {
     since += dt; if (!STILL && since > LEN + hold) go((way + 1) % 4);
-    const w = WAYS[way], k = STILL ? 1 : 1 - Math.exp(-dt * 8), v = since;
-    gap.forEach((g, i) => { gap[i] += (w.gap(i) - g) * k; wall[i] += (w.wall(i) - wall[i]) * k; }); ends[0] = wall[0]; ends[1] = wall[8];
-    const inside = X.map((_, i) => (i ? wall[i - 1] : wall[0]) * (i < 9 ? wall[i] : wall[8])), pours = X.map((_, i) => w.pour(i)), any = pours.some(Boolean);
-    served += ((any && v > 1.1 ? 1 : 0) - served) * (STILL ? 1 : 1 - Math.exp(-dt * 5)); burns += ((w.fire >= 0 && v > 0.45 ? 1 : 0) - burns) * (STILL ? 1 : 1 - Math.exp(-dt * 7));
+    const w = WAYS[way], k = STILL ? 1 : 1 - Math.exp(-dt * 8), v = since, joined = !STILL && v > JOIN, splash = joined && w.join(4) ? Math.max(0, 1 - (v - JOIN) * 1.1) : 0;
+    gap.forEach((g, i) => { gap[i] += ((joined && w.join(i) ? 0 : w.gap(i)) - g) * k; wall[i] += (w.wall(i) - wall[i]) * k; }); ends[0] = wall[0]; ends[1] = wall[8];
+    const inside = X.map((_, i) => (i ? wall[i - 1] : wall[0]) * (i < 9 ? wall[i] : wall[8]));
+    burns += ((w.fire >= 0 && v > 0.45 ? 1 : 0) - burns) * (STILL ? 1 : 1 - Math.exp(-dt * 7));
     X.forEach((_, i) => {
       const l = i ? gap[i - 1] : 1, r = i < 9 ? gap[i] : 1, [soup, ...parts] = pot(i, l, r, t); soups[i].setAttribute('d', soup); soups[i].style.fill = l * r < 0.5 ? ALL : ''; parts.forEach((d, k) => pots[i].children[k].setAttribute('d', d));
-      const hot = i === w.fire, stir = Math.sin(t * (hot ? 11 : 4.4 + (i % 3) * 0.7) + i * 1.9); arms[i].style.transform = `rotate(${n(stir * 9 - 4)}deg)`; at(cooks[i], `translateY(${n(hot ? -Math.abs(Math.sin(t * 8)) * 8 * burns : Math.sin(t * 2 + i) * 1.6)}px) rotate(${n(stir * 1.4)}deg)`);
-      rooms[i].style.opacity = inside[i].toFixed(2); smoke[i].style.opacity = hot ? (burns * inside[i]).toFixed(2) : 0; streams[i].style.strokeDashoffset = (pours[i] ? 1 - clamp(served * 1.3 - (i % 5) * 0.05) : 1).toFixed(3);
+      const hot = i === w.fire, stir = Math.sin(t * (hot ? 11 : 4.4 + (i % 3) * 0.7) + i * 1.9); arms[i].style.transform = `rotate(${n(stir * 9 - 4)}deg)`; at(cooks[i], `translateY(${n(hot ? -Math.abs(Math.sin(t * 8)) * 8 * burns : Math.sin(t * 2 + i) * 1.6 - splash * Math.abs(Math.sin(v * 11 + i)) * 9)}px) rotate(${n(stir * 1.4)}deg)`);
+      rooms[i].style.opacity = inside[i].toFixed(2); smoke[i].style.opacity = hot ? (burns * inside[i]).toFixed(2) : 0;
     });
     walls.forEach((g, i) => { const q = i < 9 ? wall[i] : ends[i - 9]; at(g, `translateY(${n((1 - q) * -480)}px)`); });
     fire.style.opacity = burns.toFixed(2); if (w.fire >= 0) fire.style.transform = `translate(${X[w.fire]}px, ${TOP + 16}px) scale(${n(0.74 + 0.1 * Math.sin(t * 19))}, ${(burns * (0.8 + 0.16 * Math.sin(t * 13))).toFixed(3)})`;
-    at(bowl, `translateY(${n((1 - clamp(any ? (STILL ? 1 : v * 2.2 - 0.4) : 0)) * 100)}px)`); bowl.style.opacity = any ? 1 : 0; mix.style.opacity = served.toFixed(2);
     // Four of them throw something into the one pot, one after the other.
     things.forEach((g, i) => { const who = [7, 4, 1, 8][i], q = STILL ? 0 : clamp((v - 0.3 - i * 0.62) / 0.7); g.style.opacity = way === 0 && q > 0 && q < 0.93 ? 1 : 0; at(g, `translate(${n(X[who] + 30 - q * 20)}px, ${n(236 - Math.sin(q * Math.PI) * 78 + q * q * 118)}px) rotate(${n(q * 300 + hash(i) * 60)}deg)`); });
-    const q = (i) => (STILL ? [way === 0, 0, way === 0, way === 1, way === 2, way === 3, 0][i] : [way === 0 && v > 0.5 && v < 4.7, way === 0 && v > 1.3 && v < 4.7, way === 0 && v > 2 && v < 4.7, way === 1 && v > 0.5 && v < 4.6, way === 2 && v > 0.7 && v < 4.6, way === 3 && v > 0.3 && v < 4.7, way === 3 && v > 1.4 && v < 4.7][i]); quotes.forEach((g, i) => on(g, 'data-on', q(i)));
+    const q = (i) => (STILL ? [way === 0, 0, way === 0, way === 1, way === 2, way === 3, 0, 0][i] : [way === 0 && v > 0.5 && v < 4.7, way === 0 && v > 1.3 && v < 4.7, way === 0 && v > 2 && v < 4.7, way === 1 && v > 0.5 && v < JOIN - 0.1, way === 2 && v > 0.7 && v < 4.6, way === 3 && v > 0.3 && v < 4.7, way === 3 && v > 1.4 && v < 4.7, way === 1 && v > JOIN + 0.4 && v < 5.1][i]); quotes.forEach((g, i) => on(g, 'data-on', q(i)));
   }
   show(); frame(0, 0); timeline({ el, frame });
 }

@@ -1,0 +1,53 @@
+// Moving house without a single box: a truck brings the whole house, lights on, soup on the stove, somebody still in the bath. It is set down between
+// the others, and everything goes on. Each room is something Happier finds on your computers: chats, tools, sign-ins, how it looks.
+// Truth and the limits: ../../data/moving-in.js (what comes along is found or copied, and nothing is taken away from your agents).
+import { head } from '../../scenes/markup.js';
+import { STILL, clamp, ease, lerp, press, set, timeline } from '../../scenes/scene.js';
+import { arm, arms, at, figure, stage } from './crew/parts.js';
+
+const H = 540, PLOT = 424, BED = 420, ROAD = 520;
+const win = (x, y, on) => `<path d="M${x} ${y}h34v44h-34z" fill="${on ? '#ffe3a0' : 'var(--dark)'}"/><path d="M${x + 17} ${y}v44M${x} ${y + 22}h34" stroke="var(--frame)" stroke-width="4"/>`;
+const house = (x, w, h, wall, roof, seed) => `<g transform="translate(${x} ${PLOT})"><path d="M${-w / 2} 0V${-h}h${w}V0z" fill="${wall}"/><path d="M${-w / 2 - 16} ${-h}L0 ${-h - 74}L${w / 2 + 16} ${-h}z" fill="${roof}"/>${[-h + 22, -h + 92].flatMap((y, r) => [-w / 4 - 17, w / 4 - 17].map((q, c) => win(q, y, (seed + r + c) % 3))).join('')}<path d="M-17 0v-58h34V0z" fill="var(--door)"/></g>`;
+const STREET = [[-880, 190, 210, '#d98a6a', '#8f4a3a', 1], [-650, 200, 176, '#7fa7b8', '#48606e', 2], [-420, 180, 226, '#e3c07a', '#96693a', 0], [420, 190, 190, '#a9bf8f', '#5f7350', 1], [650, 180, 226, '#d9a0a8', '#8a4d5c', 0], [880, 200, 180, '#9a95c6', '#545082', 2]].map((h) => house(...h)).join('');
+const tree = (x, k) => `<g transform="translate(${x} ${PLOT}) scale(${k})"><path d="M0 0v-46" stroke="#7a5236" stroke-width="10"/><circle cy="-72" r="36" fill="var(--leaf)"/><circle cx="-22" cy="-52" r="22" fill="var(--leaf)"/><circle cx="24" cy="-54" r="24" fill="var(--leaf)"/></g>`;
+
+/** The rooms, cut open: its name, what is in there, where it is (from the middle of the floor), and its picture. */
+const sheet = (x, y, w, c = '#fff') => `<path d="M${x} ${y}h${w}v22h-${w}z" fill="${c}"/><path d="M${x + 6} ${y + 8}h${w - 12}M${x + 6} ${y + 15}h${w - 20}" stroke="#c9bda6" stroke-width="3"/>`;
+const ROOMS = [
+  ['Your chats', 'What your agents have already saved on your computers. Look back, or carry on.', -186, -238, '#f3dfb8', `${sheet(14, 14, 44)}${sheet(66, 20, 34, '#ffe08a')}${sheet(20, 44, 34, '#bfe3dc')}<path d="M12 84h112v9H12zM22 93v23M114 93v23" fill="#a9683a" stroke="#a9683a" stroke-width="7"/><path d="M52 56h46v28H52z" fill="#2c2f45"/><path d="M57 61h36v18H57z" fill="#8fdcd6"/><path d="M34 84l4-20 10 20z" fill="#e5594d"/>`],
+  ['Still in the bath', '', 2, -238, '#bfe0e6', '<path d="M118 22v60M118 22h-24" fill="none" stroke="#9aa4b4" stroke-width="6" stroke-linecap="round"/>'],
+  ['Your tools', 'The MCP servers and skills you have set up somewhere. One press, and every agent has them.', -186, -118, '#d8c7a8', '<path d="M12 12h160v48H12z" fill="#b98a5c"/><path d="M34 20v30M34 20h-10M34 20h10" stroke="#59627a" stroke-width="7" stroke-linecap="round"/><path d="M66 22l14 28M80 22L66 50" stroke="#c94f3f" stroke-width="6" stroke-linecap="round"/><circle cx="110" cy="30" r="9" fill="none" stroke="#59627a" stroke-width="6"/><path d="M110 39v14" stroke="#59627a" stroke-width="7" stroke-linecap="round"/><path d="M138 20h22l-4 30h-14z" fill="#e0a02c"/><path d="M12 76h160v10H12zM24 86v30M160 86v30" fill="#8f5733" stroke="#8f5733" stroke-width="7"/><path d="M60 58h50v18H60z" fill="#d8443a"/><path d="M74 58v-8h22v8" fill="none" stroke="#d8443a" stroke-width="5"/>'],
+  ['Your sign-ins', 'The plans you already pay for. Your agents go on with them, and Happier sells you no tokens.', 2, -118, '#e9c9c2', '<path d="M18 20h84v9H18z" fill="#8f5733"/><g fill="none" stroke="#e0a02c" stroke-width="5"><circle cx="32" cy="40" r="7"/><path d="M32 47v20h8"/><circle cx="60" cy="40" r="7"/><path d="M60 47v24h-8"/><circle cx="88" cy="40" r="7"/><path d="M88 47v18h8"/></g><path d="M122 18h48v98h-48z" fill="#4f7d66"/><circle cx="132" cy="70" r="4" fill="#ffd34d"/><path d="M20 104h70v12H20z" fill="#b98a5c"/>'],
+];
+const PICK = [0, 2, 3], LOOK = ['How it looks', 'Your editor’s theme comes along, too. Paint it as often as you like.'], NAMES = [...PICK.map((i) => ROOMS[i][0]), LOOK[0]], SAYS = ['Nothing is packed. It stands where it stood.', ...PICK.map((i) => ROOMS[i][1]), LOOK[1], 'Moving on one day? Your conversations come with you.'], WALLS = ['#c8574a', '#3f7d9a', '#7a6fb8', '#4f8a63'];
+const you = arms('maya');
+const HOME = `<path d="M-206 0v-252h412V0z" class="mv__wall" fill="${WALLS[0]}"/>${ROOMS.map(([, , x, y, c, art]) => `<g class="mv__room" transform="translate(${x} ${y})"><path d="M0 0h184v116H0z" fill="${c}"/>${art}<path d="M0 0h184v116H0z" class="mv__dim"/></g>`).join('')}<path d="M-206-122h412M0-252V0" stroke="#fff3dd" stroke-width="7"/><path d="M-206-2h412" stroke="#8a7f70" stroke-width="9"/>
+  <g transform="translate(92 -124)" class="mv__bath"><g class="mv__you"><g transform="translate(-6 40) scale(.66)">${figure('maya', { legs: false })}<path class="mv__brush" fill="none" stroke="${you.sleeve}" stroke-width="${you.w}" stroke-linecap="round"/></g></g><path d="M-68-52h136q0 44-28 46h-80q-28-2-28-46z" fill="#fff"/><path d="M-76-56h152v10H-76z" fill="#e3e8ee"/><path d="M-44-6l-6 8M44-6l6 8" stroke="#b9c2ce" stroke-width="7" stroke-linecap="round"/><g fill="#fff"><circle cx="-46" cy="-60" r="12"/><circle cx="-26" cy="-64" r="14"/><circle cx="34" cy="-62" r="13"/><circle cx="54" cy="-58" r="10"/></g><path d="M44-74q2-10 12-10 10 0 10 9l8 2-8 5q-4 8-13 8-9-2-9-14z" fill="#ffd34d"/><circle cx="58" cy="-76" r="2" fill="#2a1d18"/></g>
+  <path d="M-236-248L0-384L236-248z" fill="#5d3a34"/><path d="M-28-292h56v36h-56z" fill="#ffe3a0"/><path d="M0-292v36" stroke="#fff3dd" stroke-width="5"/><path d="M112-372h36v64l-36-22z" fill="#a9604a"/><path d="M106-380h48v11h-48z" fill="#8f4a3a"/>`;
+const wheel = (x) => `<g transform="translate(${x} 78)"><circle r="27" fill="#26262e"/><circle r="12" fill="#b9c2ce"/><path class="mv__spin" d="M-12 0h24M0-12v24" stroke="#59627a" stroke-width="4"/></g>`;
+const TRUCK = `<path d="M-262 14h560v24h-560z" fill="#59627a"/><path d="M-262 6h482v10h-482z" fill="#8a94a8"/><path d="M228 38v-96q0-14 14-14h62q12 0 20 12l26 42q6 10 6 22v34z" fill="#ffd34d"/><path d="M254-54h46q6 0 10 7l20 33h-76z" fill="#bfe6ef"/><g transform="translate(284 -4) scale(.42)">${figure('claude', { legs: false })}</g><path d="M228-4h128v42H228z" fill="#ffd34d"/><path d="M340 6h16v12h-16z" fill="#fff6d8"/><path d="M228 38h132v12H228z" fill="#59627a"/>${[-206, -146, 150, 306].map(wheel).join('')}`;
+
+export const html = ({ id, more }) => `${head({ id, more, h2: 'Moving in?<br>Bring the whole&nbsp;house.', p: 'Happier finds what your agents already have on your computers. Bring all of it, and continue where you&nbsp;stopped.' })}
+  ${stage('mv', H, `<path d="M-1000 ${PLOT - 4}h2000v120h-2000z" class="mv__lawn"/>${STREET}${tree(-536, 0.9)}${tree(540, 1)}${tree(-770, 0.8)}${tree(768, 0.9)}<path d="M-1000 ${ROAD - 54}h2000v74h-2000z" class="mv__road"/><path d="${Array.from({ length: 20 }, (_, i) => `M${-980 + i * 100} ${ROAD - 14}h48`).join('')}" class="mv__dash"/><g class="mv__truck">${TRUCK}</g><g class="mv__home"><g class="mv__smoke" fill="var(--puff)">${'<circle r="10"/>'.repeat(3)}</g>${HOME}</g>`,
+  `<p class="mv__say" style="${at(140, 172)}">Have we moved?</p>`)}
+  <div class="mv__do"><p>${SAYS[0]}</p><div role="group" aria-label="What comes along">${NAMES.map((n) => `<button type="button" aria-pressed="false">${n}</button>`).join('')}</div></div>`;
+
+/** Seconds: it is on its way when you arrive; it stops, the house goes over to its place, the truck leaves, then the rooms one by one. At the end the truck fetches it again. */
+const STOPS = 1.5, DOWN = 2.4, LEAVES = 2.6, ROOM = 5.2, EACH = 1.9, END = ROOM + 4 * EACH + 0.6, OUT = 1.3, UP = 1.9, GONE = 3.6;
+export function mount(el) {
+  const q = (s) => el.querySelector(s), all = (s) => [...el.querySelectorAll(s)], home = q('.mv__home'), truck = q('.mv__truck'), rooms = all('.mv__room'), wall = q('.mv__wall'), say = q('.mv__say'), you_ = q('.mv__you'), brush = q('.mv__brush'), puffs = [...q('.mv__smoke').children], spins = all('.mv__spin'), line = q('.mv__do p'), buttons = all('.mv__do button'), n = (v) => v.toFixed(1);
+  let t = STILL ? 4 : 0.35, mine = -1, scene;
+  function frame(now, dt) {
+    t += dt; if (mine >= 0) t = Math.min(t, END); else if (t > END + GONE) t = 0;
+    const u = t - END, away = u > 0, drive = away ? (u < OUT ? lerp(-1180, 0, 1 - (1 - u / OUT) ** 2) : lerp(0, 1500, clamp((u - UP) / 1.5) ** 2)) : t < STOPS ? lerp(-1180, 0, 1 - (1 - clamp(t / STOPS)) ** 2) : lerp(0, 1500, clamp((t - LEAVES) / 1.5) ** 2);
+    const riding = t < STOPS || u > UP, over = away ? 1 - ease((u - OUT - 0.05) / (UP - OUT - 0.1)) : ease((t - STOPS - 0.1) / (DOWN - STOPS - 0.1)), bump = riding ? Math.abs(Math.sin(now * 13)) * 3 : 0;
+    truck.setAttribute('transform', `translate(${n(drive)} ${n(BED - bump)})`); truck.style.opacity = t > LEAVES + 1.6 && !away ? 0 : 1; spins.forEach((s) => s.setAttribute('transform', `rotate(${n(drive * 2)})`));
+    const squash = t > DOWN && t < DOWN + 0.3 ? Math.sin(((t - DOWN) / 0.3) * Math.PI) * 0.03 : 0; home.setAttribute('transform', `translate(${n(riding ? drive : 0)} ${n(lerp(BED + 6 - bump, PLOT, over) - Math.sin(over * Math.PI) * 58)}) scale(${(1 + squash).toFixed(3)} ${(1 - squash).toFixed(3)})`);
+    const at_ = mine >= 0 ? mine : t > ROOM && t < ROOM + 4 * EACH ? Math.floor((t - ROOM) / EACH) : -1, lit = at_ >= 0 && at_ < 3 ? PICK[at_] : -1; rooms.forEach((r, i) => { r.classList.toggle('is-dim', lit >= 0 && lit !== i); }); wall.style.fill = at_ === 3 ? WALLS[Math.floor(now * 1.6) % 4] : WALLS[0];
+    buttons.forEach((b, i) => { const on = String(i === at_); if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on); }); set(line, SAYS[away ? 5 : at_ + 1]); say.classList.toggle('is-on', t > DOWN + 0.35 && t < ROOM - 0.2);
+    you_.setAttribute('transform', `rotate(${n(Math.sin(now * 1.8) * 2 + (riding ? Math.sin(now * 13) * 0.8 : 0))})`); brush.setAttribute('d', arm(-you.dx, you.dy, -46 + Math.sin(now * 5) * 7, -158 + Math.cos(now * 5) * 9, you.long, -1));
+    puffs.forEach((p, i) => { const v = (now * 0.3 + i / 3) % 1; p.setAttribute('transform', `translate(${n(130 - (riding ? v * 90 : -v * 18))} ${n(-388 - v * 60)}) scale(${(0.5 + v).toFixed(2)})`); p.style.opacity = n((1 - v) * 0.8); });
+  }
+  scene = timeline({ el: q('.mv'), frame });
+  buttons.forEach((b, i) => { b.onclick = () => { mine = i; t = clamp(t, ROOM, END); line.setAttribute('aria-live', 'polite'); press(buttons, i); scene.redraw(); }; });
+}

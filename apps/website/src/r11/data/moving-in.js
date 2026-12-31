@@ -1,4 +1,4 @@
-// Moving in (/features/moving-in): bring everything, start where you stopped. Live scenes in ../scenes/moving-in: a living room rug that takes off, the app's own
+// Moving in (/features/moving-in): bring everything, continue where you stopped. Live scenes in ../scenes/moving-in: a living room rug that takes off, the app's own
 // list of earlier chats, a chess game that goes on at another table, three gardens in the thaw, season tickets on the night train, the app dipped into paint,
 // three puppets on one crossbar, and Grandma's boxes.
 // What the page may say, and where it is written: which agents' chats can be listed and searched, contributes.agents[].surfaces.externalSession in the bundled
@@ -44,7 +44,7 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Bring everything.<br>Start where you stopped.',
+    title: 'Bring everything.<br>Continue where you stopped.',
     lede: 'Your chats, your tools, your plans and your colours come along. What your agents have already is found on your computers, and nothing is taken away from&nbsp;them.',
     scene: rug.html,
     mount: rug.mount,
