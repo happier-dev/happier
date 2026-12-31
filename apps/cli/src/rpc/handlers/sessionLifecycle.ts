@@ -946,12 +946,16 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
         // person signed in here starts or resumes a Session as their own click does, without it.
         const brought = resumeContext?.requesterSessionBootstrap;
         if (brought && await startsOnInstalledSignIn(installed, brought)) resumeContext = { ...resumeContext!, requesterSessionBootstrap: undefined };
-        const lent = admittedSpawnData.type === 'resume-session' ? undefined : resumeContext?.requesterSessionBootstrap;
+        const carried = resumeContext?.requesterSessionBootstrap;
+        const lent = admittedSpawnData.type === 'resume-session' ? undefined : carried;
+        // A Run's custody ends with the Run, so another person's Session that it wakes opens on the custody kept for that Session.
+        const opensKeptCustody = foreignResume || admission && admittedSpawnData.type === 'resume-session'
+            && carried && !carried.allowNativeAccountCredentials && carried.getBoundSessionId() !== parsed.data.sessionId;
         const response = lent ? await runWithServerHttpBaseUrl(lent.serverHttpBaseUrl, () => startSessionWithOwnRequester<unknown>({
             parent: lent, context: resumeContext, isCurrent: () => lent.isCurrent(),
             unavailable: () => projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session credential unavailable'),
             start: own => params.spawnLifecycleHandler(admittedSpawnData, { ...resumeContext, requesterSessionBootstrap: own }) }))
-            : foreignResume && resumeContext ? await withRequesterSessionRuntime(admittedSpawnData, resumeContext,
+            : opensKeptCustody && resumeContext ? await withRequesterSessionRuntime(admittedSpawnData, resumeContext,
             parsed.data.sessionId!, params.requesterSessionRuntime, params.spawnLifecycleHandler, (reason, custodyRefusal) => ({
                 type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
                 errorMessage: REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS[reason],
