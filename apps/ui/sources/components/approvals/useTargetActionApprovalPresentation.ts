@@ -25,6 +25,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
+import { presentDesignBuildReview } from './designBuildReview';
 import { readSourceTaskTransitionOperandFormatter } from './sourceTaskTransitionOperandNames';
 
 const NO_TASKS: Parameters<typeof useBoardTaskItems>[1] = Object.freeze([]);
@@ -102,5 +103,6 @@ export function useTargetActionApprovalPresentation(
             },
         };
     }, [readSourceTaskMove, resolveOptions, review, taskMove, tasks]);
-    return { fieldPresentation, actionTitle: review?.actionTitle ?? null, title: review?.undeclared?.title ?? null, detail: review?.undeclared?.detail ?? null, decision: review?.decision, irreversible: review?.irreversible ?? false };
+    const buildReview = request?.designBuildReview && presentDesignBuildReview(request.designBuildReview);
+    return { fieldPresentation, actionTitle: review?.actionTitle ?? null, title: buildReview?.title ?? review?.undeclared?.title ?? null, detail: buildReview ? '' : review?.undeclared?.detail ?? null, decision: review?.decision, irreversible: review?.irreversible ?? false };
 }

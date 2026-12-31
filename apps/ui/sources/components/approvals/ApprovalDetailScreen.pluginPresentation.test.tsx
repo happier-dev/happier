@@ -155,6 +155,26 @@ it.each([undefined, 'srv_other_home'])('withholds plugin decisions when its repl
     expect(screen.findByTestId('approvals.reject')?.props.disabled).toBe(true);
 });
 
+it('names the design and everybody who could then see its pictures', async () => {
+    await account.restore({ serverIdentityId: 'srv_plugin_home', machines: [createMachineFixture({ id: 'machine-exact' })] });
+    const artifactId = await storePluginApproval(TargetActionApprovalRequestV1Schema.parse({
+        v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent' }, requestedSurface: 'agent',
+        qualifiedActionId: 'happier.design/actions/built/save', input: {}, secretInputPaths: [], inputFields: [],
+        sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
+        policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Keep pictures',
+        replayPlacement: { serverId: 'cli-A', machineId: 'machine-exact' },
+        designBuildReview: { designTitle: 'Breakfast mug', buildNumber: 1, pictureCount: 2, sizeNames: ['Desktop', 'Mobile'], readerCount: 132,
+            readers: [{ kind: 'team', name: 'Little Kiln', memberCount: 6 }, { kind: 'guest', name: 'Mia Berger' }] },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+            serverId: 'cli-A', serverIdentityId: 'srv_plugin_home', accountId: 'account-a',
+            machineId: 'machine-exact', actionId: 'action.invoke', requestId: 'design-pictures' },
+    }));
+    const text = (await renderScreen(<ApprovalDetailScreen artifactId={artifactId} serverId={account.serverId} />)).getTextContent();
+    // This harness prints text keys: the design's own question, its readers and the ones Home only counted.
+    for (const key of ['title', 'readers', 'everybodyAt', 'guest', 'more', 'detail']) expect(text).toContain(`approvals.designBuildPictures.${key}`);
+});
+
 it.each(['refused', 'lost', 'settled-success'] as const)('shows the settled plugin effect after a %s decision response without replaying it', async response => {
     await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_home', machines: [createMachineFixture({ id: 'machine-exact' })] });
     const request = TargetActionApprovalRequestV1Schema.parse({

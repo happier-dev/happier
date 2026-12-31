@@ -30,6 +30,7 @@ export type HappierApprovalFieldRow<TSource = never> =
   | Readonly<{
       kind: 'value';
       key: string;
+      /** Empty for a sentence of its own, which then reads as a quieter line. */
       label: string;
       value: string;
       /** A quieter line that finishes the value's thought (what a permission does not promise). */
@@ -489,8 +490,8 @@ export function HappierApprovalFields<TSource = never>(
                 >
                   {(resolved) => (
                     <>
-                      {text('label', resolved.label)}
-                      {withNote(row, text('value', resolved.value, isCode(row, resolved) ? styles.codeValue : undefined), resolved.note)}
+                      {resolved.label ? text('label', resolved.label) : null}
+                      {withNote(row, text('value', resolved.value, isCode(row, resolved) ? styles.codeValue : resolved.label ? undefined : styles.pageEntryValue), resolved.note)}
                     </>
                   )}
                 </ResolvedText>

@@ -47,6 +47,7 @@ import { readActionPolicyAudienceTarget } from '@/components/settings/actions/ac
 import { getActionTargetApprovalPolicy } from '@/components/settings/actions/actionSettingsTargetApproval';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { deploymentBackupCredentialLabel } from '@/components/projects/deployments/deploymentPresentation';
+import { presentDesignBuildReview } from './designBuildReview';
 import { getTranslationValue, t, tLoose } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
 import { resolveActionTitle, resolveApprovalPhrase } from '@/text/actionTitles';
@@ -377,9 +378,11 @@ export function describeApprovalActionFields(input: Parameters<typeof describePr
 }
 
 /** Immediate and retained reviews disclose the same evaluated facts with the UI's quantity formatter. */
-export function describeApprovalRequestFields(input: Parameters<typeof describeProtocolApprovalRequestFields>[0],
+export function describeApprovalRequestFields(input: Parameters<typeof describeProtocolApprovalRequestFields>[0]
+    & Partial<Pick<TargetActionApprovalRequestV1, 'designBuildReview'>>,
     environmentName?: string | null, automationName?: string | null,
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
+    if (input.designBuildReview) return presentDesignBuildReview(input.designBuildReview).fields;
     const actionId = 'actionId' in input ? input.actionId : undefined;
     const presentation = describeProtocolApprovalRequestFields(input, {
         formatFieldChoice: (key, value, agentId) => formatFieldChoice(key, value, actionId, agentId),
@@ -406,7 +409,8 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
         phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
-    if (!('actionId' in request)) return { ...admission, presentation: localizeTargetActionFields(admission.presentation) };
+    if (!('actionId' in request)) return { ...admission, presentation: request.designBuildReview
+        ? presentDesignBuildReview(request.designBuildReview).fields : localizeTargetActionFields(admission.presentation) };
     const presentation = localizeHostApprovalFieldTitles(request.actionId, admission.presentation);
     return presentation === admission.presentation ? admission : { ...admission, presentation };
 }

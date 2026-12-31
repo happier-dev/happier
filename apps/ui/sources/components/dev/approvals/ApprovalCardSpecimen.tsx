@@ -11,7 +11,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -40,12 +40,14 @@ const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
-export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'leftBehind', 'leftBehindTray', 'leftBehindWaiting', 'deletedComputer', 'startingComputer', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'questionDeclined', 'questionAnswered', 'device',
+export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'designPictures', 'designPicturesCounted', 'designPicturesMany', 'delivery', 'leftBehind', 'leftBehindTray', 'leftBehindWaiting', 'deletedComputer', 'startingComputer', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'questionDeclined', 'questionAnswered', 'device',
   'workflowReason', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonViewer',
   'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
   'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
   'homeDefaultsLeftOut', 'homeDefaultsCleared', 'teamDefaultsLeftOut', 'teamDefaultsCleared', 'groupDefaultsLeftOut',
   'homeDefaultsLeftOutSettled', 'teamDefaultsLeftOutSettled'] as const;
+/** A device without a Home still shows the scenes. */
+const SIGNED_OUT_SCOPE: ServerAccountScope = { serverId: 'dev-approval-card-home', accountId: 'dev-approval-card-account' };
 export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
@@ -371,6 +373,10 @@ function leftBehindRequests(scope: ServerAccountScope, atCall: boolean): readonl
   ];
 }
 
+/** With the Team and the guest these are the twenty readers Home names at most. */
+const MANY_READERS = ['Ada Lind', 'Ben Okafor', 'Clara Voss', 'Daniel Reyes', 'Emma Sato', 'Felix Braun', 'Greta Holm', 'Hugo Martin', 'Ida Berg',
+  'Jonas Weber', 'Kira Novak', 'Leo Rossi', 'Mara Silva', 'Noah Klein', 'Olga Petrova', 'Paul Dubois', 'Rosa Marin', 'Sam Taylor'];
+
 /** The tray's requests: one per scene, for `earlierFailures` two settled failures above a waiting one, for `several` four waiting. */
 function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): readonly OpenApprovalAttentionArtifactForSession[] {
   const entry = (id: string, approval: ApprovalRequest): OpenApprovalAttentionArtifactForSession => ({
@@ -396,6 +402,26 @@ function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): rea
     return [{ artifact: { ...createInboxApprovalArtifactFixture({ id: `dev-approval-card-${scene}`, serverId: scope.serverId,
       actionId: 'action.invoke', title: approval.summary }), header: buildTargetActionApprovalArtifactHeaderV1(approval) },
       approval }];
+  }
+  if (scene === 'designPictures' || scene === 'designPicturesCounted' || scene === 'designPicturesMany') {
+    // Pictures of what was built, about to be kept with a design that more people can open than the Session.
+    const many = scene === 'designPicturesMany';
+    const approval: TargetActionApprovalRequestV1 = { ...TargetActionApprovalRequestV1Schema.parse({
+      v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'agent', sessionId: SESSION_ID }, requestedSurface: 'agent',
+      qualifiedActionId: 'happier.design/actions/built/save', summary: 'Save what was built', secretInputPaths: [], input: {}, inputFields: [],
+      sourceCustody: { kind: 'development', registeredRootId: 'dev-root' },
+      policyFingerprint: 'b'.repeat(64), subjectFingerprint: 'a'.repeat(64),
+    }), designBuildReview: {
+      designTitle: 'Breakfast mug', buildNumber: 1, pictureCount: 2, sizeNames: ['Desktop', 'Mobile'], readerCount: many ? 150 : scene === 'designPicturesCounted' ? 4 : 2,
+      // Some readers the person who asks may not see by name: they are only counted.
+      readers: scene === 'designPicturesCounted' ? [{ kind: 'person', name: 'Ada Lind' }, { kind: 'team', name: 'Little Kiln', memberCount: 6 },
+        { kind: 'person', name: null, memberCount: 1 }, { kind: 'team', name: null, memberCount: 4 }]
+        : [{ kind: 'team', name: 'Little Kiln', memberCount: 6 }, { kind: 'guest', name: 'Mia Berger' },
+          ...(many ? MANY_READERS.map(name => ({ kind: 'person' as const, name })) : [])],
+    } };
+    return [{ artifact: { ...createInboxApprovalArtifactFixture({ id: `dev-approval-card-${scene}`, serverId: scope.serverId,
+      actionId: 'action.invoke', title: approval.summary }), header: buildTargetActionApprovalArtifactHeaderV1(approval) }, approval }];
   }
   if (scene === 'delivery') return deliveryRequests(scope);
   if (scene === 'leftBehind') return leftBehindRequests(scope, true);
@@ -448,11 +474,11 @@ function useSpecimenTranscriptSource(agentState: AgentState | null): SessionTran
 export function ApprovalCardSpecimen(
   props: Readonly<{ scene: ApprovalCardScene; roomPx: number }>,
 ) {
-  const scope = useActiveServerAccountScope();
+  const scope = useActiveServerAccountScope() ?? SIGNED_OUT_SCOPE;
   const { height: windowHeight } = useWindowDimensions();
   const source = useSpecimenTranscriptSource(props.scene === 'question' ? QUESTION_AGENT_STATE : null);
   React.useEffect(() => {
-    if (!scope || !['projectCommand', 'spawnHere', 'spawnNoAgent'].includes(props.scene) && !readPolicyDefaultsScene(props.scene, scope.serverId)) return;
+    if (!['projectCommand', 'spawnHere', 'spawnNoAgent'].includes(props.scene) && !readPolicyDefaultsScene(props.scene, scope.serverId)) return;
     const machines = Object.values(storage.getState().machines);
     void publishMachineInventoryForTest(scope, [...machines.filter(machine => machine.id !== SCRIPT_MACHINE.id), SCRIPT_MACHINE]);
   }, [props.scene, scope]);
@@ -462,7 +488,7 @@ export function ApprovalCardSpecimen(
     return computer !== undefined && (computer.revokedAt === 2) === (props.scene === 'deletedComputer');
   });
   React.useEffect(() => {
-    if (!scope || hasRunComputer || props.scene !== 'deletedComputer' && props.scene !== 'startingComputer') return;
+    if (hasRunComputer || props.scene !== 'deletedComputer' && props.scene !== 'startingComputer') return;
     const machines = Object.values(storage.getState().machines).filter(machine => machine.id !== RUN_COMPUTER.id);
     const computer = props.scene === 'deletedComputer' ? { ...RUN_COMPUTER, revokedAt: 2 }
       : { ...RUN_COMPUTER, managedInputRuntime: { state: 'starting', nativeReady: false, wakeState: 'starting' } } as const;
@@ -470,7 +496,7 @@ export function ApprovalCardSpecimen(
   }, [props.scene, scope, hasRunComputer]);
   React.useEffect(() => {
     // The Project reads by the label the person gave it, beside the Account's own Projects.
-    if (!props.scene.startsWith('project') || props.scene === 'projectCommand' || !scope) return;
+    if (!props.scene.startsWith('project') || props.scene === 'projectCommand') return;
     const current = readCurrentProjectAccountRows(storage.getState());
     const organization = { key: { kind: 'project-organization' as const, serverId: scope.serverId, projectKey: PROFILE_PROJECT_KEY },
       revision: 1, value: { label: PROFILE_PROJECT_LABEL } };
@@ -483,7 +509,7 @@ export function ApprovalCardSpecimen(
   }, [props.scene, scope]);
   React.useEffect(() => {
     // `workflowReasonUnnamed` leaves its Run unread, as on a device that can't open it.
-    if (REASON_SOURCES[props.scene] === undefined || props.scene === 'workflowReasonUnnamed' || !scope) return;
+    if (REASON_SOURCES[props.scene] === undefined || props.scene === 'workflowReasonUnnamed') return;
     storage.getState().applyWorkflowRunListPage({ windowId: 'account:dev-approval-card', mode: 'replace', nextCursor: null, metadataByRunId: {},
       runs: [createWorkflowRunSummaryFixture({ id: REASON_RUN_ID, state: 'running',
         ownerAccountId: props.scene === 'workflowReasonViewer' ? 'dev-other-account' : scope.accountId,
@@ -495,11 +521,10 @@ export function ApprovalCardSpecimen(
     readonly OpenApprovalAttentionArtifactForSession[]
   >(
     () =>
-      scope ? sceneRequests(props.scene, scope) : [],
+      sceneRequests(props.scene, scope),
     [props.scene, scope],
   );
-  const principalNames = React.useMemo(() => scope ? { serverId: scope.serverId, names: POLICY_PRINCIPAL_NAMES } : null, [scope]);
-  if (!scope) return null;
+  const principalNames = React.useMemo(() => ({ serverId: scope.serverId, names: POLICY_PRINCIPAL_NAMES }), [scope]);
   return (
     <View style={styles.page} testID="dev-approval-card">
       <View style={styles.tray}>
