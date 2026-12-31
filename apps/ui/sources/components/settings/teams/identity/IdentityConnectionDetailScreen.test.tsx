@@ -248,6 +248,18 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(harness.requestsFor(groupsPath)).toHaveLength(reads + 1);
     });
 
+    it('asks for the connection to be enabled before a Group can be mapped', async () => {
+        connection = teamIdentityConnectionFixture({ enabled: false, firstEnabledAt: null, state: 'disabled' });
+        const screen = await renderDetail();
+        expect(screen.findByTestId('identity-group-map-existing')?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain(t('identityAdministration.mapAfterEnable'));
+
+        connection = teamIdentityConnectionFixture({ revision: 2 });
+        await publishConnection();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-group-map-existing')?.props.disabled).toBe(false));
+        expect(screen.getTextContent()).not.toContain(t('identityAdministration.mapAfterEnable'));
+    });
+
     it('gives every Team identity restriction field its translated accessible name', async () => {
         const screen = await renderDetail();
 

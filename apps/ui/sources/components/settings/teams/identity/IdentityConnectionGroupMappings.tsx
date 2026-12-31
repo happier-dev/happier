@@ -26,6 +26,8 @@ export const IdentityConnectionGroupMappings = React.memo(function IdentityConne
     scope: Parameters<typeof createIdentityAdministrationClient>[0];
     address: TeamAddress;
     connectionId: string;
+    /** The Home maps Groups only on a connection that is enabled. */
+    connectionEnabled: boolean;
     archived?: boolean;
     mutationsAvailable: boolean;
     requestApproval: (registration: ActionApprovalRegistration) => void;
@@ -36,6 +38,7 @@ export const IdentityConnectionGroupMappings = React.memo(function IdentityConne
         }),
         [props.requestApproval, props.scope.accountId, props.scope.serverId],
     );
+    const canMap = props.mutationsAvailable && props.connectionEnabled;
     const readFailureAction = useTeamReadFailureAction(props.address);
     const [externalGroupId, setExternalGroupId] = React.useState('');
     const [choosingTarget, setChoosingTarget] = React.useState(false);
@@ -139,10 +142,10 @@ export const IdentityConnectionGroupMappings = React.memo(function IdentityConne
             </ItemGroup></SettingAnchor>
             <ItemGroup title={t('identityAdministration.chooseGroup')}>
                 <SettingRow setting={TEAM_IDENTITY_CONNECTION_SETTINGS.settings.externalGroupId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="identity-external-group-id" accessibilityLabel={t('identityAdministration.directoryGroups')} value={externalGroupId} editable={!props.archived} onChangeText={setExternalGroupId} autoCapitalize="none" />} />
-                <SettingRow setting={TEAM_IDENTITY_CONNECTION_SETTINGS.settings.mapExisting} testID="identity-group-map-existing" selected={choosingTarget} loading={pending === 'create'} disabled={pending !== null || !props.mutationsAvailable} onPress={() => setChoosingTarget((value) => !value)} showChevron={false} />
+                <SettingRow setting={TEAM_IDENTITY_CONNECTION_SETTINGS.settings.mapExisting} testID="identity-group-map-existing" subtitle={props.connectionEnabled ? undefined : t('identityAdministration.mapAfterEnable')} selected={choosingTarget} loading={pending === 'create'} disabled={pending !== null || !canMap} onPress={() => setChoosingTarget((value) => !value)} showChevron={false} />
                 {choosingTarget && nativeGroups.status === 'loading' && nativeGroups.rows.length === 0 ? <SurfaceStateCard testID="identity-group-native-loading" kind="loading" size="line" title={t('common.loading')} /> : null}
                 {choosingTarget && nativeGroups.isCurrent && nativeGroups.rows.length === 0 ? <SurfaceStateCard testID="identity-group-native-empty" kind="empty" size="line" title={t('teams.groups.emptyTitle')} /> : null}
-                {choosingTarget ? nativeGroups.rows.map((group) => <Item key={group.id} testID={`identity-group-native-target:${group.id}`} title={openedGroupDisplayNames.get(group.id) ?? t('common.unavailable')} subtitle={t('teams.groups.memberCount', { count: group.memberCount })} disabled={pending !== null || !props.mutationsAvailable || !nativeGroups.isCurrent} onPress={() => void bind(group.id)} showChevron={false} />) : null}
+                {choosingTarget ? nativeGroups.rows.map((group) => <Item key={group.id} testID={`identity-group-native-target:${group.id}`} title={openedGroupDisplayNames.get(group.id) ?? t('common.unavailable')} subtitle={t('teams.groups.memberCount', { count: group.memberCount })} disabled={pending !== null || !canMap || !nativeGroups.isCurrent} onPress={() => void bind(group.id)} showChevron={false} />) : null}
                 {choosingTarget && nativeGroups.error && !groupSignInFailureAlreadyShown ? <SurfaceStateCard testID="identity-group-native-error" kind="error" size="line" title={teamReadFailureLabel(nativeGroups.error)} action={readFailureAction(nativeGroups.error, { testIDPrefix: 'identity-group-native', reloadsFirstPage: true, onPress: () => void nativeGroups.reload() })} /> : null}
                 {choosingTarget && nativeGroups.hasMore && nativeGroups.status !== 'loading' && !nativeGroups.error ? <Item title={t('identityAdministration.loadMore')} loading={nativeGroups.status === 'loading_more'} disabled={nativeGroups.status === 'loading_more'} onPress={() => void nativeGroups.loadMore()} showChevron={false} /> : null}
             </ItemGroup>
