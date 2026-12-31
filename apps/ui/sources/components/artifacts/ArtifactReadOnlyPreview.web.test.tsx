@@ -7,6 +7,7 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } fr
 import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { darkTheme } from '@/theme';
+import * as mapPresentation from '@happier-dev/plugin-ui/presentation';
 
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview.web';
 import { resolveArtifactReadOnlyViewer } from './artifactReadOnlyViewer.web';
@@ -67,6 +68,7 @@ it('opens an owned Design Work with readable viewer chrome in the dark app theme
 });
 
 it('opens a declared Workflow viewer and falls back for unrecognized kinds and unreadable content', async () => {
+    const layout = vi.spyOn(mapPresentation, 'buildHappierWorkMap');
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -99,6 +101,7 @@ it('opens a declared Workflow viewer and falls back for unrecognized kinds and u
         await render(artifact);
         await vi.waitFor(() => expect(host.querySelector('[data-testid="workflow-preview"]')?.textContent ?? host.textContent).toContain('Approve the release'));
         expect(host.textContent).not.toContain('Generic artifact preview');
+        expect(layout).toHaveBeenCalledTimes(1);
 
         await render({ ...artifact, id: 'ordinary', rawHeader: { kind: 'doc' } });
         expect(host.textContent).toBe('Generic artifact preview');
@@ -106,6 +109,7 @@ it('opens a declared Workflow viewer and falls back for unrecognized kinds and u
         await render({ ...artifact, body: 'broken payload', bodyVersion: 2 });
         await vi.waitFor(() => expect(host.textContent).toBe('Generic artifact preview'));
     } finally {
+        layout.mockRestore();
         await act(async () => root.unmount());
         vi.unstubAllGlobals();
         host.remove();
