@@ -136,6 +136,13 @@ describe('QA tests', () => {
             expect((await rows({ ...fixture, runs: { setup, pay: [run('passed', 'succeeded', 5), run('red', 'failed', 60)] } })).rows).toEqual(needs.slice(0, 1));
         });
 
+        it('opens the newest failed Run of a problem that several tests share', async () => {
+            const fixture = { projects: [], saved: [savedRow('basket', 'Basket', 'test'), savedRow('pay', 'Pay', 'test')],
+                results: { older: red(60, { missingControl: checkout }), newer: red(5, { missingControl: checkout }) },
+                runs: { basket: run('older', 'failed', 60), pay: run('newer', 'failed', 5) } };
+            expect((await rows(fixture)).rows).toEqual([{ tests: ['Basket', 'Pay'], runIds: ['newer', 'older'], outcome: 'failed', missingControl: checkout }]);
+        });
+
         it('counts a suite and its own red test once, and takes a test away that passed by itself since', async () => {
             const suite = { purpose: 'suite', outcome: 'failed', errorCode: 'workflow_tests_failed', at: at(60),
                 memberResults: [{ ...member('pay', 'failed', 60), missingControl: checkout }, member('refund', 'passed', 60)] };

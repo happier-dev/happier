@@ -151,7 +151,7 @@ export type QaNeedsYouRow = Readonly<{
     project: QaTest['project'];
     /** Every test this one problem stopped. */
     tests: readonly QaTest[];
-    /** The Runs to open, each at its first failed step; one per test unless a suite ran several. */
+    /** The Runs to open, newest first and each at its first failed step; one per test unless a suite ran several. */
     runs: readonly QaVerdictRun[];
 }> & Pick<QaVerdict, 'outcome' | 'errorCode' | 'failedStepTitle' | 'missingControl'>;
 
@@ -192,6 +192,7 @@ export function listQaNeedsYou(
     merge(saved?.byKey);
     for (const project of repository?.values() ?? []) merge(project.byKey);
     const rows = new Map<string, QaNeedsYouRow>();
+    const endedAt = new Map<string, number>();
     for (const test of tests) {
         const verdict = newest.get(test.key);
         if (!verdict || !isRed(verdict.outcome)) continue;
@@ -205,6 +206,7 @@ export function listQaNeedsYou(
             const problem = missingControl ? JSON.stringify([project?.key ?? QA_SAVED_GROUP, missingControl], sortedKeys) : test.key;
             if (seenProblems.has(problem)) continue;
             seenProblems.add(problem);
+            endedAt.set(run.runId, Date.parse(verdict.at));
             const row = rows.get(problem);
             rows.set(problem, row ? { ...row, tests: [...row.tests, test], runs: row.runs.some(({ runId }) => runId === run.runId) ? row.runs : [...row.runs, run] }
                 : { key: problem, project, tests: [test], runs: [run], outcome, errorCode, failedStepTitle, missingControl });
@@ -212,7 +214,8 @@ export function listQaNeedsYou(
     }
     const complete = saved?.complete === true
         && overview.projects?.value?.every(project => repository?.get(project.key)?.complete === true) === true;
-    return { rows: [...rows.values()], complete };
+    const byNewest = (left: QaVerdictRun, right: QaVerdictRun) => endedAt.get(right.runId)! - endedAt.get(left.runId)!;
+    return { rows: [...rows.values()].map(row => ({ ...row, runs: [...row.runs].sort(byNewest) })), complete };
 }
 
 /** The page of the Workflow behind a test, on the Home this page is open for. */
