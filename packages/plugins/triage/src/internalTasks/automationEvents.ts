@@ -137,7 +137,7 @@ type ReadinessIndex = {
   dependents: Map<string, Set<string>>;
 };
 
-function updateReadinessIndex(index: ReadinessIndex, taskId: string, item?: { task: Task; ownerAccountId: string }): boolean | undefined {
+function updateReadinessIndex(index: ReadinessIndex, taskId: string, item?: { task: Task; ownerAccountId: string; ready: boolean | undefined }): boolean | undefined {
   const previous = index.tasks.get(taskId);
   const dependencies = new Set(item === undefined ? [] : (item.task.blockedBy ?? []).flatMap(blocker => {
     const address = readTaskBlockerAddressV1(blocker, item.ownerAccountId);
@@ -154,7 +154,7 @@ function updateReadinessIndex(index: ReadinessIndex, taskId: string, item?: { ta
   }
   if (item === undefined) index.tasks.delete(taskId);
   else {
-    const ready = item.task.readiness?.ready;
+    const { ready } = item;
     index.tasks.set(taskId, { ...(ready === undefined ? {} : { ready }), dependencies, ...(parent === undefined ? {} : { parent }) });
     for (const blocker of dependencies) {
       if (previous?.dependencies.has(blocker)) continue;
@@ -283,8 +283,11 @@ export function createTaskEventSourceAdapter(
       state.pending = new Set();
       let list: Awaited<ReturnType<typeof readOwnedTaskAutomationInventory>>;
       try {
-        list = await readOwnedTaskAutomationInventory(context, full || accountId === undefined ? {} : {
-          selection: { kind: 'ids', tasks: [...pending].map(taskId => ({ ownerAccountId: accountId, taskId })) },
+        list = await readOwnedTaskAutomationInventory(context, {
+          ...(event === taskReady ? { includeAutomationReadiness: true as const } : {}),
+          ...(full || accountId === undefined ? {} : {
+            selection: { kind: 'ids' as const, tasks: [...pending].map(taskId => ({ ownerAccountId: accountId, taskId })) },
+          }),
         });
         if (list.scope.serverId !== config.serverId || (accountId !== undefined && list.scope.accountId !== accountId)) {
           throw new PluginError({ code: 'task_scope_mismatch' });
@@ -302,11 +305,13 @@ export function createTaskEventSourceAdapter(
       const present = new Set(unavailable.map(task => task.taskId));
       const markers = new Map<string, string>();
       const ownerAccountId = list.scope.accountId;
+      const manualOnly = new Set(list.manualStartOnlyTasks.map(task => task.taskId));
       for (const item of list.todos) {
         present.add(item.id);
+        const ready = item.readiness === undefined ? undefined : item.readiness.ready && !manualOnly.has(item.id);
         const oldParent = state.readiness?.tasks.get(item.id)?.parent;
         const previous = state.readiness === undefined ? undefined
-          : updateReadinessIndex(state.readiness, item.id, { task: item, ownerAccountId });
+          : updateReadinessIndex(state.readiness, item.id, { task: item, ownerAccountId, ready });
         if (!full && state.readiness && item.parentId !== undefined) {
           const parent = buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: item.parentId });
           if (parent !== oldParent) {
@@ -320,9 +325,9 @@ export function createTaskEventSourceAdapter(
           if (item.about === undefined) fact = { occurredAt: item.createdAt, version: 0 };
         }
         else if (event === taskLabeled) {
-          if (!workExisting || (item.state === 'unstarted' && item.readiness?.ready === true)) fact = item.labelChange;
+          if (!workExisting || (item.state === 'unstarted' && ready === true)) fact = item.labelChange;
         } else {
-          if (item.readiness?.ready) {
+          if (ready) {
             if (previous === false) fact = { occurredAt: receivedAt, version: item.version ?? 0 };
             else if (accountId !== undefined && previous === undefined && item.createdAt > config.observingSince) {
               fact = { occurredAt: item.createdAt, version: item.version ?? 0 };

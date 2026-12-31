@@ -27,6 +27,7 @@ export const taskSubjectKinds = {
 
 type OwnedTaskAutomationInventory = Pick<TaskList, 'scope' | 'todos'> & Readonly<{
   unavailableTasks: NonNullable<TaskList['unavailableTasks']>;
+  manualStartOnlyTasks: NonNullable<TaskList['manualStartOnlyTasks']>;
 }>;
 
 type TaskInventoryContext = Pick<PluginAccountActionContext, 'signal'> & Readonly<{
@@ -46,6 +47,7 @@ export async function readOwnedTaskAutomationInventory(
     scope,
     todos: list.todos.filter(task => (task.ownerAccountId ?? scope.accountId) === scope.accountId),
     unavailableTasks: list.unavailableTasks?.filter(task => task.ownerAccountId === scope.accountId) ?? [],
+    manualStartOnlyTasks: list.manualStartOnlyTasks?.filter(task => task.ownerAccountId === scope.accountId) ?? [],
   };
 }
 

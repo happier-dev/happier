@@ -216,6 +216,24 @@ describe('Task event source', () => {
     } finally { vi.useRealTimers(); await f.dispose(); }
   });
 
+  it('skips an ended Work attempt when its saved Task could be taken again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = await observeFixture('task-ready');
+    try {
+      expect(await f.observe()).toEqual([]);
+      vi.setSystemTime(Date.now() + 1_000);
+      const tasks = [{ id: 'open', title: 'Build' },
+        { id: 'stopped', title: 'Test', endedAttempt: { sessionId: 'stopped-worker', runId: 'run' } }];
+      const saved = await f.execute('tasks.internal.create', { plan: {
+        source: { kind: 'session_work', id: 'work' }, sessionId: 'lead', tasks,
+      } });
+      if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+      const [open, stopped] = saved.tasks.map(task => task.taskId);
+      await f.notify(`todo.${open}`, `todo.${stopped}`);
+      expect((await f.observe()).map(event => event.payload.task.taskId)).toEqual([open]);
+    } finally { vi.useRealTimers(); await f.dispose(); }
+  });
+
   it('rechecks descendants after a grandparent hold, a move, and Allow', async () => {
     const f = await observeFixture('task-ready', async fixture => {
       await fixture.create('job', { title: 'Job' });
