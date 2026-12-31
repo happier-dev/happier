@@ -166,13 +166,13 @@ export async function listDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInp
 }
 
 async function projectDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInput, context: DiscussionContext,
-    includeTaskAudienceActors = false): Promise<DiscussionAccessGrantsListResponseV1> {
+    reviewsAudience = false): Promise<DiscussionAccessGrantsListResponseV1> {
     const storedGrants = await tx.discussionGrant.findMany({ where: { discussionId: input.discussionId }, include: {
         team: { select: { name: true } }, teamGroup: { select: { name: true, teamId: true } },
     } });
     const { accountGrants: accounts, teamGrants: teams, groupGrants: groups } = projectResourceGrantRows(storedGrants);
     const directlySharedAccountIds = accounts.map(row => row.accountId);
-    if (includeTaskAudienceActors) directlySharedAccountIds.push(...taskDiscussionNamedReaderIds(new Set(context.audienceAccountIds), context.taskAudienceGrantFacts));
+    if (reviewsAudience) directlySharedAccountIds.push(...taskDiscussionNamedReaderIds(new Set(context.audienceAccountIds), context.taskAudienceGrantFacts));
     const actorsByAccountId = await projectDiscussionRosterActorsInTx(tx, input.discussionId, context, directlySharedAccountIds);
     const accountActors = [...actorsByAccountId.values()];
     const grantRows: DiscussionAccessGrantsListResponseV1['grants'] = [
@@ -189,9 +189,13 @@ async function projectDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInput, 
             createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: { name: null },
             groupName: projectTeamGroupNameForRecipient({ serialized: row.teamGroup.name, recipientAccountId: input.actorAccountId }) })),
     ];
-    const grants = context.storageMode === 'e2ee' && context.explicitGrantFacts && mayManageResourceGrants(context.access)
-        ? await projectResourceGrantRecipientReadiness(context.access, context.explicitGrantFacts, grantRows,
-            audience => readDiscussionRecipientFactsInTx(tx, input.discussionId, audience))
+    // Whoever posts reads whose words they reach, so also which invited people can't open it. How many in a Team or
+    // Group can't stays with who manages access.
+    const counted = context.storageMode !== 'e2ee' || !context.explicitGrantFacts ? 0
+        : mayManageResourceGrants(context.access) ? grantRows.length : reviewsAudience ? accounts.length : 0;
+    const grants = counted > 0 && context.explicitGrantFacts
+        ? [...await projectResourceGrantRecipientReadiness(context.access, context.explicitGrantFacts, grantRows.slice(0, counted),
+            audience => readDiscussionRecipientFactsInTx(tx, input.discussionId, audience)), ...grantRows.slice(counted)]
         : grantRows;
     return { discussionId: input.discussionId, ownerAccountId: context.ownerAccountId,
         access: context.access.level, accountActors, grants };

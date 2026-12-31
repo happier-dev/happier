@@ -2891,7 +2891,7 @@ function DiscussionAudienceReview(props: Readonly<{ audience: DiscussionReviewed
     const { audience } = props;
     return <View testID="session-discussion-audience-review" style={styles.audienceReview}>
         {audience.status === 'ready' ? <Text testID="session-discussion-audience-review-readers" accessibilityLiveRegion="polite" style={styles.meta}>
-            {describeDiscussionAudience(audience.preview, props.viewerAccountId)}</Text>
+            {describeDiscussionAudience(audience.preview, props.viewerAccountId, audience.cannotOpen)}</Text>
             : audience.status === 'unavailable' ? <Text accessibilityLiveRegion="polite" style={styles.meta}>{t('session.collaboration.discussion.reviewedAudience.unavailable')}</Text> : null}
         <View style={styles.audienceReviewActions}>
             {audience.status === 'unavailable'

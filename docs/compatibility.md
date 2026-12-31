@@ -8060,6 +8060,12 @@ requests may omit the field. A client that needs the reviewed preview blocks
 a new return when an older Home cannot provide it. A committed post can
 still be recovered by its original sender and local ID.
 
+Beside the audience preview, the existing optional `grants[].readiness` says who
+can't open an encrypted Discussion. A caller who manages access gets it for every
+grant; a caller who can only post gets it for invited Accounts, not for Teams or
+Groups. An older Home leaves it out, and the App then names everybody as a reader.
+The reviewed receipt covers people who can't open the Discussion yet.
+
 For Account encryption conversion, a managed Task discussion inventory entry
 identifies its Task KV key. Ordinary Discussion entries keep their recipient
 census. The converting client opens and wraps keys locally and submits the

@@ -50,7 +50,7 @@ export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | n
     const editions = draft?.returnedEditions;
     return React.useMemo(() => discussionId === null ? null : {
         discussionTitle: title ?? t('session.collaboration.discussion.encryptedTitle'),
-        readers: audience.status === 'ready' && accountId ? describeDiscussionAudience(audience.preview, accountId) : null,
+        readers: audience.status === 'ready' && accountId ? describeDiscussionAudience(audience.preview, accountId, audience.cannotOpen) : null,
         homeReadable: audience.status === 'ready' && audience.preview.homeReadable,
         draftUnavailable: editions === null,
         loading: audience.status === 'loading' || !repository && supportResolving,

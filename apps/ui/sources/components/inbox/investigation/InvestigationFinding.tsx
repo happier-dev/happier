@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { describeDiscussionAudience } from '@/components/discussions/discussionAudience';
+import { describeDiscussionAudience, readDiscussionUnableReaders } from '@/components/discussions/discussionAudience';
 import { QuestionKeptPicture } from '@/components/tools/renderers/workflow/QuestionAnswerMedia';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
@@ -70,7 +70,8 @@ export function InvestigationFinding(props: Readonly<{ message: FindingMessage; 
         for (const position of posts.split(',').map(Number)) void review.reviewDiscussion(position, abort.signal).then(outcome => {
             if (abort.signal.aborted || outcome?.kind !== 'succeeded') return;
             const preview = outcome.value.audiencePreview;
-            if (preview?.reviewedAudience) setAudiences(current => new Map(current).set(position, describeDiscussionAudience(preview, viewer)));
+            const cannotOpen = readDiscussionUnableReaders(outcome.value);
+            if (preview?.reviewedAudience) setAudiences(current => new Map(current).set(position, describeDiscussionAudience(preview, viewer, cannotOpen)));
         }, () => {});
         return () => abort.abort();
     }, [posts, review, viewer]);

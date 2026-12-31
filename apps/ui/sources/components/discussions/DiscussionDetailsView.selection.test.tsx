@@ -3570,6 +3570,44 @@ describe('DiscussionDetailsView selection', () => {
     expect(repositoryPost).toHaveBeenLastCalledWith(expect.objectContaining({ reviewedAudience: 'seen-once' }));
   });
 
+  it('names apart who cannot open an encrypted Discussion, and still sends', async () => {
+    const summary = (readyCount: number, plain_account = 0, encryption_setup_required = 0) => ({ readyCount, pendingCount: 0,
+      unavailableCounts: { plain_account, encryption_setup_required, encryption_inconsistent: 0 } });
+    const grant = (principal: object, name: string, readiness?: object) => ({ principal, accessLevel: 'edit', createdByAccountId: 'viewer',
+      createdAt: 1, display: { name }, ...(readiness ? { readiness } : {}) });
+    const account = (id: string, readiness?: object) => grant({ kind: 'account', accountId: id }, id, readiness);
+    const answer = (names: readonly string[], grants: readonly object[]) => async (id: string, signal?: AbortSignal, includeAudience?: true) => {
+      const base = await readers('seen-once', names)(id, signal, includeAudience);
+      return { ...base, value: DiscussionParticipantsListResponseV1Schema.parse({ ...base.value, grants }) };
+    };
+    const shows = async (names: readonly string[], grants: readonly object[]) => {
+      readParticipants.mockReset().mockImplementation(answer(names, grants));
+      const screen = await renderScreen(<DiscussionDetailsView active
+        target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+      await act(async () => { (composerProps.current?.onCarriesMaterialChange as (carries: boolean) => void)(true); });
+      const text = screen.getTextContent();
+      expect(composerProps.current?.isSendDisabled).toBe(false);
+      await screen.unmount();
+      return text;
+    };
+
+    const mixed = await shows(['Pasqual', 'nora_kiln'], [account('Pasqual', summary(1)), account('nora_kiln', summary(0, 1)),
+      grant({ kind: 'team', teamId: 'crew' }, 'Shop crew', summary(2, 0, 1))]);
+    expect(mixed).toContain('Visible to Pasqual and anyone who joins the Team later. nora_kiln and some people in Shop crew can’t open this Discussion yet');
+    expect(mixed).toContain('Can’t open it: uses Home-managed storage');
+    expect(mixed).toContain('Can’t open it until they finish encryption setup');
+
+    // Nobody but the writer can read it by now.
+    expect(await shows(['nora_kiln'], [account('nora_kiln', summary(0, 1))]))
+      .toContain('Visible to only you. nora_kiln can’t open this Discussion yet');
+    expect(await shows(['Pasqual'], [account('Pasqual', summary(1)), grant({ kind: 'team', teamId: 'crew' }, 'Shop crew', summary(2, 1))]))
+      .toContain('Visible to Pasqual. Some people in Shop crew can’t open this Discussion yet');
+    // A key that is still on its way arrives by itself, and an older Home says nothing about it.
+    const waiting = await shows(['Pasqual', 'Lena'], [account('Pasqual', { ...summary(0), pendingCount: 1 }), account('Lena')]);
+    expect(waiting).toContain('Visible to Pasqual, Lena');
+    expect(waiting).not.toContain('can’t open');
+  });
+
   it('sends nothing to somebody added in between, and lets the same post go out once its readers were reviewed again', async () => {
     readParticipants.mockReset().mockImplementation(readers('seen-again', ['Pasqual', 'Lena']));
     failedPost('discussion_audience_changed', 'retry');

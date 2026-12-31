@@ -2643,6 +2643,26 @@ describe("Artifact document grants (real SQLite)", () => {
             expect(readerView.json().grants.every((row: Record<string, unknown>) => !('readiness' in row))).toBe(true);
             expect((await app.inject({ method: 'GET', url: route,
                 headers: { ...protocolHeaders, 'x-test-user-id': outsider.id } })).statusCode).toBe(404);
+
+            // A copy in the older format still opens a personal document. A Team's own document is never read with one.
+            const content = new Uint8Array(awaitingSetup.contentPublicKey!);
+            await db.artifactKeyEnvelope.create({ data: { artifactId: artifact.id, recipientAccountId: awaitingSetup.id,
+                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: content,
+                    randomBytes: tweetnacl.randomBytes }), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(content) } });
+            const olderCopy = async (managerId: string) => {
+                const read = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`,
+                    headers: { ...protocolHeaders, 'x-test-user-id': awaitingSetup.id } });
+                const shown = await app.inject({ method: 'GET', url: route, headers: { ...protocolHeaders, 'x-test-user-id': managerId } });
+                expect(shown.statusCode, shown.body).toBe(200);
+                const grant = shown.json().grants.find((row: { principal: { accountId?: string } }) => row.principal.accountId === awaitingSetup.id);
+                return { reads: read.statusCode === 200, readyCount: grant.readiness.readyCount, setup: grant.readiness.unavailableCounts.encryption_setup_required };
+            };
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id, accountId: awaitingSetup.id,
+                accessLevel: 'view', createdByAccountId: owner.id } });
+            expect(await olderCopy(owner.id)).toEqual({ reads: true, readyCount: 1, setup: 0 });
+            await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: reader.id }, data: { role: 'owner' } });
+            await db.artifact.update({ where: { id: artifact.id }, data: { accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'e2ee' } });
+            expect(await olderCopy(reader.id)).toEqual({ reads: false, readyCount: 0, setup: 1 });
         });
     });
 

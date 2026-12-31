@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1, sealResourceRecipientKeyEnvelopesV1, summarizeResourceRecipientReadinessV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionLeaveResponseV1Schema } from "@happier-dev/protocol/discussions/access";
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { db } from "@/storage/db";
@@ -36,7 +38,7 @@ describe("Discussion grant service (SQLite)", () => {
     let harness: LightSqliteHarness;
     const authentication = createPresentUserSessionAccessAuthentication();
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-discussion-access-", initAuth: false });
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-discussion-access-", initAuth: false, initEncrypt: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -143,6 +145,48 @@ describe("Discussion grant service (SQLite)", () => {
             expect(DiscussionAccessGrantsListResponseV1Schema.parse(readerView.json()).grants)
                 .toEqual([expect.not.objectContaining({ readiness: expect.anything() })]);
             expect((await readGrants(outsider.accountId)).statusCode).toBe(404);
+
+            // Whoever posts reads who among the invited people can't open it; the Team's counts stay with who manages access.
+            const homeManaged = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await makeShareEligibleForTest(owner.accountId, [homeManaged.id, member.accountId]);
+            for (const accountId of [homeManaged.id, member.accountId]) {
+                expect(await setDiscussionGrant({ actorAccountId: owner.accountId, discussionId, authentication,
+                    request: { principal: { kind: 'account', accountId }, accessLevel: 'edit' } })).toMatchObject({ ok: true });
+            }
+            const readAudience = async (accountId: string, accept?: string) => {
+                const response = await app.inject({ method: "GET", url: DISCUSSION_HTTP_PATHS_V1.participants.replace(":discussionId", discussionId),
+                    headers: { "x-test-user-id": accountId, "x-happier-account-stored-content-protocol": "2", ...(accept ? { accept } : {}) } });
+                expect(response.statusCode, response.body).toBe(200);
+                return DiscussionParticipantsListResponseV1Schema.parse(response.json()).grants;
+            };
+            const summary = (readyCount: number, plain_account = 0, encryption_setup_required = 0) => ({ readyCount, pendingCount: 0,
+                unavailableCounts: { plain_account, encryption_setup_required, encryption_inconsistent: 0 } });
+            const shown = (grants: Awaited<ReturnType<typeof readAudience>>) => new Map(grants.map(grant =>
+                [grant.principal.kind === 'account' ? grant.principal.accountId : grant.principal.kind, grant.readiness]));
+            expect(shown(await readAudience(owner.accountId, DISCUSSION_AUDIENCE_ACCEPT_V1))).toEqual(new Map([
+                [homeManaged.id, summary(0, 1)], [member.accountId, summary(1)], ['team', summary(1, 0, 1)]]));
+            expect(shown(await readAudience(member.accountId, DISCUSSION_AUDIENCE_ACCEPT_V1))).toEqual(new Map([
+                [homeManaged.id, summary(0, 1)], [member.accountId, summary(1)], ['team', undefined]]));
+            expect([...shown(await readAudience(member.accountId)).values()]).toEqual([undefined, undefined, undefined]);
+
+            // Somebody whose copy is still in the older format reads the Discussion with it, so the line counts them as a reader.
+            await makeShareEligibleForTest(owner.accountId, [pending.id]);
+            expect(await setDiscussionGrant({ actorAccountId: owner.accountId, discussionId, authentication,
+                request: { principal: { kind: 'account', accountId: pending.id }, accessLevel: 'edit' } })).toMatchObject({ ok: true });
+            expect(shown(await readAudience(member.accountId, DISCUSSION_AUDIENCE_ACCEPT_V1)).get(pending.id)).toEqual(summary(0, 0, 1));
+            const olderCopy = async (content: Uint8Array) => {
+                const copy = { encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'discussion', dataKey, recipientPublicKey: content,
+                    randomBytes: tweetnacl.randomBytes }), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(content) };
+                await db.discussionKeyEnvelope.upsert({ where: { discussionId_recipientAccountId: { discussionId, recipientAccountId: pending.id } },
+                    create: { discussionId, recipientAccountId: pending.id, ...copy }, update: copy });
+                const read = await getDiscussion({ actorAccountId: pending.id, discussionId, authentication });
+                if (!read.ok) throw new Error(read.error);
+                return { reads: read.value.discussion.keyReadiness, shown: shown(await readAudience(owner.accountId, DISCUSSION_AUDIENCE_ACCEPT_V1)) };
+            };
+            const replaced = await olderCopy(tweetnacl.box.keyPair().publicKey);
+            expect([replaced.reads, replaced.shown.get(pending.id)]).toEqual([false, summary(0, 0, 1)]);
+            const current = await olderCopy(new Uint8Array(pending.contentPublicKey!));
+            expect([current.reads, current.shown.get(pending.id), current.shown.get('team')]).toEqual([true, summary(1), summary(2)]);
         });
     });
 

@@ -1,15 +1,59 @@
 import * as React from 'react';
-import type { DiscussionAudiencePreviewV1 } from '@happier-dev/protocol/discussions/participants';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import type { DiscussionAudiencePreviewV1, DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
+import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
+import { shareRecipientReadinessLabels } from '@/components/sharing/shareRecipientReadinessLabels';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import type { DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
 
 const NAMED_READERS_SHOWN = 4;
 
-/** Everybody a post reaches besides its writer, from the Home's own preview of who can read the Discussion. */
-export function describeDiscussionAudience(preview: DiscussionAudiencePreviewV1, viewerAccountId: string): string {
-    const named = preview.namedReaders.filter(reader => reader.accountId !== viewerAccountId);
+type AudienceResult = Readonly<{ audiencePreview?: DiscussionAudiencePreviewV1; grants?: DiscussionParticipantsListResponseV1['grants'] }>;
+
+/** An invited person, Team or Group that can't open the Discussion, or in which some people can't. */
+export type DiscussionUnableReader = Readonly<{ key: string; principal: PrincipalRefV1; name: string | null; readiness: ResourceRecipientReadinessSummaryV1 }>;
+
+/** Read from the grants beside the preview. A key that is still on its way arrives by itself, so it doesn't count. */
+export function readDiscussionUnableReaders({ grants }: AudienceResult): readonly DiscussionUnableReader[] {
+    return (grants ?? []).flatMap(({ principal, display, readiness }) => readiness && Object.values(readiness.unavailableCounts).some(count => count > 0)
+        ? [{ key: sharePrincipalKey(principal), principal, name: display?.name ?? null, readiness }] : []);
+}
+
+/** Why they can't, each reason once. */
+export function describeUnableReasons(cannotOpen: readonly DiscussionUnableReader[]): string | null {
+    const reasons = cannotOpen.flatMap(({ readiness }) => shareRecipientReadinessLabels({ ...readiness, readyCount: 0, pendingCount: 0 }, true));
+    return joinHappierFacts(...new Set(reasons)) || null;
+}
+
+const namedWhoCanOpen = (preview: DiscussionAudiencePreviewV1, viewerAccountId: string, cannotOpen: readonly DiscussionUnableReader[]) =>
+    preview.namedReaders.filter(({ accountId }) => accountId !== viewerAccountId
+        && !cannotOpen.some(({ principal }) => principal.kind === 'account' && principal.accountId === accountId));
+
+/** "Nora and some people in Shop crew can't open this Discussion yet", or null when everybody can. */
+export function describeUnableReaders(cannotOpen: readonly DiscussionUnableReader[]): string | null {
+    if (cannotOpen.length === 0) return null;
+    const some = cannotOpen.filter(({ principal, name, readiness }) => principal.kind !== 'account' && name !== null && readiness.readyCount + readiness.pendingCount > 0);
+    const unnamed = cannotOpen.filter(({ name }) => name === null);
+    const names = cannotOpen.flatMap(reader => reader.name === null || some.includes(reader) ? [] : [reader.name]);
+    const who = [
+        ...names,
+        ...some.flatMap(({ name }) => name === null ? [] : [t('session.collaboration.discussion.reviewedAudience.someIn', { name })]),
+        ...(unnamed.length > 0 ? [t('session.collaboration.discussion.reviewedAudience.someOthers')] : []),
+    ];
+    // Our own words start the sentence with a capital; a name keeps the letters it has.
+    if (names.length === 0 && !(some[0]?.name && who[0]!.startsWith(some[0].name))) who[0] = who[0]!.charAt(0).toUpperCase() + who[0]!.slice(1);
+    // "Some people" is more than one, also when nobody else is named.
+    return t('session.collaboration.discussion.reviewedAudience.cannotOpen', { who: joinList(who),
+        count: some.length + unnamed.length > 0 ? 2 : who.length });
+}
+
+/** Everybody a post reaches besides its writer, from the Home's own preview of who can read the Discussion, and who can't open it. */
+export function describeDiscussionAudience(preview: DiscussionAudiencePreviewV1, viewerAccountId: string, cannotOpen: readonly DiscussionUnableReader[]): string {
+    const named = namedWhoCanOpen(preview, viewerAccountId, cannotOpen);
     const who = [
         ...named.slice(0, NAMED_READERS_SHOWN).map(reader => reader.name),
         ...(named.length > NAMED_READERS_SHOWN
@@ -18,23 +62,25 @@ export function describeDiscussionAudience(preview: DiscussionAudiencePreviewV1,
         ...(preview.includesFutureTeamMembers ? [t('session.collaboration.discussion.reviewedAudience.future')] : []),
         ...(preview.publicReviewReplies ? [t('session.collaboration.discussion.reviewedAudience.link')] : []),
     ];
-    return who.length === 0 ? t('session.collaboration.discussion.reviewedAudience.onlyYou')
+    const readers = who.length === 0 ? t('session.collaboration.discussion.reviewedAudience.onlyYou')
         : t('session.collaboration.discussion.reviewedAudience.visibleTo', { who: joinList(who) });
+    const unable = describeUnableReaders(cannotOpen);
+    return unable === null ? readers : t('session.collaboration.discussion.reviewedAudience.andThen', { first: readers, second: unable });
 }
 
-/** Whether a post reaches this one Account and nobody else besides its writer. */
-export function reachesOnlyAccount(preview: DiscussionAudiencePreviewV1, viewerAccountId: string, accountId: string): boolean {
-    const others = preview.namedReaders.filter(reader => reader.accountId !== viewerAccountId);
+/** Whether this one Account and nobody else besides the writer can read a post. */
+export function reachesOnlyAccount(preview: DiscussionAudiencePreviewV1, viewerAccountId: string, accountId: string, cannotOpen: readonly DiscussionUnableReader[]): boolean {
+    const others = namedWhoCanOpen(preview, viewerAccountId, cannotOpen);
     return others.length > 0 && others.every(reader => reader.accountId === accountId)
         && !preview.hasUnnamedReaders && !preview.includesFutureTeamMembers && !preview.publicReviewReplies;
 }
 
-type AudienceResult = Readonly<{ audiencePreview?: DiscussionAudiencePreviewV1 }>;
-
 export type DiscussionReviewedAudience<T extends AudienceResult = AudienceResult> =
     | Readonly<{ status: 'none' | 'loading' }>
     | Readonly<{ status: 'unavailable'; /** Why the Home refused to say. */ errorCode?: string }>
-    | Readonly<{ status: 'ready'; preview: DiscussionAudiencePreviewV1; receipt: string; roster: T }>;
+    | Readonly<{ status: 'ready'; preview: DiscussionAudiencePreviewV1; receipt: string; roster: T;
+        /** Who among them can't open it now. They were reviewed as readers too, so nothing changes once they can. */
+        cannotOpen: readonly DiscussionUnableReader[] }>;
 
 const NONE = { status: 'none' } as const;
 const LOADING = { status: 'loading' } as const;
@@ -66,7 +112,8 @@ export function useDiscussionReviewedAudience<T extends AudienceResult>(input: R
             // An older Home gives no preview and compares nothing; the post goes out as it always did there.
             if (preview === undefined) return settle(requirePreview ? { status: 'unavailable' } : NONE);
             settle(preview.reviewedAudience === null ? { status: 'unavailable' }
-                : { status: 'ready', preview, receipt: preview.reviewedAudience, roster: outcome.value });
+                : { status: 'ready', preview, receipt: preview.reviewedAudience, roster: outcome.value,
+                    cannotOpen: readDiscussionUnableReaders(outcome.value) });
         }, () => settle({ status: 'unavailable' }));
         return () => controller.abort();
     }, [attempt, readAudience, requirePreview, subject]);

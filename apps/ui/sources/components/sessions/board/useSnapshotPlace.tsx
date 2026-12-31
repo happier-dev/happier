@@ -143,7 +143,7 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     const [offered, setOffered] = React.useState(false);
     if (!offered && (discussions.length > 0 || people.length > 0 || directory.status === 'failed')) setOffered(true);
     // The window's foot names this person as the only one who sees it. What is left to say is whether the Home can read it too.
-    const namedBelow = person !== null && audience.status === 'ready' && reachesOnlyAccount(audience.preview, account.accountId, person.accountId);
+    const namedBelow = person !== null && audience.status === 'ready' && reachesOnlyAccount(audience.preview, account.accountId, person.accountId, audience.cannotOpen);
     // Whoever can't read an encrypted Discussion doesn't see the title there either, so this sentence isn't true of them.
     const closedSaid = !place || audience.status !== 'ready' || closed.length === 0 ? null
         : nobodyOpens ? place.kind === 'person' ? t('keptPages.snapshotPersonCantOpen', { name: place.name }) : t('keptPages.snapshotNobodyOpens', { title: place.title })
@@ -162,7 +162,7 @@ export function useSnapshotPlace(account: ServerAccountScope) {
         problem: problem?.reason ?? null,
         openAlready: problem?.others ?? openCopyLabel(openIn),
         /** Something about who reads it stands under the field; other words, when more is known. */
-        readersSaid: closedSaid ?? (place !== null && audience.status !== 'loading' && !(namedBelow && !audience.preview.homeReadable)),
+        readersSaid: closedSaid ?? (place !== null && audience.status !== 'loading' && !(namedBelow && !audience.preview.homeReadable && audience.cannotOpen.length === 0)),
         post,
         field: !offered ? null : <View style={styles.place}>
             <FlowSelectField testID="page-snapshot.where" label={t('keptPages.snapshotWhere')} items={items}
