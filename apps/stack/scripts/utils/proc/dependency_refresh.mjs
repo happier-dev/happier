@@ -97,9 +97,10 @@ function dependencyWriterIdentity(env) {
 }
 
 /** Managed dependency writers admit ordinary readers while staging and
- * waiting for finite checkout builds. The first mutation mark closes admission
+ * waiting for finite checkout builds. A writer whose only output is `output`
+ * excludes no reader whose component doesn't read it. The first mutation mark closes admission
  * immediately before changing installed paths (`markDependencyMutation`). */
-export async function withDependencyRefreshLock({ installDir, env = process.env, signal, wait = true, isRequired, admitReaders: admitRequested = false, waitForTemporaryView = false, replacesBorrowedView = false, checkoutLock = false }, action) {
+export async function withDependencyRefreshLock({ installDir, env = process.env, signal, wait = true, isRequired, admitReaders: admitRequested = false, waitForTemporaryView = false, replacesBorrowedView = false, checkoutLock = false, output }, action) {
   signal?.throwIfAborted();
   const admitReaders = !replacesBorrowedView && (admitRequested || isDependencyGenerationManaged(installDir));
   // A temporary capture owns the same gate until its borrowed mounts are
@@ -149,7 +150,7 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
     }
     return required;
   });
-  const ownerIdentity = dependencyWriterIdentity(env);
+  const ownerIdentity = { ...dependencyWriterIdentity(env), output };
   const reportBlockingReader = pid => { ownerIdentity.waitingForPid = pid; };
   return await withJsonOwnerFileLock(async context => {
     const recoveredView = await retireInterruptedDependencyView(installDir);
@@ -164,7 +165,7 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
     if (isRequired && !judgedThisTurn && !await isRequired()) return undefined;
     const sharedView = await readSharedValidationView(installDir);
     if (!admitReaders || sharedView) {
-      await waitForDependencyReaders({ lockPath, env, signal, wait, reportBlockingReader });
+      await waitForDependencyReaders({ lockPath, env, signal, wait, output: sharedView ? undefined : output, reportBlockingReader });
     }
     if (sharedView) await retireSharedValidationView(installDir, sharedView);
     const generationPath = `${lockPath}.generation`;
@@ -211,7 +212,7 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
 /** Finite readers share the installer's existing exclusion boundary. Acquire
  * only after capacity admission; preparation and repairs precede consumption. */
 export async function withDependencyConsumption({
-  installDir, env = process.env, signal, wait = true, refresh = wait, waitForPublication = false, stableCheckout = false,
+  installDir, env = process.env, signal, wait = true, refresh = wait, waitForPublication = false, stableCheckout = false, component,
 }, consume) {
   if (refresh) await refreshRemoteDependenciesIfNeeded({ installDir, env, signal });
   const lockPath = resolveDependencyRefreshLockPath(installDir, env);
@@ -223,9 +224,11 @@ export async function withDependencyConsumption({
       let admissionFailure;
       try {
         return await withDependencyReadLock({
-          lockPath, installDir, env, signal, wait, stableCheckout,
+          lockPath, installDir, env, signal, wait, stableCheckout, component,
           onAdmit: async () => {
             const publication = await readJsonIfExists(generationPath);
+            if (component && publication && !publication.installationFailure
+              && publication.outputsChanged?.every(output => !dependencyOutputAffectsComponent(output, component))) return;
             try { assertDependencyPublicationComplete(installDir, publication); }
             catch (error) { admissionFailure = { error, publication }; throw error; }
           },

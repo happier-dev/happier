@@ -34,7 +34,7 @@ export function readJsonOwnerLockSnapshot(lockPath) {
   return { exists: true, raw, owner: parseJsonOwnerLockRaw(raw) };
 }
 
-function serializeJsonOwnerLock({ createdAtMs, updatedAtMs }, { unit, invocationId, waitingForPid } = {}) {
+function serializeJsonOwnerLock({ createdAtMs, updatedAtMs }, { unit, invocationId, waitingForPid, output } = {}) {
   return JSON.stringify({
     pid: process.pid,
     createdAtMs,
@@ -42,6 +42,7 @@ function serializeJsonOwnerLock({ createdAtMs, updatedAtMs }, { unit, invocation
     unit,
     invocationId,
     waitingForPid,
+    output,
   });
 }
 

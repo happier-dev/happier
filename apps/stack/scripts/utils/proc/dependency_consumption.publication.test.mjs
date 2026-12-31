@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 
@@ -6,7 +8,7 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { startRunningStackOwner } from '../../testkit/core/running_stack_owner.mjs';
 import { assertDependenciesReady, markDependencyMutation, waitForDependencyRefresh,
   withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
-import { ensureDepsInstalled } from './pm.mjs';
+import { ensureDepsInstalled, ensureServerGeneratedProviderOutputs } from './pm.mjs';
 
 test('a busy dependency lock names its systemd holder', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-dependency-owner-' });
@@ -41,6 +43,52 @@ test('a busy dependency lock names its systemd holder', async t => {
     release.resolve();
     await writer;
   }
+});
+
+test("the App's bundles and the generation of the Server's database client don't wait for each other", { timeout: 60_000 }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-consume-prisma-' });
+  const options = { installDir: fixture.root, env: { ...process.env,
+    HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' } };
+  await writeFile(fixture.path('package.json'), '{"private":true}');
+  await mkdir(fixture.path('node_modules'));
+  await mkdir(fixture.path('server'));
+  await writeFile(fixture.path('server/package.json'), JSON.stringify({ name: '@happier-dev/server', scripts: { 'generate:providers': 'x' } }));
+  // The generator says when it begins and ends once the test lets it.
+  await writeFile(fixture.path('generate.mjs'), `import { existsSync, writeFileSync } from 'node:fs';
+    if (process.argv.includes('--check')) process.exit(existsSync('generated') ? 0 : 1);
+    writeFileSync('begun', '');
+    while (!existsSync('release')) await new Promise(resolve => setTimeout(resolve, 20));
+    writeFileSync('generated', '');`);
+  await withDependencyRefresh({ ...options, force: true }, async () => {});
+  const bundle = Promise.withResolvers();
+  const begun = Promise.withResolvers();
+  const running = withDependencyConsumption({ ...options, component: 'expo' }, async () => { begun.resolve(); return await bundle.promise; });
+  await begun.promise;
+  const generation = ensureServerGeneratedProviderOutputs(fixture.path('server'), fixture.root, { quiet: true, env: options.env,
+    pm: { name: 'other', cmd: process.execPath, prefixArgs: [fixture.path('generate.mjs')] } });
+  try {
+    const waits = AbortSignal.timeout(10_000);
+    while (!existsSync(fixture.path('server/begun'))) {
+      assert.equal(waits.aborted, false, 'the generation waits for a bundle');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(await withDependencyConsumption({ ...options, component: 'expo', signal: waits }, () => 'bundled'), 'bundled');
+    await assert.rejects(withDependencyConsumption({ ...options, wait: false }, () => assert.fail('a reader of the client is excluded')),
+      { code: 'EJSONOWNERFILELOCKBUSY' });
+  } finally {
+    bundle.resolve('first');
+    await writeFile(fixture.path('server/release'), '');
+    await Promise.allSettled([running, generation]);
+  }
+  await generation;
+  assert.equal(await running, 'first');
+  await withDependencyRefresh({ ...options, force: true }, async () => {
+    // Another process, as Metro is one: this one holds the writer.
+    const reader = `const { withDependencyConsumption } = await import(${JSON.stringify(new URL('./dependency_refresh.mjs', import.meta.url).href)});
+      await withDependencyConsumption({ installDir: ${JSON.stringify(fixture.root)}, wait: false, component: 'expo' }, () => {});`;
+    const other = spawnSync(process.execPath, ['--input-type=module', '-e', reader], { env: options.env, encoding: 'utf8' });
+    assert.match(other.stderr, /EJSONOWNERFILELOCKBUSY/u, 'a package installation still excludes the App');
+  });
 });
 
 test('queued publication consumers survive failed installation and repair without package writes', { timeout: 60_000 }, async t => {

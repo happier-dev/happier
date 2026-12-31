@@ -5,7 +5,7 @@ const { consumeLocaleAssetsFromDisk } = require('./metroLocaleAssets.cjs');
 const owner = () => import(pathToFileURL(path.join(__dirname, '../../stack/scripts/utils/proc/dependency_refresh.mjs')).href);
 const consumeDependencies = async (projectRoot, signal, consume, { waitForPublication = false } = {}) => {
   const { resolveDependencyInstallRoot, withDependencyConsumption } = await owner();
-  return withDependencyConsumption({ installDir: resolveDependencyInstallRoot(projectRoot), signal, waitForPublication }, consume);
+  return withDependencyConsumption({ installDir: resolveDependencyInstallRoot(projectRoot), signal, waitForPublication, component: 'expo' }, consume);
 };
 
 exports.processMetroDependencyChanges = (projectRoot, processChanges, signal) =>
