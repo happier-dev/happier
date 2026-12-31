@@ -725,9 +725,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       const beforeCatchUp = (await home.readInbox()).items.length;
       await look('caught-crossing-and-recovery-together', 8);
       expect((await home.readInbox()).items).toHaveLength(beforeCatchUp + 1);
-      expect(starts.at(-1)).toMatchObject({ runId: 'caught-crossing-and-recovery-together', input: [{
-        value: 55, period: { from: jump + 6 * unit, to: jump + 7 * unit },
-      }] });
+      expect(starts.map(start => start.runId)).toEqual(['crossing-refused', 'crossed-again']);
       await look('healthy-before-another-crossing', 9);
       const beforeDelivery = (await home.readInbox()).items.length;
       await look('crossing-delivered-before-stop', 10);
@@ -736,7 +734,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       await look('next-look-after-interruption', 11);
       expect((await home.readInbox()).items.map(item => item.artifactId).sort())
         .toEqual(afterDelivery.map(item => item.artifactId).sort());
-      expect(starts.map(start => start.runId)).toEqual(['crossing-refused', 'crossed-again', 'caught-crossing-and-recovery-together']);
+      expect(starts.map(start => start.runId)).toEqual(['crossing-refused', 'crossed-again']);
       if (history) {
         const { retainRoot, historyReads, lookThroughHistory } = history;
         historyReads.length = 0;

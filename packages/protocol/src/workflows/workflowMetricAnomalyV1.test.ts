@@ -237,20 +237,58 @@ test('a slowly drifting period previews a full recorded history without searchin
   assert.deepEqual(preview.at(-1)?.evaluation, evaluateMetricAnomaly(rows, input));
 });
 
+for (const { name, consecutiveReadings, values, starts } of [
+  { name: 'investigates on the second daily breach only', consecutiveReadings: 2,
+    values: [80, 44, 42, 41], starts: [undefined, undefined, 3 * day, undefined] },
+  { name: 'resets the streak after a good day', consecutiveReadings: 2,
+    values: [80, 44, 80, 42], starts: [undefined, undefined, undefined, undefined] },
+  { name: 'skips an investigation when the first reading crosses immediately', consecutiveReadings: 1,
+    values: [44], starts: [undefined] },
+  { name: 'investigates when the first two readings form a streak', consecutiveReadings: 2,
+    values: [44, 42], starts: [undefined, 2 * day] },
+]) {
+  test(`a Home check ${name}`, () => {
+    const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 50,
+      consecutiveReadings, cooldownMs: day } as const;
+    const periods = values.map((value, i) => ({ period: { from: i * day, to: (i + 1) * day }, value }));
+    let prior: Parameters<typeof readWorkflowMetricAlertSeries>[0]['prior'] = null;
+    const investigationPeriods = periods.map(({ period }, i) => {
+      const input = {
+        series: { periods: periods.slice(0, i + 1), missingPeriods: [],
+          provenance: { queryRef: {}, completeness: { complete: true } } },
+        condition, now: period.to, prior,
+      };
+      const look = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries(input), input);
+      assert.notEqual(look.kind, 'skip');
+      const observation = look.availability?.state ?? look.state;
+      assert.equal(observation?.lastObservedPeriodTo, period.to);
+      prior = observation ?? null;
+      return look.investigation.crossing?.period.to;
+    });
+    assert.deepEqual(investigationPeriods, starts);
+  });
+}
+
 test('a later cooldown or recovery reading leads the notice from one look', () => {
   const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 50,
     consecutiveReadings: 1, cooldownMs: day } as const;
   const values = [80, 44, 42, 66];
   const periods = values.map((value, i) => ({ period: { from: i * day, to: (i + 1) * day }, value }));
-  const read = (count: number, prior: Parameters<typeof readWorkflowMetricAlertSeries>[0]['prior']) =>
-    readWorkflowMetricAlertSeries({ series: { periods: periods.slice(0, count), missingPeriods: [],
-      provenance: { queryRef: {}, completeness: { complete: true } } }, condition, now: 4 * day, prior });
-  const firstLook = read(1, null)[0]?.decision;
+  const input = (count: number, prior: Parameters<typeof readWorkflowMetricAlertSeries>[0]['prior']) =>
+    ({ series: { periods: periods.slice(0, count), missingPeriods: [],
+      provenance: { queryRef: {}, completeness: { complete: true } } }, condition, now: count * day, prior });
+  const firstLook = readWorkflowMetricAlertSeries(input(1, null))[0]?.decision;
+  const freshBad = input(2, null);
+  const firstBadLook = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries(freshBad), freshBad);
+  assert.equal(firstBadLook.kind, 'deliver');
+  assert.equal(firstBadLook.investigation.crossing, undefined);
   assert.equal(firstLook?.kind, 'recovery');
   for (const [count, kind, value, earlier] of [
     [3, 'breach', 42, [44]], [4, 'recovery', 66, [44, 42]],
   ] as const) {
-    const result = foldWorkflowMetricAlertObservations(read(count, firstLook.state), firstLook.state);
+    const look = input(count, firstLook.state);
+    const result = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries(look), look);
+    assert.equal(result.investigation.crossing?.period.to, kind === 'breach' ? 2 * day : undefined);
     assert.equal(result.kind, 'deliver');
     assert.deepEqual('crossings' in result ? result.crossings : undefined, [2 * day]);
     assert.deepEqual(result.latestReading, { kind, value, periodFrom: (count - 1) * day, periodTo: count * day });

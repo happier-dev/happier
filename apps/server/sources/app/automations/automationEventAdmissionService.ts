@@ -162,12 +162,12 @@ export function readHomeViewCheckTriggerCandidatesInTx(tx: Tx, accountId: string
     });
 }
 
-export async function admitHomeViewCheckCrossingsInTx(params: {
+export async function admitHomeViewCheckCrossingInTx(params: {
     tx: Tx; accountId: string; accountFence: ReadyAccountEncryptionTransitionFence;
     source: HomeViewCheckLocatorV1; now: Date;
-    crossings: readonly number[];
+    at: number;
 }) {
-    const { tx, accountId, accountFence, source, now } = params;
+    const { tx, accountId, accountFence, source, now, at } = params;
     const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
     const candidates = await readHomeViewCheckTriggerCandidatesInTx(tx, accountId, source);
     if (!candidates.length) return;
@@ -176,7 +176,7 @@ export async function admitHomeViewCheckCrossingsInTx(params: {
         return stored?.homeViewCheck.automationId === source.automationId && stored.homeViewCheck.triggerId === source.triggerId
             && stored.homeViewCheck.viewId === source.viewId && stored.homeViewCheck.viewRevision === source.viewRevision;
     });
-    const starts = triggers.flatMap(trigger => [...new Set(params.crossings)].map(at => {
+    const starts = triggers.map(trigger => {
         const payload = HomeViewCheckReachedEvidenceV1Schema.parse({ ...source, at, reached: true });
         const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
         const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
@@ -198,7 +198,7 @@ export async function admitHomeViewCheckCrossingsInTx(params: {
                 triggerKind: 'pluginEvent' as const, occurrenceKey, occurredAt: at,
                 evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } },
         } };
-    }));
+    });
     const results = await admitAutomationRunsTx({ tx, accountId, accountFence,
         admissions: starts.map(start => start.admission),
         preloadedTriggers: new Map(triggers.map(trigger => [trigger.id, toPreloadedAdmissionTrigger(trigger)])),

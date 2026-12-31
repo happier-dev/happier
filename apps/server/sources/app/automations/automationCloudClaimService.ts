@@ -10,7 +10,7 @@ import { acquireSessionManagerHomeFenceInTx } from '@/app/session/follow/session
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { disableAutomationInTx } from './automationCrudService';
-import { admitHomeViewCheckCrossingsInTx, readHomeViewCheckTriggerCandidatesInTx } from './automationEventAdmissionService';
+import { admitHomeViewCheckCrossingInTx, readHomeViewCheckTriggerCandidatesInTx } from './automationEventAdmissionService';
 import { homeViewCheckStartsSubjectKind } from './homeViewCheckTrigger';
 import { HostedDataViewInboxNoticeSchema, type HostedDataViewInboxNotice } from '@/app/dataViews/hostedDataViewInboxNotice';
 import { BrokerPermissionRefV1Schema, type BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionReferenceV1';
@@ -915,7 +915,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     reading?: WorkflowCheckReadingV1;
     sealedReading?: BrokerDataViewSealedReadingV1;
-    dataViewCrossings?: readonly number[];
+    investigationPeriod?: number;
     dataViewInboxOwed?: readonly HostedDataViewInboxNotice[];
     dataViewInboxOwedPermission?: BrokerPermissionRefV1;
     dataViewInboxTold?: ReadonlyMap<string, true | WorkflowCheckToldNoticeV1>;
@@ -945,9 +945,9 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         } else if (isVersionClose && params.outcome.kind === 'succeeded') return false;
         const preparedVersionClose = await params.deploymentVersionClose?.prepare(tx);
         const check = run.cloudJobKind === 'data_view_run' && params.outcome.kind !== 'retry'
-            && params.outcome.alertObservation && params.dataViewCrossings?.length && run.automationId && run.triggerId && run.causeTriggerRevision !== null
+            && params.outcome.alertObservation && params.investigationPeriod !== undefined && run.automationId && run.triggerId && run.causeTriggerRevision !== null
             ? { automationId: run.automationId, triggerId: AutomationTriggerIdSchema.parse(run.triggerId), triggerRevision: run.causeTriggerRevision,
-                crossings: params.dataViewCrossings }
+                investigationPeriod: params.investigationPeriod }
             : null;
         const crossingCandidates = check ? await readHomeViewCheckTriggerCandidatesInTx(tx, run.accountId, check) : [];
         const intent = check ? 'exclusive' : params.workflowOutput?.document || params.deploymentVersionClose?.writesNotice
@@ -1085,11 +1085,11 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                     sourceKind: 'broker_delivery', invalidatedAt: null },
                 select: { viewArtifactId: true },
             });
-            if (view) await admitHomeViewCheckCrossingsInTx({
+            if (view) await admitHomeViewCheckCrossingInTx({
                 tx, accountId: run.accountId, accountFence: fence, now,
                 source: { automationId: check.automationId, triggerId: check.triggerId, viewId: view.viewArtifactId,
                     viewRevision: run.cloudDataViewRevision },
-                crossings: check.crossings,
+                at: check.investigationPeriod,
             });
         }
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));

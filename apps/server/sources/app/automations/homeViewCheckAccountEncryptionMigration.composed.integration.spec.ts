@@ -149,7 +149,7 @@ it("switches Account encryption both ways while preserving the Home check link a
                 leaseExpiresAt: new Date(Date.now() + 60_000),
             } });
             const at = due - 1000 + ordinal;
-            expect(await settleCloudAutomationRun({ runId: id, workerId, attempt: 1, dataViewCrossings: [at],
+            expect(await settleCloudAutomationRun({ runId: id, workerId, attempt: 1, investigationPeriod: at,
                 outcome: { kind: "succeeded", alertObservation: { conditionFingerprint: "alert-condition",
                     signal: "active", lastDeliveredAt: null, lastObservedPeriodTo: at } },
             })).toBe(true);

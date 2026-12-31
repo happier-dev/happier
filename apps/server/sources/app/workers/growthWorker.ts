@@ -425,7 +425,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     if (!signal.aborted) await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
                         outcome, projection: result.projection,
                         reading: result.reading && { ...result.reading, told }, sealedReading: result.sealedReading,
-                        dataViewCrossings: crossingTimes, dataViewInboxOwed: inboxOwed,
+                        investigationPeriod: result.investigationPeriod, dataViewInboxOwed: inboxOwed,
                         dataViewInboxOwedPermission: delivery.pin.permission, dataViewInboxTold: toldByRunId });
                     return;
                 }

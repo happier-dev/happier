@@ -63,6 +63,12 @@ import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalida
 import { claimNextCloudAutomationRun, readHostedDataViewDeliveryForClaim, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
 import { acquireAccountEncryptionTransitionFenceInTx, applyAccountEncryptionTransitionInTx } from '@/app/encryption/accountEncryptionTransition';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { AutomationSourceSelectorIdV1Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { ASSIGNMENT_FIX_STARTER_KEY_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { createAutomationTrigger } from '@/app/automations/automationCrudService';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { HOSTED_DATA_VIEW_LIMITS } from '@/app/dataViews/hostedDataViewEffect';
@@ -530,6 +536,7 @@ it.each([
                 brokerDelivery: object,
                 name = 'Report',
                 chart?: ReturnType<typeof encodeAnalyticsViewArtifact>,
+                reviewForInvestigation = false,
             ) {
                 const schedule = { kind: 'interval', everyMs, scheduleExpr: null, timezone: null };
                 const viewArtifact = await db.artifact.create({ data: {
@@ -555,7 +562,7 @@ it.each([
                     automationId, name, enabled: true, assignments: [],
                     cloudDataView: { dataViewId: view.id, revision: view.revision },
                     observationOnly: { kind: 'observationOnly', templateVersion: 1,
-                        brokerDelivery },
+                        brokerDelivery, ...(reviewForInvestigation ? { brokerDeliveryReview: 'YQ' } : {}) },
                     triggers: [{ triggerId, intervalStartsAt: startsAt, trigger: {
                         kind: 'schedule', enabled: true, schedule, ...(chartRef ? { chartRef } : {}),
                     } }],
@@ -1808,9 +1815,43 @@ it.each([
             if (!alertPermission) throw new Error('Expected the App to sign the threshold alert');
             const enrolledAlert = await post(HOME_BROKER_PERMISSIONS_PATH_V1, alertPermission.enrollment);
             expect(enrolledAlert.statusCode, enrolledAlert.body).toBe(201);
-            await armDelivery(alertOperand.view, alertAutomationId, alertTriggerId, startsAt, hour, {
+            const checkFirstBad = encryptionMode === 'plain' && !inboxOnly && !fullInbox && !historyOnly && !switchMode;
+            const armedAlert = await armDelivery(alertOperand.view, alertAutomationId, alertTriggerId, startsAt, hour, {
                 brokerId, permission: alertPermission.ref, input: alertInput,
-            });
+            }, undefined, undefined, checkFirstBad);
+            const firstBadInvestigationId = checkFirstBad ? await linkInvestigation({
+                automationId: alertAutomationId, triggerId: alertTriggerId,
+                viewId: armedAlert.viewArtifactId, viewRevision: alertOperand.view.revision,
+            }) : undefined;
+
+            async function linkInvestigation(source: { automationId: string; triggerId: string; viewId: string; viewRevision: number }) {
+                const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
+                    createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Investigate the check' }),
+                );
+                if (recipe.kind !== 'available') throw new Error('Expected the investigation Workflow recipe');
+                const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } });
+                const investigation = await db.automation.create({ data: {
+                    accountId, name: 'Investigate the check', templateVersion: 1, templateCiphertext: recipe.serialized,
+                    workflowDefinitionId: formatWorkflowDefinitionRefV1({ kind: 'builtin', id: ASSIGNMENT_FIX_STARTER_KEY_V1 }),
+                    assignments: { create: { machineId: machine.id, enabled: true } },
+                } });
+                await createAutomationTrigger({
+                    accountId, authentication: { authenticationAuthority: 'present_user' }, automationId: investigation.id, triggerId: randomUUID(),
+                    trigger: { kind: 'pluginEvent', enabled: true, eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+                        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(randomUUID()), sourceContractVersion: 1,
+                        observationTransport: { kind: 'checkpointedPull' },
+                        homeViewCheck: source,
+                    },
+                });
+                return investigation.id;
+            }
+            async function investigationPeriods(investigationId: string | undefined) {
+                if (!investigationId) throw new Error('Expected a linked investigation Workflow');
+                const runs = await db.automationRun.findMany({ where: { automationId: investigationId },
+                    orderBy: { causeOccurredAt: 'asc' }, select: { causeOccurredAt: true } });
+                return runs.map(run => run.causeOccurredAt?.getTime());
+            }
+
             async function alertOccurrence(scheduledFor: number, restartAfterNotice = false) {
                 const sqlBefore = postgresBoundary.calls;
                 const run = await runDue(alertAutomationId, scheduledFor, refuseChannel ? 'failed' : 'succeeded', restartAfterNotice);
@@ -1869,6 +1910,7 @@ it.each([
             expect(outgoingAlerts[0]).toBe("It's 13. You wanted to know above 10.");
             const noticesBeforeRecovery = await inbox();
             expect(noticesBeforeRecovery).toHaveLength(inboxBeforeDatabaseAlert.length + 1);
+            if (firstBadInvestigationId) expect(await investigationPeriods(firstBadInvestigationId)).toEqual([]);
             const replayedReading = await readSettledReading(alertTriggerId, triggered.runId);
             const replayedNotice = noticesBeforeRecovery.find(notice => !inboxBeforeDatabaseAlert.some(before => before.id === notice.id));
             if (!replayedNotice) throw new Error('Expected the Inbox notice retained across the retry');
@@ -1939,8 +1981,10 @@ it.each([
             const privateSource = { ...alertOperand.source, definition: { ...alertOperand.source.definition,
                 statement: { ...alertOperand.source.definition.statement,
                     sql: alertOperand.source.definition.statement.sql.replace(firstPeriod, privatePeriod)
-                        .replace('hours IN (0, 1) THEN 13 ELSE 2', 'hours IN (0, 1, 3, 4, 6, 7) THEN 2 ELSE 13')
-                        .replace('generate_series(-100, 3)', 'generate_series(-100, 7)') } } };
+                        .replace('hours IN (0, 1) THEN 13 ELSE 2', encryptionMode === 'plain'
+                            ? 'hours IN (0, 1, 3, 4, 6, 8, 9, 11) THEN 2 ELSE 13'
+                            : 'hours IN (0, 1, 3, 4, 6, 7) THEN 2 ELSE 13')
+                        .replace('generate_series(-100, 3)', encryptionMode === 'plain' ? 'generate_series(-100, 13)' : 'generate_series(-100, 7)') } } };
             const privateOperand = { view: { id: randomUUID(), revision: 1 },
                 source: privateSource, delivery: { ...alertOperand.delivery,
                     ...(encryptionMode === 'plain' ? { includeFacts: true } : {}),
@@ -2013,7 +2057,7 @@ it.each([
                     reading: expect.anything(),
                     decision, observation: { signal, consecutiveFailures, lastObservedPeriodTo: due, lastDeliveredAt: decision === 'deliver' ? null : privateDeliveredAt,
                         conditionFingerprint: expect.any(String) },
-                    ...(decision === 'deliver' ? { crossings: [due] } : {}),
+                    ...(decision === 'deliver' ? { crossings: [due], investigationPeriod: due } : {}),
                     ...(decision === 'deliver' && encryptionMode === 'plain'
                         ? { facts: [{ value: 2, limit: 10, direction: 'below', periodStart: due - hour, periodEnd: due }] }
                         : {}),
@@ -2121,7 +2165,7 @@ it.each([
             });
             expect(paused.statusCode, paused.body).toBe(200);
             expect(paused.json()).toMatchObject({ triggers: [{ enabled: false, nextRunAt: null }] });
-            const resumedAt = stillLowAt + editedSchedule.everyMs;
+            const resumedAt = stillLowAt + (encryptionMode === 'plain' ? 2 : 1) * editedSchedule.everyMs;
             vi.setSystemTime(resumedAt);
             await runAutomationScheduleWorkerPass({ now: new Date(resumedAt) });
             expect(await db.automationRun.count({ where: { automationId: privateAutomationId, scheduledAt: new Date(resumedAt) } })).toBe(0);
@@ -2129,6 +2173,10 @@ it.each([
             await withdraw(renewed.permission);
             expect((await submitPrivate(renewed.permission.ref, renewed.input, resumedAt)).json())
                 .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+            const investigationId = encryptionMode === 'plain' ? await linkInvestigation({
+                automationId: privateAutomationId, triggerId: privateTriggerId,
+                viewId: armedPrivate.viewArtifactId, viewRevision: privateOperand.view.revision,
+            }) : undefined;
             await runDue(privateAutomationId, resumedAt, 'succeeded');
             expect(retainedJobs.get(resumed.permission.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'deliver',
                 reading: expect.anything(),
@@ -2136,6 +2184,15 @@ it.each([
                     conditionFingerprint: prior?.conditionFingerprint, lastDeliveredAt: expect.any(Number) } } });
             expect((await inbox()).length).toBe(beforeStillLow + 1);
 
+            if (encryptionMode === 'plain') {
+                const catchUpPeriods = [resumedAt - 2 * hour, resumedAt];
+                expect(retainedJobs.get(resumed.permission.ref.permissionId)).toHaveProperty('result.crossings', catchUpPeriods);
+                expect(retainedJobs.get(resumed.permission.ref.permissionId)).toHaveProperty('result.facts', expect.arrayContaining([
+                    expect.objectContaining({ value: 2, periodEnd: catchUpPeriods[0] }),
+                    expect.objectContaining({ value: 2, periodEnd: catchUpPeriods[1] }),
+                ]));
+                expect(await investigationPeriods(investigationId)).toEqual([resumedAt]);
+            }
             const sqlAfterOriginal = postgresBoundary.calls;
             const retainedReplay = await submitPrivate(resumed.permission.ref, resumed.input, resumedAt);
             expect(retainedReplay.statusCode, retainedReplay.body).toBe(200);
@@ -2160,11 +2217,26 @@ it.each([
             }
             expect(postgresBoundary.calls).toBe(sqlAfterOriginal);
 
-            const changedAt = resumedAt + hour;
-            const changed = await renew(resumed.permission, resumed.saved, changedAt,
+            let latestApproval = resumed;
+            let changedAt = resumedAt + hour;
+            if (encryptionMode === 'plain') {
+                await runDue(privateAutomationId, resumedAt + hour, 'succeeded');
+                expect(await investigationPeriods(investigationId)).toEqual([resumedAt]);
+
+                const recoveredAt = resumedAt + 4 * hour;
+                latestApproval = await renew(resumed.permission, resumed.saved, recoveredAt, privateOperand, privateSchedule);
+                await withdraw(resumed.permission);
+                const inboxBeforeCatchUpRecovery = (await inbox()).length;
+                await runDue(privateAutomationId, recoveredAt, 'succeeded');
+                expect(retainedJobs.get(latestApproval.permission.ref.permissionId)).toHaveProperty('result.crossings', [recoveredAt - hour]);
+                expect((await inbox()).length).toBe(inboxBeforeCatchUpRecovery + 1);
+                expect(await investigationPeriods(investigationId)).toEqual([resumedAt]);
+                changedAt = recoveredAt + hour;
+            }
+            const changed = await renew(latestApproval.permission, latestApproval.saved, changedAt,
                 { ...privateOperand, delivery: { ...privateOperand.delivery,
                     condition: { ...privateOperand.delivery.condition, threshold: 14 } } }, privateSchedule);
-            await withdraw(resumed.permission);
+            await withdraw(latestApproval.permission);
             await runDue(privateAutomationId, changedAt, 'succeeded');
             const changedResult = retainedJobs.get(changed.permission.ref.permissionId);
             expect(changedResult).toMatchObject({ ok: true, result: { decision: 'deliver',

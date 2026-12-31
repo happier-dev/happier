@@ -15,7 +15,7 @@ import {
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -251,17 +251,15 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         if (input.readingOperation.kind === 'manual') {
             return { ok: true, result: { decision: 'skip', ...readingResult(measuredReading), ...cleanup } };
         }
-        const decision = foldWorkflowMetricAlertObservations(observations, prior);
-        const availability = observeWorkflowMetricAvailability({
-            ...observationInput, measured: decision.kind === 'skip' ? undefined : decision.state,
-        });
-        const missingUpdates = availability.notice ? { missingUpdatesSince: availability.notice.since } : {};
+        const decision = foldWorkflowMetricAlertObservations(observations, observationInput);
+        const availability = decision.availability;
+        const missingUpdates = availability?.notice ? { missingUpdatesSince: availability.notice.since } : {};
         const delivers = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
-        const reading = readingResult(availability.missedUpdate && !delivers
+        const reading = readingResult(availability?.missedUpdate && !delivers
             ? { at: scheduledFor, outcome: 'failed', reason: 'missing_updates' } : measuredReading);
         const runProjection = retained && { projection: retained, rowCount };
         if (decision.kind === 'skip') {
-            const result: BrokerDataViewPrivateAlertResultV1 = availability.state
+            const result: BrokerDataViewPrivateAlertResultV1 = availability?.state
                 ? { decision: 'recordAvailability', observation: availability.state, ...missingUpdates }
                 : { decision: 'skip' };
             return { ok: true, result: { ...result, ...reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
@@ -284,9 +282,11 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             ? buildWorkflowMetricNoticeCurveV1(series.data.periods, latestReading.periodTo,
                 condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
             : undefined;
+        const investigationPeriod = decision.investigation.crossing?.period.to;
         const result: BrokerDataViewPrivateAlertResultV1 = {
-            decision: kind, observation: availability.state ?? state, ...reading, ...missingUpdates, ...cleanup,
+            decision: kind, observation: availability?.state ?? state, ...reading, ...missingUpdates, ...cleanup,
             ...(crossings.length > 0 ? { crossings } : {}),
+            ...(investigationPeriod === undefined ? {} : { investigationPeriod }),
             ...(facts && includeHomeFacts ? { facts } : {}), ...(metricCurve ? { metricCurve } : {}) };
         if (telegram && delivers) {
             if (signal.aborted) return { ...brokerUnavailable(), details: { ...cleanup, ...reading } };

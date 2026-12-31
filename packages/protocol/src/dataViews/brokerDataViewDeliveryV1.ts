@@ -95,6 +95,7 @@ export const BrokerDataViewPrivateAlertResultV1Schema = lazyZodSchema(() => z.st
     decision: z.enum(['deliver', 'deliverRecovery', 'recovery', 'cooldown', 'recordAvailability', 'skip']),
     missingUpdatesSince: z.optional(z.number().check(z.int(), z.nonnegative())),
     crossings: z.optional(z.array(z.number().check(z.int(), z.nonnegative())).check(z.minLength(1))),
+    investigationPeriod: z.optional(z.number().check(z.int(), z.nonnegative())),
     reading: z.optional(WorkflowCheckReadingV1Schema),
     sealedReading: z.optional(BrokerDataViewSealedReadingV1Schema),
     runProjection: z.optional(brokerDataViewRunProjectionSchema),

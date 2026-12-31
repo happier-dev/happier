@@ -3364,39 +3364,6 @@ async function readWorkflowCheckRoot(context: ExecutionContext) {
 type WorkflowMetricRunReaction = NonNullable<WorkflowRunAlertConditionStateV1['reaction']>;
 type WorkflowMetricPendingNotice = NonNullable<WorkflowMetricRunReaction['untold']>;
 
-function readWorkflowMetricInvestigation(
-  observations: ReturnType<typeof readWorkflowMetricAlertSeries>,
-  series: Awaited<ReturnType<typeof readWorkflowAnomalySeries>>,
-  prior: WorkflowRunAlertConditionStateV1 | null,
-  name: string,
-  link: WorkflowMetricInvestigationEvidenceV1['link'],
-  missedUpdate: true | undefined,
-): Pick<WorkflowMetricRunReaction, 'comparable' | 'evidence'> {
-  let comparable = prior?.reaction?.comparable ?? false;
-  let previous = prior;
-  let crossing: Omit<WorkflowMetricInvestigationEvidenceV1, 'name' | 'link' | 'readings'> | undefined;
-  let from: number | undefined;
-  for (const { period, value, evaluation, decision } of observations) {
-    if (decision.kind === 'skip') continue;
-    if (!previous || previous.conditionFingerprint !== decision.state.conditionFingerprint
-      || previous.lastObservedPeriodTo < period.from) {
-      comparable = false;
-      crossing = undefined;
-    }
-    if (comparable && previous?.signal === 'recovered' && decision.kind === 'deliver' && evaluation.kind === 'anomaly') {
-      crossing = { period, value, limit: evaluation.crossedLimit ?? null };
-      from = previous.lastObservedPeriodTo;
-    }
-    comparable = evaluation.kind === 'normal' || (comparable && evaluation.kind === 'anomaly');
-    previous = decision.state;
-  }
-  if (!previous || previous.lastObservedPeriodTo !== series.periods.at(-1)?.period.to
-    || !series.provenance.completeness.complete || series.truncatedTail || missedUpdate) return { comparable: false };
-  return { comparable, ...(comparable && prior && crossing && from !== undefined ? { evidence: {
-    ...crossing, name, link, readings: series.periods.filter(point => point.period.to >= from).map(({ period, value }) => ({ period, value })),
-  } } : {}) };
-}
-
 function projectWorkflowCheckReading(
   at: number,
   evaluation: MetricAnomalyEvaluation | undefined,
@@ -3594,15 +3561,16 @@ async function executeBlockBody(
         const { viewId } = series.provenance;
         const view = typeof viewId === 'string' ? { viewId } : {};
         let decision: ReturnType<typeof decideWorkflowMetricAlertObservation>;
-        let observations: ReturnType<typeof readWorkflowMetricAlertSeries> = [];
+        let folded: ReturnType<typeof foldWorkflowMetricAlertObservations> | undefined;
         if (usesOrderedWorkflowMetricAlert(condition)) {
           const now = cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : root.acceptedAtMs;
-          observations = readWorkflowMetricAlertSeries({ series, condition, prior, now, ...view,
+          const observations = readWorkflowMetricAlertSeries({ series, condition, prior, now, ...view,
             requireCompleteLatest: usesAddressedMetricReading(condition), includeLimit: !!recordingRoot || investigation !== undefined });
           const lastObservation = observations.at(-1);
           measured = lastObservation;
           evaluation = lastObservation?.evaluation;
-          const folded = foldWorkflowMetricAlertObservations(observations, prior);
+          folded = foldWorkflowMetricAlertObservations(observations, { series, condition, prior, now, ...view,
+            scheduled: cause.triggerKind === 'schedule', priorComparable: prior?.reaction?.comparable ?? false });
           decision = folded;
           const reading = folded.latestReading;
           if ((folded.kind === 'deliver' || folded.kind === 'deliverRecovery') && reading) {
@@ -3637,7 +3605,7 @@ async function executeBlockBody(
         // An investigation's first reading establishes a baseline without confirming a crossing.
         const deliversCrossing = decision.kind === 'deliver' && (!investigation || prior !== null);
         matched = deliversCrossing || decision.kind === 'deliverRecovery';
-        const availability = cause.triggerKind === 'schedule' ? observeWorkflowMetricAvailability({
+        const availability = folded ? folded.availability : cause.triggerKind === 'schedule' ? observeWorkflowMetricAvailability({
           series, condition, prior, measured: decision.kind === 'skip' ? undefined : decision.state,
           now: cause.evidence.scheduledFor, ...view,
         }) : undefined;
@@ -3650,7 +3618,14 @@ async function executeBlockBody(
             const binding = block.kind === 'action' ? block.input.open : undefined;
             const link = NotificationsDataViewOpenV1Schema.parse(binding?.kind === 'literal' ? binding.value : undefined);
             const saved = prior?.reaction?.runId === context.runId ? prior.reaction : undefined;
-            const comparison = saved ?? readWorkflowMetricInvestigation(observations, series, prior, investigation.name, link, availability?.missedUpdate);
+            const crossing = folded?.investigation.crossing;
+            const comparison = saved ?? {
+              comparable: folded?.investigation.comparable ?? false,
+              ...(crossing ? { evidence: {
+                period: crossing.period, value: crossing.value, limit: crossing.limit, name: investigation.name, link,
+                readings: series.periods.filter(point => point.period.to >= crossing.from).map(({ period, value }) => ({ period, value })),
+              } satisfies WorkflowMetricInvestigationEvidenceV1 } : {}),
+            };
             const limit = condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined;
             const curve = deliversCrossing && (noticeCopy || latest)
               ? buildWorkflowMetricNoticeCurveV1(series.periods, noticeCopy?.latest.periodEnd ?? latest!.period.to, limit)

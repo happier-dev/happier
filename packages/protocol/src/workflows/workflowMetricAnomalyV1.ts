@@ -647,20 +647,36 @@ type WorkflowMetricNoticeObservation = Readonly<{
 /** Fold one look into a single delivery, while keeping the final observation and each crossing. */
 export function foldWorkflowMetricAlertObservations(
   observations: ReturnType<typeof readWorkflowMetricAlertSeries>,
-  prior: WorkflowAlertConditionStateV1 | null,
+  input: Omit<Parameters<typeof observeWorkflowMetricAvailability>[0], 'measured'> & Readonly<{
+    scheduled?: boolean;
+    priorComparable?: boolean;
+  }>,
 ) {
+  const { prior, series } = input;
   const readings: Array<Readonly<{
     kind: 'breach' | 'severe' | 'recovery'; periodTo: number; value: number; crossedLimit?: number;
   }>> = [];
   const earlierReadings: WorkflowMetricNoticeObservation[] = [];
   const crossings: number[] = [];
   let previousState = prior;
+  let comparable = input.priorComparable ?? (prior?.signal === 'recovered' && prior.lastObservedPeriodTo > 0);
+  let investigationCrossing: Readonly<{ period: CompleteMetricPeriod['period']; value: number; limit: number | null; from: number }> | undefined;
   let latestReading: WorkflowMetricNoticeObservation | undefined;
   let latest: Exclude<AlertDecision, { kind: 'skip' }> | undefined;
   let delivery: 'deliver' | 'deliverRecovery' | undefined;
   for (const { period, evaluation, decision, value } of observations) {
     if (decision.kind === 'skip') continue;
     latest = decision;
+    if (!previousState || previousState.conditionFingerprint !== decision.state.conditionFingerprint
+      || previousState.lastObservedPeriodTo < period.from) {
+      comparable = false;
+      investigationCrossing = undefined;
+    }
+    if (evaluation.kind === 'normal') investigationCrossing = undefined;
+    if (comparable && previousState?.signal === 'recovered' && decision.kind === 'deliver' && evaluation.kind === 'anomaly') {
+      investigationCrossing = { period, value, limit: evaluation.crossedLimit ?? null, from: previousState.lastObservedPeriodTo };
+    }
+    comparable = evaluation.kind === 'normal' || (comparable && evaluation.kind === 'anomaly');
     if (evaluation.kind === 'anomaly' || evaluation.kind === 'normal') {
       if (latestReading && latestReading.kind !== 'recovery') earlierReadings.push(latestReading);
       latestReading = {
@@ -682,10 +698,17 @@ export function foldWorkflowMetricAlertObservations(
     }
     previousState = decision.state;
   }
-  if (!latest) return { kind: 'skip' as const };
   // The per-period pass assumes delivery to evaluate subsequent readings. Only the sender confirms it.
-  const lastDeliveredAt = prior?.conditionFingerprint === latest.state.conditionFingerprint ? prior.lastDeliveredAt : null;
-  return { kind: delivery ?? latest.kind, state: { ...latest.state, lastDeliveredAt }, readings, latestReading, earlierReadings, crossings };
+  const state = latest && {
+    ...latest.state,
+    lastDeliveredAt: prior?.conditionFingerprint === latest.state.conditionFingerprint ? prior.lastDeliveredAt : null,
+  };
+  const availability = input.scheduled === false ? undefined : observeWorkflowMetricAvailability({ ...input, measured: state });
+  comparable = comparable && !!previousState && previousState.lastObservedPeriodTo === series.periods.at(-1)?.period.to
+    && series.provenance.completeness.complete && !series.truncatedTail && !availability?.missedUpdate;
+  const investigation = { comparable, crossing: comparable && prior ? investigationCrossing : undefined };
+  if (!latest || !state) return { kind: 'skip' as const, availability, investigation };
+  return { kind: delivery ?? latest.kind, state, readings, latestReading, earlierReadings, crossings, availability, investigation };
 }
 
 export function formatWorkflowMetricAlertPeriodLabel(periodTo: number, periodFrom?: number): string {
