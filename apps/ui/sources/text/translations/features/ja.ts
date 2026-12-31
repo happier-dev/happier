@@ -20051,6 +20051,7 @@ const ja: typeof en = {
     },
     waitingTogether: {
         without: 'なしで続ける',
+        withoutTold: ({ count, source }: { count: number; source: string }) => `${count} 件は ${source} なしで続けます`,
         withoutMessage: ({ source }: { source: string }) => `${source} なしで続けてください。`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} 件が待っています${behind === 0 ? '' : `。そのあとに ${behind} 件続きます`}。`,
     },

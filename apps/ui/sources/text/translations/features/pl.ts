@@ -20138,6 +20138,7 @@ const pl: typeof en = {
     },
     waitingTogether: {
         without: 'Kontynuuj bez tego',
+        withoutTold: ({ count, source }: { count: number; source: string }) => `Kontynuuje bez „${source}”: ${count}`,
         withoutMessage: ({ source }: { source: string }) => `Kontynuuj bez: ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `Czeka: ${count}${behind === 0 ? '' : `, po nich jeszcze: ${behind}`}.`,
     },

@@ -20012,6 +20012,7 @@ const zhHant: typeof en = {
     },
     waitingTogether: {
         without: '不等它，繼續',
+        withoutTold: ({ count, source }: { count: number; source: string }) => `這 ${count} 項不等 ${source}，繼續進行`,
         withoutMessage: ({ source }: { source: string }) => `不等 ${source}，請繼續。`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} 項在等待${behind === 0 ? '' : `，之後還有 ${behind} 項`}。`,
     },

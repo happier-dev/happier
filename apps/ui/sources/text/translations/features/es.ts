@@ -20005,6 +20005,7 @@ const es: typeof en = {
     },
     waitingTogether: {
         without: 'Seguir sin esto',
+        withoutTold: ({ count, source }: { count: number; source: string }) => `Esas ${count} siguen sin ${source}`,
         withoutMessage: ({ source }: { source: string }) => `Sigue sin ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} partes esperan${behind === 0 ? '' : `, y ${behind} más van después`}.`,
     },

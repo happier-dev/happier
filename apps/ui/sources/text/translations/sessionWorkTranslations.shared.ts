@@ -183,6 +183,7 @@ export const en = {
     },
     waitingTogether: {
         without: 'Go on without',
+        withoutTold: ({ count, source }: { count: number; source: string }) => `Those ${count} go on without ${source}`,
         withoutMessage: ({ source }: { source: string }) => `Go on without ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} pieces wait${behind === 0 ? '' : `, and ${behind} more come after them`}.`,
     },

@@ -20109,6 +20109,7 @@ const de: typeof en = {
     },
     waitingTogether: {
         without: 'Ohne weitermachen',
+        withoutTold: ({ count, source }: { count: number; source: string }) => `Diese ${count} machen ohne ${source} weiter`,
         withoutMessage: ({ source }: { source: string }) => `Mach ohne ${source} weiter.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} Stücke warten${behind === 0 ? '' : `, danach kommen noch ${behind}`}.`,
     },

@@ -20106,6 +20106,7 @@ const ca: typeof en = {
     },
     waitingTogether: {
         without: 'Continua sense això',
+        withoutTold: ({ count, source }: { count: number; source: string }) => `Aquestes ${count} continuen sense ${source}`,
         withoutMessage: ({ source }: { source: string }) => `Continua sense ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} parts esperen${behind === 0 ? '' : `, i ${behind} més van després`}.`,
     },

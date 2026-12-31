@@ -57,7 +57,7 @@ function PresetButton({ onRepair, repair }: Readonly<{ repair: Extract<WorkCause
 }
 
 /** Lets the helpers that failed on these pieces go on: the press, and what it says where it reaches only some of them. */
-function useTryAgain(pieces: readonly WorkPiece[], display: 'secondary' | 'inverted') {
+function useTryAgain(pieces: readonly WorkPiece[], display: 'secondary' | 'ghost') {
     const { failedHelpers, tryAgain } = useWorkStops();
     const size = useCardButtonSize();
     const helpers = [...new Set(pieces.flatMap(piece => piece.workerKeys))].flatMap(key => failedHelpers.get(key) ?? []);
@@ -82,7 +82,7 @@ function useTryAgain(pieces: readonly WorkPiece[], display: 'secondary' | 'inver
 function WorkWaitCard({ first, group: { behind, cause, column, pieces }, onRepair, overPicture, workers }: Readonly<{ first: boolean; workers: readonly WorkItem[]; group: WorkCauseGroup; overPicture?: boolean; onRepair: OnRepair }>) {
     const { theme } = useUnistyles();
     const asks = column === 'needs_you';
-    const again = useTryAgain(pieces, 'inverted');
+    const again = useTryAgain(pieces, 'ghost');
     const size = useCardButtonSize();
     const [said, setSaid] = React.useState('');
     return (

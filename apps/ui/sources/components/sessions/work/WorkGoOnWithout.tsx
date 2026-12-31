@@ -6,6 +6,7 @@ import type { BulkRunMessageTarget, BulkSessionChangeRow } from '@/components/se
 import { useBulkSessionComposer } from '@/components/sessions/authoring/bulk/useBulkSessionComposer';
 import { useHydratedBulkSessionAuthoringFacts } from '@/components/sessions/authoring/bulk/useHydratedBulkSessionAuthoringFacts';
 import { describeBulkRowReason, formatBulkSummary, summarizeBulkRows } from '@/components/sessions/bulkCompose/bulkSessionComposePresentation';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -25,21 +26,21 @@ type Asked = Readonly<{ lead: SelectedWorkStopLead; sessionTargets: readonly Act
  */
 export function WorkGoOnWithout({ onSaid, pieces, size, source, workers }: Readonly<{
     source: string; pieces: readonly WorkPiece[]; workers: readonly WorkItem[]; size: ButtonSize;
-    /** What came of it, for the line under the card's buttons. */
+    /** Whom it didn't reach and why, for the line under the card's buttons. */
     onSaid: (said: string) => void;
 }>) {
     const { lead } = useWorkStops();
     const [asked, setAsked] = React.useState<Asked | null>(null);
     const reached = React.useMemo(() => lead && projectSelectedWorkChanges({ lead, workers, pieces, selection: new Set(pieces.map(({ key }) => key)) }), [lead, pieces, workers]);
-    if (asked) return <GoOnMessage {...asked} message={t('sessionWork.waitingTogether.withoutMessage', { source })} size={size} onSaid={onSaid} />;
+    if (asked) return <GoOnMessage {...asked} message={t('sessionWork.waitingTogether.withoutMessage', { source })} told={t('sessionWork.waitingTogether.withoutTold', { count: pieces.length, source })} size={size} onSaid={onSaid} />;
     if (!lead || !reached || reached.workSelection.targetsByRow.some(targets => targets.length === 0)) return null;
     const { runMessageTargets, sessionTargets } = reached;
-    return <RoundButton testID="session-work-go-without" size={size} display="inverted" title={t('sessionWork.waitingTogether.without')}
+    return <RoundButton testID="session-work-go-without" size={size} display="ghost" title={t('sessionWork.waitingTogether.without')}
         accessibilityLabel={t('sessionWork.waitingTogether.withoutMessage', { source })} onPress={() => setAsked({ lead, runMessageTargets, sessionTargets })} />;
 }
 
-/** Mounted by the press: reads those Sessions, sends once, and offers it again to those it didn't reach. */
-function GoOnMessage({ lead, message, onSaid, runMessageTargets, sessionTargets, size }: Asked & Readonly<{ message: string; size: ButtonSize; onSaid: (said: string) => void }>) {
+/** Mounted by the press: reads those Sessions, sends once, and offers it again to those it didn't reach. That it reached them all is a notice. */
+function GoOnMessage({ lead, message, onSaid, runMessageTargets, sessionTargets, size, told }: Asked & Readonly<{ message: string; told: string; size: ButtonSize; onSaid: (said: string) => void }>) {
     const { facts } = useHydratedBulkSessionAuthoringFacts(sessionTargets);
     const read = facts.every(({ reason }) => reason !== 'session_not_hydrated');
     const targets = React.useMemo(() => facts.flatMap(({ planningTarget }) => planningTarget ?? []), [facts]);
@@ -55,15 +56,24 @@ function GoOnMessage({ lead, message, onSaid, runMessageTargets, sessionTargets,
     const nobody = read && targets.length + runMessageTargets.length === 0;
     const outcomes = React.useMemo((): readonly BulkSessionChangeRow[] => nobody
         ? skippedTargets.map(({ address, reason }) => ({ target: address, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, state: 'skipped', code: reason })) : rows, [nobody, rows, skippedTargets]);
+    const done = !submitting && outcomes.length > 0;
+    const reachedAll = done && outcomes.every(({ state }) => state === 'sent');
     const said = React.useMemo(() => {
+        if (!done || reachedAll) return '';
         const counts = summarizeBulkRows(outcomes);
         return [formatBulkSummary(counts), counts.unconfirmed > 0 ? t('stepIn.pieces.countUnknown', { count: counts.unconfirmed }) : null,
             ...new Set(outcomes.map(row => describeBulkRowReason(row)))].filter(Boolean).join('\n');
-    }, [outcomes]);
+    }, [done, outcomes, reachedAll]);
     React.useEffect(() => { onSaid(said); }, [onSaid, said]);
+    const announced = React.useRef(false);
+    React.useEffect(() => {
+        if (!reachedAll || announced.current) return;
+        announced.current = true;
+        publishPresentationNotice({ key: 'sessionWork.goOnWithout', severity: 'info', message: told });
+    }, [reachedAll, told]);
     const again = rows.length > 0;
     if (!submitting && (again || nobody) && failedTargets.length === 0) return null;
-    return <RoundButton testID={again ? 'session-work-go-without-retry' : 'session-work-go-without'} size={size} display="inverted" loading={submitting || !again}
+    return <RoundButton testID={again ? 'session-work-go-without-retry' : 'session-work-go-without'} size={size} display="ghost" loading={submitting || !again}
         title={failedTargets.length > 0 ? t('sessionWork.workflowCapacity.retry') : t('sessionWork.waitingTogether.without')}
         onPress={() => fireAndForget(retryFailed(), { tag: 'WorkGoOnWithout.retry' })} />;
 }

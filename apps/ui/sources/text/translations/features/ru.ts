@@ -20148,6 +20148,7 @@ const ru: typeof en = {
     },
     waitingTogether: {
         without: 'Продолжить без этого',
+        withoutTold: ({ count, source }: { count: number; source: string }) => `Продолжают без «${source}»: ${count}`,
         withoutMessage: ({ source }: { source: string }) => `Продолжай без: ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `Ждут: ${count}${behind === 0 ? '' : `, после них ещё: ${behind}`}.`,
     },

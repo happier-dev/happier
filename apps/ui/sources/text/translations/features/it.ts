@@ -20115,6 +20115,7 @@ const it: typeof en = {
     },
     waitingTogether: {
         without: 'Continua senza',
+        withoutTold: ({ count, source }: { count: number; source: string }) => `Queste ${count} continuano senza ${source}`,
         withoutMessage: ({ source }: { source: string }) => `Continua senza ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} parti aspettano${behind === 0 ? '' : `, e altri ${behind} vengono dopo`}.`,
     },

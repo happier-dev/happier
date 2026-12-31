@@ -25,6 +25,7 @@ installDisconnectedServerSocketBoundary();
 
 const { storage } = await import('@/sync/domains/state/storage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const { SessionWorkBoard } = await import('./SessionWorkBoard');
 const { projectWorkPieces } = await import('./workPieces');
 const { projectWork } = await import('./workProjection');
@@ -75,6 +76,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
     await standardCleanup();
+    retirePresentationNotice();
     storage.setState(initial, true);
     await connection.dispose();
 });
@@ -126,11 +128,15 @@ it('tells each agent once to go on without what all wait for, tries only the one
     expect([...delivered].sort((a, b) => a.to.localeCompare(b.to))).toEqual(['cart', 'reviewer', 'scribe'].map(to => ({ to, message: 'Go on without Address form.' })));
     expect(screen.findByTestId('session-work-go-without')).toBeNull();
     expect(screen.getTextContent(screen.findHostByTestId('session-work-go-without-note')!)).toContain('1 not sent');
+    expect(readPresentationNotices()).toEqual([]);
 
     await screen.pressByTestIdAsync('session-work-go-without-retry');
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('session-work-go-without-retry')).toBeNull(), { timeout: 30_000 }); });
     expect(delivered.slice(3)).toEqual([{ to: 'reviewer', message: 'Go on without Address form.' }]);
     expect(card()).not.toBeNull();
+    // That everybody was reached is said once, in the App's notice, and no longer on the card.
+    expect(readPresentationNotices().map(({ message }) => message)).toEqual(['Those 4 go on without Address form']);
+    expect(screen.findByTestId('session-work-go-without-note')).toBeNull();
 
     formDone = true;
     await act(async () => { changed(); });
