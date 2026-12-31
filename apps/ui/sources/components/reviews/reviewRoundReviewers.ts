@@ -16,7 +16,7 @@ import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog
 import { isWorkflowQuestionHold } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { createSessionAgentSignInRoute, presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
-import { isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isUnexplainedProgramStartFailure, isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isUncausedFailureCode, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
@@ -216,7 +216,7 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   if (message && message !== reason.error?.trim()) return message;
   const codeWords = named(reason.errorCode) ?? presentProviderRuntimeRefusal(issue);
   if (codeWords) return codeWords;
-  const uncaused = reason.errorCode ? isUncausedFailureCode(reason.errorCode) : false;
+  const uncaused = isUnexplainedProgramStartFailure(issue) || (reason.errorCode ? isUncausedFailureCode(reason.errorCode) : false);
   if (message && !uncaused) return message;
   if (uncaused && !issue && reason.run === 'launch_failed') return t('reviewWalkthrough.detail.reasonLaunchFailed');
   const failure = issue || reason.errorCode ? presentExecutionRunFailureSummary({ code: uncaused ? 'execution_run_failed' : reason.errorCode ?? issue!.code,

@@ -552,6 +552,17 @@ export function presentSessionStartupFailureCauseFromRedactedText(
         : message;
 }
 
+/**
+ * The Agent's program broke before it was ready and nobody could name the cause. The text saved with it is what the
+ * program printed, not a sentence for the person: it belongs in Technical details. An Agent that stops during its
+ * turn still speaks for itself.
+ */
+export function isUnexplainedProgramStartFailure(issue: SessionRuntimeIssueV1 | undefined): boolean {
+    return (issue?.source === 'stream_error' || issue?.source === 'agent_process_exit')
+        && issue.failureCause?.phase === 'client_start'
+        && issue.failureCause.failureReason === 'unclassified_provider_error';
+}
+
 /** Run turn evidence is producer-redacted and separate from the raw RPC error message. */
 export function presentExecutionRunTurnFailure(
     cause: SessionRuntimeIssueV1['failureCause'],
