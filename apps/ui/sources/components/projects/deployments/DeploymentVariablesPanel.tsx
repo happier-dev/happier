@@ -845,8 +845,8 @@ export const DeploymentVariablesPanel = React.memo(
               size="details"
               layout="inline"
               title={t('projects.deployments.variablesEmpty')}
-              reason={t('projects.deployments.variablesEmptyBody')}
               {...(draft.canEdit ? {
+                reason: t('projects.deployments.variablesEmptyBody'),
                 action: props.lifetime
                   // The page's Deploy is its one filled primary: the empty file's ways in stay quiet (PAGE-ACCEPT-176 R10-D10).
                   ? { label: t('projects.deployments.addSaved'), onPress: () => { void pickSaved(); }, invitation: false }
