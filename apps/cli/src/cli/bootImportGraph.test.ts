@@ -54,15 +54,19 @@ const HOST_NEVER_RUN_DAEMON_OWNERS = [
 const HEADROOM = { modules: 45, sourceBytes: 0.29 * 1024 * 1024 };
 const MEASURED_START: Record<Role, { modules: number; sourceBytes: number }> = {
   authStatus: { modules: 1_350, sourceBytes: 9_547_347 },
-  sessionStatus: { modules: 2_319, sourceBytes: 19_232_663 },
-  preload: { modules: 2_282, sourceBytes: 17_919_973 },
+  // Session restart recovery and worker-start accounting expanded the status closure.
+  sessionStatus: { modules: 2_319, sourceBytes: 19_659_756 },
+  // Agent catalog, Plan runner, Session host bridge and interrupted-start recovery grew the preload closure.
+  preload: { modules: 2_279, sourceBytes: 18_530_442 },
   host: { modules: 5_585, sourceBytes: 54_610_659 },
-  daemon: { modules: 8_467, sourceBytes: 83_902_472 },
+  // Workflow experiments, Work Suggestions, restart recovery and worker-start accounting are daemon-start consumers.
+  daemon: { modules: 8_386, sourceBytes: 85_811_819 },
 };
 // A splitting build makes every import() target its own entry file and cuts the shared code around
 // it: more files to read at each start and more memory for the build. One generated table with an
 // import() per public Protocol subpath once made 3,774 of 5,310.
-const MEASURED_LAZY_TARGETS = 1_827;
+// Features since 1,827 added operation code that loads on its first use; the last one is the joined Work Suggestion decoder.
+const MEASURED_LAZY_TARGETS = 1_930;
 // The host runs no daemon owner of its own; daemon modules reach it only through shared owners.
 const HOST_DAEMON_MODULE_BUDGET = 201;
 

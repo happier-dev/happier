@@ -9,7 +9,8 @@ import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/wo
 import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
 import { DaemonSessionGoalSetConditionsRequestV1Schema, DaemonSessionGoalSetRequestV2Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { ACCOUNT_CHANGE_REFUSAL_V1, readGoalConditionOwnerSourceChangeV1 } from '@happier-dev/protocol/actions';
+import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readGoalConditionOwnerSourceChangeV1 } from '@happier-dev/protocol/actions/specs/accountChangingInput';
 import { admitSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';

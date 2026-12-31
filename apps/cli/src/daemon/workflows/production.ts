@@ -5326,6 +5326,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const workSuggestion = maySuggestWork && typeof inputs.sessionId === 'string' && typeof inputs.itemId === 'string'
       && (joinedSuggestionAction || isSessionWorkSuggestionWorkflowV1(accepted.authoredDefinition))
       ? { sessionId: inputs.sessionId, itemId: inputs.itemId } : undefined;
+    const suggestionTriageSchema = joinedSuggestionAction
+      ? (await import('@happier-dev/triage-protocol/v1').catch(() => undefined))?.TriageScanResultV1Schema
+      : undefined;
     let suggestionEvidence: ReturnType<typeof readWorkSuggestionEvidence> | undefined;
     let observedFromCreation = createdRoot !== undefined;
     const runCoordinator = async (): Promise<WorkflowCoordinatorResult> => {
@@ -5368,7 +5371,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(reserveObservation ? { reserveObservation } : {}),
           ...(workflowRevision !== undefined ? { workflowRevision } : {}),
           ...(workSuggestion ? { projectObservationFingerprint: (reading: JsonValue) => {
-            suggestionEvidence = readWorkSuggestionEvidence(reading, workSuggestion.itemId, joinedSuggestionAction);
+            suggestionEvidence = readWorkSuggestionEvidence(reading, workSuggestion.itemId, joinedSuggestionAction, suggestionTriageSchema);
             return suggestionEvidence.fingerprint;
           } } : {}),
           ...(bypassObservationDedupe ? { bypassObservationDedupe: true } : {}),
@@ -5483,7 +5486,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (paidWorkSettlementFailure) throw paidWorkSettlementFailure;
       if (!workSuggestion || result.state !== 'succeeded') return result;
       const { observation, sourceCoverage } = suggestionEvidence
-        ?? readWorkSuggestionEvidence(result.finalOutput, workSuggestion.itemId, joinedSuggestionAction);
+        ?? readWorkSuggestionEvidence(result.finalOutput, workSuggestion.itemId, joinedSuggestionAction, suggestionTriageSchema);
       const finalResult = result.finalResult;
       const finalValue = finalResult?.result.kind === 'json' ? finalResult.result.value : undefined;
       const value = sourceCoverage && Array.isArray(finalValue)

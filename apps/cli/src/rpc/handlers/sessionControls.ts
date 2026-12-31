@@ -1,4 +1,5 @@
-import { ACCOUNT_CHANGE_REFUSAL_V1, readGoalConditionOwnerSourceChangeV1 } from '@happier-dev/protocol/actions';
+import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readGoalConditionOwnerSourceChangeV1 } from '@happier-dev/protocol/actions/specs/accountChangingInput';
 import type { SessionGoalConditionFieldsWriteV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';

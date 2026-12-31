@@ -5,7 +5,7 @@ import {
   WORK_SUGGESTION_SESSION_READ_BLOCK_ID, WORK_SUGGESTION_SOURCE_BRANCH_ID, WORK_SUGGESTION_SOURCE_READ_BLOCK_ID,
 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import type { TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import type { WorkflowCoordinatorStore } from './coordinator';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './input';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -49,7 +49,8 @@ export async function readConnectedWorkSuggestionActionId(): Promise<QualifiedPl
   return formatQualifiedPluginActionId({ pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan });
 }
 
-function readConnectedCoverage(outcome: WorkflowJsonValue | undefined, actionId: QualifiedPluginActionId): Readonly<{
+function readConnectedCoverage(outcome: WorkflowJsonValue | undefined, actionId: QualifiedPluginActionId,
+  triageSchema?: typeof TriageScanResultV1Schema): Readonly<{
   coverage: WorkSuggestionSourceCoverageV1;
   fingerprint?: readonly string[];
 }> {
@@ -58,7 +59,8 @@ function readConnectedCoverage(outcome: WorkflowJsonValue | undefined, actionId:
   }
   const value = outcome && isWorkflowJsonObject(outcome) && outcome.results && isWorkflowJsonObject(outcome.results)
     ? outcome.results[WORK_SUGGESTION_SOURCE_READ_BLOCK_ID] : undefined;
-  const parsed = TriageScanResultV1Schema.safeParse(value);
+  const parsed = triageSchema?.safeParse(value);
+  if (!parsed) return { coverage: { actionId, kind: 'refused', reason: 'content_unavailable' } };
   if (!parsed.success) return { coverage: { actionId, kind: 'refused', reason: 'content_unavailable' } };
   const scan = parsed.data;
   if (scan.kind === 'failed') return { coverage: { actionId, kind: 'refused', reason: scan.failure.code } };
@@ -79,7 +81,8 @@ function readConnectedCoverage(outcome: WorkflowJsonValue | undefined, actionId:
   return { coverage: { actionId, kind: 'complete' }, fingerprint: facts.sort() };
 }
 
-export function readWorkSuggestionEvidence(value: WorkflowJsonValue | undefined, itemId: string, actionId?: QualifiedPluginActionId) {
+export function readWorkSuggestionEvidence(value: WorkflowJsonValue | undefined, itemId: string, actionId?: QualifiedPluginActionId,
+  triageSchema?: typeof TriageScanResultV1Schema) {
   if (!actionId) {
     const observation = readWorkSuggestionObservation(value, itemId);
     return { observation, fingerprint: 'fingerprint' in observation ? observation.fingerprint : null };
@@ -90,7 +93,7 @@ export function readWorkSuggestionEvidence(value: WorkflowJsonValue | undefined,
   const sessionRead = session && isWorkflowJsonObject(session) && session.results && isWorkflowJsonObject(session.results)
     ? session.results[WORK_SUGGESTION_SESSION_READ_BLOCK_ID] : undefined;
   const observation = readWorkSuggestionObservation(sessionRead, itemId);
-  const connected = readConnectedCoverage(find(WORK_SUGGESTION_SOURCE_BRANCH_ID), actionId);
+  const connected = readConnectedCoverage(find(WORK_SUGGESTION_SOURCE_BRANCH_ID), actionId, triageSchema);
   return {
     observation, sourceCoverage: connected.coverage,
     fingerprint: connected.fingerprint !== undefined && 'fingerprint' in observation
