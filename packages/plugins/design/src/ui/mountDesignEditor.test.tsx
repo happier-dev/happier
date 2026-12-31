@@ -4872,7 +4872,7 @@ describe('Studio tools on a brand-new Work', () => {
             vi.unstubAllGlobals();
         });
         const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
-        const mount = async (accountId: string, access: 'comment' | 'view', route: { launchInput?: JsonValue; subPath?: string }, details = false) => {
+        const mount = async (accountId: string, route: { launchInput?: JsonValue; subPath?: string }, details = false) => {
             await act(async () => pageLifetime?.abort());
             page?.remove();
             const host = document.createElement('main');
@@ -4881,7 +4881,7 @@ describe('Studio tools on a brand-new Work', () => {
             page = host;
             pageLifetime = new AbortController();
             const artifact = { artifactId: ref.artifactId, header: { kind: work.kind, title: 'Pricing' },
-                body: JSON.stringify(work), revision, access, ownerAccountId: 'owner', seq: 1, createdAt: 1, updatedAt: 1 };
+                body: JSON.stringify(work), revision, access: 'view', ownerAccountId: 'owner', seq: 1, createdAt: 1, updatedAt: 1 };
             await act(() => mountDesignPageFixture({
                 surface: createSurfaceContextFixture({
                     accountScope: { serverId: ref.serverId, accountId },
@@ -4915,7 +4915,7 @@ describe('Studio tools on a brand-new Work', () => {
             await act(async () => control!.click());
             await settle();
         };
-        const editor = await mount('reviewer', 'comment', { subPath: `work/${ref.artifactId}` });
+        const editor = await mount('reviewer', { subPath: `work/${ref.artifactId}` });
         await press(editor, 'Built 2');
         await press(editor, 'Built 2');
         const older = [...editor.querySelectorAll<HTMLButtonElement>('[role=menuitemradio]')]
@@ -4942,7 +4942,7 @@ describe('Studio tools on a brand-new Work', () => {
 
         const openSaved = async () => {
             studioRoute = undefined;
-            const details = await mount('reader', 'view', { launchInput: { artifactId: ref.artifactId } }, true);
+            const details = await mount('reader', { launchInput: { artifactId: ref.artifactId } }, true);
             expect(details.querySelector('.dce-pin')).toBeNull();
             await press(details, 'Layers');
             const commentsTab = [...details.querySelectorAll<HTMLButtonElement>('[role=tab]')].find(item => item.textContent?.startsWith('Comments'))!;
@@ -4953,13 +4953,13 @@ describe('Studio tools on a brand-new Work', () => {
             expect(link?.textContent).toContain('The basket covers the price');
             await act(async () => link!.click());
             expect(studioRoute).toBeDefined();
-            return mount('reader', 'view', studioRoute!);
+            return mount('reader', studioRoute!);
         };
         const reopened = await openSaved();
         const restored = reopened.querySelector('section[aria-label="Built 1"]')!;
         expect(restored.querySelector('.said')?.textContent).toContain('The basket covers the price');
         expect(restored.querySelector('[aria-label="Comment: The basket covers the price"]')).toBeTruthy();
-        expect(button(restored, 'Draw on it')).toBeUndefined();
+        expect(button(restored, 'Draw on it')).toBeDefined();
         await press(reopened, 'Design');
         expect(reopened.querySelector('.dce-pin')).toBeNull();
 

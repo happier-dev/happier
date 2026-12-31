@@ -179,7 +179,6 @@ export type DesignArtifactEditorOpened = Readonly<{
   media?: ReturnType<typeof decodeDesignPackageV1>;
   breakpointProjection?: DesignBreakpointProjection;
   canEdit?: boolean;
-  canComment?: boolean;
   /** Somebody else owns this Work, so a person may ask before changing it. */
   shared?: true;
 }>;
@@ -5171,7 +5170,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const watchBuildHistory = builtHost?.watchResource && builtHost.readResource ? builtHost : undefined;
     const interactive = !input.readOnly || input.repoHistoryOnly;
     const answered = canEdit && interactive ? artifact : undefined;
-    const commentable = interactive && 'artifactId' in opened && (opened.canComment ?? canEdit) ? artifact : undefined;
+    // Whoever can open a Design may comment on it; the Home decides who may resolve a comment.
+    const commentable = interactive && 'artifactId' in opened ? artifact : undefined;
     const source = builtSource = createDesignBuiltSource({
       initialNumber: input.editorOptions?.initialBuilt,
       actions: designBuiltActions(input.executeAction, builtRef, {

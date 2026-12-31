@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { deriveArtifactStoredKindV1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -24,7 +25,7 @@ import { enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMess
     settlePendingInputAdmission } from '@/app/session/pending/pendingMessageService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { decideArtifactEditProposal } from '@/app/artifacts/artifactEditProposalService';
 import { commitArtifactRecipientKeyEnvelopesInTx, setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -321,6 +322,32 @@ describe('resolved canvas discussions through the authenticated route and real w
         expect(reply.statusCode).toBe(200);
         expect(reply.json()).toMatchObject({ messageSeq: 2, message: { authorAccountId: reviewer.id, producerV1: null, replyTarget } });
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
+    });
+
+    it('takes a comment on what was built from somebody who can only view the Design, and nothing that changes it', async () => {
+        const { owner, target, root, message } = await createCanvasThread('plain');
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [viewer.id]);
+        const { artifactId, serverId } = target.ref;
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { authentication, actorAccountId: owner.id, artifactId,
+            principal: { kind: 'account', accountId: viewer.id }, accessLevel: 'view' }))).toMatchObject({ ok: true });
+        const note = prepareCanvasDiscussionMutationV1({ target: { v: 1, ref: target.ref, baseRevision: target.baseRevision }, localId: randomUUID(),
+            content: { ...message('The basket covers the price.'), canvasBuildPicture: {
+                v: 1, number: 1, viewId: 'mobile', picture: 'built', strokes: [[{ x: 0.5, y: 0.1 }]] } } }, serverId);
+        if (note.actionId !== 'discussion.create' || !note.input.creationLocalId || !note.input.firstMessage.localId) throw new Error('Expected a new comment');
+        const { anchor, creationLocalId, firstMessage, title } = note.input;
+        const said = await createDiscussion({ authentication, actorAccountId: viewer.id, request: buildDiscussionMutationRequestBodyV1({
+            kind: 'create', anchor, creationLocalId, titleContent: { t: 'plain', v: { v: 1, title } }, firstMessage: { ...firstMessage,
+                localId: firstMessage.localId, mentionedAccountIds: [], authoredContent: firstMessage.content, content: { t: 'plain', v: firstMessage.content } } }) });
+        expect(said).toMatchObject({ ok: true, value: { firstMessage: { authorAccountId: viewer.id } } });
+
+        expect(await archiveDiscussion({ authentication, actorAccountId: viewer.id, discussionId: root.discussion.id }))
+            .toMatchObject({ ok: false, error: 'discussion_manage_denied' });
+        const before = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
+        expect(await updateArtifact({ authentication, actorUserId: viewer.id, artifactId, body: {
+            bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ v: 2 })), expectedVersion: target.baseRevision.bodyVersion } }))
+            .toMatchObject({ ok: false, error: ARTIFACT_VIEW_ONLY_V1 });
+        expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId } })).toMatchObject({ bodyVersion: before.bodyVersion, body: before.body });
     });
 
     it('pages only roots published by the requested Run on the selected canvas', async () => {

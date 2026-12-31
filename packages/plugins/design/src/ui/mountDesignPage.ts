@@ -357,7 +357,6 @@ export async function mountDesignPage(context: RenderContext) {
             storeCopy: basis.storeCopy,
             savedBy: basis.savedBy,
             canEdit: hasResourceAccessLevelV1(basis.artifact.access, 'edit'),
-            canComment: hasResourceAccessLevelV1(basis.artifact.access, 'comment'),
             ...(basis.artifact.access !== 'owner' ? { shared: true as const } : {}),
         };
     }
