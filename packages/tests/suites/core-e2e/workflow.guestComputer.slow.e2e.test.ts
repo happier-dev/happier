@@ -16,6 +16,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connectedServiceBindings';
@@ -1834,7 +1835,14 @@ it("explains a withdrawn Preset when the recipient reopens a shared Workflow on 
     await waitFor(() => ui.isAccountReady() && ui.isMachineActive(machineId), { context: 'the recipient’s Full computer' });
     // The recipient opened their Presets before the owner withdrew the share.
     expect(await ui.openSessionPresetCatalog(profile.id)).toBe(profile.name);
-    expect(await owner.executeAsPerson('artifact.access.grants.remove', { artifactId, principal })).toMatchObject({ ok: true });
+    // Withdrawing from the owner's App would replace the guest's App connection in this process.
+    const withdrawal = await fetchJson<unknown>(`${fixture.server.baseUrl}/v1/artifacts/${artifactId}/access/grants`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${owner.credentials.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ artifactId, principal }),
+    });
+    expect(withdrawal.status).toBe(200);
+    expect(ArtifactAccessGrantMutationResponseV1Schema.parse(withdrawal.data)).toMatchObject({ artifactId, changed: true });
     const reopened = await ui.execute('workflow.definition.get', { definitionId }, { serverId: ui.serverId, authority: 'present_user',
       surface: 'ui', actionCaller: { kind: 'host' } });
     if (!reopened.ok) throw new Error(`Workflow reopen refused: ${reopened.errorCode}`);
