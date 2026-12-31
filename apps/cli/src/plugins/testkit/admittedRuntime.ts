@@ -9,6 +9,8 @@ import {
     type PluginReloadController,
     type PluginRuntimeRegistryLease,
 } from '@/plugins/runtime/reload/controller';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { getDaemonRuntimeContributionRegistry } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { loadVerifiedPluginModule } from '@/plugins/runtime/loadPluginModule';
 import {
@@ -74,14 +76,15 @@ export async function retireAdmittedPluginRuntimeRegistry(params: Readonly<{
     registry: ResolvedExecutablePluginRuntimeRegistry;
     happyHomeDir?: string;
     generationAuthority?: RuntimeOptions['generationAuthority'];
+    contributes?: RuntimeOptions['contributes'];
 }>) {
     if (!params.controller.isRuntimeRegistryCurrent(params.registry)) return;
     await params.controller.adoptPreparedRuntimeRegistry({
         registry: await resolveExecutablePluginRuntimeRegistry({
             happyHomeDir: params.happyHomeDir,
             pluginIds: [],
-            contributes: createResolvedContributionRegistry({}),
-            // The empty retirement view has no Account work of its own.
+            contributes: params.contributes ?? createResolvedContributionRegistry({}),
+            // The retirement view has no Account work of its own.
             scopedActionRuntime: { credentials: null, actionsSettingsProvider: createActionSettingsProvider() },
             // Keep the fixture's isolated declarations paired with their
             // committed source authority, including its empty retirement view.
@@ -106,6 +109,11 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
         ?? await mkdtemp(join(tmpdir(), 'happier-admitted-plugin-runtime-'));
     const controller = params.controller ?? createPluginReloadController({ happyHomeDir });
     const ownsController = params.controller === undefined;
+    const incumbent = controller.getState().activeRegistry;
+    // Leave the process-wide catalog readable after retiring fixture executables.
+    const sharedDeclarations = controller === pluginReloadController
+        ? incumbent?.declarationContributes ?? incumbent?.contributes ?? getDaemonRuntimeContributionRegistry()
+        : undefined;
     const developmentRoots = params.developmentRoots ?? createDaemonPluginDevelopmentRootsOwner({
         happyHomeDir,
         // These fixtures consume product-build membership for exact first-party
@@ -162,7 +170,7 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
                 throw error;
             }
         };
-        if (params.controller && controller.getState().activeRegistry) {
+        if (params.controller && incumbent) {
             // Acquiring an active controller only leases its incumbent. An
             // authored fixture must publish its requested physical candidate
             // through that same owner before readers can observe the declaration.
@@ -201,6 +209,7 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
                             await retireAdmittedPluginRuntimeRegistry({
                                 controller, registry: lease.registry, happyHomeDir,
                                 generationAuthority: params.runtimeOptions?.generationAuthority,
+                                contributes: sharedDeclarations,
                             });
                         }
                     }
