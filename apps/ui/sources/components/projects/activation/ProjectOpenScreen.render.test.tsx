@@ -801,6 +801,48 @@ describe('Project Open rendered choices', () => {
         expect(ignored()?.props.selectedId).toBe('include_selected');
         expect(seeded.read().selection.value?.materialization).toMatchObject({ workspaceAction: { contentPolicy: { selection: 'git_worktree', extraIncludePatterns: ['.env.local'] } } });
     });
+    it('waits for secure access and resumes Open when the chosen Machine becomes readable', async () => {
+        const { projectOpenHome, serverId } = await addProjectOpenHome();
+        const scope = { serverId, accountId: 'account' };
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const { machine } = await seedOpenDraft(draftId, scope);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        const access = { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee',
+            accessState: 'key_pending', reason: 'recipient_key_pending' } as const;
+        const locked = { ...machine, storageMode: 'e2ee' as const, metadata: null, daemonState: null, access,
+            availability: { kind: 'locked', reason: 'recipient_key_pending' } as const };
+        const machineRow = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'owner' }),
+            storageMode: 'e2ee', metadata: null, daemonState: null, dataEncryptionKey: null, access };
+        storage.getState().applyMachines([locked], true, { sourceServerId: serverId, sourceAccountId: scope.accountId });
+        let accessWithdrawn = false;
+        projectOpenHome.answer(serverId, `GET /v1/machines/${machine.id}`, {
+            select: () => accessWithdrawn ? { status: 404 } : { body: { machine: machineRow } },
+        });
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId, machineId: machine.id,
+            source: { kind: 'folder', path: '/repo' }, materialization: { kind: 'attach' } } } });
+
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }} />);
+        const banner = (testId: string) => screen.findAllByType(AttentionBanner).find(node => node.props.testID === testId);
+        await screen.pressByTestIdAsync('projects.open.submit');
+        await vi.waitFor(() => {
+            const outcome = banner('projects.open.waitingForMachineKey') ?? banner('projects.open.failed');
+            expect(outcome?.props.title).toBe(t('machines.destinations.pendingKey'));
+        });
+        expect(banner('projects.open.failed')).toBeUndefined();
+
+        // The pushed Machine update can race a withdrawal. The normal Open path must respect Home's current refusal.
+        accessWithdrawn = true;
+        await act(async () => storage.getState().applyMachines([
+            { ...machine, availability: { kind: 'available' } },
+        ], false, { sourceServerId: serverId, sourceAccountId: scope.accountId }));
+        await vi.waitFor(() => expect(banner('projects.open.failed')?.props.details.join(' ')).toContain('access_denied'));
+        expect(banner('projects.open.waitingForMachineKey')).toBeUndefined();
+        expect(banner('projects.open.failed')?.props.description).toBe(t('errors.permissionDenied'));
+    });
+
     it('presents an offline admission failure with its phase and request id', async () => {
         const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');

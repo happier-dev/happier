@@ -5619,7 +5619,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const { projectMachineDetail } = await import('@happier-dev/protocol/actions/specs/machine/discovery');
       const [selected] = await readActionMachineRows(accountContext, [machineId], context.signal);
       if (!selected) return { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
-      if (selected.availability?.kind === 'locked') return { ok: false, errorCode: 'machine_content_key_unavailable', error: 'machine_content_key_unavailable' };
+      if (selected.availability?.kind === 'locked') return { ok: false, errorCode: 'machine_content_key_unavailable', error: 'machine_content_key_unavailable', details: { machineId } };
       return projectMachineDetail(selected);
     },
     machinesList: async (args, context) => {

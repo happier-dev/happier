@@ -401,6 +401,21 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.sessionNotFound'));
     });
 
+    it('uses the secure-access wording for a locked computer detail Action', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const previous = storage.getState();
+        const machine = createMachineFixture({ id: 'machine-7', metadata: { ...createMachineFixture().metadata!, host: 'Ada laptop' },
+            availability: { kind: 'locked', reason: 'recipient_key_pending' } });
+        storage.setState({ machineDisplayById: { ...previous.machineDisplayById, [machine.id]: machine } });
+        try {
+            expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'machine_content_key_unavailable',
+                error: 'machine_content_key_unavailable', details: { machineId: machine.id } }, 'Fallback'))
+                .toBe(t('machineRequester.keyPending', { machine: t('machine.thisMachineInSentence') }));
+        } finally {
+            storage.setState(previous, true);
+        }
+    });
+
     it('says how to repair a computer whose key is not confirmed yet, for any Action', async () => {
         const failure = (recovery: string) => ({ ok: false, errorCode: 'installation_key_unbound', error: 'installation_key_unbound',
             details: { machineId: 'machine-7', recovery } });

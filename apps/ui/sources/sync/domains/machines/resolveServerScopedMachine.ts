@@ -6,7 +6,7 @@ import {
     getServerProfileLegacyServerIds,
     subscribeServerProfiles,
 } from '@/sync/domains/server/serverProfiles';
-import { resolveExactServerScopedMachine, resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { readMachineInventoryRowReadiness, resolveExactServerScopedMachine, resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { subscribeStoragePaths, type StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
@@ -115,6 +115,30 @@ export function subscribeServerScopedMachineTargets(
         stop();
         stopHome();
         stopProfiles();
+    };
+}
+
+/** Subscribe only when one selected Machine crosses from unavailable content to readable content. */
+export function subscribeServerScopedMachineReadableTransitions(
+    getState: () => ServerScopedMachineState,
+    targets: readonly ServerScopedMachineTarget[],
+    listener: () => void,
+    options?: Readonly<{ includeProfileScope?: boolean }>,
+): () => void {
+    const readReadable = () => targets.map(target => {
+        const machine = resolveServerScopedMachine(getState(), target.serverId, target.machineId);
+        return machine !== null && readMachineInventoryRowReadiness(machine) === 'available';
+    });
+    let previous = readReadable();
+    const onChanged = () => {
+        const next = readReadable();
+        const becameReadable = next.some((readable, index) => readable && !previous[index]);
+        previous = next;
+        if (becameReadable) listener();
+    };
+    const stop = subscribeServerScopedMachineTargets(getState, targets, onChanged, options);
+    return () => {
+        stop();
     };
 }
 

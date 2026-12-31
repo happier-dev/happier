@@ -34,7 +34,8 @@ import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
 import { usePluginUiChangedFilesDisplay } from './usePluginUiChangedFilesDisplay';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
-import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import { storage, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { subscribeServerScopedMachineReadableTransitions } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachineRoleOff } from '@/components/machines/security/useMachineRoleOff';
 import { useHomeChannelApps } from '@/components/plugins/homeChannelApps/useHomeChannelApps';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -1042,7 +1043,11 @@ export function createPluginUiPrivatePresentationHost(
                         return Boolean(folder) && filename === manifest && tail.length === 0;
                     })) onChange();
                 });
-                const stop = () => { stopDirectories(); stopWrites(); };
+                const stopMachine = subscribeServerScopedMachineReadableTransitions(storage.getState,
+                    [{ serverId: checkout.serverId, machineId: checkout.machineId }], () => {
+                        if (isCurrent()) onChange();
+                    });
+                const stop = () => { stopDirectories(); stopWrites(); stopMachine(); };
                 const retirement = lifetime.onRetire(stop);
                 return () => { stop(); retirement.dispose(); };
             },

@@ -8,7 +8,7 @@ import { describeAccountRoleSettingsStartRefusalV1, REQUESTER_ACCOUNT_SETTINGS_W
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { isMachineDaemonRpcUnsupportedError, KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
-import { readMachineName } from '@/utils/sessions/machineDisplayNames';
+import { getMachineSentenceName, readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { describeMissingMachinePrograms } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
@@ -492,6 +492,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // Surfaces that know the Agent and the Machine word this with their names before they ask here.
     if (code === GEMINI_ACP_CREDENTIALS_UNAVAILABLE) {
         return t('session.startFailure.cause.gemini_acp_credentials_unavailable');
+    }
+    if (code === 'machine_content_key_unavailable') {
+        const machineId = asRecord(record.details)?.machineId;
+        const machine = typeof machineId === 'string' ? readRegisteredStorageState()?.machineDisplayById[machineId] : undefined;
+        return t('machineRequester.keyPending', { machine: getMachineSentenceName(machine) });
     }
     if (isMachineAgentStartRefusalCode(code)) {
         return t('machineAgents.agentNotReady');

@@ -998,6 +998,9 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
     const result = props.open.result;
     // Keyed apart from what follows: a refusal is announced when its alert appears, not when this notice changes words.
     if (props.open.pending) return <AttentionBanner key="pending" testID="projects.open.pending" tone="neutral" title={t('projects.open.resolving')} />;
+    if (props.open.waitingForMachineKey) {
+        return <AttentionBanner testID="projects.open.waitingForMachineKey" tone="neutral" title={t('machines.destinations.pendingKey')} />;
+    }
     if (!result) {
         // A retired attempt is history: it says what happened and never offers to navigate from it.
         const retired = props.open.retiredAttempt;

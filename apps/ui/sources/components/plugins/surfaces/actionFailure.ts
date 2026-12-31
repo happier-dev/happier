@@ -164,6 +164,13 @@ export function actionOutcomeUnknownFailure(
     const readOnly = typeof declaration === 'boolean' ? declaration
         : pluginActionDeclarationIsReadOnlyForInput(declaration.accountActionDeclaration ?? declaration, input);
     if (readOnly) {
+        const typedCause = author?.failureCause?.errorCode;
+        if (typedCause === 'machine_content_key_unavailable') {
+            return createPluginSurfaceActionFailure(typedCause, typedCause, {
+                ...author,
+                retryable: true,
+            });
+        }
         const failedRead = 'plugin_ui_action_read_failed';
         return createPluginSurfaceActionFailure(failedRead, failedRead, {
             message: t('ui.pluginUi.actionReadFailed'),

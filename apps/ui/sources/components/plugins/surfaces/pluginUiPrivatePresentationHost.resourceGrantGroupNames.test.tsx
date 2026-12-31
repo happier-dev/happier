@@ -114,3 +114,72 @@ it('opens native Project Group audience names through the admitted Account and w
     expect(document.body.textContent).not.toContain('Launch reviewers');
     expect(document.body.textContent).toContain('Design team');
 });
+
+it('shows the secure-access message on the repository Designs read when the computer is locked', async () => {
+    const { defineUiSurface } = await import('@happier-dev/plugin-ui');
+    const { ProjectRepositoryDesigns } = await import('../../../../../../packages/plugins/design/src/ui/native/ProjectRepositoryDesigns');
+    const { designActions } = await import('../../../../../../packages/plugins/design/src/actions/designActions');
+    const { createCanonicalPluginReactNativeHostApiAdapter } = await import('../reactNative/hostApi');
+    const { PluginUiExecuteActionRequestV1Schema } = await import('@happier-dev/protocol/plugins/ui');
+    const { createPluginSurfaceHostApi } = await import('./createPluginSurfaceHostApi');
+    const { createPluginSurfaceActionFailurePayload, projectClientActionInvocationFailure } = await import('./actionFailure');
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { t } = await import('@/text');
+    const account = { serverId: 'repository-home', accountId: 'repository-editor' };
+    const checkout = { serverId: account.serverId, workspaceId: 'repository-workspace', machineId: 'shared-computer', rootPath: '/repo' };
+    const locked = createMachineFixture({ id: checkout.machineId, availability: { kind: 'locked', reason: 'recipient_key_pending' } });
+    const previous = storage.getState();
+    storage.setState({ profileScope: account });
+    storage.getState().applyMachines([locked], true, { sourceServerId: account.serverId, sourceAccountId: account.accountId });
+
+    const pluginId = 'happier.design';
+    const target = { kind: 'project', projectKey: 'repository' } as const;
+    const surface = createSurfaceContextFixture({ target, accountScope: account });
+    const requestSurface: import('@happier-dev/protocol/plugins/ui').PluginUiSurfaceContextV1 = { pluginId, contributionId: 'project-designs', surfaceId: 'repository-designs',
+        placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] };
+    // The remote Action reply supplies the source-declarations failure. The App
+    // projects it and the native page asks the App to present the settled refusal.
+    const host = createPluginSurfaceHostApi({
+        surfaceContext: requestSurface,
+        handlers: {
+            executeAction: ({ payload }) => {
+                const request = PluginUiExecuteActionRequestV1Schema.parse(payload);
+                expect(request).toMatchObject({ action: DESIGN_ACTION_IDS.listRepo,
+                    input: { workspaceId: checkout.workspaceId, machineId: checkout.machineId } });
+                return createPluginSurfaceActionFailurePayload(projectClientActionInvocationFailure({
+                    status: 'failed',
+                    code: 'plugin_action_outcome_unknown',
+                    message: 'plugin_action_outcome_unknown',
+                    data: {
+                        details: { machineId: checkout.machineId },
+                        failureCause: { phase: 'plugin_action.source_declarations', errorClass: 'Error',
+                            errorCode: 'machine_content_key_unavailable', httpStatus: null },
+                    },
+                }, designActions[DESIGN_ACTION_IDS.listRepo], request.input));
+            },
+        },
+    });
+    const native = createCanonicalPluginReactNativeHostApiAdapter({
+        surface, requestSurface, installedMethods: host.installedMethods, handleRequest: host.handleRequest,
+    });
+    const renderRepository = defineUiSurface(({ hostApi }) => <ProjectRepositoryDesigns hostApi={hostApi} checkout={checkout} onOpen={() => {}} />);
+    try {
+        await act(async () => {
+            page = await createPluginUiTestkit({
+                identity: { instanceId: 'locked-repository', mountNonce: 'locked-repository-mount' },
+                authorPlugin: { id: pluginId, version: '0.0.0' },
+                surface: context => renderRepository({ ...context, hostApi: native.api }),
+                surfaceContext: surface,
+                adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+            });
+        });
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Repository designs could not be listed'));
+        expect(document.body.textContent).toContain(t('machineRequester.keyPending', { machine: t('machine.thisMachineInSentence') }));
+    } finally {
+        if (page) await act(async () => { await page?.dispose(); page = undefined; });
+        native.dispose();
+        host.dispose?.();
+        storage.setState(previous, true);
+    }
+});

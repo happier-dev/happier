@@ -43,6 +43,23 @@ it('lets a declared read retry a lost Machine reply while preserving its typed c
     expect(project(false)).not.toHaveProperty('retryable');
 });
 
+it('preserves a Machine content-key refusal through a retryable read settlement', () => {
+    const failureCause = { phase: 'machine.rpc', errorClass: 'Error', errorCode: 'machine_content_key_unavailable', httpStatus: null } as const;
+    const invocation = {
+        status: 'failed', code: 'plugin_action_outcome_unknown', message: 'The Machine Action outcome is unknown',
+        data: { details: { machineId: 'locked-machine' }, failureCause },
+    } as const;
+    const projected = projectPluginActionRejectionV1(
+        createPluginSurfaceActionFailureError(projectClientActionInvocationFailure(invocation, { readOnly: true }, {})),
+        (key, fallback) => fallback ?? key,
+    );
+
+    expect(projected).toMatchObject({
+        status: 'error', code: 'machine_content_key_unavailable', retryable: true,
+        details: { machineId: 'locked-machine' }, failureCause,
+    });
+});
+
 it('lets a declared read retry when the Home did not answer, and keeps a write unsettled', () => {
     const failureCause = { phase: 'external_action.http.execute', errorClass: 'TypeError', errorCode: null, httpStatus: null } as const;
     const invocation = { status: 'failed', code: 'outcome_unknown', message: 'outcome_unknown', data: { failureCause } } as const;

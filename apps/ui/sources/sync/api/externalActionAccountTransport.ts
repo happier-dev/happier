@@ -212,6 +212,7 @@ import { readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
 import { tellRequesterMachineAccountNames, tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AccountScopedContentRootRequiredError, admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -4167,6 +4168,13 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         return refusal;
     }
     if (!custody && !telemetryRead && !deploymentCarrierDispatch) {
+        if (isProjectWorkspaceSyncOpenActionV1(params.actionId)
+            && row?.kind === 'persistent' && row.revokedAt === null && row.replacedByMachineId === null
+            && access?.accessState === 'key_pending' && access.reason === 'recipient_key_pending') {
+            return { ...failure(access.reason), effectAttempted: false, details: { machineId: row.id },
+                failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error' as const,
+                    errorCode: access.reason, httpStatus: null } };
+        }
         const waitingForKey = reviewedWorkflow && access?.accessState === 'key_pending';
         const refusal: ActionExecuteFailure = waitingForKey
             ? { ok: false, errorCode: 'session_data_key_unavailable', error: t('errors.machineKeyPending'), effectAttempted: false }
