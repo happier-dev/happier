@@ -21,12 +21,12 @@ import { openFlagWhy } from '@/components/projects/deployments/versions/openFlag
 import type { PageEditorEntry } from '@/sync/domains/browser/pageEdits/types';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createVisitorEvents } from '@/dev/testkit/fixtures/visitorEventsFixtures';
-import { createComingPictures, createManyVisitorFlags, createManyVisitorTests, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorSteps, createVisitorTest, createVisitorTestDates, createVisitorTestPart, createVisitorTestWay, createVisitorVersion, createVisitorVersionActions, createUnvisitedReading, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createComingPictures, createManyVisitorFlags, createManyVisitorTests, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorSteps, createVisitorTest, createVisitorTestDates, createVisitorTestPart, createVisitorTestWay, createVisitorVersion, createVisitorVersionActions, createUnversionedReading, createUnvisitedReading, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 /** After the merge: how the release with the change is doing. */
 const ONLINE_STATES = ['draft-waits', 'draft-running', 'draft-failed', 'draft-unknown', 'draft-online', 'draft-online-page', 'draft-asks', 'draft-unread', 'flag-made-waits', 'flag-made-running', 'flag-made-failed', 'flag-made-unknown', 'flag-made-online', 'flag-made-newer', 'flag-made-unread'] as const;
 const VISITOR_ANSWERS = ['one-winner', 'several-winners', 'too-close', 'too-few', 'limit-uncertain', 'limit-exceeded', 'uneven', 'display-gap', 'missing-evidence', 'in-order'] as const;
-export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'stopped-numbers', 'ended-keep', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-begun', 'numbers-round', 'numbers-way-refused', 'between', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'nobody-came', 'kept', 'kept-page', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-page', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', ...ONLINE_STATES, 'flag', 'flag-half', 'flag-ten', 'flag-fifty', 'flag-from-thirty', 'flag-steps-tested', 'flag-old', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-page', 'flag-page-off', 'flag-page-some', 'flag-page-all', 'flag-page-coming', 'flag-page-unseen', 'start-coming', 'flag-try', 'flag-try-few', 'flag-try-uncounted', 'why', 'removal', 'flags-many', 'tests-many', 'events', 'events-empty'] as const;
+export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'stopped-numbers', 'ended-keep', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-begun', 'numbers-round', 'numbers-way-refused', 'between', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'nobody-came', 'unversioned', 'unversioned-limit', 'numbers-unversioned', 'numbers-unversioned-limit', 'kept', 'kept-page', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-page', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', ...ONLINE_STATES, 'flag', 'flag-half', 'flag-ten', 'flag-fifty', 'flag-from-thirty', 'flag-steps-tested', 'flag-old', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-page', 'flag-page-off', 'flag-page-some', 'flag-page-all', 'flag-page-coming', 'flag-page-unseen', 'start-coming', 'flag-try', 'flag-try-few', 'flag-try-uncounted', 'why', 'removal', 'flags-many', 'tests-many', 'events', 'events-empty'] as const;
 export type VisitorVersionsSpecimenState = (typeof VISITOR_VERSIONS_STATES)[number];
 
 const NOOP = () => {};
@@ -183,26 +183,30 @@ const FILTER_REFUSED: DeploymentVersionEffectResult = { status: 'refused', reaso
 
 const isAnswer = (state: string): state is (typeof VISITOR_ANSWERS)[number] => (VISITOR_ANSWERS as readonly string[]).includes(state);
 
+const UNVERSIONED: Readonly<Partial<Record<VisitorVersionsSpecimenState, DeploymentTestReading>>> = {
+    unversioned: createUnversionedReading('signup', 3), 'unversioned-limit': createUnversionedReading('orders', 1),
+    'numbers-unversioned': createUnversionedReading('signup', 3, 'collecting'), 'numbers-unversioned-limit': createUnversionedReading('orders', 14, 'collecting'),
+};
 const isEndedEarly = (state: string) => state === 'stopped-numbers' || state === 'ended-keep';
 const readingFirstDay = () => { const reading = createVisitorReading('collecting'); return { ...reading, comparison: { ...reading.comparison, cohorts: reading.comparison.cohorts.slice(-1) } }; };
 const readingEndedEarly = () => { const reading = createVisitorReading('collecting'); return { ...reading, comparison: { ...reading.comparison, case: 'stopped' as const } }; };
 
 function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
-    const four = state === 'four' || state === 'start' || state === 'start-slow' || state === 'start-filter' || state.startsWith('close') || state === 'numbers' || state === 'numbers-begun' || state === 'numbers-round' || state === 'numbers-way-refused' || state === 'between' || isEndedEarly(state) || state.startsWith('kept') || isAnswer(state) || state === 'nobody-came';
+    const four = UNVERSIONED[state] !== undefined || state === 'four' || state === 'start' || state === 'start-slow' || state === 'start-filter' || state.startsWith('close') || state === 'numbers' || state === 'numbers-begun' || state === 'numbers-round' || state === 'numbers-way-refused' || state === 'between' || isEndedEarly(state) || state.startsWith('kept') || isAnswer(state) || state === 'nobody-came';
     const [version, setVersion] = React.useState<DeploymentVersionView>(() => createVisitorVersion({
         test: createVisitorTest(state === 'running' || state === 'uncounted' || state === 'numbers-two' ? 'running' : state === 'choose' ? 'decide' : state === 'last-visitors' ? 'lastVisitors' : state === 'stopped' ? 'stopped' : 'draft'),
         ...(four ? (({ choices, test }) => ({ choices, test: state.startsWith('close') ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const, ...CLOSES[state] }
             : state === 'nobody-came' ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const, shares: UNSEEN_PAGES.map(({ id }, index) => ({ versionId: id, percent: index === 0 ? 34 : 33 })) }
-            : isAnswer(state) ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const }
+            : isAnswer(state) || state.startsWith('unversioned') ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const }
             : state.startsWith('kept') ? { ...test!, ...createVisitorTestDates(true), state: 'kept' as const, keptVersionId: 'b', endedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 }
                 : isEndedEarly(state) ? { ...test!, ...createVisitorTestDates(false), endedAtMs: VISITOR_VERSIONS_NOW, ...(state === 'ended-keep' ? { state: 'kept' as const, keptVersionId: 'b' } : { state: 'stopped' as const }) }
-                : state === 'numbers' || state === 'numbers-way-refused' ? { ...test!, ...createVisitorTestDates(false) } : state === 'numbers-round' ? { ...test!, ...createVisitorTestDates(false), endsAtMs: VISITOR_VERSIONS_NOW + 60 * 86_400_000 } : state === 'numbers-begun' ? { ...test!, ...createVisitorTestDates(false), startedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 }
+                : state === 'numbers' || state.startsWith('numbers-unversioned') || state === 'numbers-way-refused' ? { ...test!, ...createVisitorTestDates(false) } : state === 'numbers-round' ? { ...test!, ...createVisitorTestDates(false), endsAtMs: VISITOR_VERSIONS_NOW + 60 * 86_400_000 } : state === 'numbers-begun' ? { ...test!, ...createVisitorTestDates(false), startedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 }
                 : state === 'between' ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const, endsAtMs: VISITOR_VERSIONS_NOW + 30 * 86_400_000, shares: test!.shares.map((share, index) => ({ ...share, percent: index === 0 ? 70 : 10 })) } : state.startsWith('start') ? createVisitorTest('draft', choices) : test }))(createVisitorChanges()[1]!.environments[0]!) : {}),
         ...(state === 'nobody-came' ? { choices: UNSEEN_PAGES } : state === 'start-coming' ? { choices: createComingPictures(UNSEEN_PAGES).choices } : {}),
         ...(state.startsWith('kept') || state === 'ended-keep' ? { audience: { us: false, people: [], groups: [], share: 100 } } : {}),
         ...(state === 'start-rule' ? { audience: { us: false, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 10 } } : {}),
     }));
-    const reading = React.useMemo(() => state === 'nobody-came' ? createUnvisitedReading(UNSEEN_PAGES.map(({ id }) => id)) : isAnswer(state) ? createVisitorReading(state) : state.startsWith('kept') ? createVisitorReading('one-winner')
+    const reading = React.useMemo(() => UNVERSIONED[state] ? UNVERSIONED[state] : state === 'nobody-came' ? createUnvisitedReading(UNSEEN_PAGES.map(({ id }) => id)) : isAnswer(state) ? createVisitorReading(state) : state.startsWith('kept') ? createVisitorReading('one-winner')
         : isEndedEarly(state) ? readingEndedEarly() : state === 'between' ? createVisitorReading('too-close') : state === 'numbers' || state === 'numbers-round' || state === 'numbers-way-refused' ? createVisitorReading('collecting') : state === 'numbers-begun' ? readingFirstDay() : state === 'numbers-two' ? createVisitorReading('collecting', ['original', 'a']) : null, [state]);
     const behind = useSpecimenParts(state === 'nobody-came' ? null : reading, state === 'numbers-way-refused');
     if (state === 'tests' || state === 'tests-empty') {
@@ -220,7 +224,7 @@ function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
         } } });
     };
     return <DeploymentTestView change={change} version={version} counted={counted} reading={reading} {...(behind ? { behind } : {})} anotherRound={() => async () => {}} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onTurnOnInsights={NOOP} onOpenApproval={NOOP}
-        onStart={() => void start()} {...(state === 'kept-page' ? { onPage: { onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} onTellMe={NOOP} onShare={NOOP} links={TEST_LINKS}
+        onStart={() => void start()} {...(state === 'kept-page' ? { onPage: { onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} onTellMe={NOOP} onShare={NOOP} onAskAboutEvent={NOOP} links={TEST_LINKS}
         check={state === 'kept' ? { goal: 'Sends the sign-up form', counts: 'people', on: { side: 'below', limit: 320 }, onOpen: NOOP } : null}
         onChangeShares={() => openChangeShares({ change, version, reading, onOpenApproval: NOOP, actions: { start: async (input) => {
             const result = await answer.start(input);

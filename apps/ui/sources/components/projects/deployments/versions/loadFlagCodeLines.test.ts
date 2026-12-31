@@ -56,7 +56,7 @@ describe('flag code references', () => {
         const refs = [checkout('older', 1), { ...checkout('newest', 2), rootPath: '/newest' }];
         useCheckouts(refs, ['older', 'newest']);
         execute.mockResolvedValue({ ok: true, result: { kind: 'opened', draftId: 'draft', destination: 'newSession' } });
-        const input = { projectSourceId: 'project', prompt: 'Investigate price' };
+        const input = { projectSourceId: 'project', prompt: 'Investigate price', sendsEvent: true };
         expect(await openFlagAgentSession(lifetime, input)).toEqual({ status: 'opened' });
         expect(execute.mock.calls[0]?.[1]).toMatchObject({ seed: {
             placement: { kind: 'exactTarget', serverId: 'home', machineId: 'newest', directory: '/newest' },
@@ -66,9 +66,14 @@ describe('flag code references', () => {
         expect(prompt.match(/window\.happierAnalytics\.capture/g)).toHaveLength(1);
         expect(prompt).toContain('readVersionContext');
         expect(prompt).toContain('createServerDeploymentVersions');
+        expect(prompt).toContain('allocationRevision');
+        expect(prompt).not.toMatch(/`\{\w+\}`/);
+        // Taking flags out of the code has nothing to do with events.
+        await openFlagAgentSession(lifetime, { projectSourceId: 'project', prompt: 'Remove it' });
+        expect(execute.mock.calls[1]?.[1].seed.prompt).toBe('Remove it');
         useCheckouts(refs);
         expect(await openFlagAgentSession(lifetime, input)).toEqual({ status: 'refused', code: 'workspace_unavailable' });
-        expect(execute).toHaveBeenCalledTimes(1);
+        expect(execute).toHaveBeenCalledTimes(2);
     });
 
 });

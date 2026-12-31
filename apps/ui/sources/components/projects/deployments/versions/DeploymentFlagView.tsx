@@ -103,6 +103,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const { audience, key, revision, choices } = version;
     const testRuns = versionTestHolds(version);
     const position = flagPosition(version);
+    // What only the server asks for has nothing to see.
+    const serverOnly = version.askedBy?.length === 1 && version.askedBy[0] === 'server';
     const named = hasNames(audience);
     const original = choices.find((choice) => choice.original) ?? choices[0]!;
     const changed = servedChoice(version) ?? original;
@@ -300,7 +302,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                     {tested ? t('visitorVersions.offTestRuns') : testRuns ? testUntil === null ? t('visitorVersions.testDecides', { environment: version.environmentName })
                                         : t('visitorVersions.testDecidesUntil', { environment: version.environmentName, when: formatCalendarDate(new Date(testUntil), undefined, nowMs) })
                                         : removes ? `${t('visitorVersions.everybodySince', { when: formatCalendarDate(new Date(version.publishedAtMs ?? version.changedAtMs), undefined, nowMs) })} ${oldName ? t('visitorVersions.oldInCode', { name: oldName }) : t('visitorVersions.oldOneInCode')}`
-                                        : number !== null ? t('visitorVersions.numberDraft') : draft && effect ? effect.sentence : pageChange && position <= 1 ? t(chosenOnly ? 'visitorVersions.lookAsThey' : 'visitorVersions.keptHere') : pageChange && share >= 100 ? t('visitorVersions.everybodyOnPage') : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : pageChange ? t('visitorVersions.pullShare', { count: share }) : t('visitorVersions.goesOn')}
+                                        : number !== null ? t('visitorVersions.numberDraft') : draft && effect ? effect.sentence : pageChange && position <= 1 ? t(chosenOnly ? 'visitorVersions.lookAsThey' : 'visitorVersions.keptHere') : pageChange && share >= 100 ? t('visitorVersions.everybodyOnPage') : position === 0 ? t(serverOnly ? 'visitorVersions.offLineServer' : 'visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : pageChange ? t('visitorVersions.pullShare', { count: share }) : t('visitorVersions.goesOn')}
                                 </Text>
                                 {testRuns ? <RoundButton testID="visitor-flag.test" display="secondary" title={t('visitorVersions.openTest')} leading={<Icon name="flask" size={16} />} onPress={onOpenTest} />
                                     : number !== null ? <View style={phone ? styles.buttonsPhone : styles.buttons}>

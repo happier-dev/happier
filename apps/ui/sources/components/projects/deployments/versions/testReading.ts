@@ -14,6 +14,8 @@ type Measured = Readonly<{
     unit: string;
     direction: 'higher' | 'lower';
     versions: readonly Readonly<{ version: string; n: number; value: number | null; range: Range | null }>[];
+    /** So many of its events came during the test, and not one said which version its visitor had. */
+    unversionedEvents?: number;
 }>;
 
 /** What this page reads of the one finished result (`VersionComparisonResultV1`). */
@@ -211,7 +213,9 @@ export function testAnswer(reading: DeploymentTestReading, choices: readonly Dep
         }
         case 'missing-evidence': {
             const gap = comparison.gaps[0];
-            return answer(t('visitorVersions.resMissing'), gap ? t(GAP_WORDS[gap.reason], { since: day(gap.since) }) : t('visitorVersions.descMissing'));
+            const uncounted = [...(goal ? [goal] : []), ...comparison.limits].find(({ unversionedEvents }) => unversionedEvents);
+            return answer(t('visitorVersions.resMissing'), gap ? t(GAP_WORDS[gap.reason], { since: day(gap.since) })
+                : uncounted ? t('visitorVersions.unversionedAnswer', { event: measureOf(reading, uncounted.id).title, count: uncounted.unversionedEvents! }) : t('visitorVersions.descMissing'));
         }
         case 'in-order': return answer(t('visitorVersions.resOrder'), t('visitorVersions.descOrder'), { keep: best === null ? null : 'anyway' });
         case 'stopped': return { title: t('visitorVersions.stoppedTitle'), description: '', versionId: null, winner: false, keep: null, next: 'again' };

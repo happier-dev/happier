@@ -1,3 +1,4 @@
+import { fillCount } from '../fillTranslation';
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
@@ -112,6 +113,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     turnOff: "Desactivar",
     off: "Desactivado",
     offLine: "Está en tu app y nadie lo ve.",
+    offLineServer: "Está en línea y desactivado.",
     giveTo: "Enseñarlo a {count} de 100",
     giveEverybody: "Enseñarlo a todos",
     giveNobody: "Quitárselo a todos",
@@ -665,4 +667,10 @@ export const visitorVersions = createVisitorVersionsTranslations({
     backToChosen: "De vuelta a las personas elegidas",
     backToNobody: "De vuelta a nadie",
     histStepsEnded: "Los pasos han terminado",
+    unversionedGoal: fillCount('es', { one: "Este evento llegó una vez durante la prueba sin variante. No pudo contar para este objetivo.", other: "Este evento llegó {count} veces durante la prueba sin variante. Ninguno de esos eventos pudo contar para este objetivo." }),
+    unversionedLimit: fillCount('es', { one: "Este evento llegó una vez durante la prueba sin variante. No pudo contar para este límite.", other: "Este evento llegó {count} veces durante la prueba sin variante. Ninguno de esos eventos pudo contar para este límite." }),
+    unversionedAnswer: fillCount<{ event: string }>('es', { one: "«{event}» llegó una vez durante la prueba sin variante, así que no se pudo contar.", other: "«{event}» llegó {count} veces durante la prueba sin variante, así que ninguna se pudo contar." }),
+    unversionedAsk: "Que un agente mire cómo se envía",
+    unversionedPrompt: "Mira cómo se envía el evento «{event}». Durante la prueba «{test}» llegó a Insights sin la variante que vio el visitante, así que la prueba no puede contarlo. Si el código no envía la variante, añádela donde se envía el evento y mantén el nombre del evento. Enséñame el cambio antes de publicarlo.",
+    eventVersionPrompt: "Para que las pruebas A/B puedan contar este evento, envía también qué variante vio el visitante:\n- Desde la página: envía el evento con `{capture}`. Eso añade la variante por sí solo.\n- Desde el servidor, cuando allí ya es seguro: haz que la página envíe el resultado de `{read}` con su petición y pásalo con `{confirm}` en el cliente de analítica del servidor.\n- Si el propio servidor pide la variante con `{answer}`: forma `versionContext` con la asignación de la respuesta, como `{context}`.\nEnvía la variante solo para los visitantes que aceptaron que se les cuente. Si la respuesta no trae ninguna, no la envíes y nunca te la inventes.",
 });

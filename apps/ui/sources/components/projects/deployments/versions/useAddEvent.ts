@@ -15,6 +15,14 @@ import { openFlagAgentSession } from './openFlagAgentSession';
 import { presentPageEditorOpening } from './presentPageEditorOpening';
 import type { DeploymentEventView } from './useDeploymentEvents';
 
+/** Opens New Session for an agent that writes or repairs an event in the code. */
+export async function askAgentForEvent(lifetime: ServerAccountScopeLifetime, projectSourceId: string, prompt: string): Promise<boolean> {
+    const opened = await openFlagAgentSession(lifetime, { projectSourceId, prompt, sendsEvent: true }).catch(() => null);
+    if (opened && opened.status !== 'refused') return true;
+    Modal.alert(t('visitorVersions.partOfCodeRefused'), t('visitorVersions.partOfCodeAway'));
+    return false;
+}
+
 /** Adds an event on the live page or in the code, and points again at one whose part is gone. */
 export function useAddEvent(lifetime: ServerAccountScopeLifetime, { projectSourceId, environmentId }: Readonly<{ projectSourceId: string; environmentId: string }>) {
     const openEditor = useOpenPageEditor(lifetime);
@@ -24,12 +32,7 @@ export function useAddEvent(lifetime: ServerAccountScopeLifetime, { projectSourc
         const open = async (address: string, event: Readonly<{ name?: string; key?: string }>) => {
             presentPageEditorOpening(await openEditor({ projectSourceId, environmentId, address, event }), (id) => router.pushRetainingCurrent(buildApprovalHref(id, serverId)));
         };
-        const askAgent = async (prompt: string) => {
-            const opened = await openFlagAgentSession(lifetime, { projectSourceId, prompt }).catch(() => null);
-            if (opened && opened.status !== 'refused') return true;
-            Modal.alert(t('visitorVersions.partOfCodeRefused'), t('visitorVersions.partOfCodeAway'));
-            return false;
-        };
+        const askAgent = (prompt: string) => askAgentForEvent(lifetime, projectSourceId, prompt);
         return {
             add: (address: string) => openAddEvent({
                 onPoint: (sentence) => void open(address, sentence ? { name: sentence } : {}),

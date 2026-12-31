@@ -1,4 +1,4 @@
-import { fillTranslation } from './fillTranslation';
+import { fillTranslation, type CountedTranslation } from './fillTranslation';
 
 /** Tests with visitors and feature flags in Insights (plans agents-at-work 14 and 15). */
 export type VisitorVersionsCopy = Readonly<{
@@ -113,6 +113,7 @@ export type VisitorVersionsCopy = Readonly<{
     turnOff: string;
     off: string;
     offLine: string;
+    offLineServer: string;
     giveTo: string;
     giveEverybody: string;
     giveNobody: string;
@@ -323,6 +324,12 @@ export type VisitorVersionsCopy = Readonly<{
     backToChosen: string;
     backToNobody: string;
     histStepsEnded: string;
+    unversionedGoal: CountedTranslation;
+    unversionedLimit: CountedTranslation;
+    unversionedAnswer: CountedTranslation<{ event: string }>;
+    unversionedAsk: string;
+    unversionedPrompt: string;
+    eventVersionPrompt: string;
     asNow: string;
     newNumber: string;
     numberLess: string;
@@ -848,6 +855,8 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             hasItSince: fillTranslation<{ when: string }>(copy.hasItSince),
             showAllCount: fillTranslation<{ count: number }>(copy.showAllCount),
             backToShare: fillTranslation<{ count: number }>(copy.backToShare),
+            unversionedPrompt: fillTranslation<{ event: string; test: string }>(copy.unversionedPrompt),
+            eventVersionPrompt: fillTranslation<{ capture: string; read: string; confirm: string; answer: string; context: string }>(copy.eventVersionPrompt),
             countOnServerPrompt: fillTranslation<{ sentence: string }>(copy.countOnServerPrompt),
             countInCodePrompt: fillTranslation<{ meaning: string; name: string; address: string }>(copy.countInCodePrompt),
         },

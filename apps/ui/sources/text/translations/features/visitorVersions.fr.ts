@@ -1,3 +1,4 @@
+import { fillCount } from '../fillTranslation';
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
@@ -112,6 +113,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     turnOff: "Désactiver",
     off: "Désactivé",
     offLine: "C’est dans votre app, et personne ne le voit.",
+    offLineServer: "C’est en ligne, et désactivé.",
     giveTo: "Le montrer à {count} sur 100",
     giveEverybody: "Le montrer à tout le monde",
     giveNobody: "Le retirer à tout le monde",
@@ -665,4 +667,10 @@ export const visitorVersions = createVisitorVersionsTranslations({
     backToChosen: "Retour aux personnes choisies",
     backToNobody: "Retour à personne",
     histStepsEnded: "Les étapes sont terminées",
+    unversionedGoal: fillCount('fr', { one: "Cet événement est arrivé une fois sans variante pendant le test. Il n’a pas pu compter pour cet objectif.", other: "Cet événement est arrivé {count} fois sans variante pendant le test. Aucun de ces événements n’a pu compter pour cet objectif." }),
+    unversionedLimit: fillCount('fr', { one: "Cet événement est arrivé une fois sans variante pendant le test. Il n’a pas pu compter pour cette limite.", other: "Cet événement est arrivé {count} fois sans variante pendant le test. Aucun de ces événements n’a pu compter pour cette limite." }),
+    unversionedAnswer: fillCount<{ event: string }>('fr', { one: "« {event} » est arrivé une fois sans variante pendant le test et n’a donc pas pu être compté.", other: "« {event} » est arrivé {count} fois sans variante pendant le test. Rien de cela n’a pu être compté." }),
+    unversionedAsk: "Laisser un agent regarder comment il est envoyé",
+    unversionedPrompt: "Regardez comment l’événement « {event} » est envoyé. Pendant le test « {test} », il est arrivé dans Insights sans la variante vue par le visiteur, et le test ne peut donc pas le compter. Si le code omet la variante, ajoutez-la là où l’événement est envoyé et gardez le nom de l’événement. Montrez-moi la modification avant sa mise en ligne.",
+    eventVersionPrompt: "Pour que les tests A/B puissent compter cet événement, envoyez aussi la variante vue par le visiteur :\n- Depuis la page : envoyez l’événement avec `{capture}`. La variante s’y ajoute d’elle-même.\n- Depuis le serveur, une fois que c’est certain : faites envoyer par la page le résultat de `{read}` avec sa requête, puis transmettez-le avec `{confirm}` au client d’analyse du serveur.\n- Si le serveur demande lui-même la variante avec `{answer}` : formez `versionContext` à partir de l’attribution reçue, sous la forme `{context}`.\nN’envoyez une variante que pour les visiteurs qui ont accepté d’être comptés. Si la réponse n’en contient pas, omettez-la et n’en inventez jamais.",
 });

@@ -4,7 +4,7 @@ import type { ReactTestInstance } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createVisitorChanges, createVisitorReading, createVisitorTestPart, createVisitorTestWay } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createUnversionedReading, createVisitorChanges, createVisitorReading, createVisitorTestPart, createVisitorTestWay } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 import type { DeploymentTestReading, TestComparison } from './testReading';
 
@@ -14,6 +14,7 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 const { t } = await import('@/text');
 const { TestNumbers } = await import('./TestNumbers');
 const { TestLine } = await import('./TestLine');
+const { testAnswer } = await import('./testReading');
 const { TestVersionPane } = await import('./TestVersionPane');
 const { testDayWords, testWeekdayWords } = await import('./testNow');
 
@@ -93,6 +94,33 @@ describe('the numbers of a test', () => {
         standardCleanup();
         const last = await pane(choices[3]!.id);
         expect(last.findByTestId('visitor-test.version.next')!.props.disabled).toBe(true);
+    });
+
+    it('says of a goal and of a limit that its events came without a version, once the first days are over, and lets an agent look', async () => {
+        const onAskAboutEvent = vi.fn();
+        const page = (reading: DeploymentTestReading, over: boolean) => <TestNumbers {...common} reading={reading} over={over} winnerId={null} onAskAboutEvent={onAskAboutEvent} />;
+        const goal = 'visitor-versions.note.unversioned.signup', limit = 'visitor-versions.note.unversioned.orders';
+        const screen = await renderScreen(page(createUnversionedReading('signup', 3), true));
+        expect(words(screen.findByTestId(goal))).toContain(t('visitorVersions.unversionedGoal', { count: 3 }));
+        expect(screen.findByTestId(limit)).toBeNull();
+        await screen.pressByTestIdAsync(`${goal}.action`);
+        expect(onAskAboutEvent).toHaveBeenCalledWith('signup');
+        await screen.pressByTestIdAsync('visitor-test.goal.loads');
+        expect(screen.findByTestId(goal)).toBeNull();
+
+        const running = createUnversionedReading('orders', 1, 'collecting');
+        for (const [reading, over] of [[createUnversionedReading('orders', 1), true], [running, false]] as const) {
+            await screen.update(page(reading, over));
+            expect(words(screen.findByTestId(limit))).toContain(t('visitorVersions.unversionedLimit', { count: 1 }));
+        }
+        // Visitors who aren't in the test send events without a version too.
+        await screen.update(page({ ...running, comparison: { ...running.comparison, cohorts: running.comparison.cohorts.slice(0, 2) } }, false));
+        expect(screen.findByTestId(limit)).toBeNull();
+    });
+
+    it('names the event that couldn’t be counted in the answer, and offers no version', () => {
+        const answer = testAnswer(createUnversionedReading('orders', 14), choices, testDayWords);
+        expect(answer).toMatchObject({ keep: null, winner: false, description: t('visitorVersions.unversionedAnswer', { event: createUnversionedReading('orders', 14).measures.orders!.title, count: 14 }) });
     });
 
     it('says that a round kept nothing about who stood behind its numbers', async () => {

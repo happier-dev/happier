@@ -1,3 +1,4 @@
+import { fillCount } from '../fillTranslation';
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
@@ -112,6 +113,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     turnOff: "Turn off",
     off: "Off",
     offLine: "It’s in your app, and nobody sees it.",
+    offLineServer: "It’s online, and switched off.",
     giveTo: "Let {count} of 100 see it",
     giveEverybody: "Give it to everybody",
     giveNobody: "Take it back from everybody",
@@ -665,4 +667,10 @@ export const visitorVersions = createVisitorVersionsTranslations({
     backToChosen: "Back to the chosen people",
     backToNobody: "Back to nobody",
     histStepsEnded: "The steps ended",
+    unversionedGoal: fillCount('en', { one: "This event arrived once during the test without a version. It could not count toward this goal.", other: "This event arrived {count} times during the test without a version. None of those events could count toward this goal." }),
+    unversionedLimit: fillCount('en', { one: "This event arrived once during the test without a version. It could not count toward this limit.", other: "This event arrived {count} times during the test without a version. None of those events could count toward this limit." }),
+    unversionedAnswer: fillCount<{ event: string }>('en', { one: "“{event}” arrived once during the test without a version, so it couldn’t be counted.", other: "“{event}” arrived {count} times during the test without a version, so none of them could be counted." }),
+    unversionedAsk: "Let an agent look at how it is sent",
+    unversionedPrompt: "Look at how the event “{event}” is sent. During the test “{test}” it reached Insights without the version its visitor saw, so the test can’t count it. If the code leaves the version out, add it where the event is sent, and keep the event’s name. Show me the change before it goes live.",
+    eventVersionPrompt: "So that A/B tests can count this event, send along which version its visitor saw:\n- From the page: send the event with `{capture}`. That adds the version by itself.\n- From the server, once it is certain there: let the page send the result of `{read}` along with its request, and pass it on with `{confirm}` on the server’s analytics client.\n- If the server asks for the version itself with `{answer}`: make `versionContext` out of the assignment in the answer, as `{context}`.\nSend a version along only for visitors who agreed to be counted. If the answer has none, leave it out and never make one up.",
 });

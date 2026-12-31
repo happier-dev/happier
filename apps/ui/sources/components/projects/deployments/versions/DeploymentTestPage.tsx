@@ -14,6 +14,8 @@ import { DeploymentTestView } from './DeploymentTestView';
 import type { DeploymentVersionActions } from './deploymentVersionViews';
 import { openTestTell } from './openTestTell';
 import { useDeploymentVersionNoticePreferences } from './useDeploymentVersionPrivateReads';
+import { changeTitle } from './versionWords';
+import { askAgentForEvent } from './useAddEvent';
 import { openChangeShares } from './openChangeShares';
 import { countedMeasures, measureOf, measureTitleOf } from './testReading';
 import { useDeploymentAnotherRound } from './useDeploymentAnotherRound';
@@ -31,7 +33,7 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     /** An earlier round of this test is open. */
     round?: number;
     actions: DeploymentVersionActions;
-}> & Omit<React.ComponentProps<typeof DeploymentTestView>, 'actions' | 'links' | 'onPage' | 'onShare' | 'onChangeShares' | 'check' | 'onTellMe' | 'anotherRound' | 'told' | 'behind' | 'behindNotKept'>) {
+}> & Omit<React.ComponentProps<typeof DeploymentTestView>, 'actions' | 'links' | 'onPage' | 'onShare' | 'onChangeShares' | 'check' | 'onTellMe' | 'anotherRound' | 'told' | 'onAskAboutEvent' | 'behind' | 'behindNotKept'>) {
     const { scope } = lifetime;
     const { environmentId } = view.version;
     const { key } = view.change;
@@ -65,6 +67,12 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
                     : reading ? reading.comparison.limits.map(({ id }) => measureOf(reading, id).title) : [] });
         }
     };
+    const askAboutEvent = (measureId: string) => {
+        if (!reading) return;
+        const { title } = measureOf(reading, measureId), plan = testReading?.comparison;
+        const name = plan && [plan.goal, ...plan.furtherGoals, ...plan.limits.map(({ measure }) => measure)].find(({ id }) => id === measureId)?.step?.event;
+        void askAgentForEvent(lifetime, projectSourceId, t('visitorVersions.unversionedPrompt', { event: name && name !== title ? `${title} (${name})` : title, test: changeTitle(view.change) }));
+    };
     const roundFrom = useDeploymentAnotherRound({ lifetime, address: { projectSourceId, environmentId }, version: view.version });
     const anotherRound = (versionId: string) => {
         const from = roundFrom(versionId);
@@ -82,6 +90,6 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     // A test the Home doesn't count, or an older Home, has nothing to tell.
     const tells = notices.status === 'ready' || notices.status === 'denied' || notices.code === 'counted_filter_requires_plaintext';
     const shown = useShownPageChange(lifetime, { projectSourceId, change: view.change, version: view.version, onOpenApproval: view.onOpenApproval });
-    return <DeploymentTestView {...view} {...(shown ? { onPage: shown } : {})} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} {...(readOnly || round !== undefined ? {} : { anotherRound })} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()}
+    return <DeploymentTestView {...view} {...(shown ? { onPage: shown } : {})} {...(behind ? { behind } : {})} behindNotKept={saved?.state === 'settled' && !saved.operands} links={links} {...(readOnly || round !== undefined ? {} : { anotherRound })} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()} onAskAboutEvent={askAboutEvent}
         onChangeShares={() => openChangeShares({ change: view.change, version: view.version, reading, actions: view.actions, onOpenApproval: view.onOpenApproval })} />;
 }

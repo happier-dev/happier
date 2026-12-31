@@ -1,3 +1,4 @@
+import { fillCount } from '../fillTranslation';
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
@@ -112,6 +113,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     turnOff: "關閉",
     off: "已關閉",
     offLine: "它在你的應用程式裡，但沒有人看到。",
+    offLineServer: "已上線，處於關閉狀態。",
     giveTo: "讓 100 人中的 {count} 人看到",
     giveEverybody: "讓所有人看到",
     giveNobody: "對所有人收回",
@@ -665,4 +667,10 @@ export const visitorVersions = createVisitorVersionsTranslations({
     backToChosen: "退回到選定的人",
     backToNobody: "退回到沒有人看到",
     histStepsEnded: "分步已結束",
+    unversionedGoal: fillCount('zh-Hant', { other: "測試期間，這個事件有 {count} 次送達時沒有帶版本，都無法計入這個目標。" }),
+    unversionedLimit: fillCount('zh-Hant', { other: "測試期間，這個事件有 {count} 次送達時沒有帶版本，都無法計入這個限度。" }),
+    unversionedAnswer: fillCount<{ event: string }>('zh-Hant', { other: "測試期間，「{event}」有 {count} 次送達時沒有帶版本，因此無法統計。" }),
+    unversionedAsk: "讓代理看看它是如何傳送的",
+    unversionedPrompt: "請看看事件「{event}」是如何傳送的。在測試「{test}」期間，它送達 Insights 時沒有帶上訪客看到的版本，所以測試無法統計它。如果程式碼漏掉了版本，請在傳送事件的位置加上，並保留事件名稱。上線前請先給我看變更。",
+    eventVersionPrompt: "為了讓 A/B 測試能統計這個事件，請同時傳送訪客看到的是哪個版本：\n- 從頁面：用 `{capture}` 傳送事件，版本會自動加上。\n- 從伺服器（在那裡已經確定之後）：讓頁面把 `{read}` 的結果隨請求一起傳送，再在伺服器的分析用戶端上用 `{confirm}` 傳遞。\n- 如果伺服器自己用 `{answer}` 查詢版本：請用回答中的分配產生 `versionContext`，格式為 `{context}`。\n只為同意被統計的訪客傳送版本。如果回答中沒有版本，就省略它，絕不要自己編造。",
 });

@@ -16,6 +16,7 @@ import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { FIRST_LINE_DAY } from './TestLine';
 import { partRowWords, partVersionFigure, TEST_PART_CARDS, type TestPart, type TestPartKind } from './TestParts';
 import { measureFigure, measureOf, measureSuffix, type DeploymentTestReading } from './testReading';
+import { unversionedNote } from './unversionedNote';
 import { VersionPicture } from './VersionPicture';
 import { versionLetter, versionName, versionValueWords } from './versionWords';
 
@@ -68,6 +69,7 @@ export const TestVersionPane = React.memo(function TestVersionPane({ choices, ve
     const name = versionName(choice) || versionValueWords(choice.value) || t('visitorVersions.original');
     const main = reading && (over || reading.comparison.cohorts.length >= FIRST_LINE_DAY) ? reading.comparison.goals.find((goal) => goal.purpose === 'main') : undefined;
     const counted = main?.versions.find((version) => version.version === versionId);
+    const uncounted = reading && main ? unversionedNote(reading.comparison, main, over) : null;
     const kind = reading && main ? measureOf(reading, main.id).kind : 'rate';
     const figure = (value: number) => measureFigure(kind, main!.unit, value);
     const people = formatWithCachedNumberFormatter(counted?.n ?? 0), range = counted?.range;
@@ -105,7 +107,7 @@ export const TestVersionPane = React.memo(function TestVersionPane({ choices, ve
                             </View>
                             <Text variant="meta" style={styles.strong}>{basis}</Text>
                         </View>
-                    ) : <Text variant="body" style={styles.quiet}>{t(reading ? 'visitorVersions.firstNumbers' : 'visitorVersions.notStartedNumbers')}</Text>}
+                    ) : <Text variant="body" style={styles.quiet}>{uncounted?.text ?? t(reading ? 'visitorVersions.firstNumbers' : 'visitorVersions.notStartedNumbers')}</Text>}
                     {reading && main ? <>
                         <Rows title={t('visitorVersions.furtherGoals')} columns={columns} rows={reading.comparison.goals.filter((goal) => goal !== main).map((goal) => measured(goal))} />
                         <Rows title={t('visitorVersions.lineLimits')} columns={columns} rows={reading.comparison.limits.map((limit) => measured(limit, measureOf(reading, limit.id).kind === 'rate' ? t('visitorVersions.ofHundredVisitors') : undefined))} />

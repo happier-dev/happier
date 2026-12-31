@@ -298,6 +298,15 @@ export function createManyVisitorTests(): Readonly<{ changes: readonly Deploymen
     return { changes, readings };
 }
 
+/** The events of one measure came without a version, so none of them counted. */
+export function createUnversionedReading(measureId: string, events: number, found: 'collecting' | 'missing-evidence' = 'missing-evidence'): DeploymentTestReading {
+    const reading = createVisitorReading(found), { comparison } = reading;
+    const uncounted = (versions: readonly Readonly<{ version: string; n: number }>[]) => versions.map(({ version, n }) => ({ version, n, value: null, range: null }));
+    return { ...reading, comparison: { ...comparison, gaps: [],
+        goals: comparison.goals.map((goal) => goal.id !== measureId ? goal : { ...goal, unversionedEvents: events, series: [], versions: uncounted(goal.versions), contrasts: goal.contrasts.map(({ version }) => ({ version, difference: null, range: null })) }),
+        limits: comparison.limits.map((limit) => limit.id !== measureId ? limit : { ...limit, unversionedEvents: events, versions: uncounted(limit.versions), contrasts: limit.contrasts.map(({ version }) => ({ version, judgment: 'uncertain' as const })) }) } };
+}
+
 /** The test is over and not one visitor came. */
 export function createUnvisitedReading(ids: readonly string[]): DeploymentTestReading {
     const reading = createVisitorReading('too-few', ids), { comparison } = reading;

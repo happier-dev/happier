@@ -1,3 +1,4 @@
+import { fillCount } from '../fillTranslation';
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
@@ -112,6 +113,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     turnOff: "Ausschalten",
     off: "Aus",
     offLine: "Es ist in deiner App, und niemand sieht es.",
+    offLineServer: "Es ist online und ausgeschaltet.",
     giveTo: "{count} von 100 zeigen",
     giveEverybody: "Allen zeigen",
     giveNobody: "Allen wieder wegnehmen",
@@ -665,4 +667,10 @@ export const visitorVersions = createVisitorVersionsTranslations({
     backToChosen: "Zurück zu den ausgewählten Personen",
     backToNobody: "Zurück zu niemandem",
     histStepsEnded: "Die Schritte sind beendet",
+    unversionedGoal: fillCount('de', { one: "Dieses Ereignis kam während des Tests einmal ohne Version an. Es konnte für dieses Ziel nicht zählen.", other: "Dieses Ereignis kam während des Tests {count}-mal ohne Version an. Keines davon konnte für dieses Ziel zählen." }),
+    unversionedLimit: fillCount('de', { one: "Dieses Ereignis kam während des Tests einmal ohne Version an. Es konnte für diese Grenze nicht zählen.", other: "Dieses Ereignis kam während des Tests {count}-mal ohne Version an. Keines davon konnte für diese Grenze zählen." }),
+    unversionedAnswer: fillCount<{ event: string }>('de', { one: "„{event}“ kam während des Tests einmal ohne Version an und konnte deshalb nicht gezählt werden.", other: "„{event}“ kam während des Tests {count}-mal ohne Version an. Nichts davon konnte gezählt werden." }),
+    unversionedAsk: "Einen Agenten ansehen lassen, wie es gesendet wird",
+    unversionedPrompt: "Sieh dir an, wie das Ereignis „{event}“ gesendet wird. Während des Tests „{test}“ kam es ohne die Version bei Insights an, die der Besucher gesehen hat, und der Test kann es so nicht zählen. Falls der Code die Version weglässt, ergänze sie dort, wo das Ereignis gesendet wird, und behalte den Namen des Ereignisses. Zeig mir die Änderung, bevor sie live geht.",
+    eventVersionPrompt: "Damit A/B-Tests dieses Ereignis zählen können, sende mit, welche Version der Besucher gesehen hat:\n- Von der Seite: Sende das Ereignis mit `{capture}`. Die Version kommt dabei von selbst dazu.\n- Vom Server, sobald es dort feststeht: Lass die Seite das Ergebnis von `{read}` mit ihrer Anfrage mitschicken und gib es mit `{confirm}` am Analytics-Client des Servers weiter.\n- Falls der Server die Version selbst mit `{answer}` abfragt: Bilde `versionContext` aus der Zuteilung in der Antwort, als `{context}`.\nSende eine Version nur für Besucher mit, die dem Zählen zugestimmt haben. Enthält die Antwort keine, lass sie weg und erfinde nie eine.",
 });

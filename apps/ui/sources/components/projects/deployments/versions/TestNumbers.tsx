@@ -33,7 +33,7 @@ export type TestNumberParts = Readonly<{
 const TWO_CARDS_PX = 720;
 
 /** Everything the test counted: one number at a time by the day, then who they were, how they got there, and what must not get worse. */
-export const TestNumbers = React.memo(function TestNumbers({ reading, choices, over, winnerId, replaced, days, day, spokenDay, behind, notKept = false, begun = false }: Readonly<{
+export const TestNumbers = React.memo(function TestNumbers({ reading, choices, over, winnerId, replaced, days, day, spokenDay, behind, notKept = false, begun = false, onAskAboutEvent }: Readonly<{
     reading: DeploymentTestReading;
     choices: readonly DeploymentVersionChoiceView[];
     over: boolean;
@@ -48,6 +48,8 @@ export const TestNumbers = React.memo(function TestNumbers({ reading, choices, o
     notKept?: boolean;
     /** Its first day isn’t over. */
     begun?: boolean;
+    /** Lets an agent look at how this measure's event is sent. */
+    onAskAboutEvent?: (measureId: string) => void;
 }>) {
     const [width, setWidth] = React.useState(0);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
@@ -57,7 +59,7 @@ export const TestNumbers = React.memo(function TestNumbers({ reading, choices, o
     const wide = width >= TWO_CARDS_PX;
     const way = behind?.way && behind.way.length > 1 ? <TestWay steps={behind.way} choices={choices} replaced={replaced} onOpenProduct={() => behind.onOpenProduct()} />
         : behind?.wayRefused ? <TestWayRefused {...behind.wayRefused} /> : null;
-    const limits = reading.comparison.limits.length > 0 ? <TestLimits reading={reading} choices={choices} over={over} besideId={winnerId ?? versionBeside(reading.comparison, choices)} replaced={replaced} /> : null;
+    const limits = reading.comparison.limits.length > 0 ? <TestLimits reading={reading} choices={choices} over={over} besideId={winnerId ?? versionBeside(reading.comparison, choices)} replaced={replaced} onAskAboutEvent={onAskAboutEvent} /> : null;
     const parts = behind ? TEST_PART_CARDS.map((card) => (
         <TestParts key={card.id} card={card} kind={behind.kinds[card.id]} onKind={(kind) => behind.onKind(card.id, kind)} part={behind.parts[card.id]} measure={measure} choices={choices} replaced={replaced} onOpenProduct={behind.onOpenProduct} />
     )) : [];
@@ -73,7 +75,7 @@ export const TestNumbers = React.memo(function TestNumbers({ reading, choices, o
             <Text variant="heading" emphasis="semiBold" style={styles.title} accessibilityRole="header">{t('visitorVersions.allNumbers')}</Text>
             <View style={styles.stack}>
                 <TestGoals reading={reading} grouped={behind?.grouped ?? null} group={behind?.group ?? 'all'} {...(behind ? { onGroup: behind.onGroup } : {})} choices={choices} over={over} winnerId={winnerId}
-                    days={days} day={day} spokenDay={spokenDay} replaced={replaced} />
+                    days={days} day={day} spokenDay={spokenDay} replaced={replaced} onAskAboutEvent={onAskAboutEvent} />
                 {notKept && !behind ? <VersionNotes notes={[{ id: 'behind', icon: 'info', text: t('visitorVersions.behindNotKept') }]} /> : null}
                 {early ? null : over ? <>{row(whys, way ? [1.4, 1] : [])}{row(parts)}</> : <>{row(parts.slice(0, 2))}{row([...parts.slice(2), ...whys].slice(0, 2))}{row([...parts.slice(2), ...whys].slice(2))}</>}
             </View>

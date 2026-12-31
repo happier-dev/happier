@@ -38,8 +38,8 @@ it('says who sees the flag now, and after a lost answer never that nothing has c
 
 it('lets only us see it first, keeps us and the named at every share, and says who gets it before it counts', async () => {
     const given: Parameters<DeploymentVersionActions['setAudience']>[0][] = [];
-    const page = (audience: DeploymentVersionAudienceView, revision: number) => {
-        const version = createVisitorVersion({ audience, revision });
+    const page = (audience: DeploymentVersionAudienceView, revision: number, askedBy: ReturnType<typeof createVisitorVersion>['askedBy'] = []) => {
+        const version = createVisitorVersion({ audience, revision, askedBy });
         return <DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW} onOpenPage={() => {}}
             actions={{ ...createVisitorVersionActions(), setAudience: async (input) => { given.push(input); return { status: 'done' }; } }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
     };
@@ -48,6 +48,10 @@ it('lets only us see it first, keeps us and the named at every share, and says w
     const text = (id: string) => screen.getTextContent(screen.findByTestId(id)!);
     expect(text('visitor-flag.apply')).toBe(t('visitorVersions.giveUs'));
     expect(screen.findByTestId('visitor-flag.openPage')).toBeNull();
+    for (const [askedBy, words] of [[[], 'visitorVersions.offLine'], [['website', 'server'], 'visitorVersions.offLine'], [['server'], 'visitorVersions.offLineServer']] as const) {
+        await screen.update(page(nobody, 1, askedBy));
+        expect(text('visitor-flag.sentence')).toBe(t(words));
+    }
     await screen.pressByTestIdAsync('visitor-flag.place.us');
     expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.pullUs'));
     await screen.pressByTestIdAsync('visitor-flag.apply');

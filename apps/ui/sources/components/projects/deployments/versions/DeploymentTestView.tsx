@@ -59,7 +59,7 @@ const VERSION_MIN_WIDTH_PX = 380;
 const TEST_WIDTH_RATIO = 0.62;
 
 /** One test: which versions there are, who gets which, and the one thing to do now. */
-export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, behind, behindNotKept = false, readOnly = false, nowMs, onBack, onStart, anotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, onPage, links = NO_LINKS, onTurnOnInsights, onOpenApproval, check = null }: Readonly<{
+export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, behind, behindNotKept = false, readOnly = false, nowMs, onBack, onStart, anotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, onPage, links = NO_LINKS, onTurnOnInsights, onOpenApproval, onAskAboutEvent, check = null }: Readonly<{
     change: DeploymentChangeView;
     version: DeploymentVersionView;
     actions: Pick<DeploymentVersionActions, 'pause' | 'stop' | 'keep' | 'turnOff'>;
@@ -92,6 +92,8 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     links?: readonly DeploymentTestLink[];
     onTurnOnInsights: () => void;
     onOpenApproval: (approvalId: string) => void;
+    /** Lets an agent look at how this measure's event is sent. */
+    onAskAboutEvent?: (measureId: string) => void;
     /** Whether somebody is told later when the goal goes wrong. */
     check?: GoalCheck | null;
 }>) {
@@ -326,7 +328,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                     {readOnly ? null : <RoundsApart version={version} />}
                     {check && kept && !kept.original && !readOnly ? <GoalCheckLine check={check} environmentName={environmentName} /> : null}
                     <VersionNotes notes={notes} />
-                    {reading ? <TestNumbers reading={reading} choices={choices} over={over} winnerId={winnerId} replaced={kept !== null && !kept.original} days={days} day={formatDay} spokenDay={testWeekdayWords} notKept={behindNotKept} begun={begun} {...(behind ? { behind } : {})} /> : null}
+                    {reading ? <TestNumbers reading={reading} choices={choices} over={over} winnerId={winnerId} replaced={kept !== null && !kept.original} days={days} day={formatDay} spokenDay={testWeekdayWords} notKept={behindNotKept} begun={begun} onAskAboutEvent={readOnly ? undefined : onAskAboutEvent} {...(behind ? { behind } : {})} /> : null}
                     <TestLinks links={links} />
                 </View></BareSectionContent></ItemGroup>
             </ItemList>

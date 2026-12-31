@@ -1,3 +1,4 @@
+import { fillCount } from '../fillTranslation';
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
@@ -112,6 +113,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     turnOff: "Wyłącz",
     off: "Wyłączona",
     offLine: "Jest w Twojej aplikacji i nikt jej nie widzi.",
+    offLineServer: "Jest online i wyłączone.",
     giveTo: "Pokaż {count} na 100",
     giveEverybody: "Pokaż wszystkim",
     giveNobody: "Zabierz wszystkim",
@@ -665,4 +667,10 @@ export const visitorVersions = createVisitorVersionsTranslations({
     backToChosen: "Powrót do wybranych osób",
     backToNobody: "Powrót do nikogo",
     histStepsEnded: "Etapy zakończone",
+    unversionedGoal: fillCount('pl', { one: "To zdarzenie dotarło w czasie testu raz bez wersji. Nie mogło się liczyć do tego celu.", other: "To zdarzenie dotarło w czasie testu {count} razy bez wersji. Żadne z tych zdarzeń nie mogło się liczyć do tego celu." }),
+    unversionedLimit: fillCount('pl', { one: "To zdarzenie dotarło w czasie testu raz bez wersji. Nie mogło się liczyć do tej granicy.", other: "To zdarzenie dotarło w czasie testu {count} razy bez wersji. Żadne z tych zdarzeń nie mogło się liczyć do tej granicy." }),
+    unversionedAnswer: fillCount<{ event: string }>('pl', { one: "„{event}” dotarło w czasie testu raz bez wersji, więc nie można było tego policzyć.", other: "„{event}” dotarło w czasie testu {count} razy bez wersji, więc żadnego z nich nie można było policzyć." }),
+    unversionedAsk: "Niech agent sprawdzi, jak jest wysyłane",
+    unversionedPrompt: "Sprawdź, jak wysyłane jest zdarzenie „{event}”. W czasie testu „{test}” dotarło do Insights bez wersji, którą widział odwiedzający, więc test nie może go policzyć. Jeśli kod pomija wersję, dodaj ją tam, gdzie zdarzenie jest wysyłane, i zachowaj nazwę zdarzenia. Pokaż mi zmianę, zanim trafi na stronę.",
+    eventVersionPrompt: "Aby testy A/B mogły policzyć to zdarzenie, wyślij też, którą wersję widział odwiedzający:\n- Ze strony: wyślij zdarzenie przez `{capture}`. Wersja doda się sama.\n- Z serwera, gdy tam jest to już pewne: niech strona wyśle wynik `{read}` razem ze swoim żądaniem, a Ty przekaż go przez `{confirm}` w kliencie analityki na serwerze.\n- Jeśli serwer sam pyta o wersję przez `{answer}`: utwórz `versionContext` z przydziału w odpowiedzi, jako `{context}`.\nWysyłaj wersję tylko dla odwiedzających, którzy zgodzili się na liczenie. Jeśli w odpowiedzi jej nie ma, pomiń ją i nigdy jej nie wymyślaj.",
 });

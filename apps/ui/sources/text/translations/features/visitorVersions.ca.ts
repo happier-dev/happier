@@ -1,3 +1,4 @@
+import { fillCount } from '../fillTranslation';
 import { createVisitorVersionsTranslations } from '../visitorVersionsTranslations.shared';
 
 export const visitorVersions = createVisitorVersionsTranslations({
@@ -112,6 +113,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     turnOff: "Desactiva",
     off: "Desactivat",
     offLine: "És a la teva app i ningú no ho veu.",
+    offLineServer: "És en línia i està desactivat.",
     giveTo: "Ensenya-ho a {count} de 100",
     giveEverybody: "Ensenya-ho a tothom",
     giveNobody: "Treu-ho a tothom",
@@ -665,4 +667,10 @@ export const visitorVersions = createVisitorVersionsTranslations({
     backToChosen: "Tornada a les persones triades",
     backToNobody: "Tornada a ningú",
     histStepsEnded: "Els passos han acabat",
+    unversionedGoal: fillCount('ca', { one: "Aquest esdeveniment ha arribat un cop durant la prova sense cap variant. No ha pogut comptar per a aquest objectiu.", other: "Aquest esdeveniment ha arribat {count} cops durant la prova sense cap variant. Cap d’aquests esdeveniments no ha pogut comptar per a aquest objectiu." }),
+    unversionedLimit: fillCount('ca', { one: "Aquest esdeveniment ha arribat un cop durant la prova sense cap variant. No ha pogut comptar per a aquest límit.", other: "Aquest esdeveniment ha arribat {count} cops durant la prova sense cap variant. Cap d’aquests esdeveniments no ha pogut comptar per a aquest límit." }),
+    unversionedAnswer: fillCount<{ event: string }>('ca', { one: "«{event}» ha arribat un cop durant la prova sense cap variant, així que no s’ha pogut comptar.", other: "«{event}» ha arribat {count} cops durant la prova sense cap variant, així que no se n’ha pogut comptar cap." }),
+    unversionedAsk: "Que un agent miri com s’envia",
+    unversionedPrompt: "Mira com s’envia l’esdeveniment «{event}». Durant la prova «{test}» ha arribat a Insights sense la variant que va veure el visitant, així que la prova no el pot comptar. Si el codi no envia la variant, afegeix-la al lloc on s’envia l’esdeveniment i mantén el nom de l’esdeveniment. Ensenya’m el canvi abans de publicar-lo.",
+    eventVersionPrompt: "Perquè les proves A/B puguin comptar aquest esdeveniment, envia també quina variant va veure el visitant:\n- Des de la pàgina: envia l’esdeveniment amb `{capture}`. Això hi afegeix la variant tot sol.\n- Des del servidor, quan allà ja és segur: fes que la pàgina enviï el resultat de `{read}` amb la seva petició i passa’l amb `{confirm}` al client d’analítica del servidor.\n- Si el servidor mateix demana la variant amb `{answer}`: fes `versionContext` a partir de l’assignació de la resposta, com a `{context}`.\nEnvia la variant només per als visitants que han acceptat que se’ls compti. Si la resposta no en té cap, no l’enviïs i no te n’inventis mai cap.",
 });

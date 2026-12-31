@@ -9,7 +9,9 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { TestCard, VERSION_COLUMN_PHONE_PX, VERSION_COLUMN_PX, VersionColumns } from './TestCard';
 import { measureFigure, measureOf, type DeploymentTestReading, type TestComparison, type TestMeasure } from './testReading';
+import { unversionedNote } from './unversionedNote';
 import { useNarrowPage } from './useNarrowPage';
+import { VersionNotes } from './VersionNotes';
 import { versionLetter } from './versionWords';
 
 type Limit = TestComparison['limits'][number];
@@ -42,19 +44,22 @@ function Track({ limit, value, before, kind, bad }: Readonly<{ limit: Limit; val
 }
 
 /** What the test must not make worse: every version while it runs, today's and the other one once it is over. */
-export const TestLimits = React.memo(function TestLimits({ reading, choices, over, besideId, replaced }: Readonly<{
+export const TestLimits = React.memo(function TestLimits({ reading, choices, over, besideId, replaced, onAskAboutEvent }: Readonly<{
     reading: DeploymentTestReading;
     choices: readonly DeploymentVersionChoiceView[];
     over: boolean;
     /** The version the answer is about. */
     besideId: string | null;
     replaced: boolean;
+    /** Lets an agent look at how this measure's event is sent. */
+    onAskAboutEvent?: (measureId: string) => void;
 }>) {
     const phone = useNarrowPage();
     const { limits, versions } = reading.comparison;
     if (limits.length === 0) return null;
     const columnPx = phone ? VERSION_COLUMN_PHONE_PX : VERSION_COLUMN_PX;
     const originalId = choices.find((choice) => choice.original)?.id;
+    const uncounted = (limit: Limit) => { const note = unversionedNote(reading.comparison, limit, over, onAskAboutEvent); return note ? <View style={styles.uncounted}><VersionNotes notes={[note]} /></View> : null; };
     const at = (limit: Limit, id: string | null | undefined) => limit.versions.find((version) => version.version === id)?.value ?? null;
     const place = choices.findIndex((choice) => choice.id === besideId);
     if (over && place > 0) {
@@ -79,6 +84,7 @@ export const TestLimits = React.memo(function TestLimits({ reading, choices, ove
                             </View>
                             {before === null || value === null ? null : <Track limit={limit} value={value} before={before} kind={kind} bad={judgment !== 'within'} />}
                             <Text variant="meta" style={[styles.quiet, styles.verdict]}>{head}<Text variant="meta" emphasis="semiBold" style={judgment === 'within' ? styles.strong : styles.bad}>{verdict}</Text>{tail}</Text>
+                            {uncounted(limit)}
                         </View>
                     );
                 })}
@@ -92,7 +98,7 @@ export const TestLimits = React.memo(function TestLimits({ reading, choices, ove
             {limits.map((limit, index) => {
                 const { title, kind } = measureOf(reading, limit.id);
                 return (
-                    <View key={limit.id} style={[styles.row, index === 0 ? null : styles.next]}>
+                    <View key={limit.id} style={index === 0 ? null : styles.next}><View style={styles.row}>
                         <View style={styles.limitWords}>
                             <Text variant="body" emphasis="medium" style={styles.strong}>{title}</Text>
                             <Text variant="meta" style={styles.quiet}>{allowedWords(kind, limit)}</Text>
@@ -101,7 +107,7 @@ export const TestLimits = React.memo(function TestLimits({ reading, choices, ove
                             const value = at(limit, choice.id), worse = limit.contrasts.some((contrast) => contrast.version === choice.id && contrast.judgment === 'worse');
                             return <Text key={choice.id} variant="body" emphasis={worse ? 'semiBold' : undefined} style={[styles.cell, { width: columnPx }, worse ? styles.bad : null]} numberOfLines={1}>{value === null ? '–' : measureFigure(kind, limit.unit, value)}</Text>;
                         })}
-                    </View>
+                    </View>{uncounted(limit)}</View>
                 );
             })}
             {missed ? (
@@ -137,6 +143,7 @@ const styles = StyleSheet.create((theme) => ({
     pointBefore: { backgroundColor: theme.colors.surface.base, borderWidth: 1.75, borderColor: theme.colors.text.secondary },
     pointBad: { backgroundColor: theme.colors.state.warning.foreground },
     verdict: { marginTop: theme.space.s6 },
+    uncounted: { paddingVertical: theme.space.s10 },
     strong: { color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
     bad: { color: theme.colors.state.warning.foreground },
